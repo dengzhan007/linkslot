@@ -21,6 +21,8 @@ use crate::cart::CartFace;
 use crate::text;
 
 const STAGE_PNG: &[u8] = include_bytes!("../assets/gba/stage.png");
+const STAGE_GBASTATION_PNG: &[u8] = include_bytes!("../assets/gba/stage_gbastation.png");
+const STAGE_SAVEDECK_PNG: &[u8] = include_bytes!("../assets/gba/stage_savedeck.png");
 const EXTENSION_PNG: &[u8] = include_bytes!("../assets/gba/extension.png");
 const BRIGHT_EXTENSION_PNG: &[u8] = include_bytes!("../assets/gba/extension_bright.png");
 const STAGE_LEDS_PNG: &[u8] = include_bytes!("../assets/gba/stage_leds.png");
@@ -35,6 +37,32 @@ pub const CLOUD_LED_TEX_Y: u32 = 191;
 pub const CLOUD_LED_TEX_W: u32 = 78;
 pub const CLOUD_LED_TEX_H: u32 = 34;
 pub const CLOUD_LED_SWEEP_FRAMES: usize = 24;
+
+/// Finish of the fixed, soldered-down GBA cloud-save QFP. The selected sync mod changes only
+/// this chip's ceramic surface, printed markings and clear frosted lens tint; PCB, package
+/// outline, pins, physical lens position and the other components are shared.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GbaSyncSkin {
+    /// Built-in cloud-save route: graphite-blue QFP with neutral frosted lens.
+    #[default]
+    LsSync,
+    /// GBAStation mod: aubergine ceramic, lilac markings, gold service accents.
+    GbaStation,
+    /// SaveDeck mod: ocean-blue ceramic, ice-silver wordmark, cyan service accents.
+    SaveDeck,
+}
+
+impl GbaSyncSkin {
+    /// Map the installed sync mod id to its GBA PCB finish. Built-in cloud and mods without
+    /// dedicated artwork keep the LS-SYNC finish rather than borrowing their cover-image colors.
+    pub fn for_mod_id(mod_id: Option<&str>) -> Self {
+        match mod_id {
+            Some("gbastation-battery-sync") => Self::GbaStation,
+            Some("savedeck-battery-bridge") => Self::SaveDeck,
+            _ => Self::LsSync,
+        }
+    }
+}
 const CHIP_PNG: &[u8] = include_bytes!("../assets/gba/chip.png");
 const SOCKET_PNG: &[u8] = include_bytes!("../assets/gba/socket.png");
 
@@ -400,7 +428,16 @@ pub fn stage_face(cart: &Cart) -> CartFace {
 
 /// Artwork-only GBA stage: LED lens positions are transparent/off, with labels baked on top.
 pub fn stage_face_unlit(cart: &Cart, active: Core) -> CartFace {
-    let mut face = decode_asset(STAGE_PNG);
+    stage_face_unlit_for_sync(cart, active, GbaSyncSkin::LsSync)
+}
+
+/// Artwork-only GBA stage using the mounted cloud-save finish for the selected sync route.
+pub fn stage_face_unlit_for_sync(cart: &Cart, active: Core, skin: GbaSyncSkin) -> CartFace {
+    let mut face = match skin {
+        GbaSyncSkin::LsSync => decode_asset(STAGE_PNG),
+        GbaSyncSkin::GbaStation => decode_asset(STAGE_GBASTATION_PNG),
+        GbaSyncSkin::SaveDeck => decode_asset(STAGE_SAVEDECK_PNG),
+    };
     stamp_centered_ink(
         &mut face,
         active.chip_text(),
@@ -417,7 +454,14 @@ pub fn stage_face_unlit(cart: &Cart, active: Core) -> CartFace {
 /// Runtime photographic stage with the active/running GBA-family core rendered inside the retained
 /// left QFP and the shallow-green hardware LEDs illuminated.
 pub fn stage_face_for(cart: &Cart, active: Core) -> CartFace {
-    let mut face = stage_face_unlit(cart, active);
+    stage_face_for_sync(cart, active, GbaSyncSkin::LsSync)
+}
+
+/// Runtime photographic stage for a particular GBA cloud-sync finish. Only the fixed cloud QFP's
+/// top face changes; active-core stamping, game name, interior shell dye and lit core LED are
+/// applied identically to every variant.
+pub fn stage_face_for_sync(cart: &Cart, active: Core, skin: GbaSyncSkin) -> CartFace {
+    let mut face = stage_face_unlit_for_sync(cart, active, skin);
     tint_photographic_shell(
         &mut face,
         crate::shell::shell_for(cart).colour,

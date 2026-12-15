@@ -21417,6 +21417,17 @@ impl App {
         path.is_file().then_some(path)
     }
 
+    /// Approved PCB finish for the currently effective GBA sync module. While the sync chooser
+    /// is open this follows its highlighted entry; otherwise it follows the saved per-game route.
+    pub fn gba_sync_chip_skin(&self) -> slot_ui::gba_picker::GbaSyncSkin {
+        let id = self
+            .sync_mods
+            .get(self.effective_sync_mod_index())
+            .filter(|choice| !choice.cloud)
+            .map(|choice| choice.mod_id.as_str());
+        slot_ui::gba_picker::GbaSyncSkin::for_mod_id(id)
+    }
+
     fn open_sync_picker(&mut self) {
         if self.sync_picker.is_some() || self.sync_mods.is_empty() {
             return;
@@ -25312,8 +25323,9 @@ impl App {
 
     /// Bright-emerald GBA cloud-sync chooser. Instead of covering the board with the legacy
     /// floating network-chip card, the camera eases toward the fixed cloud-save QFP already on
-    /// the PCB. Its shallow-green LED stays lit, a mint reticle breathes around it, and the
-    /// selected sync module's info tag unfolds from the chip into the right-hand margin.
+    /// the PCB. Its ceramic finish follows the highlighted sync module, its lamp stays in the
+    /// clear frosted off state, a mint reticle breathes around it, and the selected module's
+    /// info tag unfolds from the chip into the right-hand margin.
     fn draw_gba_photo_sync_picker(&self, picker: SyncPicker, out: &mut Vec<Draw>) {
         use slot_ui::gba_picker as gp;
         let now = self.now();
@@ -25355,8 +25367,8 @@ impl App {
         let chip_cx = sx + (gp::BRIGHT_U2_CENTER_X - gp::BRIGHT_STAGE_X) * z;
         let chip_cy = sy + (gp::BRIGHT_U2_CENTER_Y - gp::BRIGHT_STAGE_Y) * z;
 
-        // A gently breathing mint reticle locks onto the physical cloud-save chip. The chip's
-        // shallow-green LED is already lit in `core_board_face`, so the glow stays native to it.
+        // A gently breathing mint reticle locks onto the physical cloud-save chip. Its lamp is
+        // off until the long-press sync flow; this chooser only previews the selected finish.
         let pulse = 0.5 + 0.5 * (elapsed * 4.2).sin();
         if let Some(ring) = self.core_highlight_face {
             let ring_w = lerp(106.0, 126.0, lift) + 3.0 * pulse * lift;

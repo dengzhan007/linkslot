@@ -285,6 +285,116 @@ fn cloud_save_led_keeps_its_fixed_native_lens_position_and_shape() {
 }
 
 #[test]
+fn selected_sync_mod_skins_only_resurface_the_mounted_cloud_qfp() {
+    use gba_picker::GbaSyncSkin;
+
+    assert_eq!(GbaSyncSkin::for_mod_id(None), GbaSyncSkin::LsSync);
+    assert_eq!(
+        GbaSyncSkin::for_mod_id(Some("gbastation-battery-sync")),
+        GbaSyncSkin::GbaStation
+    );
+    assert_eq!(
+        GbaSyncSkin::for_mod_id(Some("savedeck-battery-bridge")),
+        GbaSyncSkin::SaveDeck
+    );
+    assert_eq!(
+        GbaSyncSkin::for_mod_id(Some("ai-game-info")),
+        GbaSyncSkin::LsSync,
+        "mods without dedicated PCB artwork keep the LS-SYNC hardware finish"
+    );
+
+    let cart = cart("MATCHA");
+    let faces = [
+        GbaSyncSkin::LsSync,
+        GbaSyncSkin::GbaStation,
+        GbaSyncSkin::SaveDeck,
+    ]
+    .map(|skin| gba_picker::stage_face_for_sync(&cart, Core::Mgba, skin));
+    assert_eq!((faces[0].w, faces[0].h), (744, 418));
+    for face in &faces {
+        assert_eq!((face.w, face.h), (faces[0].w, faces[0].h));
+    }
+
+    // Only the mounted QFP interior may differ: pins, photographic bevel, other components,
+    // outer board geometry and the active core/game lettering stay identical.
+    for face in &faces[1..] {
+        let mut changed = 0;
+        for y in 0..418u32 {
+            for x in 0..744u32 {
+                let at = ((y * 744 + x) * 4) as usize;
+                let inside_qfp = (437..=556).contains(&x) && (119..=226).contains(&y);
+                if face.rgba[at..at + 4] != faces[0].rgba[at..at + 4] {
+                    assert!(
+                        inside_qfp,
+                        "skin paint leaked outside the cloud QFP at ({x},{y})"
+                    );
+                    changed += 1;
+                }
+            }
+        }
+        assert!(
+            changed > 4000,
+            "each approved mod finish repaints its QFP face"
+        );
+    }
+
+    // Approved palettes: graphite-navy baseline, aubergine GBAStation, ocean-blue SaveDeck.
+    let body = |face: &slot_ui::CartFace, x: usize, y: usize| {
+        let at = (y * 744 + x) * 4;
+        [
+            face.rgba[at],
+            face.rgba[at + 1],
+            face.rgba[at + 2],
+            face.rgba[at + 3],
+        ]
+    };
+    let base = body(&faces[0], 450, 123);
+    let gba = body(&faces[1], 450, 123);
+    let save = body(&faces[2], 450, 123);
+    assert_eq!(base[3], 255);
+    assert!(
+        base[2] > base[0] + 10 && base[0] < 60,
+        "baseline stays graphite-navy"
+    );
+    assert_eq!(gba[3], 255);
+    assert!(
+        gba[0] > gba[1] + 25 && gba[2] > gba[1] + 40,
+        "GBAStation surface should be aubergine violet: {gba:?}"
+    );
+    assert_eq!(save[3], 255);
+    assert!(
+        save[2] > save[0] + 60 && save[1] > save[0] + 30,
+        "SaveDeck surface should be ocean blue: {save:?}"
+    );
+
+    // The fixed lens keeps its shape, opacity and screen position, with only a transparent
+    // ceramic tint matching each finish. The active-core light is still lit in every case.
+    for face in &faces {
+        let lens = body(face, 498, 208);
+        assert_eq!(lens[3], 173, "lens transparency must not change with skin");
+        assert!(
+            lens[1] > 100 && lens[0] > 70,
+            "lens stays frosted clear glass: {lens:?}"
+        );
+        let active = body(face, 210, 208);
+        assert!(
+            active[3] == 255 && active[1] > active[0] + 40,
+            "active-core LED must stay shallow green and lit: {active:?}"
+        );
+    }
+    let violet_lens = body(&faces[1], 498, 208);
+    let blue_lens = body(&faces[2], 498, 208);
+    assert!(
+        violet_lens[0] > violet_lens[1] + 5,
+        "GBAStation lens is violet-tinted"
+    );
+    assert!(
+        blue_lens[2] > blue_lens[0] + 40,
+        "SaveDeck lens is blue-tinted"
+    );
+}
+
+#[test]
 fn opened_gba_lid_still_uses_the_carts_assigned_colour() {
     let mut colored = cart("MATCHA");
     colored.shell = Some(slot_store::ShellChoice {

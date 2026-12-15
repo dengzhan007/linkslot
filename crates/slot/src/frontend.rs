@@ -6346,14 +6346,16 @@ fn sync_core_picker(
         return;
     };
     let active = app.core_picker_active().unwrap_or_else(|| app.core());
+    let sync_skin = app.gba_sync_chip_skin();
     let key = format!(
-        "{}|{}",
+        "{}|{}|{:?}",
         core_face_key(&current.stem, current.front.as_deref()),
-        active.index()
+        active.index(),
+        sync_skin
     );
     let ready = app.core_faces_ready();
     if *asked != Some(key.clone()) || !ready {
-        builder.request_for(current.clone(), Some(active));
+        builder.request_for_sync(current.clone(), Some(active), sync_skin);
         *asked = Some(key.clone());
         if !ready {
             *built = None;
@@ -6365,10 +6367,11 @@ fn sync_core_picker(
     if faces.stem != current.stem
         || faces.front != current.front
         || (current.platform == slot_store::Platform::Gba && faces.core != active)
+        || (current.platform == slot_store::Platform::Gba && faces.sync_skin != sync_skin)
     {
         // A stale build for the previous front finished after the selection
         // changed.  Ask for the current one again rather than painting it.
-        builder.request_for(current.clone(), Some(active));
+        builder.request_for_sync(current.clone(), Some(active), sync_skin);
         *asked = Some(key);
         *built = None;
         return;

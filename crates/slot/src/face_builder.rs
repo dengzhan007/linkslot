@@ -3,6 +3,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
 use slot_store::{Cart, Core};
+use slot_ui::gba_picker::GbaSyncSkin;
 use slot_ui::{board_face, cart_face, padded, CartFace, TURN_PAD};
 
 pub struct BuiltFaces {
@@ -14,11 +15,14 @@ pub struct BuiltFaces {
     pub lid: CartFace,
     /// Active core used to render a GBA stage; lets the frontend reject stale build results.
     pub core: Core,
+    /// Selected GBA cloud-save QFP finish; stale builds for an earlier route are rejected too.
+    pub sync_skin: GbaSyncSkin,
 }
 
 struct FaceRequest {
     cart: Cart,
     active: Option<Core>,
+    sync_skin: GbaSyncSkin,
 }
 
 pub struct FaceBuilder {
@@ -37,11 +41,15 @@ impl FaceBuilder {
                     while let Ok(newer) = inbox.try_recv() {
                         request = newer;
                     }
-                    let FaceRequest { cart, active } = request;
+                    let FaceRequest {
+                        cart,
+                        active,
+                        sync_skin,
+                    } = request;
                     let active_core = active.unwrap_or(Core::Mgba);
                     let board = match cart.platform {
                         slot_store::Platform::Gba => {
-                            slot_ui::gba_picker::stage_face_for(&cart, active_core)
+                            slot_ui::gba_picker::stage_face_for_sync(&cart, active_core, sync_skin)
                         }
                         slot_store::Platform::Gb => slot_ui::gb_picker::stage_face(&cart),
                         slot_store::Platform::Gbc => slot_ui::gbc_picker::stage_face(&cart),
@@ -60,6 +68,7 @@ impl FaceBuilder {
                         board,
                         lid: padded(&lid, TURN_PAD),
                         core: active_core,
+                        sync_skin,
                     };
                     if outbox.send(faces).is_err() {
                         return;
@@ -77,7 +86,15 @@ impl FaceBuilder {
     }
 
     pub fn request_for(&self, cart: Cart, active: Option<Core>) {
-        let _ = self.requests.send(FaceRequest { cart, active });
+        self.request_for_sync(cart, active, GbaSyncSkin::LsSync);
+    }
+
+    pub fn request_for_sync(&self, cart: Cart, active: Option<Core>, sync_skin: GbaSyncSkin) {
+        let _ = self.requests.send(FaceRequest {
+            cart,
+            active,
+            sync_skin,
+        });
     }
 
     pub fn take(&self) -> Option<BuiltFaces> {
