@@ -22837,36 +22837,39 @@ impl App {
                 }
             }
 
-            // underglow first, behind the focused module only
-            if let Some(glow) = self.core_selection_glow {
-                match picker.gba_focus() {
-                    Some(GbaFocus::Main) => {
-                        let gw = 100.0;
-                        let gh = 76.0;
-                        let [x, y, w, h] = attach(u1x - gw / 2.0, u1y - gh / 2.0, gw, gh);
-                        out.push(Draw::Tex {
-                            x,
-                            y,
-                            w,
-                            h,
-                            tex: glow,
-                            alpha: lift * 0.54,
-                        });
+            // Legacy vector fallback only: the bright photographic picker uses the shared
+            // GB/GBC white corner brackets below, with no teal underglow.
+            if !bright {
+                if let Some(glow) = self.core_selection_glow {
+                    match picker.gba_focus() {
+                        Some(GbaFocus::Main) => {
+                            let gw = 100.0;
+                            let gh = 76.0;
+                            let [x, y, w, h] = attach(u1x - gw / 2.0, u1y - gh / 2.0, gw, gh);
+                            out.push(Draw::Tex {
+                                x,
+                                y,
+                                w,
+                                h,
+                                tex: glow,
+                                alpha: lift * 0.54,
+                            });
+                        }
+                        Some(GbaFocus::Standby(i)) if i < standby.len() => {
+                            let cy = visual_bay_y(i) + dy - gp::STANDBY_LIFT;
+                            let gw = 100.0;
+                            let gh = 76.0;
+                            out.push(Draw::Tex {
+                                x: (ex_cx - gw / 2.0 + ext_slide).round(),
+                                y: (cy - gh / 2.0).round(),
+                                w: gw,
+                                h: gh,
+                                tex: glow,
+                                alpha: lift * reveal * 0.58,
+                            });
+                        }
+                        _ => {}
                     }
-                    Some(GbaFocus::Standby(i)) if i < standby.len() => {
-                        let cy = visual_bay_y(i) + dy - gp::STANDBY_LIFT;
-                        let gw = 100.0;
-                        let gh = 76.0;
-                        out.push(Draw::Tex {
-                            x: (ex_cx - gw / 2.0 + ext_slide).round(),
-                            y: (cy - gh / 2.0).round(),
-                            w: gw,
-                            h: gh,
-                            tex: glow,
-                            alpha: lift * reveal * 0.58,
-                        });
-                    }
-                    _ => {}
                 }
             }
 
@@ -22942,8 +22945,79 @@ impl App {
                 }
             }
 
-            // Focus cues: double mint rim, very gentle glow (above) and a caret.
-            if let Some(highlight) = self.core_highlight_face {
+            // Selection cue. The bright photographic board reuses the exact GB/GBC textures:
+            // white rounded corner brackets around the focused module plus the white caret
+            // above the main QFP (turned 90° to the right of a focused standby module).
+            // No GBA-only rim, teal caret or underglow is drawn here.
+            if bright {
+                if let Some(frame) = self.gbc_highlight_face {
+                    match picker.gba_focus() {
+                        Some(GbaFocus::Main) => {
+                            let [x, y, w, h] = attach(
+                                u1x - gp::WHITE_FRAME_MAIN_W / 2.0,
+                                u1y - gp::WHITE_FRAME_MAIN_H / 2.0,
+                                gp::WHITE_FRAME_MAIN_W,
+                                gp::WHITE_FRAME_MAIN_H,
+                            );
+                            out.push(Draw::Tex {
+                                x,
+                                y,
+                                w,
+                                h,
+                                tex: frame,
+                                alpha: lift * 0.98,
+                            });
+                            if let Some(caret) = self.gbc_caret_face {
+                                let [x, y, w, h] = attach(
+                                    u1x - gp::WHITE_CARET_W / 2.0,
+                                    u1y - gp::WHITE_FRAME_MAIN_H / 2.0 + gp::WHITE_CARET_TOP_OFFSET,
+                                    gp::WHITE_CARET_W,
+                                    gp::WHITE_CARET_H,
+                                );
+                                out.push(Draw::Tex {
+                                    x,
+                                    y,
+                                    w,
+                                    h,
+                                    tex: caret,
+                                    alpha: lift,
+                                });
+                            }
+                        }
+                        Some(GbaFocus::Standby(i)) if i < standby.len() => {
+                            let cy = visual_bay_y(i) + dy - gp::STANDBY_LIFT;
+                            let frame_x = ex_cx - gp::WHITE_FRAME_STANDBY_W / 2.0 + ext_slide;
+                            let frame_y = cy - gp::WHITE_FRAME_STANDBY_H / 2.0;
+                            out.push(Draw::Tex {
+                                x: frame_x.round(),
+                                y: frame_y.round(),
+                                w: gp::WHITE_FRAME_STANDBY_W,
+                                h: gp::WHITE_FRAME_STANDBY_H,
+                                tex: frame,
+                                alpha: lift * reveal * 0.96,
+                            });
+                            if let Some(caret) = self.gbc_caret_face {
+                                let cw = gp::WHITE_CARET_W;
+                                let ch = gp::WHITE_CARET_H;
+                                let centre_x =
+                                    frame_x + gp::WHITE_FRAME_STANDBY_W + ch * 0.7;
+                                let centre_y = cy;
+                                out.push(Draw::Turned {
+                                    x: (centre_x - cw / 2.0).round(),
+                                    y: (centre_y - ch / 2.0).round(),
+                                    w: cw,
+                                    h: ch,
+                                    tex: caret,
+                                    alpha: lift * reveal,
+                                    turn: -std::f32::consts::FRAC_PI_2,
+                                });
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            } else if let Some(highlight) = self.core_highlight_face {
+                // Legacy vector fallback: double mint rim, gentle glow and teal caret.
                 match picker.gba_focus() {
                     Some(GbaFocus::Main) => {
                         let [x, y, w, h] = attach(

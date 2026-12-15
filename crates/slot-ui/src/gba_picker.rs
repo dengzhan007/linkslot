@@ -18,6 +18,9 @@ use slot_store::{Cart, Core};
 
 use crate::art;
 use crate::cart::CartFace;
+use crate::gbc_picker::{
+    CARET_H, CARET_W, CORE_FRAME_H, CORE_FRAME_PAD, CORE_FRAME_W, CORE_STROKE,
+};
 use crate::text;
 
 const STAGE_PNG: &[u8] = include_bytes!("../assets/gba/stage.png");
@@ -99,6 +102,21 @@ pub const BRIGHT_BAY_CENTERS_Y: [f32; 2] = [
 ];
 pub const BRIGHT_CHIP_HALF_W: f32 = 47.0;
 pub const BRIGHT_CHIP_HALF_H: f32 = 34.0;
+/// White GB/GBC-style selection brackets and caret used by the bright GBA picker.
+/// The shared `gbc_picker::selection_frame_face` / `selection_caret_face` textures are drawn
+/// directly at these logical rectangles; no GBA-specific outline or glow is generated.
+pub const WHITE_FRAME_MAIN_W: f32 = 96.0;
+pub const WHITE_FRAME_MAIN_H: f32 = WHITE_FRAME_MAIN_W * CORE_FRAME_H / CORE_FRAME_W;
+/// Standby modules are smaller and stacked more closely than the main QFP; this keeps the
+/// native bracket proportions while clearing the expansion-board heading and the other bay.
+pub const WHITE_FRAME_STANDBY_W: f32 = 70.0;
+pub const WHITE_FRAME_STANDBY_H: f32 = WHITE_FRAME_STANDBY_W * CORE_FRAME_H / CORE_FRAME_W;
+pub const WHITE_CARET_W: f32 = CARET_W;
+pub const WHITE_CARET_H: f32 = CARET_H;
+/// Rest-space offset from the frame texture's top edge to the caret's top edge.
+/// Matches the GBC main-QFP caret, which sits just above the visible white bracket.
+pub const WHITE_CARET_TOP_OFFSET: f32 =
+    CORE_FRAME_PAD - CORE_STROKE * 0.4 - WHITE_CARET_H;
 /// The baked LED sheet holds one indicator for the upper bay and one for the lower bay.
 /// Everything above this texture row belongs to the upper module.
 const BRIGHT_LED_SPLIT_Y: u32 = 237;
@@ -572,14 +590,34 @@ fn apply_sync_pcb_gba(face: &mut CartFace, skin: &CartFace) {
     }
 }
 
+/// Width-aware active-core label size for the photographed U1 QFP (119 texels of dark epoxy).
+/// mGBA and gpSP keep their approved 32 px restamp; the longer armGBA name shrinks just enough
+/// to stay inside the package instead of running under the new white selection brackets.
+fn fitted_active_core_px(label: &str) -> f32 {
+    const START_PX: f32 = 32.0;
+    const MIN_PX: f32 = 22.0;
+    const MAX_W: f32 = 116.0;
+    let Some(font) = text::label_font() else {
+        return START_PX;
+    };
+    let mut px = START_PX;
+    while px > MIN_PX
+        && text::line_width(font, label, px, text::tracking(px)) > MAX_W
+    {
+        px -= 0.5;
+    }
+    px
+}
+
 /// Artwork-only GBA stage: the active-core LED window is transparent until runtime lights it;
 /// the fixed cloud-save lens carries its unlit frosted glass colour, with labels baked on top.
 pub fn stage_face_unlit(cart: &Cart, active: Core) -> CartFace {
     let mut face = decode_asset(STAGE_PNG);
+    let label_px = fitted_active_core_px(active.chip_text());
     stamp_centered_ink(
         &mut face,
         active.chip_text(),
-        32.0,
+        label_px,
         209.5,
         171.0,
         [178, 182, 191],

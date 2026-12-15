@@ -2447,21 +2447,45 @@ fn the_three_core_picker_draws_through_the_swap() {
     let _ = frame(&app);
 }
 
+struct BrightPickerFaces {
+    base: TexId,
+    variants: Vec<TexId>,
+    white_frame: TexId,
+    white_caret: TexId,
+    legacy_ring: TexId,
+    legacy_glow: TexId,
+    legacy_caret: TexId,
+}
+
 /// Wire the production bright-emerald GBA picker textures (fake GPU ids) into a test app.
-fn fake_bright_picker_faces(app: &mut App) -> (TexId, Vec<TexId>, TexId) {
+fn fake_bright_picker_faces(app: &mut App) -> BrightPickerFaces {
     use slot_ui::gba_picker as gp;
     fake_picker_faces(app);
-    let base = TexId::from_raw(960);
     let variants: Vec<TexId> = (0..gp::BRIGHT_TRAY_LAYOUTS.len())
         .map(|index| TexId::from_raw(970 + index))
         .collect();
-    let highlight = TexId::from_raw(980);
-    app.set_core_highlight_face(highlight);
-    app.set_core_selection_glow(TexId::from_raw(981));
-    app.set_core_selection_caret(TexId::from_raw(982));
-    app.set_gba_tray_face(base);
+    let white_frame = TexId::from_raw(980);
+    let white_caret = TexId::from_raw(981);
+    app.set_gbc_art_faces(TexId::from_raw(982), Vec::new(), white_frame, white_caret);
+    // Distinct legacy textures prove the bright picker never draws the old mint rim,
+    // teal underglow or teal-filled caret.
+    let legacy_ring = TexId::from_raw(983);
+    let legacy_glow = TexId::from_raw(984);
+    let legacy_caret = TexId::from_raw(985);
+    app.set_core_highlight_face(legacy_ring);
+    app.set_core_selection_glow(legacy_glow);
+    app.set_core_selection_caret(legacy_caret);
+    app.set_gba_tray_face(TexId::from_raw(960));
     app.set_gba_tray_variants(variants.clone());
-    (base, variants, highlight)
+    BrightPickerFaces {
+        base: TexId::from_raw(960),
+        variants: variants.clone(),
+        white_frame,
+        white_caret,
+        legacy_ring,
+        legacy_glow,
+        legacy_caret,
+    }
 }
 
 #[test]
@@ -2471,42 +2495,66 @@ fn gba_bright_picker_swaps_labels_and_keeps_every_standby_bay_focusable() {
     let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
     install_armgba(d.path());
     let mut app = App::boot(d.path());
-    let (base, variants, highlight) = fake_bright_picker_faces(&mut app);
+    let f = fake_bright_picker_faces(&mut app);
     let (dx, dy) = gp::offset();
     let ex_cx = gp::BRIGHT_EXPANSION_CENTER_X + dx;
     let expected_standby_ring = |bay: usize| -> [f32; 4] {
         let cy = gp::BRIGHT_BAY_CENTERS_Y[bay] + dy - gp::STANDBY_LIFT;
         [
-            (ex_cx - gp::BRIGHT_CHIP_HALF_W - 4.0).round(),
-            (cy - gp::BRIGHT_CHIP_HALF_H - 4.0).round(),
-            102.0,
-            78.0,
+            (ex_cx - gp::WHITE_FRAME_STANDBY_W / 2.0).round(),
+            (cy - gp::WHITE_FRAME_STANDBY_H / 2.0).round(),
+            gp::WHITE_FRAME_STANDBY_W,
+            gp::WHITE_FRAME_STANDBY_H,
         ]
     };
     let ring = |out: &[Draw]| -> [f32; 4] {
-        tex_at(out, highlight).expect("focused module has a selection ring").1
+        tex_at(out, f.white_frame).expect("focused module has a white selection frame").1
     };
 
     app.apply(Action::GbaDown(Btn::Start));
     app.update(0.5);
     assert_eq!(app.core_picker_active(), Some(Core::Mgba));
     let out = frame(&app);
-    assert!(tex_at(&out, variants[0]).is_some(), "default: armGBA upper + gpSP lower");
-    assert!(tex_at(&out, base).is_none(), "live state selects a dedicated variant texture");
+    assert!(tex_at(&out, f.variants[0]).is_some(), "default: armGBA upper + gpSP lower");
+    assert!(tex_at(&out, f.base).is_none(), "live state selects a dedicated variant texture");
+    let expected_main = [
+        gp::BRIGHT_U1_CENTER_X + dx - gp::WHITE_FRAME_MAIN_W / 2.0,
+        gp::BRIGHT_U1_CENTER_Y + dy - gp::WHITE_FRAME_MAIN_H / 2.0,
+        gp::WHITE_FRAME_MAIN_W,
+        gp::WHITE_FRAME_MAIN_H,
+    ];
+    assert!(
+        near(ring(&out), expected_main),
+        "the bright GBA picker must frame U1 with the shared GB/GBC white bracket texture"
+    );
+    assert!(tex_at(&out, f.white_caret).is_some(), "white downward caret sits above main U1");
+    assert!(turned_at(&out, f.white_caret).is_none(), "main caret is not rotated");
+    assert!(tex_at(&out, f.legacy_ring).is_none(), "old mint rounded outline must not be drawn");
+    assert!(tex_at(&out, f.legacy_glow).is_none(), "old teal underglow must not be drawn");
+    assert!(tex_at(&out, f.legacy_caret).is_none(), "old teal-filled caret must not be drawn");
+    assert!(turned_at(&out, f.legacy_caret).is_none());
 
     // Focus order is the picker's stable installed order: gpSP (lower), armGBA (upper), U1.
     app.apply(Action::GbaDown(Btn::Right));
     assert_eq!(app.core_picker(), Some(Core::Gpsp));
     assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(0)));
-    near(ring(&frame(&app)), expected_standby_ring(1))
-        .then_some(())
-        .expect("gpSP focus ring must sit on the physically lower bay");
+    let out = frame(&app);
+    assert!(
+        near(ring(&out), expected_standby_ring(1)),
+        "gpSP white bracket must sit on the physically lower bay"
+    );
+    let (_, _, turn) = turned_at(&out, f.white_caret).expect("focused standby gets the white caret");
+    assert!((turn + std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+    assert!(tex_at(&out, f.white_caret).is_none(), "standby caret is turned, not drawn downward");
+    assert!(tex_at(&out, f.legacy_ring).is_none() && tex_at(&out, f.legacy_glow).is_none());
+    assert!(tex_at(&out, f.legacy_caret).is_none() && turned_at(&out, f.legacy_caret).is_none());
     app.apply(Action::GbaDown(Btn::Right));
     assert_eq!(app.core_picker(), Some(Core::Armgba));
     assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(1)));
-    near(ring(&frame(&app)), expected_standby_ring(0))
-        .then_some(())
-        .expect("armGBA focus ring must sit on the physically upper bay");
+    assert!(
+        near(ring(&frame(&app)), expected_standby_ring(0)),
+        "armGBA white bracket must sit on the physically upper bay"
+    );
 
     // A confirms armGBA into U1. The outgoing mGBA takes the upper bay armGBA vacated;
     // the second standby keeps its lower gpSP module instead of duplicating armGBA.
@@ -2514,8 +2562,8 @@ fn gba_bright_picker_swaps_labels_and_keeps_every_standby_bay_focusable() {
     assert_eq!(app.core_picker_active(), Some(Core::Armgba));
     assert_eq!(app.core_picker_standby(), vec![Core::Mgba, Core::Gpsp]);
     let out = frame(&app);
-    assert!(tex_at(&out, variants[2]).is_some(), "armGBA active: mGBA upper + gpSP lower");
-    assert!(tex_at(&out, variants[0]).is_none(), "the old baked armGBA board must not linger");
+    assert!(tex_at(&out, f.variants[2]).is_some(), "armGBA active: mGBA upper + gpSP lower");
+    assert!(tex_at(&out, f.variants[0]).is_none(), "the old baked armGBA board must not linger");
     assert_eq!(slot_store::core_for(d.path(), "Emerald"), Core::Armgba);
     app.update(0.6);
 
@@ -2524,20 +2572,23 @@ fn gba_bright_picker_swaps_labels_and_keeps_every_standby_bay_focusable() {
     app.update(0.5);
     assert_eq!(app.core_picker_active(), Some(Core::Armgba));
     let out = frame(&app);
-    assert!(tex_at(&out, variants[2]).is_some());
+    assert!(tex_at(&out, f.variants[2]).is_some());
+    assert!(near(ring(&out), expected_main), "reopened picker frames the new main core");
     app.apply(Action::GbaDown(Btn::Right));
     assert_eq!(app.core_picker(), Some(Core::Mgba));
     assert_eq!(app.core_picker_active(), Some(Core::Armgba), "arrows never live-switch");
     assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(0)));
-    near(ring(&frame(&app)), expected_standby_ring(0))
-        .then_some(())
-        .expect("mGBA standby must be focusable in the upper bay that armGBA vacated");
+    assert!(
+        near(ring(&frame(&app)), expected_standby_ring(0)),
+        "mGBA standby must be focusable in the upper bay that armGBA vacated"
+    );
     app.apply(Action::GbaDown(Btn::Right));
     assert_eq!(app.core_picker(), Some(Core::Gpsp));
     assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(1)));
-    near(ring(&frame(&app)), expected_standby_ring(1))
-        .then_some(())
-        .expect("gpSP keeps the lower bay");
+    assert!(
+        near(ring(&frame(&app)), expected_standby_ring(1)),
+        "gpSP keeps the lower bay"
+    );
     app.apply(Action::GbaDown(Btn::Right));
     assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Main), "focus wraps to U1");
     app.apply(Action::GbaDown(Btn::B));
@@ -2551,29 +2602,33 @@ fn gba_bright_picker_shows_only_installed_two_core_standby_after_gpsp_is_active(
     let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
     slot_store::write_selected_core(d.path(), "Emerald", Core::Gpsp).unwrap();
     let mut app = App::boot(d.path());
-    let (_, variants, highlight) = fake_bright_picker_faces(&mut app);
+    let f = fake_bright_picker_faces(&mut app);
     app.apply(Action::GbaDown(Btn::Start));
     app.update(0.5);
     assert_eq!(app.core_picker_active(), Some(Core::Gpsp));
     assert_eq!(app.core_picker_standby(), vec![Core::Mgba]);
     let out = frame(&app);
     assert!(
-        tex_at(&out, variants[6]).is_some(),
+        tex_at(&out, f.variants[6]).is_some(),
         "gpSP active with only mGBA installed: lower mGBA module, upper bay empty"
     );
-    assert!(tex_at(&out, variants[0]).is_none(), "uninstalled armGBA must not be displayed");
+    assert!(tex_at(&out, f.variants[0]).is_none(), "uninstalled armGBA must not be displayed");
     app.apply(Action::GbaDown(Btn::Right));
     assert_eq!(app.core_picker(), Some(Core::Mgba));
     assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(0)));
     let (dx, dy) = gp::offset();
     let cy = gp::BRIGHT_BAY_CENTERS_Y[1] + dy - gp::STANDBY_LIFT;
     let expected = [
-        (gp::BRIGHT_EXPANSION_CENTER_X + dx - gp::BRIGHT_CHIP_HALF_W - 4.0).round(),
-        (cy - gp::BRIGHT_CHIP_HALF_H - 4.0).round(),
-        102.0,
-        78.0,
+        (gp::BRIGHT_EXPANSION_CENTER_X + dx - gp::WHITE_FRAME_STANDBY_W / 2.0).round(),
+        (cy - gp::WHITE_FRAME_STANDBY_H / 2.0).round(),
+        gp::WHITE_FRAME_STANDBY_W,
+        gp::WHITE_FRAME_STANDBY_H,
     ];
-    assert!(near(tex_at(&frame(&app), highlight).expect("standby ring").1, expected));
+    let out = frame(&app);
+    assert!(near(tex_at(&out, f.white_frame).expect("white standby bracket").1, expected));
+    assert!(turned_at(&out, f.white_caret).is_some(), "standby uses the rotated white caret");
+    assert!(tex_at(&out, f.legacy_ring).is_none() && tex_at(&out, f.legacy_glow).is_none());
+    assert!(tex_at(&out, f.legacy_caret).is_none() && turned_at(&out, f.legacy_caret).is_none());
     app.apply(Action::GbaDown(Btn::B));
 }
 
