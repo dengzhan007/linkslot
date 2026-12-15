@@ -183,6 +183,11 @@ pub fn game_title_face(stem: &str) -> CartFace {
 /// lettering, plus the real selected game title engraved on the right-hand mask ROM.
 pub fn stage_face(cart: &Cart) -> CartFace {
     let mut face = decode_asset(STAGE_PNG);
+    crate::picker_shell::tint_plastic(
+        &mut face,
+        crate::shell::shell_for(cart).colour,
+        Some((45, 25, 515, 564)),
+    );
     let mark = game_title_face(&cart.stem);
     let lines = board::rom_marking(&cart.stem).len() as u32;
     let ox = TITLE_CENTER_X - TITLE_W / 2;

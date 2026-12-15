@@ -76,17 +76,25 @@ fn the_newest_request_of_a_burst_is_the_last_built() {
 }
 
 #[test]
-fn gbc_and_md_picker_lids_use_the_same_original_shell_family_as_their_opened_interiors() {
-    for (platform, stem) in [(Platform::Gbc, "Crystal"), (Platform::Md, "Sonic")] {
+fn every_picker_lid_keeps_the_carts_assigned_colour_to_match_its_opened_shell() {
+    for platform in [
+        Platform::Gba,
+        Platform::Gb,
+        Platform::Gbc,
+        Platform::Fc,
+        Platform::Sfc,
+        Platform::Md,
+    ] {
+        let stem = "Color Test";
         let colored = Cart {
             platform,
             stem: stem.into(),
-            rom: format!("Games/{}/{stem}.rom", platform.dir_name()).into(),
+            rom: format!("Games/{}/colors.gba", platform.dir_name()).into(),
             label: None,
             code: String::new(),
             shell: Some(slot_store::ShellChoice {
                 outline: slot_store::Outline::Auto,
-                colour: [0x24, 0x9c, 0x60],
+                colour: [0xc2, 0x33, 0x2e],
                 finish: slot_store::ShellFinish::Solid,
             }),
             title: stem.to_uppercase(),
@@ -97,16 +105,17 @@ fn gbc_and_md_picker_lids_use_the_same_original_shell_family_as_their_opened_int
         builder.request(colored.clone());
         let got = collect(&builder, 1);
         assert_eq!(got.len(), 1, "{platform:?}: builder did not answer");
-        let original = slot_ui::original_shell_face(&colored).expect("original reference cart art");
+        let expected = slot_ui::padded(&slot_ui::cart_face(&colored), TURN_PAD);
         assert_eq!(
-            got[0].lid.rgba,
-            slot_ui::padded(&original, TURN_PAD).rgba,
-            "{platform:?}: open lid picked up the shelf dye instead of its original interior plastic family"
+            got[0].lid.rgba, expected.rgba,
+            "{platform:?}: opened lid did not keep the cart's assigned plastic colour"
         );
-        assert_ne!(
-            got[0].lid.rgba,
-            slot_ui::padded(&slot_ui::cart_face(&colored), TURN_PAD).rgba,
-            "{platform:?}: fixture should exercise a non-neutral shelf colour"
-        );
+        if let Some(canonical) = slot_ui::original_shell_face(&colored) {
+            assert_ne!(
+                got[0].lid.rgba,
+                slot_ui::padded(&canonical, TURN_PAD).rgba,
+                "{platform:?}: fixture colour should differ from the canonical untinted lid"
+            );
+        }
     }
 }

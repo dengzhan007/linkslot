@@ -7,9 +7,10 @@
 //! GPL-3.0-or-later; see `licenses/slot-gba-art-NOTICE.txt`.  `stage.png` and
 //! `extension.png` are linkSlot derivatives baked from those preview sources.
 //! `gba_interior.png` is upstream's original GBA cartridge back geometry.
-//! `shell.png` is that shading mask tinted smoke graphite; `stage.png` is the
-//! remixed PCB-only layer seated inside it, so opening a cart keeps the real
-//! outer shell silhouette, screw boss, side clips and lower rails.
+//! `shell.png` is that original neutral shading layer; `stage.png` is the remixed PCB-only layer
+//! seated inside it. At runtime the shell is tinted with `shell_for(cart)` so a custom-coloured
+//! cartridge keeps the same plastic colour when opened, including the real outer silhouette,
+//! screw boss, side clips and lower rails.
 //! All lettering uses the upstream neutral inks: `#F2F2F2` on chips, `#EEF5E6`
 //! on the outline socket, `#BDBDBD` for ROM engraving.  No blue/mint text tint.
 
@@ -209,10 +210,11 @@ pub fn extension_face() -> CartFace {
 }
 
 /// Opened GBA cartridge stage: the new upstream PCB sits inside the cart's own translucent shell
-/// rim (original upstream interior geometry, smoke-graphite tinted: rounded shoulders, top centre
-/// screw boss, side clips, lower rails), with the actual game title engraved in its ROM package.
+/// rim (original upstream interior geometry recoloured from `shell_for(cart)`: rounded shoulders,
+/// top centre screw boss, side clips, lower rails), with the actual game title engraved in ROM.
 pub fn stage_face(cart: &Cart) -> CartFace {
     let mut face = decode_asset(SHELL_PNG);
+    crate::picker_shell::tint_plastic(&mut face, crate::shell::shell_for(cart).colour, None);
     let pcb = decode_asset(STAGE_PNG);
     debug_assert_eq!(face.rgba.len(), pcb.rgba.len());
     for (dst, src) in face.rgba.chunks_exact_mut(4).zip(pcb.rgba.chunks_exact(4)) {

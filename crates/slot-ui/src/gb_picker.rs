@@ -203,10 +203,16 @@ pub fn game_title_face(stem: &str) -> CartFace {
     face
 }
 
-/// Runtime stage: baked warm-smoke opened GB card + the selected game's name engraved on the
-/// lower-right vertical GB ROM package. Active core and cloud-sync chips are separate textures.
+/// Runtime stage: original opened GB moulding recoloured from `shell_for(cart)`, plus the selected
+/// game's name engraved on the lower-right vertical GB ROM package. The PCB rectangle
+/// (145..1243 × 103..1364 in this 1388×1500 texture) is preserved byte-for-byte.
 pub fn stage_face(cart: &Cart) -> CartFace {
     let mut face = decode_asset(STAGE_PNG);
+    crate::picker_shell::tint_plastic(
+        &mut face,
+        crate::shell::shell_for(cart).colour,
+        Some((145, 103, 1243, 1364)),
+    );
     let mark = game_title_face(&cart.stem);
     for y in 0..mark.h {
         for x in 0..mark.w {

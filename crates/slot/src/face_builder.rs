@@ -39,33 +39,10 @@ impl FaceBuilder {
                         slot_store::Platform::Md => slot_ui::md_picker::stage_face(&cart),
                         _ => board_face(&cart),
                     };
-                    // These pickers show canonical original shells inside (graphite GBA,
-                    // warm-smoke GB, grey GBC, warm-grey SFC, charcoal MD). Keep the matching
-                    // untinted original cartridge front as the lid instead of the shelf's
-                    // per-game dye, so the front plastic and opened interior always belong to
-                    // the same physical colour family.
-                    let lid = if matches!(
-                        cart.platform,
-                        slot_store::Platform::Gba
-                            | slot_store::Platform::Gb
-                            | slot_store::Platform::Gbc
-                            | slot_store::Platform::Sfc
-                            | slot_store::Platform::Md
-                    ) {
-                        slot_ui::original_shell_face(&cart).unwrap_or_else(|| cart_face(&cart))
-                    } else if cart.platform == slot_store::Platform::Fc {
-                        // Keep the original generated FC front face (same shape, label artwork and tilt),
-                        // rendered in canonical Famicom gold so it matches the approved golden back shell.
-                        let mut gold = cart.clone();
-                        gold.shell = Some(slot_store::ShellChoice {
-                            outline: slot_store::Outline::Auto,
-                            colour: [0xff, 0xae, 0x16],
-                            finish: slot_store::ShellFinish::Solid,
-                        });
-                        cart_face(&gold)
-                    } else {
-                        cart_face(&cart)
-                    };
+                    // The opened interior shares the cart's assigned plastic colour (stage_face
+                    // tints the shell with shell_for(cart)), so use the same tinted shell front
+                    // as the shelf instead of replacing it with an untinted canonical art face.
+                    let lid = cart_face(&cart);
                     let faces = BuiltFaces {
                         stem: cart.stem.clone(),
                         front: cart.front.clone(),

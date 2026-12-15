@@ -179,6 +179,11 @@ pub fn rom_title_face(stem: &str) -> CartFace {
 /// engraved dynamically on its left ROM DIP.
 pub fn stage_face(cart: &Cart) -> CartFace {
     let mut face = decode_asset(STAGE_PNG);
+    crate::picker_shell::tint_plastic(
+        &mut face,
+        crate::shell::shell_for(cart).colour,
+        Some((372, 388, 1068, 791)),
+    );
     let mark = rom_title_face(&cart.stem);
     // Stage texture is 2× logical. Centre the title face on the ROM DIP's screen centre.
     let ox = (ROM_TITLE_CX * 2.0 - mark.w as f32 / 2.0).round() as u32;
