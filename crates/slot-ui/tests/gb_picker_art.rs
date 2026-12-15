@@ -372,3 +372,93 @@ fn gb_front_lid_returns_to_the_classic_shared_rest_geometry() {
     assert_eq!((gb.x, gb.y, gb.w, gb.h), (gbc.x, gbc.y, gbc.w, gbc.h));
     assert!(((gb.w / gb.h) - (240.0 / 276.0)).abs() < 0.01);
 }
+
+#[test]
+fn gb_cloud_sync_frames_apply_the_photographic_ice_blue_packet_to_its_lower_right_lens() {
+    let frames = gb_picker::cloud_led_sweep_frames();
+    assert_eq!(frames.len(), gb_picker::CLOUD_LED_SWEEP_FRAMES);
+    assert_eq!(frames.len(), 24);
+    // GB preserves the approved GBC cloud QFP photograph unfiltered at its new lower-right seat,
+    // so the exact same pre-rendered packet patches must land on the right pixels.
+    let gbc_frames = slot_ui::gbc_picker::cloud_led_sweep_frames();
+    assert_eq!(frames.len(), gbc_frames.len());
+    assert!(frames
+        .iter()
+        .zip(gbc_frames.iter())
+        .all(|(gb, gbc)| gb.rgba == gbc.rgba));
+    let reference = gb_picker::stage_face(&cart("MATCHA"));
+    let w = gb_picker::CLOUD_LED_TEX_W;
+    let h = gb_picker::CLOUD_LED_TEX_H;
+    let ox = gb_picker::CLOUD_LED_TEX_X;
+    let oy = gb_picker::CLOUD_LED_TEX_Y;
+    let original = |x: u32, y: u32| px(&reference, ox + x, oy + y);
+    // Neutral epoxy at the patch corner stays byte-identical: only the green-lit lens/halo moves.
+    let corner = original(0, 0);
+    assert!(
+        corner[1] <= corner[0] + 10 || corner[1] <= corner[2] + 5 || corner[1] <= 38,
+        "test corner should be outside the lamp mask"
+    );
+    let mut peak_columns = Vec::new();
+    for (index, frame) in frames.iter().enumerate() {
+        assert_eq!((frame.w, frame.h), (w, h), "frame {index} photo patch size");
+        assert_eq!(frame.rgba.len(), (w * h * 4) as usize);
+        assert_eq!(
+            px(frame, 0, 0),
+            corner,
+            "frame {index} changed non-lamp corner"
+        );
+        assert!(frame.rgba.chunks_exact(4).all(|p| p[3] == 255));
+        let mut changed = 0usize;
+        for y in 0..h {
+            for x in 0..w {
+                let got = px(frame, x, y);
+                let was = original(x, y);
+                if got != was {
+                    let (r, g, b) = (was[0] as i32, was[1] as i32, was[2] as i32);
+                    assert!(
+                        g > r + 10 && g > b + 5 && g > 38,
+                        "frame {index} altered a non-lamp GB pixel at ({x},{y}): {was:?} -> {got:?}"
+                    );
+                    changed += 1;
+                }
+            }
+        }
+        assert!(
+            changed > 12_000,
+            "frame {index} should relight the whole photographed lens/halo, only {changed} changed"
+        );
+        // Mid-row of the frosted lens on the new GB seat: GBC native (1038,956) maps to GB
+        // (990,974). Every packet position is ice-blue (B > G > R), never the baked mint green.
+        let lens_x = 990 - ox;
+        let lens_y = 974 - oy;
+        let was = original(lens_x, lens_y);
+        assert!(was[1] > was[2] && was[1] > was[0] && was[1] >= 230);
+        let got = px(frame, lens_x, lens_y);
+        assert!(
+            got[2] > got[1] && got[1] > got[0],
+            "frame {index} GB lens is not ice-blue: {got:?}"
+        );
+        let mut best = (0i32, 0u32);
+        for x in 920 - ox..=1059 - ox {
+            let p = px(frame, x, lens_y);
+            if p[1] as i32 > best.0 {
+                best = (p[1] as i32, x + ox);
+            }
+        }
+        peak_columns.push((index, best.1, best.0));
+    }
+    // The travelling bright packet follows the linear positions indexed by the runtime cosine.
+    // GBC native sweep 971..1105 maps to GB 923..1057 after the (-48,+18) seat shift.
+    for (index, peak, level) in peak_columns {
+        if [0, 6, 12, 18, 23].contains(&index) {
+            let expected = 923.0 + (1057.0 - 923.0) * index as f32 / 23.0;
+            assert!(
+                (peak as f32 - expected).abs() <= 4.0,
+                "frame {index} highlight peaked at GB x={peak}, expected near {expected} (G={level})"
+            );
+            assert!(level > 180, "frame {index} highlight too weak: G={level}");
+        }
+    }
+    assert_ne!(frames[0].rgba, frames[12].rgba);
+    assert_ne!(frames[12].rgba, frames[23].rgba);
+}

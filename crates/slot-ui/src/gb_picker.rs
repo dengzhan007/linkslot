@@ -16,6 +16,9 @@
 //! - [`extension_face`] / [`extension_chip_face`] expose the current GBC sage-olive independent
 //!   companion board and its `armGBA` / `gpSP` photographic standby modules;
 //! - [`selection_frame_face`] geometry is the white rounded bracket and caret used by GBC.
+//! - the lower-right `LS-SYNC 云存档` QFP is the cloud-sync focal point. Its photographed mint
+//!   lens can be re-lit as a moving ice-blue activity packet during the long-press preview;
+//!   [`cloud_led_sweep_frames`] reuses the GBC photographic packet frames aligned to the GB seat.
 //!
 //! GB keeps its own warm-smoke thick casing and diagonal two-QFP layout. The QFP pixels originate
 //! from the project's GBC photographic artwork; see `licenses/slot-gb-art-NOTICE.txt`.
@@ -73,6 +76,31 @@ pub const CARET_H: f32 = STAGE_H * (31.0 / TEX_H);
 /// the tuned photographic brightness.
 pub const STANDBY_LIFT: f32 = 2.4;
 pub const STANDBY_REST_ALPHA: f32 = 0.92;
+
+/// Centre of the fixed cloud-save QFP on the new GB motherboard, in native GB stage texels.
+/// The photographed GBC cloud-save QFP was moved by (-48,+18) to the lower-right GB seat.
+pub const SYNC_CHIP_TEX_CX: f32 = 986.0;
+pub const SYNC_CHIP_TEX_CY: f32 = 875.0;
+pub const SYNC_CHIP_CENTER_X: f32 = STAGE_X + STAGE_W * SYNC_CHIP_TEX_CX / TEX_W;
+pub const SYNC_CHIP_CENTER_Y: f32 = STAGE_Y + STAGE_H * SYNC_CHIP_TEX_CY / TEX_H;
+
+/// GB cloud-sync chooser camera at full lift. The portrait card closes in on the photographed
+/// lower-right cloud QFP while keeping its whole silhouette above the shared bottom legend and
+/// leaving the right margin for the selected sync-module tag (mirrors GBC's photographic flow).
+pub const SYNC_VIEW_ZOOM: f32 = 1.32;
+pub const SYNC_VIEW_FOCUS_X: f32 = 330.0;
+pub const SYNC_VIEW_FOCUS_Y: f32 = 205.0;
+pub const SYNC_VIEW_TAG_X: f32 = 584.0;
+pub const SYNC_VIEW_TAG_Y: f32 = 218.0;
+
+/// Native GB stage rectangle containing the fixed cloud-save lens and its complete soft halo.
+/// This is the approved GBC LED photo patch at its new GB seat: original GBC texel (936,908)
+/// maps to GB texel (888,926), with the same native patch size.
+pub const CLOUD_LED_TEX_X: u32 = 888;
+pub const CLOUD_LED_TEX_Y: u32 = 926;
+pub const CLOUD_LED_TEX_W: u32 = 192;
+pub const CLOUD_LED_TEX_H: u32 = 104;
+pub const CLOUD_LED_SWEEP_FRAMES: usize = 24;
 
 /// Companion-board bay crops in the 392×856 extension texture (armGBA upper, gpSP lower),
 /// matching `crates/slot-ui/assets/gbc/extension.png`.
@@ -147,6 +175,13 @@ pub fn extension_face() -> CartFace {
 /// Photographic armGBA / gpSP standby sprites, or a neutral restamped alternate label.
 pub fn extension_chip_face(core: Core) -> CartFace {
     crate::gbc_picker::extension_chip_face(core)
+}
+
+/// Twenty-four opaque photographic patches sweeping the ice-blue activity packet across the
+/// GB cloud-save lens. The GB motherboard preserves that GBC photograph unfiltered at native
+/// texel density, so the exact approved GBC packet frames align pixel-for-pixel at the new seat.
+pub fn cloud_led_sweep_frames() -> Vec<CartFace> {
+    crate::gbc_picker::cloud_led_sweep_frames()
 }
 
 /// Compatibility slot for the old GBA raw overlay faces; the photographic GB draw no longer uses
