@@ -2632,7 +2632,7 @@ impl Frontend {
         }
         faces.rack = self.arcade_text_cached(
             compositor,
-            slot_i18n::t(lang, "device.app.arcade.rack"),
+            slot_i18n::t(lang, arcade_rack_label_key(view.platform)),
             200,
             14,
             12.0,
@@ -5352,6 +5352,15 @@ fn chip_width(label: &str) -> u32 {
     (ink.ceil() as u32 + 4).clamp(20, 150)
 }
 
+/// 机台界面右上角的栏目标题：NeoGeo 柜显示「NEOGEO游戏」，街机柜保持「街机游戏」。
+fn arcade_rack_label_key(platform: CartPlatform) -> &'static str {
+    if platform == CartPlatform::Neogeo {
+        "device.app.arcade.neogeo_rack"
+    } else {
+        "device.app.arcade.rack"
+    }
+}
+
 fn arcade_text_face(text: &str, w: u32, h: u32, px: f32, colour: [u8; 3]) -> Option<UndoFace> {
     if text.trim().is_empty() {
         return None;
@@ -7170,6 +7179,27 @@ mod tests {
             "two custom fronts shared a core-face cache key"
         );
     }
+
+    #[test]
+    fn the_arcade_rack_label_names_neogeo_on_its_own_cabinet() {
+        assert_eq!(
+            slot_i18n::t(Language::ZhCn, arcade_rack_label_key(CartPlatform::Arcade)),
+            "街机游戏"
+        );
+        assert_eq!(
+            slot_i18n::t(Language::ZhCn, arcade_rack_label_key(CartPlatform::Neogeo)),
+            "NEOGEO游戏"
+        );
+        assert_eq!(
+            slot_i18n::t(Language::EnUs, arcade_rack_label_key(CartPlatform::Arcade)),
+            "ARCADE GAMES"
+        );
+        assert_eq!(
+            slot_i18n::t(Language::EnUs, arcade_rack_label_key(CartPlatform::Neogeo)),
+            "NEOGEO GAMES"
+        );
+    }
+
     #[test]
     fn the_deferred_face_set_is_fully_rasterised() {
         // The deferred worker only builds raw faces; the main thread uploads
