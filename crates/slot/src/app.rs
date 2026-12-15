@@ -25192,6 +25192,10 @@ impl App {
     /// player cycles its mod with up/down, confirming with A or cancelling
     /// with B.
     fn draw_sync_picker(&self, picker: SyncPicker, out: &mut Vec<Draw>) {
+        if self.platform == Platform::Gba && self.gba_tray_face.is_some() {
+            self.draw_gba_photo_sync_picker(picker, out);
+            return;
+        }
         let elapsed = self.now().saturating_sub(picker.since) as f32 / 1000.0;
         let lift = ease((elapsed / SYNC_PICKER_ZOOM_S).clamp(0.0, 1.0));
         out.push(Draw::Rect {
@@ -25259,6 +25263,170 @@ impl App {
             });
         }
 
+        let faces = &self.core_legend_faces;
+        if faces.len() >= 3 {
+            let cancel = faces[0];
+            let choose = faces[2];
+            let vertical = faces.get(4).or_else(|| faces.get(1)).copied();
+            let seen = |width: u32| width.saturating_sub(HINT_EDGE) as f32;
+            out.push(Draw::Tex {
+                x: 44.0,
+                y: CORE_LEGEND_Y,
+                w: cancel.1 as f32,
+                h: HINT_H as f32,
+                tex: cancel.0,
+                alpha: lift,
+            });
+            if let Some((tex, width)) = vertical {
+                out.push(Draw::Tex {
+                    x: ((slot_ui::out_w() as f32 - seen(width)) / 2.0).round(),
+                    y: CORE_LEGEND_Y,
+                    w: width as f32,
+                    h: HINT_H as f32,
+                    tex,
+                    alpha: lift,
+                });
+            }
+            out.push(Draw::Tex {
+                x: (slot_ui::out_w() as f32 - seen(choose.1) - 44.0).round(),
+                y: CORE_LEGEND_Y,
+                w: choose.1 as f32,
+                h: HINT_H as f32,
+                tex: choose.0,
+                alpha: lift,
+            });
+        }
+    }
+
+    /// Bright-emerald GBA cloud-sync chooser. Instead of covering the board with the legacy
+    /// floating network-chip card, the camera eases toward the fixed cloud-save QFP already on
+    /// the PCB. Its shallow-green LED stays lit, a mint reticle breathes around it, and the
+    /// selected sync module's info tag unfolds from the chip into the right-hand margin.
+    fn draw_gba_photo_sync_picker(&self, picker: SyncPicker, out: &mut Vec<Draw>) {
+        use slot_ui::gba_picker as gp;
+        let now = self.now();
+        let elapsed = now.saturating_sub(picker.since) as f32 / 1000.0;
+        let lift = ease((elapsed / SYNC_PICKER_ZOOM_S).clamp(0.0, 1.0));
+        out.push(Draw::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: slot_ui::out_w() as f32,
+            h: slot_ui::out_h() as f32,
+            colour: [0.01, 0.02, 0.03, 0.992 * lift],
+        });
+
+        // Camera push-in: from the exact normal picker rectangle to a 1.17× close-up whose focus
+        // is the fixed photographic cloud-save QFP. Coordinates stay fractional for smooth motion.
+        let zoom = 1.17_f32;
+        let focus_cx = 345.0_f32;
+        let focus_cy = 178.0_f32;
+        let focus_x = focus_cx - (gp::BRIGHT_U2_CENTER_X - gp::BRIGHT_STAGE_X) * zoom;
+        let focus_y = focus_cy - (gp::BRIGHT_U2_CENTER_Y - gp::BRIGHT_STAGE_Y) * zoom;
+        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let sx = lerp(gp::BRIGHT_STAGE_X, focus_x, lift);
+        let sy = lerp(gp::BRIGHT_STAGE_Y, focus_y, lift);
+        let z = lerp(1.0, zoom, lift);
+        let sw = gp::BRIGHT_STAGE_W * z;
+        let sh = gp::BRIGHT_STAGE_H * z;
+        if let Some(tex) = self.core_board_face {
+            out.push(Draw::Tex {
+                x: sx,
+                y: sy,
+                w: sw,
+                h: sh,
+                tex,
+                alpha: 1.0,
+            });
+        }
+
+        // The QFP's screen-space centre follows the same camera transform.
+        let chip_cx = sx + (gp::BRIGHT_U2_CENTER_X - gp::BRIGHT_STAGE_X) * z;
+        let chip_cy = sy + (gp::BRIGHT_U2_CENTER_Y - gp::BRIGHT_STAGE_Y) * z;
+
+        // A gently breathing mint reticle locks onto the physical cloud-save chip. The chip's
+        // shallow-green LED is already lit in `core_board_face`, so the glow stays native to it.
+        let pulse = 0.5 + 0.5 * (elapsed * 4.2).sin();
+        if let Some(ring) = self.core_highlight_face {
+            let ring_w = lerp(106.0, 126.0, lift) + 3.0 * pulse * lift;
+            let ring_h = ring_w * 0.76;
+            out.push(Draw::Tex {
+                x: chip_cx - ring_w / 2.0,
+                y: chip_cy - ring_h / 2.0,
+                w: ring_w,
+                h: ring_h,
+                tex: ring,
+                alpha: lift * (0.72 + 0.20 * pulse),
+            });
+        }
+
+        // Selected sync-module tag: it starts at the chip, grows out of its LED position and
+        // settles into the right margin so the physical PCB and its label remain unobstructed.
+        let tag_w = 184.0_f32;
+        let tag_h = tag_w * slot_ui::NETWORK_H as f32 / slot_ui::NETWORK_W as f32;
+        let final_cx = 618.0_f32;
+        let final_cy = 198.0_f32;
+        let unfold = ease(lift);
+        let cx = lerp(chip_cx, final_cx, unfold);
+        let cy = lerp(chip_cy, final_cy, unfold);
+        let tw = tag_w * lerp(0.12, 1.0, unfold);
+        let th = tag_h * lerp(0.12, 1.0, unfold);
+        let (swap, dir) = match self.sync_picker_swap {
+            Some(since) => (
+                ((now.saturating_sub(since) as f32 / 1000.0) / SYNC_SWAP_S).clamp(0.0, 1.0),
+                self.sync_picker_dir,
+            ),
+            None => (1.0, 1.0),
+        };
+        if swap < 1.0 {
+            if let (Some(prev), Some(cur)) = (self.sync_picker_prev, self.sync_picker_face) {
+                let give = ease(swap);
+                let slide = 16.0 * (1.0 - give);
+                out.push(Draw::Tex {
+                    x: cx - tw * (1.0 - 0.05 * give) / 2.0,
+                    y: cy - dir * slide - th * (1.0 - 0.05 * give) / 2.0,
+                    w: tw * (1.0 - 0.05 * give),
+                    h: th * (1.0 - 0.05 * give),
+                    tex: prev,
+                    alpha: lift * (1.0 - give),
+                });
+                out.push(Draw::Tex {
+                    x: cx - tw / 2.0,
+                    y: cy + dir * slide * 0.6 - th / 2.0,
+                    w: tw,
+                    h: th,
+                    tex: cur,
+                    alpha: lift * give,
+                });
+            } else if let Some(tex) = self
+                .sync_picker_face_lit
+                .or(self.sync_picker_face)
+                .or(self.network_face)
+            {
+                out.push(Draw::Tex {
+                    x: cx - tw / 2.0,
+                    y: cy - th / 2.0,
+                    w: tw,
+                    h: th,
+                    tex,
+                    alpha: lift,
+                });
+            }
+        } else if let Some(tex) = self
+            .sync_picker_face_lit
+            .or(self.sync_picker_face)
+            .or(self.network_face)
+        {
+            out.push(Draw::Tex {
+                x: cx - tw / 2.0,
+                y: cy - th / 2.0,
+                w: tw,
+                h: th,
+                tex,
+                alpha: lift,
+            });
+        }
+
+        // Same global core-picker legend used by the cloud-sync chooser on every platform.
         let faces = &self.core_legend_faces;
         if faces.len() >= 3 {
             let cancel = faces[0];
