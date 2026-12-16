@@ -37,3 +37,10 @@ upstream slot artwork by Markus (https://github.com/MarkusMaribu), licensed
 GPL-3.0-or-later.  Its photographic motherboard also incorporates GBC QFP
 sprites, gold-finger imagery and companion-board art created by the linkSlot
 contributors.  See licenses/slot-gb-art-NOTICE.txt for the files and provenance.
+
+The screen-glow ("reflection") shader pass is adapted from
+RetroGame66/LUCKLUCK-SLOT (https://github.com/RetroGame66/LUCKLUCK-SLOT,
+commit 25e39ec), itself a fork of slot by Brandon T. Kowalski. The upstream
+and fork modifications are MIT-licensed; see
+licenses/luckluck-slot-glow-NOTICE.txt for attribution, the full MIT text,
+and the list of adapted files.

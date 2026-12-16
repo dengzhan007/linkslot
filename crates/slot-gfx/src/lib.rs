@@ -6,6 +6,7 @@ mod draw;
 mod fbdev;
 mod fbo;
 mod four_pass;
+mod glow;
 mod gl;
 mod grade;
 #[cfg(target_os = "macos")]
@@ -18,7 +19,6 @@ mod pipeline;
 mod power;
 mod program_cache;
 mod quad;
-mod reflective;
 mod shaders;
 mod surface;
 mod system;

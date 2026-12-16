@@ -1155,7 +1155,7 @@ fn dismissing_the_settle_beat_puts_the_game_card_back() {
             Draw::Rect { w, .. } | Draw::Tex { w, .. } | Draw::Turned { w, .. } => {
                 (w - slot_ui::display_box(slot_store::Platform::Gba).0).abs() < 1.0
             }
-            Draw::Game | Draw::Shot { .. } => false,
+            Draw::Game | Draw::Glow | Draw::Shot { .. } => false,
         })
         .count();
     assert!(

@@ -8226,6 +8226,12 @@ impl App {
         files.get(index.checked_sub(1)?).map(String::as_str)
     }
 
+    /// Whether the selected overlay asks for the screen glow: its file stem carries the
+    /// trailing `x` marker (`FC-01x.png`, case-insensitive), same convention as LUCKLUCK-SLOT.
+    pub fn current_mask_reflects(&self) -> bool {
+        self.current_mask().is_some_and(mask_name_reflects)
+    }
+
     /// What the menu row for one machine prints: 无 or the chosen file name.
     pub fn mask_label_for(&self, platform: Platform) -> String {
         let lang = self.language;
@@ -21164,6 +21170,11 @@ impl App {
                 });
             }
         }
+        // 屏幕漏光画在遮罩美术之上、菜单与提示之下。合成器只对带 `x` 标记的反射遮罩
+        // 启用它；无遮罩、普通遮罩或熄屏时不产生任何画面。
+        if self.game_visible() {
+            out.push(Draw::Glow);
+        }
     }
 
     fn chrome(&self, stem: &str, dim: f32, out: &mut Vec<Draw>) {
@@ -32926,6 +32937,16 @@ fn btn_device(btn: Btn) -> Option<Device> {
         Btn::Start => Device::Start,
         _ => return None,
     })
+}
+
+/// A trailing `x` on the PNG stem (`FC-01x.png`, `GB-00x.png`, case-insensitive) marks the
+/// overlay as reflective: its transparent pixels (alpha < 0.5) are where the screen glow shows.
+/// Plain overlays without the marker keep working as ordinary opaque art with no glow.
+pub fn mask_name_reflects(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower
+        .strip_suffix(".png")
+        .is_some_and(|stem| stem.ends_with('x'))
 }
 
 /// Every mask for one machine, by file name, sorted the way a person expects

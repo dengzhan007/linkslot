@@ -761,7 +761,7 @@ impl Frontend {
                         turn,
                     });
                 }
-                Draw::Game | Draw::Shot { .. } => {}
+                Draw::Game | Draw::Glow | Draw::Shot { .. } => {}
             }
         }
     }
@@ -3405,6 +3405,7 @@ impl Frontend {
     fn sync_masks(&mut self, compositor: &mut Compositor) {
         let app = self.session.app();
         let wanted = app.mask_wanted();
+        let reflects = wanted && app.current_mask_reflects();
         let name = app.current_mask().map(str::to_string);
         let dir = app.mask_dir_name().unwrap_or("FC");
         if wanted {
@@ -3445,6 +3446,12 @@ impl Frontend {
         } else if self.session.app().mask_face().is_some() {
             self.session.app_mut().set_mask_face(None);
         }
+        // 漏光只跟随带 `x` 标记的反射遮罩；遮罩未上传成功、普通遮罩或无遮罩都清除它。
+        compositor.set_glow_mask(if reflects {
+            self.session.app().mask_face()
+        } else {
+            None
+        });
 
         // Each mask row prints its chosen file name, so its value is a dynamic
         // face rather than one of the fixed QuickValues.
@@ -3701,7 +3708,8 @@ impl Frontend {
             slot_store::Shader::Halftone => ScreenEffect::Halftone,
             slot_store::Shader::Simpletex => ScreenEffect::Simpletex,
             slot_store::Shader::FourPass => ScreenEffect::FourPass,
-            slot_store::Shader::Reflective => ScreenEffect::Reflective,
+            // 旧「反射」档位已退役：配置仍可解析，但不再有胶片的慢响应效果。
+            slot_store::Shader::Reflective => ScreenEffect::None,
         });
         compositor.set_shake(self.session.app().screen_shake());
         compositor.set_screen_power(self.session.app().screen_power());

@@ -636,7 +636,7 @@ fn a_cart_in_flight_is_not_also_left_standing_on_the_shelf() {
                     && w <= CART_W as f32 + 0.01
                     && (w / h - CART_W as f32 / CART_H as f32).abs() < 0.05
             }
-            Draw::Game | Draw::Shot { .. } => false,
+            Draw::Game | Draw::Glow | Draw::Shot { .. } => false,
         })
         .count();
     assert_eq!(
@@ -4570,16 +4570,6 @@ fn the_shader_shortcut_steps_the_seated_carts_shader_both_ways_and_names_it() {
         ),
         (
             slot_input::Action::ShaderNext,
-            Shader::FourPass,
-            slot_ui::Toast::ShaderFourPass,
-        ),
-        (
-            slot_input::Action::ShaderNext,
-            Shader::Reflective,
-            slot_ui::Toast::ShaderReflective,
-        ),
-        (
-            slot_input::Action::ShaderPrev,
             Shader::FourPass,
             slot_ui::Toast::ShaderFourPass,
         ),

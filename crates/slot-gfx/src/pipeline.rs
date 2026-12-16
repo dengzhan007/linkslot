@@ -11,10 +11,17 @@ pub const WHOLE_TEXTURE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 const DEFAULT_SRC_W: u32 = 240;
 const DEFAULT_SRC_H: u32 = 160;
 
+/// 最近一次真正绘制到主 FBO 的帧：屏幕漏光 pass 取它的源纹理、源尺寸和窗口矩形。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Present {
+    pub texture: gl::types::GLuint,
+    pub rect: [f32; 4],
+    pub source: (u32, u32),
+}
+
 pub struct GamePass {
     four_pass: std::cell::OnceCell<Result<crate::four_pass::FourPass, String>>,
-    /// 「反射」专用的帧间反馈通道；只在选中该着色器时创建。
-    reflective: Option<Result<crate::reflective::ReflectPass, String>>,
+    last_present: Option<Present>,
     /// Compiled on the first frame that actually draws a game; the boot
     /// compositor only shows the shelf, so this (large) shader has no business
     /// being compiled there.
@@ -62,7 +69,7 @@ impl GamePass {
         );
         Ok(GamePass {
             four_pass: std::cell::OnceCell::new(),
-            reflective: None,
+            last_present: None,
             prog: None,
             game,
             src_w,
@@ -145,8 +152,6 @@ impl GamePass {
         // four-pass 的中间帧缓冲也是按旧画布建的，必须让它下次按新尺寸重建，
         // 否则新机种会被裁进旧 FBO。
         self.four_pass = std::cell::OnceCell::new();
-        // 换机种后源尺寸变了，旧残影既对不上也不再需要。
-        self.reflective = None;
         if let Some(prog) = self.prog {
             unsafe {
                 gl::UseProgram(prog);
@@ -161,11 +166,10 @@ impl GamePass {
 
     pub fn set_power(&mut self, t: f32) {
         self.power = t.clamp(0.0, 1.0);
-        if self.power <= 0.0 {
-            if let Some(Ok(pass)) = self.reflective.as_mut() {
-                pass.reset();
-            }
-        }
+    }
+
+    pub(crate) fn last_present(&self) -> Option<Present> {
+        self.last_present
     }
 
     pub fn set_picture(&mut self, rect: [f32; 4]) {
@@ -177,12 +181,7 @@ impl GamePass {
     }
 
     pub fn set_effect(&mut self, effect: ScreenEffect) {
-        if self.effect != effect {
-            self.effect = effect;
-            if let Some(Ok(pass)) = self.reflective.as_mut() {
-                pass.reset();
-            }
-        }
+        self.effect = effect;
     }
 
     pub fn set_paper(&mut self, size: u32, gray: &[u8]) {
@@ -300,6 +299,13 @@ impl GamePass {
         } else {
             crate::power::screen_rect(self.canvas, self.src_w, self.src_h, self.power)
         };
+        // Record the live rectangle even when FourPass renders through its own chain: the
+        // screen-glow pass is independent of the chosen LCD filter and reads this geometry.
+        self.last_present = Some(Present {
+            texture: tex,
+            rect: [x, y, w, h],
+            source: (self.src_w, self.src_h),
+        });
         if self.effect == ScreenEffect::FourPass && self.power > 0.0 {
             let chain = self.four_pass.get_or_init(|| {
                 eprintln!("slot: four-pass: initializing on first use");
@@ -316,27 +322,6 @@ impl GamePass {
             if let Ok(chain) = chain {
                 chain.draw(tex, src, [x, y, w, h], screen_brightness(self.power));
                 return;
-            }
-        }
-        // 反射着色器先过一遍帧间残影，再把结果交给 GAME_FRAG。静态截图
-        // （tex 不是实时游戏纹理）不写入历史，免得把截图拖进之后的游戏画面。
-        let mut sampled = tex;
-        if self.effect == ScreenEffect::Reflective && self.power > 0.0 {
-            let (w, h) = (self.src_w, self.src_h);
-            let chain = self.reflective.get_or_insert_with(|| {
-                eprintln!("slot: reflective: initializing on first use");
-                crate::reflective::ReflectPass::new(w, h).map_err(|err| {
-                    let message = err.to_string();
-                    eprintln!(
-                        "slot: reflective: unavailable; using direct picture: {message}"
-                    );
-                    message
-                })
-            });
-            if let Ok(pass) = chain {
-                if tex == self.game {
-                    sampled = pass.step(tex, quad);
-                }
             }
         }
         let Some(prog) = self.ensure_program() else {
@@ -365,7 +350,7 @@ impl GamePass {
             gl::ActiveTexture(gl::TEXTURE1);
             gl::BindTexture(gl::TEXTURE_2D, self.paper);
             gl::ActiveTexture(gl::TEXTURE0);
-            gl::BindTexture(gl::TEXTURE_2D, sampled);
+            gl::BindTexture(gl::TEXTURE_2D, tex);
         }
         quad.draw();
     }
