@@ -99,15 +99,6 @@ pub const WHITE_CARET_H: f32 = crate::gbc_picker::CARET_H;
 pub const WHITE_CARET_TOP_OFFSET: f32 =
     crate::gbc_picker::CORE_FRAME_PAD - crate::gbc_picker::CORE_STROKE * 0.4 - WHITE_CARET_H;
 
-/// MD cloud-sync chooser camera at full lift: close in on the photographed cloud QFP mounted
-/// at U2 while keeping the charcoal opened shell clear of the bottom hints and leaving the right
-/// margin for the selected sync-module tag.
-pub const SYNC_VIEW_ZOOM: f32 = 1.08;
-pub const SYNC_VIEW_FOCUS_X: f32 = 395.0;
-pub const SYNC_VIEW_FOCUS_Y: f32 = 210.0;
-pub const SYNC_VIEW_TAG_X: f32 = 618.0;
-pub const SYNC_VIEW_TAG_Y: f32 = 198.0;
-
 /// Bottom command hints sit just below the opened cartridge's charcoal shell.
 pub const LEGEND_Y: f32 = 436.0;
 

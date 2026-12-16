@@ -142,13 +142,6 @@ const TITLE_MAX_H: f32 = 80.0;
 const TITLE_BASE_PX: f32 = 64.0;
 const TITLE_MIN_PX: f32 = 24.0;
 
-/// Centre of the fixed cloud-save QFP on the photographic main card, in native master texels.
-/// Used by the Y cloud-sync chooser: the camera pushes in on this chip, the breathing mint
-/// reticle orbits it and the selected sync-module tag unfolds into the right-hand margin.
-pub const SYNC_CHIP_TEX_CX: f32 = 1034.0;
-pub const SYNC_CHIP_TEX_CY: f32 = 857.0;
-pub const SYNC_CHIP_CENTER_X: f32 = STAGE_X + STAGE_W * SYNC_CHIP_TEX_CX / TEX_W;
-pub const SYNC_CHIP_CENTER_Y: f32 = STAGE_Y + STAGE_H * SYNC_CHIP_TEX_CY / TEX_H;
 /// Native stage rectangle occupied by the photographed right-hand cloud-save QFP body.
 /// A mod's 118×106 QFP cut-out is scaled into this rectangle so the selected sync
 /// service replaces the baked `云存档` face without disturbing its pins or frame.
@@ -156,15 +149,6 @@ pub const SYNC_QFP_TEX_X: u32 = 903;
 pub const SYNC_QFP_TEX_Y: u32 = 720;
 pub const SYNC_QFP_TEX_W: u32 = 264;
 pub const SYNC_QFP_TEX_H: u32 = 277;
-
-/// GBC cloud-sync chooser camera at full lift. The portrait card closes in from the regular
-/// picker, keeping its whole silhouette above the shared bottom legend and leaving the right
-/// margin for the module tag. GBA uses its own 1.17× camera on the landscape board.
-pub const SYNC_VIEW_ZOOM: f32 = 1.32;
-pub const SYNC_VIEW_FOCUS_X: f32 = 330.0;
-pub const SYNC_VIEW_FOCUS_Y: f32 = 205.0;
-pub const SYNC_VIEW_TAG_X: f32 = 584.0;
-pub const SYNC_VIEW_TAG_Y: f32 = 218.0;
 
 /// Native photo rectangle containing the fixed cloud-save LED and its complete soft halo.
 /// Every activity frame is an opaque RGBA patch of this size: pixels outside the LED geometry

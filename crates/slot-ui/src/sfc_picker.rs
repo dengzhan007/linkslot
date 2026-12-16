@@ -85,18 +85,6 @@ pub const WHITE_CARET_H: f32 = crate::gbc_picker::CARET_H;
 pub const WHITE_CARET_TOP_OFFSET: f32 =
     crate::gbc_picker::CORE_FRAME_PAD - crate::gbc_picker::CORE_STROKE * 0.4 - WHITE_CARET_H;
 
-/// Fixed photographed cloud-save QFP on the opened SFC stage (logical screen space).
-pub const SYNC_CHIP_CENTER_X: f32 = 402.0;
-pub const SYNC_CHIP_CENTER_Y: f32 = 246.0;
-/// SFC cloud-sync chooser camera at full lift: push the landscape board in on its photographed
-/// cloud QFP, keep the whole opened shell clear of the bottom hints, and leave the right margin
-/// for the selected sync-module tag.
-pub const SYNC_VIEW_ZOOM: f32 = 1.28;
-pub const SYNC_VIEW_FOCUS_X: f32 = 330.0;
-pub const SYNC_VIEW_FOCUS_Y: f32 = 190.0;
-pub const SYNC_VIEW_TAG_X: f32 = 618.0;
-pub const SYNC_VIEW_TAG_Y: f32 = 198.0;
-
 /// Exact upstream neutral inks, shared with GBA v4.
 pub const CHIP_INK: [u8; 3] = crate::gba_picker::CHIP_INK;
 pub const SOCKET_INK: [u8; 3] = crate::gba_picker::SOCKET_INK;

@@ -1687,191 +1687,304 @@ fn gbc_runtime_overlays_stay_attached_on_standard_and_square_canvases() {
     }
 }
 
-#[test]
-fn gb_cloud_sync_chooser_pushes_in_on_the_photographic_cloud_qfp_and_unfolds_its_tag() {
-    use slot_ui::gb_picker as gp;
-    let (_d, mut app) = on_shelf_gb(&["Tetris", "Zzz"]);
+/// The six cartridge platforms whose opened PCB used to switch cloud-save chips through
+/// platform-specific photographic zoom choosers.
+#[derive(Clone, Copy, Debug)]
+enum PopupPlatform {
+    Gba,
+    Gb,
+    Gbc,
+    Fc,
+    Sfc,
+    Md,
+}
+
+fn on_shelf_fc(stems: &[&str]) -> (tempfile::TempDir, App) {
+    let d = common::tmp_root_with_md_carts(&[]);
+    for stem in stems {
+        std::fs::write(
+            d.path().join(format!("Games/FC/{stem}.nes")),
+            vec![0u8; 0x200],
+        )
+        .expect("write fc rom");
+    }
+    booted_on_shelf(d)
+}
+
+/// Boot a real shelf/app for one platform and give the opened PCB all of its photographic
+/// art faces, so the legacy popup assertions cannot pass merely because photo art was missing.
+fn sync_popup_app(platform: PopupPlatform) -> (tempfile::TempDir, App, PickerFaces) {
+    let (_d, mut app) = match platform {
+        PopupPlatform::Gba => on_shelf(&["Emerald", "Zzz"]),
+        PopupPlatform::Gb => on_shelf_gb(&["Tetris", "Zzz"]),
+        PopupPlatform::Gbc => on_shelf_gbc(&["Tetris", "Zzz"]),
+        PopupPlatform::Fc => on_shelf_fc(&["Mario", "Zzz"]),
+        PopupPlatform::Sfc => {
+            let d = common::tmp_root_with_sfc_carts(&["STARFALL", "ZELDA"]);
+            install_core(d.path(), "supafaust");
+            booted_on_shelf(d)
+        }
+        PopupPlatform::Md => booted_on_shelf(common::tmp_root_with_md_carts(&["matcha", "oolong"])),
+    };
     let f = fake_picker_faces(&mut app);
-    let extension = TexId::from_raw(970);
-    let caret = TexId::from_raw(971);
-    let ring = TexId::from_raw(972);
-    let tag = TexId::from_raw(973);
-    let tag_lit = TexId::from_raw(974);
-    let gb_frame = TexId::from_raw(975);
-    app.set_gbc_art_faces(extension, Vec::new(), gb_frame, caret);
-    app.set_core_highlight_face(ring);
-    app.set_sync_picker_faces(tag, None, Some(tag_lit));
-    app.apply(Action::GbaDown(Btn::Start));
-    app.update(0.5);
-    app.apply(Action::GbaDown(Btn::Y));
-    assert!(
-        app.sync_picker_open(),
-        "Y in the GB picker opens cloud-sync routing"
-    );
+    match platform {
+        PopupPlatform::Gba => app.set_gba_tray_face(TexId::from_raw(960)),
+        PopupPlatform::Gb | PopupPlatform::Gbc => app.set_gbc_art_faces(
+            TexId::from_raw(961),
+            Vec::new(),
+            TexId::from_raw(962),
+            TexId::from_raw(963),
+        ),
+        PopupPlatform::Fc => app.set_fc_tray_face(TexId::from_raw(964)),
+        PopupPlatform::Sfc => app.set_sfc_tray_face(TexId::from_raw(965)),
+        PopupPlatform::Md => {
+            app.set_md_tray_face(TexId::from_raw(966));
+            app.set_md_sync_face(TexId::from_raw(967));
+        }
+    }
+    // These were the photographic chooser's reticle/tag props; with the legacy popup they
+    // must stay unused while the centre card shows the marked/lit network-chip face.
+    app.set_core_highlight_face(TexId::from_raw(968));
+    (_d, app, f)
+}
 
-    // Opening frame: the chooser redraws the same warm-smoke photographic GB card at its regular seat;
-    // reticle and module tag are still transparent. The regular picker remains underneath.
-    let start = frame(&app);
-    let opening_boards = tex_all(&start, f.board);
-    assert_eq!(
-        opening_boards.len(),
-        2,
-        "regular picker + rising chooser card"
-    );
-    assert!(near(
-        opening_boards.last().unwrap().1,
-        [gp::STAGE_X, gp::STAGE_Y, gp::STAGE_W, gp::STAGE_H]
-    ));
-    assert!(alpha_of(&start, ring).unwrap().abs() < 1e-6);
-    assert!(alpha_of(&start, tag_lit).unwrap().abs() < 1e-6);
-
-    // Halfway through the 400 ms push-in: the board is actually travelling/scaling, not
-    // snapping between the regular portrait picker and a legacy floating-chip screen.
-    app.update(0.2);
-    let mid = frame(&app);
-    let mid_board = tex_all(&mid, f.board).last().unwrap().1;
-    let rel_x = gp::SYNC_CHIP_CENTER_X - gp::STAGE_X;
-    let rel_y = gp::SYNC_CHIP_CENTER_Y - gp::STAGE_Y;
-    let focus_x = gp::SYNC_VIEW_FOCUS_X - rel_x * gp::SYNC_VIEW_ZOOM;
-    let focus_y = gp::SYNC_VIEW_FOCUS_Y - rel_y * gp::SYNC_VIEW_ZOOM;
-    assert!(mid_board[0] > focus_x + 5.0 && mid_board[0] < gp::STAGE_X - 5.0);
-    assert!(mid_board[1] > focus_y + 5.0 && mid_board[1] < gp::STAGE_Y - 5.0);
-    assert!(
-        mid_board[2] > gp::STAGE_W + 5.0 && mid_board[2] < gp::STAGE_W * gp::SYNC_VIEW_ZOOM - 5.0
-    );
-    assert!(alpha_of(&mid, ring).unwrap() > 0.35 && alpha_of(&mid, ring).unwrap() < 0.85);
-
-    // Fully open: the photographic card frames the right-hand LS-SYNC QFP at the optical focus,
-    // with the mint reticle breathing around that chip and the lit module tag in the right margin.
-    app.update(0.2);
-    let done = frame(&app);
-    let final_board = tex_all(&done, f.board).last().unwrap().1;
-    assert!(near(
-        final_board,
-        [
-            focus_x,
-            focus_y,
-            gp::STAGE_W * gp::SYNC_VIEW_ZOOM,
-            gp::STAGE_H * gp::SYNC_VIEW_ZOOM
-        ]
-    ));
-    assert!(final_board[1] > 0.0 && final_board[1] + final_board[3] < 386.0);
-    let elapsed = 0.4_f32;
-    let pulse = 0.5 + 0.5 * (elapsed * 4.2).sin();
-    let ring_w = 132.0 + 3.0 * pulse;
-    let ring_h = ring_w * 0.80;
-    let ring_rect = tex_at(&done, ring)
-        .expect("breathing mint reticle around the photo QFP")
-        .1;
-    assert!(near(
-        ring_rect,
-        [
-            gp::SYNC_VIEW_FOCUS_X - ring_w / 2.0,
-            gp::SYNC_VIEW_FOCUS_Y - ring_h / 2.0,
-            ring_w,
-            ring_h
-        ]
-    ));
-    let ring_alpha = alpha_of(&done, ring).unwrap();
-    assert!((ring_alpha - (0.72 + 0.20 * pulse)).abs() < 1e-4);
-    let tag_h = 184.0 * slot_ui::NETWORK_H as f32 / slot_ui::NETWORK_W as f32;
-    let tag_rect = tex_at(&done, tag_lit)
-        .expect("lit selected sync-module tag")
-        .1;
-    assert!(near(
-        tag_rect,
-        [
-            gp::SYNC_VIEW_TAG_X - 92.0,
-            gp::SYNC_VIEW_TAG_Y - tag_h / 2.0,
-            184.0,
-            tag_h
-        ]
-    ));
-    assert!((alpha_of(&done, tag_lit).unwrap() - 1.0).abs() < 1e-4);
-    assert!(
-        final_board[0] + final_board[2] < tag_rect[0],
-        "portrait card and unfolded tag must not overlap"
-    );
-    assert!(tag_rect[0] > 0.0 && tag_rect[0] + tag_rect[2] <= slot_ui::out_w() as f32);
-    assert!(tag_rect[1] + tag_rect[3] < 386.0);
+/// The legacy Y-key popup dims the whole canvas with RGB (0.01, 0.02, 0.03) and alpha 0.78.
+fn sync_popup_dim(out: &[Draw]) -> Option<(usize, f32)> {
+    let w = slot_ui::out_w() as f32;
+    let h = slot_ui::out_h() as f32;
+    out.iter().enumerate().rev().find_map(|(index, draw)| match *draw {
+        Draw::Rect {
+            x,
+            y,
+            w: rw,
+            h: rh,
+            colour,
+        } if x.abs() < 0.01
+            && y.abs() < 0.01
+            && (rw - w).abs() < 0.01
+            && (rh - h).abs() < 0.01
+            && (colour[0] - 0.01).abs() < 1e-5
+            && (colour[1] - 0.02).abs() < 1e-5
+            && (colour[2] - 0.03).abs() < 1e-5 =>
+        {
+            Some((index, colour[3]))
+        }
+        _ => None,
+    })
 }
 
 #[test]
-fn gb_cloud_sync_chooser_frames_card_reticle_tag_and_legend_on_standard_and_square_panels() {
-    use slot_ui::gb_picker as gp;
-    for canvas in [slot_ui::Canvas::STANDARD, slot_ui::Canvas::SQUARE] {
+fn every_platform_pcb_uses_the_legacy_centred_foreground_chip_popup_for_sync_routing() {
+    let chip_plain = TexId::from_raw(973);
+    let chip_lit = TexId::from_raw(974);
+    for platform in [
+        PopupPlatform::Gba,
+        PopupPlatform::Gb,
+        PopupPlatform::Gbc,
+        PopupPlatform::Fc,
+        PopupPlatform::Sfc,
+        PopupPlatform::Md,
+    ] {
+        let (_d, mut app, f) = sync_popup_app(platform);
+        app.set_sync_picker_faces(chip_plain, None, Some(chip_lit));
+        app.apply(Action::GbaDown(Btn::Start));
+        app.update(0.5);
+        let before = frame(&app);
+        let rest_board = tex_at(&before, f.board)
+            .unwrap_or_else(|| panic!("{platform:?}: opened PCB face missing before Y"))
+            .1;
+        assert!(!app.sync_picker_open());
+        app.apply(Action::GbaDown(Btn::Y));
+        assert!(
+            app.sync_picker_open(),
+            "{platform:?}: Y in the opened PCB must open cloud-sync chip routing"
+        );
+
+        // At t=0 the legacy popup already owns the centre chip card and dim layer, but both
+        // start transparent and small; the underlying PCB is drawn only once at its rest seat.
+        let start = frame(&app);
+        let (start_chip_idx, start_chip) = tex_at(&start, chip_lit)
+            .unwrap_or_else(|| panic!("{platform:?}: foreground network-chip card missing"));
+        assert!(tex_at(&start, chip_plain).is_none(), "{platform:?}: lit card preferred");
+        let (start_dim_idx, start_dim) = sync_popup_dim(&start)
+            .unwrap_or_else(|| panic!("{platform:?}: legacy dim layer missing"));
+        let start_board_idx = tex_at(&start, f.board)
+            .unwrap_or_else(|| panic!("{platform:?}: regular PCB should remain underneath"))
+            .0;
+        assert!(start_board_idx < start_dim_idx && start_dim_idx < start_chip_idx,
+            "{platform:?}: dim layer and popup chip must sit in front of the opened PCB");
+        assert_eq!(tex_all(&start, f.board).len(), 1,
+            "{platform:?}: PCB must not be redrawn as a zoomed photo chooser");
+        assert!((alpha_of(&start, chip_lit).unwrap()).abs() < 1e-6);
+        assert!(start_dim.abs() < 1e-6);
+
+        // Legacy geometry: target card is (out_w - 180) capped at 360 wide, 60:46 aspect,
+        // centred on the canvas and vertically anchored at y=230-h/2.
+        let out_w = slot_ui::out_w() as f32;
+        let target_w = (out_w - 180.0).min(360.0);
+        let target_h = target_w * slot_ui::NETWORK_H as f32 / slot_ui::NETWORK_W as f32;
+        let start_w = target_w * 0.72;
+        let start_h = target_h * 0.72;
+        assert!(near(start_chip, [
+            ((out_w - start_w) / 2.0).round(),
+            (230.0 - start_h / 2.0).round(),
+            start_w.round(),
+            start_h.round(),
+        ]), "{platform:?}: first popup frame was not the old centred card: {start_chip:?}");
+
+        // Halfway through the 400 ms grow: the card itself is animating in the foreground.
+        app.update(0.2);
+        let mid = frame(&app);
+        let lift = slot_ui::ease(0.5);
+        let mid_w = target_w * (0.72 + 0.28 * lift);
+        let mid_h = target_h * (0.72 + 0.28 * lift);
+        let mid_chip = tex_at(&mid, chip_lit).unwrap().1;
+        assert!(near(mid_chip, [
+            ((out_w - mid_w) / 2.0).round(),
+            (230.0 - mid_h / 2.0).round(),
+            mid_w.round(),
+            mid_h.round(),
+        ]), "{platform:?}: popup chip did not grow about the centre: {mid_chip:?}");
+        assert!((alpha_of(&mid, chip_lit).unwrap() - lift).abs() < 1e-4);
+        assert!((sync_popup_dim(&mid).unwrap().1 - 0.78 * lift).abs() < 1e-4);
+
+        // Settled: the old large centred network-chip popup, not a camera push-in on a QFP.
+        app.update(0.2);
+        let done = frame(&app);
+        let (settled_chip_idx, settled_chip) = tex_at(&done, chip_lit)
+            .unwrap_or_else(|| panic!("{platform:?}: settled legacy chip popup missing"));
+        assert!(near(settled_chip, [
+            ((out_w - target_w) / 2.0).round(),
+            (230.0 - target_h / 2.0).round(),
+            target_w.round(),
+            target_h.round(),
+        ]), "{platform:?}: settled popup is not the legacy centred chip: {settled_chip:?}");
+        assert!((alpha_of(&done, chip_lit).unwrap() - 1.0).abs() < 1e-4);
+        let (settled_dim_idx, settled_dim) = sync_popup_dim(&done).expect("legacy dim layer");
+        assert!((settled_dim - 0.78).abs() < 1e-4, "{platform:?}: dim alpha {settled_dim}");
+        assert!(settled_dim_idx < settled_chip_idx);
+        assert_eq!(tex_all(&done, f.board).len(), 1,
+            "{platform:?}: legacy popup must leave the opened PCB as a single dimmed backdrop");
+        assert!(near_px(tex_at(&done, f.board).unwrap().1, rest_board),
+            "{platform:?}: popup moved the PCB instead of using a foreground card");
+        assert!(tex_at(&done, chip_plain).is_none());
+        assert!(settled_chip[0] >= 0.0 && settled_chip[0] + settled_chip[2] <= out_w);
+        assert!(settled_chip[1] > 0.0 && settled_chip[1] + settled_chip[3] < 386.0,
+            "{platform:?}: popup chip overlaps the bottom legend");
+        let (cancel_idx, cancel) = *tex_all(&done, f.legend[0].0)
+            .last()
+            .expect("legacy popup legend drawn above the dimmed picker");
+        assert!(near(cancel, [44.0, 386.0, f.legend[0].1 as f32, HINT_H as f32]));
+        let cancel_alpha = match done[cancel_idx] {
+            Draw::Tex { alpha, .. } => alpha,
+            _ => unreachable!("tex_at returned a non-text draw"),
+        };
+        assert!((cancel_alpha - 1.0).abs() < 1e-4);
+
+        // B dismisses the foreground popup and returns to the regular opened PCB.
+        app.apply(Action::GbaDown(Btn::B));
+        assert!(!app.sync_picker_open(), "{platform:?}: B must close the popup");
+        let closed = frame(&app);
+        assert!(tex_at(&closed, chip_lit).is_none());
+        assert!(sync_popup_dim(&closed).is_none());
+    }
+}
+
+#[test]
+fn legacy_sync_popup_stays_centred_on_wide_standard_and_square_canvases() {
+    for canvas in [
+        slot_ui::Canvas::WIDE,
+        slot_ui::Canvas::STANDARD,
+        slot_ui::Canvas::SQUARE,
+    ] {
         slot_ui::with_canvas(canvas, || {
-            let (_d, mut app) = on_shelf_gb(&["Tetris", "Zzz"]);
-            let f = fake_picker_faces(&mut app);
-            let ring = TexId::from_raw(990);
-            let tag_lit = TexId::from_raw(991);
-            app.set_gbc_art_faces(
-                TexId::from_raw(992),
-                Vec::new(),
-                TexId::from_raw(993),
-                TexId::from_raw(994),
-            );
-            app.set_core_highlight_face(ring);
-            app.set_sync_picker_faces(TexId::from_raw(995), None, Some(tag_lit));
+            let chip_lit = TexId::from_raw(974);
+            let (_d, mut app, f) = sync_popup_app(PopupPlatform::Gb);
+            app.set_sync_picker_faces(TexId::from_raw(973), None, Some(chip_lit));
             app.apply(Action::GbaDown(Btn::Start));
             app.update(0.5);
             app.apply(Action::GbaDown(Btn::Y));
             app.update(0.4);
             assert!(app.sync_picker_open());
             let out = frame(&app);
-            let (dx, dy) = gp::offset();
-            let rel_x = gp::SYNC_CHIP_CENTER_X - gp::STAGE_X;
-            let rel_y = gp::SYNC_CHIP_CENTER_Y - gp::STAGE_Y;
-            let chip_x = gp::SYNC_VIEW_FOCUS_X + dx;
-            let chip_y = gp::SYNC_VIEW_FOCUS_Y + dy;
-            let expected = [
-                chip_x - rel_x * gp::SYNC_VIEW_ZOOM,
-                chip_y - rel_y * gp::SYNC_VIEW_ZOOM,
-                gp::STAGE_W * gp::SYNC_VIEW_ZOOM,
-                gp::STAGE_H * gp::SYNC_VIEW_ZOOM,
-            ];
-            let board = tex_all(&out, f.board).last().unwrap().1;
-            assert!(
-                near(board, expected),
-                "camera followed the wrong offset: {board:?}"
-            );
-            let legend_y = 386.0 + dy;
-            assert!(board[0] > 0.0 && board[0] + board[2] < slot_ui::out_w() as f32);
-            assert!(board[1] > 0.0 && board[1] + board[3] < legend_y);
-            let pulse = 0.5 + 0.5 * (0.4_f32 * 4.2).sin();
-            let ring_w = 132.0 + 3.0 * pulse;
-            let ring_rect = tex_at(&out, ring).unwrap().1;
-            assert!(near(
-                ring_rect,
-                [
-                    chip_x - ring_w / 2.0,
-                    chip_y - ring_w * 0.80 / 2.0,
-                    ring_w,
-                    ring_w * 0.80
-                ]
-            ));
-            let tag_h = 184.0 * slot_ui::NETWORK_H as f32 / slot_ui::NETWORK_W as f32;
-            let tag = tex_at(&out, tag_lit).unwrap().1;
-            assert!(near(
-                tag,
-                [
-                    gp::SYNC_VIEW_TAG_X + dx - 92.0,
-                    gp::SYNC_VIEW_TAG_Y + dy - tag_h / 2.0,
-                    184.0,
-                    tag_h
-                ]
-            ));
-            assert!(tag[0] > board[0] + board[2]);
-            assert!(tag[0] >= 0.0 && tag[0] + tag[2] <= slot_ui::out_w() as f32);
-            assert!(tag[1] > 0.0 && tag[1] + tag[3] < legend_y);
+            let w = slot_ui::out_w() as f32;
+            let h = slot_ui::out_h() as f32;
+            let target_w = (w - 180.0).min(360.0);
+            let target_h = target_w * slot_ui::NETWORK_H as f32 / slot_ui::NETWORK_W as f32;
+            let chip = tex_at(&out, chip_lit).expect("legacy foreground chip popup").1;
+            assert!(near(chip, [
+                ((w - target_w) / 2.0).round(),
+                (230.0 - target_h / 2.0).round(),
+                target_w.round(),
+                target_h.round(),
+            ]), "{canvas:?}: popup off centre: {chip:?} on {w}x{h}");
+            let (dim_idx, dim) = sync_popup_dim(&out).expect("full-canvas legacy dim layer");
+            assert!(dim_idx < tex_at(&out, chip_lit).unwrap().0);
+            assert!((dim - 0.78).abs() < 1e-4);
+            assert_eq!(tex_all(&out, f.board).len(), 1);
             let cancel = tex_all(&out, f.legend[0].0)
                 .last()
-                .expect("chooser legend drawn after the dimmed regular picker")
+                .expect("legacy popup legend")
                 .1;
-            assert!(near(cancel, [44.0, legend_y, 60.0, HINT_H as f32]));
+            assert!(near(cancel, [44.0, 386.0, f.legend[0].1 as f32, HINT_H as f32]));
         });
     }
 }
+
+#[test]
+fn legacy_sync_popup_slides_the_chip_cards_vertically_when_switching() {
+    let plain = TexId::from_raw(973);
+    let lit = TexId::from_raw(974);
+    let next_plain = TexId::from_raw(983);
+    let next_lit = TexId::from_raw(984);
+    let (_d, mut app, _f) = sync_popup_app(PopupPlatform::Gba);
+    app.set_sync_picker_faces(plain, None, Some(lit));
+    app.apply(Action::GbaDown(Btn::Start));
+    app.update(0.5);
+    app.apply(Action::GbaDown(Btn::Y));
+    app.update(0.4);
+    let settled = frame(&app);
+    assert!(near(tex_at(&settled, lit).expect("settled lit chip").1, [180.0, 92.0, 360.0, 276.0]));
+
+    // The frontend publishes the newly highlighted chip together with the one it replaces.
+    app.set_sync_picker_faces(next_plain, Some(plain), Some(next_lit));
+    let switched_at = app.now();
+    app.update(0.09);
+    let now = app.now();
+    let swap = ((now.saturating_sub(switched_at) as f32 / 1000.0) / 0.18).clamp(0.0, 1.0);
+    assert!(swap > 0.0 && swap < 1.0, "expected to sample mid-swap, got {swap}");
+    let give = slot_ui::ease(swap);
+    let slide = 26.0 * (1.0 - give);
+    let mid = frame(&app);
+    let outgoing = tex_at(&mid, plain).expect("outgoing chip sliding out");
+    let incoming = tex_at(&mid, next_plain).expect("incoming chip sliding in");
+    assert!(near(outgoing.1, [
+        180.0,
+        (92.0 - slide).round(),
+        (360.0 * (1.0 - 0.05 * give)).round(),
+        (276.0 * (1.0 - 0.05 * give)).round(),
+    ]), "outgoing chip rect {:?}", outgoing.1);
+    assert!(near(incoming.1, [
+        180.0,
+        (92.0 + slide * 0.6).round(),
+        360.0,
+        276.0,
+    ]), "incoming chip rect {:?}", incoming.1);
+    assert!(incoming.1[1] > outgoing.1[1], "up/down switching slides vertically");
+    assert!((alpha_of(&mid, plain).unwrap() - (1.0 - give)).abs() < 1e-4);
+    assert!((alpha_of(&mid, next_plain).unwrap() - give).abs() < 1e-4);
+    assert!(tex_at(&mid, lit).is_none() && tex_at(&mid, next_lit).is_none(),
+        "mid-swap should show the two sliding cards, not the settled lit card");
+
+    app.update(0.1);
+    let done = frame(&app);
+    assert!(tex_at(&done, plain).is_none() && tex_at(&done, next_plain).is_none());
+    let settled_next = tex_at(&done, next_lit).expect("new chip settled and lit");
+    assert!(near(settled_next.1, [180.0, 92.0, 360.0, 276.0]));
+    assert!((alpha_of(&done, next_lit).unwrap() - 1.0).abs() < 1e-4);
+}
+
+
 
 #[test]
 fn gb_long_press_opens_the_photo_card_and_sweeps_ice_blue_light_across_its_cloud_lens() {
@@ -2085,191 +2198,7 @@ fn gb_long_press_photo_and_led_overlay_follow_standard_and_square_canvas_offsets
     }
 }
 
-#[test]
-fn gbc_cloud_sync_chooser_pushes_in_on_the_photographic_cloud_qfp_and_unfolds_its_tag() {
-    use slot_ui::gbc_picker as gp;
-    let (_d, mut app) = on_shelf_gbc(&["Tetris", "Zzz"]);
-    let f = fake_picker_faces(&mut app);
-    let extension = TexId::from_raw(970);
-    let caret = TexId::from_raw(971);
-    let ring = TexId::from_raw(972);
-    let tag = TexId::from_raw(973);
-    let tag_lit = TexId::from_raw(974);
-    let gbc_frame = TexId::from_raw(975);
-    app.set_gbc_art_faces(extension, Vec::new(), gbc_frame, caret);
-    app.set_core_highlight_face(ring);
-    app.set_sync_picker_faces(tag, None, Some(tag_lit));
-    app.apply(Action::GbaDown(Btn::Start));
-    app.update(0.5);
-    app.apply(Action::GbaDown(Btn::Y));
-    assert!(
-        app.sync_picker_open(),
-        "Y in the GBC picker opens cloud-sync routing"
-    );
 
-    // Opening frame: the chooser redraws the same photographic GBC card at its regular seat;
-    // reticle and module tag are still transparent. The regular picker remains underneath.
-    let start = frame(&app);
-    let opening_boards = tex_all(&start, f.board);
-    assert_eq!(
-        opening_boards.len(),
-        2,
-        "regular picker + rising chooser card"
-    );
-    assert!(near(
-        opening_boards.last().unwrap().1,
-        [gp::STAGE_X, gp::STAGE_Y, gp::STAGE_W, gp::STAGE_H]
-    ));
-    assert!(alpha_of(&start, ring).unwrap().abs() < 1e-6);
-    assert!(alpha_of(&start, tag_lit).unwrap().abs() < 1e-6);
-
-    // Halfway through the 400 ms push-in: the board is actually travelling/scaling, not
-    // snapping between the regular portrait picker and a legacy floating-chip screen.
-    app.update(0.2);
-    let mid = frame(&app);
-    let mid_board = tex_all(&mid, f.board).last().unwrap().1;
-    let rel_x = gp::SYNC_CHIP_CENTER_X - gp::STAGE_X;
-    let rel_y = gp::SYNC_CHIP_CENTER_Y - gp::STAGE_Y;
-    let focus_x = gp::SYNC_VIEW_FOCUS_X - rel_x * gp::SYNC_VIEW_ZOOM;
-    let focus_y = gp::SYNC_VIEW_FOCUS_Y - rel_y * gp::SYNC_VIEW_ZOOM;
-    assert!(mid_board[0] > focus_x + 5.0 && mid_board[0] < gp::STAGE_X - 5.0);
-    assert!(mid_board[1] > focus_y + 5.0 && mid_board[1] < gp::STAGE_Y - 5.0);
-    assert!(
-        mid_board[2] > gp::STAGE_W + 5.0 && mid_board[2] < gp::STAGE_W * gp::SYNC_VIEW_ZOOM - 5.0
-    );
-    assert!(alpha_of(&mid, ring).unwrap() > 0.35 && alpha_of(&mid, ring).unwrap() < 0.85);
-
-    // Fully open: the photographic card frames the right-hand LS-SYNC QFP at the optical focus,
-    // with the mint reticle breathing around that chip and the lit module tag in the right margin.
-    app.update(0.2);
-    let done = frame(&app);
-    let final_board = tex_all(&done, f.board).last().unwrap().1;
-    assert!(near(
-        final_board,
-        [
-            focus_x,
-            focus_y,
-            gp::STAGE_W * gp::SYNC_VIEW_ZOOM,
-            gp::STAGE_H * gp::SYNC_VIEW_ZOOM
-        ]
-    ));
-    assert!(final_board[1] > 0.0 && final_board[1] + final_board[3] < 386.0);
-    let elapsed = 0.4_f32;
-    let pulse = 0.5 + 0.5 * (elapsed * 4.2).sin();
-    let ring_w = 132.0 + 3.0 * pulse;
-    let ring_h = ring_w * 0.80;
-    let ring_rect = tex_at(&done, ring)
-        .expect("breathing mint reticle around the photo QFP")
-        .1;
-    assert!(near(
-        ring_rect,
-        [
-            gp::SYNC_VIEW_FOCUS_X - ring_w / 2.0,
-            gp::SYNC_VIEW_FOCUS_Y - ring_h / 2.0,
-            ring_w,
-            ring_h
-        ]
-    ));
-    let ring_alpha = alpha_of(&done, ring).unwrap();
-    assert!((ring_alpha - (0.72 + 0.20 * pulse)).abs() < 1e-4);
-    let tag_h = 184.0 * slot_ui::NETWORK_H as f32 / slot_ui::NETWORK_W as f32;
-    let tag_rect = tex_at(&done, tag_lit)
-        .expect("lit selected sync-module tag")
-        .1;
-    assert!(near(
-        tag_rect,
-        [
-            gp::SYNC_VIEW_TAG_X - 92.0,
-            gp::SYNC_VIEW_TAG_Y - tag_h / 2.0,
-            184.0,
-            tag_h
-        ]
-    ));
-    assert!((alpha_of(&done, tag_lit).unwrap() - 1.0).abs() < 1e-4);
-    assert!(
-        final_board[0] + final_board[2] < tag_rect[0],
-        "portrait card and unfolded tag must not overlap"
-    );
-    assert!(tag_rect[0] > 0.0 && tag_rect[0] + tag_rect[2] <= slot_ui::out_w() as f32);
-    assert!(tag_rect[1] + tag_rect[3] < 386.0);
-}
-
-#[test]
-fn gbc_cloud_sync_chooser_frames_card_reticle_tag_and_legend_on_standard_and_square_panels() {
-    use slot_ui::gbc_picker as gp;
-    for canvas in [slot_ui::Canvas::STANDARD, slot_ui::Canvas::SQUARE] {
-        slot_ui::with_canvas(canvas, || {
-            let (_d, mut app) = on_shelf_gbc(&["Tetris", "Zzz"]);
-            let f = fake_picker_faces(&mut app);
-            let ring = TexId::from_raw(990);
-            let tag_lit = TexId::from_raw(991);
-            app.set_gbc_art_faces(
-                TexId::from_raw(992),
-                Vec::new(),
-                TexId::from_raw(993),
-                TexId::from_raw(994),
-            );
-            app.set_core_highlight_face(ring);
-            app.set_sync_picker_faces(TexId::from_raw(995), None, Some(tag_lit));
-            app.apply(Action::GbaDown(Btn::Start));
-            app.update(0.5);
-            app.apply(Action::GbaDown(Btn::Y));
-            app.update(0.4);
-            assert!(app.sync_picker_open());
-            let out = frame(&app);
-            let (dx, dy) = gp::offset();
-            let rel_x = gp::SYNC_CHIP_CENTER_X - gp::STAGE_X;
-            let rel_y = gp::SYNC_CHIP_CENTER_Y - gp::STAGE_Y;
-            let chip_x = gp::SYNC_VIEW_FOCUS_X + dx;
-            let chip_y = gp::SYNC_VIEW_FOCUS_Y + dy;
-            let expected = [
-                chip_x - rel_x * gp::SYNC_VIEW_ZOOM,
-                chip_y - rel_y * gp::SYNC_VIEW_ZOOM,
-                gp::STAGE_W * gp::SYNC_VIEW_ZOOM,
-                gp::STAGE_H * gp::SYNC_VIEW_ZOOM,
-            ];
-            let board = tex_all(&out, f.board).last().unwrap().1;
-            assert!(
-                near(board, expected),
-                "camera followed the wrong offset: {board:?}"
-            );
-            let legend_y = 386.0 + dy;
-            assert!(board[0] > 0.0 && board[0] + board[2] < slot_ui::out_w() as f32);
-            assert!(board[1] > 0.0 && board[1] + board[3] < legend_y);
-            let pulse = 0.5 + 0.5 * (0.4_f32 * 4.2).sin();
-            let ring_w = 132.0 + 3.0 * pulse;
-            let ring_rect = tex_at(&out, ring).unwrap().1;
-            assert!(near(
-                ring_rect,
-                [
-                    chip_x - ring_w / 2.0,
-                    chip_y - ring_w * 0.80 / 2.0,
-                    ring_w,
-                    ring_w * 0.80
-                ]
-            ));
-            let tag_h = 184.0 * slot_ui::NETWORK_H as f32 / slot_ui::NETWORK_W as f32;
-            let tag = tex_at(&out, tag_lit).unwrap().1;
-            assert!(near(
-                tag,
-                [
-                    gp::SYNC_VIEW_TAG_X + dx - 92.0,
-                    gp::SYNC_VIEW_TAG_Y + dy - tag_h / 2.0,
-                    184.0,
-                    tag_h
-                ]
-            ));
-            assert!(tag[0] > board[0] + board[2]);
-            assert!(tag[0] >= 0.0 && tag[0] + tag[2] <= slot_ui::out_w() as f32);
-            assert!(tag[1] > 0.0 && tag[1] + tag[3] < legend_y);
-            let cancel = tex_all(&out, f.legend[0].0)
-                .last()
-                .expect("chooser legend drawn after the dimmed regular picker")
-                .1;
-            assert!(near(cancel, [44.0, legend_y, 60.0, HINT_H as f32]));
-        });
-    }
-}
 
 #[test]
 fn gbc_long_press_opens_the_photo_card_and_sweeps_ice_blue_light_across_its_cloud_lens() {
@@ -4901,131 +4830,7 @@ fn a_restocked_shelf_keeps_the_cart_shadow() {
     );
 }
 
-#[test]
-fn sfc_cloud_sync_chooser_pushes_in_on_the_photo_qfp_with_reticle_and_tag() {
-    use slot_ui::sfc_picker as sp;
-    let d = common::tmp_root_with_sfc_carts(&["STARFALL", "ZELDA"]);
-    install_core(d.path(), "supafaust");
-    let (_d, mut app) = booted_on_shelf(d);
-    let f = fake_picker_faces(&mut app);
-    app.set_sfc_tray_face(TexId::from_raw(970));
-    let ring = TexId::from_raw(972);
-    let tag = TexId::from_raw(973);
-    let tag_lit = TexId::from_raw(974);
-    app.set_core_highlight_face(ring);
-    app.set_sync_picker_faces(tag, None, Some(tag_lit));
-    app.apply(Action::GbaDown(Btn::Start));
-    app.update(0.5);
-    app.apply(Action::GbaDown(Btn::Y));
-    assert!(app.sync_picker_open(), "Y in SFC core picker opens sync routing");
-    let start = frame(&app);
-    assert_eq!(tex_all(&start, f.board).len(), 2, "regular picker + rising chooser photo");
-    assert!(alpha_of(&start, ring).unwrap().abs() < 1e-6);
-    assert!(alpha_of(&start, tag_lit).unwrap().abs() < 1e-6);
-    app.update(0.2);
-    let mid_board = tex_all(&frame(&app), f.board).last().unwrap().1;
-    let (dx, dy) = sp::offset();
-    let rel_x = sp::SYNC_CHIP_CENTER_X - sp::STAGE_X;
-    let rel_y = sp::SYNC_CHIP_CENTER_Y - sp::STAGE_Y;
-    let focus_x = sp::SYNC_VIEW_FOCUS_X + dx - rel_x * sp::SYNC_VIEW_ZOOM;
-    let focus_y = sp::SYNC_VIEW_FOCUS_Y + dy - rel_y * sp::SYNC_VIEW_ZOOM;
-    assert!(mid_board[0] > focus_x + 2.0 && mid_board[0] < sp::STAGE_X + dx - 2.0);
-    assert!(mid_board[1] > focus_y + 2.0 && mid_board[1] < sp::STAGE_Y + dy - 2.0);
-    assert!(mid_board[2] > sp::STAGE_W + 2.0 && mid_board[2] < sp::STAGE_W * sp::SYNC_VIEW_ZOOM - 2.0);
-    app.update(0.2);
-    let done = frame(&app);
-    let final_board = tex_all(&done, f.board).last().unwrap().1;
-    assert!(near(
-        final_board,
-        [focus_x, focus_y, sp::STAGE_W * sp::SYNC_VIEW_ZOOM, sp::STAGE_H * sp::SYNC_VIEW_ZOOM]
-    ));
-    let pulse = 0.5 + 0.5 * (0.4_f32 * 4.2).sin();
-    let ring_w = 126.0 + 3.0 * pulse;
-    let ring_h = ring_w * 0.76;
-    let chip_x = sp::SYNC_VIEW_FOCUS_X + dx;
-    let chip_y = sp::SYNC_VIEW_FOCUS_Y + dy;
-    let ring_rect = tex_at(&done, ring).expect("breathing reticle on SFC cloud QFP").1;
-    assert!(near(ring_rect, [chip_x - ring_w / 2.0, chip_y - ring_h / 2.0, ring_w, ring_h]));
-    assert!((alpha_of(&done, ring).unwrap() - (0.72 + 0.20 * pulse)).abs() < 1e-4);
-    let tag_h = 184.0 * slot_ui::NETWORK_H as f32 / slot_ui::NETWORK_W as f32;
-    let tag_rect = tex_at(&done, tag_lit).expect("lit SFC sync-module tag").1;
-    assert!(near(
-        tag_rect,
-        [sp::SYNC_VIEW_TAG_X + dx - 92.0, sp::SYNC_VIEW_TAG_Y + dy - tag_h / 2.0, 184.0, tag_h]
-    ));
-    assert!((alpha_of(&done, tag_lit).unwrap() - 1.0).abs() < 1e-4);
-    // The SFC stage texture carries transparent side padding; the visible opened shell spans
-    // texels 114..802 of 912, and must clear the right-hand tag.
-    let visible_right = final_board[0] + final_board[2] * (802.0 / 912.0);
-    assert!(visible_right < tag_rect[0], "visible SFC shell and tag must not overlap");
-    assert!(tag_rect[0] > 0.0 && tag_rect[0] + tag_rect[2] <= slot_ui::out_w() as f32);
-    assert!(tag_rect[1] > 0.0 && tag_rect[1] + tag_rect[3] < 386.0);
-}
 
-#[test]
-fn md_cloud_sync_chooser_pushes_in_on_the_photo_qfp_with_reticle_and_tag() {
-    use slot_ui::md_picker as mp;
-    let d = common::tmp_root_with_md_carts(&["matcha", "oolong"]);
-    let (_d, mut app) = booted_on_shelf(d);
-    let f = fake_picker_faces(&mut app);
-    app.set_md_tray_face(TexId::from_raw(970));
-    let md_cloud = TexId::from_raw(971);
-    app.set_md_sync_face(md_cloud);
-    let ring = TexId::from_raw(972);
-    let tag = TexId::from_raw(973);
-    let tag_lit = TexId::from_raw(974);
-    app.set_core_highlight_face(ring);
-    app.set_sync_picker_faces(tag, None, Some(tag_lit));
-    app.apply(Action::GbaDown(Btn::Start));
-    app.update(0.5);
-    app.apply(Action::GbaDown(Btn::Y));
-    assert!(app.sync_picker_open(), "Y in MD core picker opens sync routing");
-    let start = frame(&app);
-    assert_eq!(tex_all(&start, f.board).len(), 2, "regular picker + rising chooser photo");
-    app.update(0.4);
-    let done = frame(&app);
-    let (dx, dy) = mp::offset();
-    let rel_x = mp::U2_CENTER_X - mp::STAGE_X;
-    let rel_y = mp::U2_CENTER_Y - mp::STAGE_Y;
-    let focus_x = mp::SYNC_VIEW_FOCUS_X + dx - rel_x * mp::SYNC_VIEW_ZOOM;
-    let focus_y = mp::SYNC_VIEW_FOCUS_Y + dy - rel_y * mp::SYNC_VIEW_ZOOM;
-    let final_board = tex_all(&done, f.board).last().unwrap().1;
-    assert!(near(
-        final_board,
-        [focus_x, focus_y, mp::STAGE_W * mp::SYNC_VIEW_ZOOM, mp::STAGE_H * mp::SYNC_VIEW_ZOOM]
-    ));
-    // The photographed cloud QFP overlay follows the same camera transform as the MD stage.
-    let cloud_rest_left = mp::U2_CENTER_X + dx - mp::SYNC_W / 2.0;
-    let cloud_rest_top = mp::U2_CENTER_Y + dy - mp::SYNC_H / 2.0;
-    let last_cloud = tex_all(&done, md_cloud).last().expect("zoomed MD cloud QFP").1;
-    assert!(near(
-        last_cloud,
-        [
-            focus_x + (cloud_rest_left - (mp::STAGE_X + dx)) * mp::SYNC_VIEW_ZOOM,
-            focus_y + (cloud_rest_top - (mp::STAGE_Y + dy)) * mp::SYNC_VIEW_ZOOM,
-            mp::SYNC_W * mp::SYNC_VIEW_ZOOM,
-            mp::SYNC_H * mp::SYNC_VIEW_ZOOM
-        ]
-    ));
-    let pulse = 0.5 + 0.5 * (0.4_f32 * 4.2).sin();
-    let ring_w = 120.0 + 3.0 * pulse;
-    let ring_h = ring_w * 0.84;
-    let chip_x = mp::SYNC_VIEW_FOCUS_X + dx;
-    let chip_y = mp::SYNC_VIEW_FOCUS_Y + dy;
-    let ring_rect = tex_at(&done, ring).expect("breathing reticle on MD cloud QFP").1;
-    assert!(near(ring_rect, [chip_x - ring_w / 2.0, chip_y - ring_h / 2.0, ring_w, ring_h]));
-    assert!((alpha_of(&done, ring).unwrap() - (0.72 + 0.20 * pulse)).abs() < 1e-4);
-    let tag_h = 184.0 * slot_ui::NETWORK_H as f32 / slot_ui::NETWORK_W as f32;
-    let tag_rect = tex_at(&done, tag_lit).expect("lit MD sync-module tag").1;
-    assert!(near(
-        tag_rect,
-        [mp::SYNC_VIEW_TAG_X + dx - 92.0, mp::SYNC_VIEW_TAG_Y + dy - tag_h / 2.0, 184.0, tag_h]
-    ));
-    assert!((alpha_of(&done, tag_lit).unwrap() - 1.0).abs() < 1e-4);
-    assert!(final_board[0] + final_board[2] < tag_rect[0], "board and tag must not overlap");
-    assert!(tag_rect[0] > 0.0 && tag_rect[0] + tag_rect[2] <= slot_ui::out_w() as f32);
-    assert!(tag_rect[1] > 0.0 && tag_rect[1] + tag_rect[3] < 386.0);
-}
 
 #[test]
 fn sfc_and_md_long_press_use_photo_hold_led_sweep_without_legacy_floating_chip() {

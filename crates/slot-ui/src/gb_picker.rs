@@ -77,27 +77,12 @@ pub const CARET_H: f32 = STAGE_H * (31.0 / TEX_H);
 pub const STANDBY_LIFT: f32 = 2.4;
 pub const STANDBY_REST_ALPHA: f32 = 0.92;
 
-/// Centre of the fixed cloud-save QFP on the new GB motherboard, in native GB stage texels.
-/// The photographed GBC cloud-save QFP was moved by (-48,+18) to the lower-right GB seat.
-pub const SYNC_CHIP_TEX_CX: f32 = 986.0;
-pub const SYNC_CHIP_TEX_CY: f32 = 875.0;
-pub const SYNC_CHIP_CENTER_X: f32 = STAGE_X + STAGE_W * SYNC_CHIP_TEX_CX / TEX_W;
-pub const SYNC_CHIP_CENTER_Y: f32 = STAGE_Y + STAGE_H * SYNC_CHIP_TEX_CY / TEX_H;
 /// Native stage rectangle of the photographed cloud-save QFP body (same layout as GBC).
 /// The selected sync mod's 118×106 QFP cut-out is scaled into this rectangle.
 pub const SYNC_QFP_TEX_X: u32 = 855;
 pub const SYNC_QFP_TEX_Y: u32 = 738;
 pub const SYNC_QFP_TEX_W: u32 = 264;
 pub const SYNC_QFP_TEX_H: u32 = 277;
-
-/// GB cloud-sync chooser camera at full lift. The portrait card closes in on the photographed
-/// lower-right cloud QFP while keeping its whole silhouette above the shared bottom legend and
-/// leaving the right margin for the selected sync-module tag (mirrors GBC's photographic flow).
-pub const SYNC_VIEW_ZOOM: f32 = 1.32;
-pub const SYNC_VIEW_FOCUS_X: f32 = 330.0;
-pub const SYNC_VIEW_FOCUS_Y: f32 = 205.0;
-pub const SYNC_VIEW_TAG_X: f32 = 584.0;
-pub const SYNC_VIEW_TAG_Y: f32 = 218.0;
 
 /// Native GB stage rectangle containing the fixed cloud-save lens and its complete soft halo.
 /// This is the approved GBC LED photo patch at its new GB seat: original GBC texel (936,908)
