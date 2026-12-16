@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.3.15（2026-12-16 构建）
+- **核心选择器双芯片切换动画**：GBA / GB / GBC / SFC 的核心选择器在双芯片间距切换核心时播放 900 ms 过渡动画（新增 `core_swap.rs` / `swap_art.rs` 与配套测试）。
+- 同步引擎升级到 **LinkSave v0.0.9**：出包脚本与清单要求引擎含 `s3-backend` 特性（缺失仅警告，现有 WebDAV / HTTP 同步不受影响）；新引擎的 `verify` / `history` / `restore` / `conflicts export` 命令与 S3 对象存储仅在引擎侧可用，linkSlot 的 Web 设置与掌机同步选择器暂未接入 S3；普通同步覆盖已有云端版本时新增云端历史快照（首次同步耗时与云端占用会上升，详见 v1.3.14 条目）。
+
 ## v1.3.14（2026-12-16 构建）
 - **修复「反射」滤镜从菜单消失**：恢复 GBA / GB 的「反射 / Reflective」着色器选项和旧配置兼容；选中后使用 LUCKLUCK 屏幕漏光实现（无遮罩时整圈窗口外发光，有遮罩时按 alpha < 0.5 的透明孔透光），旧版慢响应残影不再存在。带 `x` 的反射遮罩仍可在任意滤镜下自动启用漏光。
 - **同步引擎升级到 LinkSave 0.0.9**：CI 与发布流程固定检出 `v0.0.9`，出包脚本增加 `s3-backend` 特性提示，构建/用户文档与清单同步到 LinkSave 0.0.9、linksave-server 0.3.9。新引擎新增 `verify` / `history` / `restore`（含 `--local`）/ `conflicts export` 命令与 S3 兼容对象存储（`s3-backend`）；本版 linkSlot 的 Web 设置页、掌机同步选择器和插件云端目录**尚未接入 S3**，S3 仅引擎侧可用。`protocol: 1`、云端 `layout: 2`、`meta.json` schema 2、HTTP API v1 与现有 WebDAV / LinkSave 服务器配置均不变。
