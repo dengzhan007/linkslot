@@ -1796,6 +1796,19 @@ impl Frontend {
             .collect();
         let gbc_highlight = cart(faces.gbc_highlight);
         let gbc_caret = cart(faces.gbc_caret);
+        let swap_socket = cart(faces.swap_socket);
+        let swap_shadow = cart(faces.swap_shadow);
+        let swap_glow = cart(faces.swap_glow);
+        let swap_chips: Vec<(slot_store::Platform, slot_store::Core, TexId, TexId)> = faces
+            .swap_chips
+            .into_iter()
+            .map(|(platform, core, off, on)| (platform, core, cart(off), cart(on)))
+            .collect();
+        let swap_bare: Vec<(slot_store::Platform, TexId)> = faces
+            .swap_bare
+            .into_iter()
+            .map(|(platform, face)| (platform, cart(face)))
+            .collect();
         let shadow = cart(faces.chip_shadow);
         let highlight = cart(faces.core_highlight);
         let fc_highlight = cart(faces.fc_highlight);
@@ -1966,6 +1979,7 @@ impl Frontend {
             gbc_highlight,
             gbc_caret,
         );
+        app.set_core_swap_faces(swap_chips, swap_bare, swap_socket, swap_shadow, swap_glow);
         app.set_core_tray_face(tray);
         app.set_gba_tray_face(gba_tray);
         app.set_gba_tray_variants(gba_tray_variants);
@@ -5922,6 +5936,13 @@ struct UiFaces {
     /// GBC approved selection chrome: white rounded corner brackets + caret.
     gbc_highlight: CartFace,
     gbc_caret: CartFace,
+    /// Single-main PCB core-swap animation: transparent QFP sprites (off/on LED), shared
+    /// empty socket / drop shadow / LED bloom, and bare companion plates (GBA/SFC).
+    swap_chips: Vec<(slot_store::Platform, slot_store::Core, CartFace, CartFace)>,
+    swap_bare: Vec<(slot_store::Platform, CartFace)>,
+    swap_socket: CartFace,
+    swap_shadow: CartFace,
+    swap_glow: CartFace,
     chip_shadow: CartFace,
     tray: UndoFace,
     gba_tray: UndoFace,
@@ -6115,6 +6136,34 @@ impl UiFaces {
                 .collect(),
             gbc_highlight: slot_ui::gbc_picker::selection_frame_face(),
             gbc_caret: slot_ui::gbc_picker::selection_caret_face(),
+            swap_chips: {
+                let mut chips = Vec::new();
+                for platform in [
+                    slot_store::Platform::Gba,
+                    slot_store::Platform::Gb,
+                    slot_store::Platform::Gbc,
+                    slot_store::Platform::Sfc,
+                ] {
+                    for core in slot_store::Core::EVERY {
+                        if let Some((off, on)) = slot_ui::swap_art::swap_chip(platform, core) {
+                            chips.push((platform, core, off, on));
+                        }
+                    }
+                }
+                chips
+            },
+            swap_bare: [
+                slot_store::Platform::Gba,
+                slot_store::Platform::Sfc,
+            ]
+            .into_iter()
+            .filter_map(|platform| {
+                slot_ui::swap_art::bare_extension(platform).map(|face| (platform, face))
+            })
+            .collect(),
+            swap_socket: slot_ui::swap_art::socket_face(),
+            swap_shadow: slot_ui::swap_art::shadow_face(),
+            swap_glow: slot_ui::swap_art::glow_face(),
             chip_shadow: chip_shadow_face(),
             // GBA's old spare strip is replaced by the independent weathered expansion board.
             tray: {

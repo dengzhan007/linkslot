@@ -1153,7 +1153,9 @@ fn choosing_a_core_writes_it_and_closes() {
         Core::Mgba,
         "the choice landed on a cart the shelf was not on"
     );
-    let_it_close(&mut app);
+    app.update(0.6);
+    assert!(app.core_picker().is_some(), "the 900 ms exchange + close is still playing at 0.6 s");
+    app.update(0.7);
     assert_eq!(
         app.core_picker(),
         None,
@@ -1194,6 +1196,8 @@ fn gb_uses_the_single_main_model_with_gba_family_standbys_and_persists_swap() {
         "outgoing core returns to standby"
     );
     app.update(0.6);
+    assert!(app.core_picker().is_some(), "GB swap is still playing at 0.6 s");
+    app.update(0.7);
     assert_eq!(app.core_picker(), None);
     assert_eq!(slot_store::core_for(d.path(), "Tetris"), Core::Gpsp);
 
@@ -1249,6 +1253,7 @@ fn gb_picker_draws_photographic_labels_and_restored_companion_modules_with_share
     install_armgba(d.path());
     let (_d, mut app) = booted_on_shelf(d);
     let f = fake_picker_faces(&mut app);
+    let swap = fake_swap_faces(&mut app);
     let highlight = TexId::from_raw(940);
     let caret = TexId::from_raw(942);
     let extension = TexId::from_raw(943);
@@ -1342,19 +1347,56 @@ fn gb_picker_draws_photographic_labels_and_restored_companion_modules_with_share
     assert!((turn + std::f32::consts::FRAC_PI_2).abs() < 1e-5);
     assert!(tex_at(&out, f.chips[0]).is_some(), "focusing gpSP does not promote or relabel it yet");
 
-    // A for real promotes gpSP: the photographed main QFP label switches to its neutral stamp,
-    // armGBA stays upper and the outgoing mGBA now appears in the lower bay.
+    // A starts the 900 ms dual-chip exchange: the baked main label is hidden under the empty
+    // socket, armGBA stays untouched on the upper bay, and both swapping sprites fly.
     app.apply(Action::GbaDown(Btn::A));
-    app.update(0.08);
+    app.update(0.03);
     assert_eq!(app.core_picker_active(), Some(Core::Gpsp));
     assert_eq!(app.core_picker_standby(), vec![Core::Mgba, Core::Armgba]);
     let out = frame(&app);
-    let (_, promoted_label) = tex_at(&out, f.chips[Core::Gpsp.index()]).expect("gpSP stamps the main QFP label");
-    // The stage is already closing/morphing at this instant, so the label follows its attached
-    // rectangle rather than the settled coordinates; its new gpSP texture is already on top.
-    assert!(promoted_label[2] > 0.0 && promoted_label[3] > 0.0);
-    assert!(tex_at(&out, modules[Core::Mgba.index()]).is_some(), "outgoing mGBA returns to the lower tray bay");
-    assert!(tex_at(&out, modules[Core::Armgba.index()]).is_some(), "armGBA remains in the upper bay");
+    assert!(
+        tex_at(&out, f.chips[Core::Gpsp.index()]).is_none(),
+        "old main label patch must be hidden during the exchange"
+    );
+    assert!(tex_at(&out, swap.socket).is_some(), "empty main QFP socket covers the baked chip");
+    assert!(
+        tex_at(&out, modules[Core::Armgba.index()]).is_some(),
+        "untouched armGBA remains on the upper bay"
+    );
+    assert!(
+        tex_at(&out, modules[Core::Mgba.index()]).is_none(),
+        "outgoing mGBA is drawn by the swap overlay instead of the idle standby texture"
+    );
+    let (_, incoming_on) = swap.pair(Platform::Gb, Core::Gpsp);
+    assert!(turned_at(&out, swap.pair(Platform::Gb, Core::Mgba).0).is_some());
+    assert!(turned_at(&out, incoming_on).is_some(), "at press the lit overlay is still fading");
+
+    // Mid-flight: incoming gpSP is on the upper lane, outgoing mGBA on the lower lane.
+    app.update(0.39);
+    let out = frame(&app);
+    let (_, in_rect, _) = turned_at(&out, swap.pair(Platform::Gb, Core::Gpsp).0)
+        .expect("incoming gpSP off-LED sprite");
+    let (_, out_rect, _) = turned_at(&out, swap.pair(Platform::Gb, Core::Mgba).0)
+        .expect("outgoing mGBA off-LED sprite");
+    let in_cy = in_rect[1] + in_rect[3] / 2.0;
+    let out_cy = out_rect[1] + out_rect[3] / 2.0;
+    assert!(in_cy < out_cy - 80.0, "upper/lower lanes too close: {in_cy} vs {out_cy}");
+
+    // Landed: lit sprites and the new main bracket lock in before the lid closes.
+    app.update(0.40);
+    let out = frame(&app);
+    assert!(turned_at(&out, incoming_on).is_some(), "promoted gpSP sits in U1 with LED on");
+    assert!(turned_at(&out, swap.pair(Platform::Gb, Core::Mgba).1).is_some());
+    let (_, promoted, _) = turned_at(&out, incoming_on).expect("landed gpSP");
+    let (mx, my) = (gp::CORE_FRAME_X, gp::CORE_FRAME_Y);
+    assert!(
+        (promoted[0] + promoted[2] / 2.0 - (mx + gp::CORE_FRAME_W / 2.0)).abs() < 2.0
+            && (promoted[1] + promoted[3] / 2.0 - (my + gp::CORE_FRAME_H / 2.0)).abs() < 12.0,
+        "promoted sprite should rest over the GB main QFP: {promoted:?}"
+    );
+    assert!(tex_at(&out, highlight).is_some(), "main white bracket locks on after landing");
+    app.update(0.6);
+    assert_eq!(app.core_picker(), None);
 }
 
 #[test]
@@ -1434,6 +1476,8 @@ fn gbc_shared_companion_board_lists_installed_gba_family_standbys_and_persists_s
     assert_eq!(app.core_picker_active(), Some(Core::Gpsp));
     assert_eq!(app.core_picker_standby(), vec![Core::Mgba, Core::Armgba]);
     app.update(0.6);
+    assert!(app.core_picker().is_some(), "GBC swap is still playing at 0.6 s");
+    app.update(0.7);
     assert_eq!(app.core_picker(), None);
     assert_eq!(slot_store::core_for(_d.path(), "Tetris"), Core::Gpsp);
 
@@ -1538,29 +1582,46 @@ fn gbc_picker_draws_photographic_extension_and_runtime_selected_cores() {
     let (_, _, turn) = turned_at(&out, caret).expect("standby caret turned right");
     assert!((turn + std::f32::consts::FRAC_PI_2).abs() < 1e-5);
 
-    // Confirm gpSP as active: GBC QFP label patch is redrawn with gpSP (no stale mGBA),
-    // while outgoing mGBA becomes a standby module with its label stamped on the cleaned photo.
+    // Confirm gpSP: the 900 ms dual-chip exchange runs before any close. Both baked label patches
+    // are hidden under the empty socket / swap overlay; the idle standby texture is not drawn.
+    let swap = fake_swap_faces(&mut app);
     app.apply(Action::GbaDown(Btn::A));
     assert_eq!(app.core_picker_active(), Some(Core::Gpsp));
     assert_eq!(app.core_picker_standby(), vec![Core::Mgba]);
     let out = frame(&app);
-    let (_, new_active) = tex_at(&out, f.chips[1]).expect("promoted gpSP label patch drawn");
-    assert!(near(
-        new_active,
-        [
-            gp::CORE_LABEL_X,
-            gp::CORE_LABEL_Y,
-            gp::CORE_LABEL_W,
-            gp::CORE_LABEL_H
-        ]
-    ));
-    assert!(
-        tex_at(&out, f.chips[0]).is_none(),
-        "old mGBA main label must be replaced"
-    );
-    let (lx, ly, lw, lh) = gp::extension_bay_rect(1);
-    let (_, mgba_standby) = tex_at(&out, standby_mgba).expect("outgoing mGBA standby sprite drawn");
-    assert!(near(mgba_standby, [lx.round(), ly.round(), lw, lh]));
+    assert!(tex_at(&out, f.chips[0]).is_none() && tex_at(&out, f.chips[1]).is_none());
+    assert!(tex_at(&out, swap.socket).is_some(), "empty QFP socket drawn over the baked main chip");
+    assert!(tex_at(&out, ext).is_some(), "clean extension base remains visible");
+    assert!(tex_at(&out, standby_mgba).is_none(), "outgoing mGBA uses the swap sprite");
+    assert!(turned_at(&out, swap.pair(Platform::Gbc, Core::Gpsp).1).is_some());
+    assert!(turned_at(&out, swap.pair(Platform::Gbc, Core::Mgba).0).is_some());
+
+    // Crossing: incoming gpSP above, outgoing mGBA below.
+    app.update(0.39);
+    let out = frame(&app);
+    let (_, in_rect, in_turn) = turned_at(&out, swap.pair(Platform::Gbc, Core::Gpsp).0)
+        .expect("incoming gpSP off-LED sprite");
+    let (_, out_rect, out_turn) = turned_at(&out, swap.pair(Platform::Gbc, Core::Mgba).0)
+        .expect("outgoing mGBA off-LED sprite");
+    let in_cy = in_rect[1] + in_rect[3] / 2.0;
+    let out_cy = out_rect[1] + out_rect[3] / 2.0;
+    assert!(in_cy < out_cy - 75.0, "GBC arcs too close: {in_cy} vs {out_cy}");
+    assert!(in_turn < 0.0 && out_turn > 0.0, "opposite banking");
+
+    // Landed: both lit sprites at rest, white bracket locks onto the new main core.
+    app.update(0.40);
+    let out = frame(&app);
+    let (_, incoming_on) = swap.pair(Platform::Gbc, Core::Gpsp);
+    let (_, outgoing_on) = swap.pair(Platform::Gbc, Core::Mgba);
+    let (_, landed_in, _) = turned_at(&out, incoming_on).expect("promoted gpSP lit in main");
+    let (_, landed_out, _) = turned_at(&out, outgoing_on).expect("outgoing mGBA lit in lower bay");
+    assert!((landed_in[0] + landed_in[2] / 2.0 - 222.8).abs() < 2.0);
+    assert!((landed_in[1] + landed_in[3] / 2.0 - 264.5).abs() < 2.0);
+    assert!((landed_out[0] + landed_out[2] / 2.0 - 500.8).abs() < 2.0);
+    assert!((landed_out[1] + landed_out[3] / 2.0 - 301.5).abs() < 2.0);
+    assert!(tex_at(&out, bracket).is_some(), "main bracket locks after landing");
+    app.update(0.6);
+    assert_eq!(app.core_picker(), None);
 }
 
 #[test]
@@ -2416,7 +2477,9 @@ fn a_third_gba_core_is_selectable_and_written() {
         vec![Core::Mgba, Core::Gpsp],
         "mGBA did not return to the expansion board as a standby"
     );
-    let_it_close(&mut app);
+    app.update(0.7);
+    assert!(app.core_picker().is_some(), "the swap is still in flight at 0.7 s");
+    app.update(0.6);
     assert_eq!(app.core_picker(), None);
     app.apply(Action::GbaDown(Btn::Start));
     assert_eq!(app.core_picker(), Some(Core::Armgba));
@@ -2489,6 +2552,7 @@ fn gba_bright_picker_swaps_labels_and_keeps_every_standby_bay_focusable() {
     install_armgba(d.path());
     let mut app = App::boot(d.path());
     let f = fake_bright_picker_faces(&mut app);
+    let swap = fake_swap_faces(&mut app);
     let (dx, dy) = gp::offset();
     let ex_cx = gp::BRIGHT_EXPANSION_CENTER_X + dx;
     let expected_standby_ring = |bay: usize| -> [f32; 4] {
@@ -2554,11 +2618,53 @@ fn gba_bright_picker_swaps_labels_and_keeps_every_standby_bay_focusable() {
     app.apply(Action::GbaDown(Btn::A));
     assert_eq!(app.core_picker_active(), Some(Core::Armgba));
     assert_eq!(app.core_picker_standby(), vec![Core::Mgba, Core::Gpsp]);
-    let out = frame(&app);
-    assert!(tex_at(&out, f.variants[2]).is_some(), "armGBA active: mGBA upper + gpSP lower");
-    assert!(tex_at(&out, f.variants[0]).is_none(), "the old baked armGBA board must not linger");
     assert_eq!(slot_store::core_for(d.path(), "Emerald"), Core::Armgba);
-    app.update(0.6);
+    let out = frame(&app);
+    assert!(
+        tex_at(&out, swap.bare_gba).is_some(),
+        "swap uses the bare emerald companion board, not a baked variant"
+    );
+    assert!(tex_at(&out, f.variants[0]).is_none() && tex_at(&out, f.variants[2]).is_none());
+    assert!(tex_at(&out, swap.socket).is_some(), "empty socket covers baked U1");
+    let (_, arm_on) = swap.pair(Platform::Gba, Core::Armgba);
+    let (arm_off, _) = swap.pair(Platform::Gba, Core::Armgba);
+    let (m_out_off, m_out_on) = swap.pair(Platform::Gba, Core::Mgba);
+    let (_, gpsp_on) = swap.pair(Platform::Gba, Core::Gpsp);
+    assert!(
+        tex_at(&out, gpsp_on).is_some(),
+        "untouched gpSP stays on the lower bay as a static sprite"
+    );
+    assert!(turned_at(&out, m_out_off).is_some(), "outgoing mGBA is a flying sprite");
+    assert!(turned_at(&out, arm_on).is_some(), "incoming armGBA starts lit while the LED fades out");
+
+    // Crossing: incoming armGBA (upper arc, foreground) above outgoing mGBA (lower arc, background).
+    app.update(0.42);
+    let out = frame(&app);
+    let (_, in_rect, in_turn) = turned_at(&out, arm_off).expect("incoming armGBA off-LED sprite");
+    let (_, out_rect, out_turn) = turned_at(&out, m_out_off).expect("outgoing mGBA off-LED sprite");
+    let in_cy = in_rect[1] + in_rect[3] / 2.0;
+    let out_cy = out_rect[1] + out_rect[3] / 2.0;
+    assert!(in_cy < out_cy - 100.0, "GBA arcs need clear separation: {in_cy} vs {out_cy}");
+    assert!(in_turn < 0.0 && out_turn > 0.0, "two chips bank in opposite directions");
+    assert!(tex_at(&out, swap.socket).is_some());
+    assert!(tex_at(&out, swap.shadow).is_some(), "airborne chips cast soft shadows");
+    assert!(tex_at(&out, swap.bare_gba).is_some());
+
+    // Touchdown (~720 ms): lit sprites at rest, mint bloom pulses, bracket has not locked yet.
+    app.update(0.30);
+    let out = frame(&app);
+    assert!(turned_at(&out, arm_on).is_some() && turned_at(&out, m_out_on).is_some());
+    assert!(turned_at(&out, m_out_off).is_none(), "outgoing LED is lit after touchdown");
+    assert!(tex_at(&out, swap.glow).is_some(), "main LED bloom pulses after touchdown");
+    assert!(tex_at(&out, f.white_frame).is_none(), "bracket returns only at lock-in");
+
+    // Locked (~820 ms): both lit sprites at rest, white bracket frames the new main core.
+    app.update(0.10);
+    let out = frame(&app);
+    assert!(near(ring(&out), expected_main), "bracket locks onto U1 after landing");
+    assert!(tex_at(&out, f.variants[2]).is_none(), "bare board stays through the swap");
+    app.update(0.5);
+    assert_eq!(app.core_picker(), None, "swap 900 ms + close 320 ms finished");
 
     // Reopen: the panel is the dynamic mGBA/gpSP board, and both bays are reachable.
     app.apply(Action::GbaDown(Btn::Start));
@@ -3189,6 +3295,59 @@ struct PickerFaces {
     legend: [(TexId, u32); 3],
 }
 
+#[derive(Clone)]
+struct SwapFakeFaces {
+    chips: Vec<Vec<Option<(TexId, TexId)>>>,
+    bare_gba: TexId,
+    bare_sfc: TexId,
+    socket: TexId,
+    shadow: TexId,
+    glow: TexId,
+}
+
+impl SwapFakeFaces {
+    /// `(off_led, on_led)` fake swap textures for a platform/core.
+    fn pair(&self, platform: Platform, core: Core) -> (TexId, TexId) {
+        self.chips[platform.index()][core.index()].expect("fake swap pair")
+    }
+}
+
+fn fake_swap_faces(app: &mut App) -> SwapFakeFaces {
+    let id = TexId::from_raw;
+    let platforms = Platform::ALL.len();
+    let cores = Core::EVERY.len();
+    let mut chips = vec![vec![None; cores]; platforms];
+    let mut list = Vec::new();
+    for platform in [Platform::Gba, Platform::Gb, Platform::Gbc, Platform::Sfc] {
+        for core in Core::EVERY {
+            let off = id(4000 + platform.index() * 100 + core.index() * 2);
+            let on = id(4001 + platform.index() * 100 + core.index() * 2);
+            chips[platform.index()][core.index()] = Some((off, on));
+            list.push((platform, core, off, on));
+        }
+    }
+    let bare_gba = id(4900);
+    let bare_sfc = id(4901);
+    let socket = id(4902);
+    let shadow = id(4903);
+    let glow = id(4904);
+    app.set_core_swap_faces(
+        list,
+        vec![(Platform::Gba, bare_gba), (Platform::Sfc, bare_sfc)],
+        socket,
+        shadow,
+        glow,
+    );
+    SwapFakeFaces {
+        chips,
+        bare_gba,
+        bare_sfc,
+        socket,
+        shadow,
+        glow,
+    }
+}
+
 fn fake_boot_faces(app: &mut App) -> PickerFaces {
     let id = TexId::from_raw;
     let f = PickerFaces {
@@ -3207,6 +3366,7 @@ fn fake_boot_faces(app: &mut App) -> PickerFaces {
         f.shadow,
     );
     app.set_core_legend_faces(f.legend.to_vec());
+    fake_swap_faces(app);
     f
 }
 
@@ -3505,6 +3665,7 @@ fn the_neighbours_dim_to_a_quarter_while_a_cart_is_open() {
 fn confirming_a_standby_core_promotes_it_to_u1_and_demotes_mgba_to_the_sidecar() {
     let (d, mut app) = on_shelf(&["Emerald", "Zzz"]);
     let f = fake_picker_faces(&mut app);
+    let swap = fake_swap_faces(&mut app);
     app.apply(Action::GbaDown(Btn::Start));
     let_it_open(&mut app);
     app.apply(Action::GbaDown(Btn::Right));
@@ -3524,14 +3685,36 @@ fn confirming_a_standby_core_promotes_it_to_u1_and_demotes_mgba_to_the_sidecar()
     assert_eq!(app.core_picker_active(), Some(Core::Gpsp));
     assert_eq!(app.core_picker_standby(), vec![Core::Mgba]);
     let out = frame(&app);
-    let u1 = tex_at(&out, f.chips[1]).expect("gpSP was not drawn in U1 after confirmation");
-    assert!(near(u1.1, [331.5, 245.16, 59.0, 41.0]), "U1 at {:?}", u1.1);
-    assert_eq!(alpha_of(&out, f.chips[1]), Some(1.0));
-    let demoted =
-        tex_at(&out, f.chips[0]).expect("mGBA was not placed back on the expansion board");
-    assert_eq!(demoted.1, [596.0, 198.0, 59.0, 41.0]);
-    assert!((alpha_of(&out, f.chips[0]).unwrap() - 0.86).abs() < 1e-4);
-    let_it_close(&mut app);
+    assert!(tex_at(&out, f.chips[1]).is_none(), "old U1 label must be hidden during the swap");
+    assert!(tex_at(&out, swap.socket).is_some());
+    assert!(tex_at(&out, swap.bare_gba).is_some());
+    let (gpsp_off, gpsp_on) = swap.pair(Platform::Gba, Core::Gpsp);
+    let (mgba_off, mgba_on) = swap.pair(Platform::Gba, Core::Mgba);
+    assert!(turned_at(&out, gpsp_off).is_some() && turned_at(&out, mgba_off).is_some());
+
+    app.update(0.42);
+    let out = frame(&app);
+    let (_, in_rect, _) = turned_at(&out, gpsp_off).expect("incoming gpSP in flight");
+    let (_, out_rect, _) = turned_at(&out, mgba_off).expect("outgoing mGBA in flight");
+    let in_cy = in_rect[1] + in_rect[3] / 2.0;
+    let out_cy = out_rect[1] + out_rect[3] / 2.0;
+    assert!(in_cy < out_cy - 100.0, "two-core GBA exchange must also separate the arcs");
+
+    app.update(0.38);
+    let out = frame(&app);
+    let (_, landed_in, _) = turned_at(&out, gpsp_on).expect("gpSP landed in U1 with LED on");
+    let (_, landed_out, _) = turned_at(&out, mgba_on).expect("mGBA landed on the lower bay");
+    let (dx, dy) = slot_ui::gba_picker::offset();
+    let main = (
+        slot_ui::gba_picker::BRIGHT_U1_CENTER_X + dx,
+        slot_ui::gba_picker::BRIGHT_U1_CENTER_Y + dy,
+    );
+    assert!((landed_in[0] + landed_in[2] / 2.0 - main.0).abs() < 1.0);
+    assert!((landed_in[1] + landed_in[3] / 2.0 - main.1).abs() < 1.0);
+    let bay_y = slot_ui::gba_picker::BRIGHT_BAY_CENTERS_Y[1] + dy;
+    assert!((landed_out[1] + landed_out[3] / 2.0 - bay_y).abs() < 1.0);
+    app.update(0.5);
+    assert_eq!(app.core_picker(), None, "900 ms swap + 320 ms close finished");
     app.apply(Action::GbaDown(Btn::Start));
     assert_eq!(app.core_picker(), Some(Core::Gpsp));
     assert_eq!(app.core_picker_standby(), vec![Core::Mgba]);
@@ -4913,4 +5096,116 @@ fn sfc_and_md_long_press_use_photo_hold_led_sweep_without_legacy_floating_chip()
             "no legacy floating navy chip/tag over MD photo hold");
         assert!(tex_at(&sweep, solid).is_none(), "early preview should still be sweeping, not solid lit");
     }
+}
+
+#[test]
+fn sfc_single_main_exchange_flies_both_qfps_and_locks_before_closing() {
+    use slot::core_picker::GbaFocus;
+    use slot_ui::sfc_picker as sp;
+    let d = common::tmp_root_with_sfc_carts(&["STARFALL", "ZELDA"]);
+    install_core(d.path(), "supafaust");
+    let (d, mut app) = booted_on_shelf(d);
+    fake_picker_faces(&mut app);
+    let swap = fake_swap_faces(&mut app);
+    let white_frame = TexId::from_raw(980);
+    let white_caret = TexId::from_raw(981);
+    app.set_gbc_art_faces(TexId::from_raw(982), Vec::new(), white_frame, white_caret);
+
+    app.apply(Action::GbaDown(Btn::Start));
+    app.update(0.5);
+    assert_eq!(app.core_picker_active(), Some(Core::Snes9x));
+    assert_eq!(app.core_picker_standby(), vec![Core::Snes]);
+    app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(0)));
+    app.apply(Action::GbaDown(Btn::A));
+    assert_eq!(app.core_picker_active(), Some(Core::Snes));
+    assert_eq!(app.core_picker_standby(), vec![Core::Snes9x]);
+    assert_eq!(slot_store::core_for(d.path(), "STARFALL"), Core::Snes);
+
+    let (out_off, out_on) = swap.pair(Platform::Sfc, Core::Snes9x);
+    let (in_off, in_on) = swap.pair(Platform::Sfc, Core::Snes);
+    let out = frame(&app);
+    assert!(tex_at(&out, swap.socket).is_some(), "SFC main socket covers the baked QFP");
+    assert!(tex_at(&out, swap.bare_sfc).is_some(), "SFC swap uses the bare companion plate");
+    assert!(turned_at(&out, out_off).is_some() && turned_at(&out, in_on).is_some());
+
+    // Crossing at ~420 ms: supafaust on the upper arc, snes9x on the lower arc.
+    app.update(0.42);
+    let out = frame(&app);
+    let (_, in_rect, in_turn) = turned_at(&out, in_off).expect("incoming supafaust off LED");
+    let (_, out_rect, out_turn) = turned_at(&out, out_off).expect("outgoing snes9x off LED");
+    let in_cy = in_rect[1] + in_rect[3] / 2.0;
+    let out_cy = out_rect[1] + out_rect[3] / 2.0;
+    assert!(in_cy < out_cy - 90.0, "SFC arcs need clear separation: {in_cy} vs {out_cy}");
+    assert!(in_turn < 0.0 && out_turn > 0.0, "opposite banking on SFC");
+
+    // Locked (~820 ms): lit sprites at their destination sockets + main white bracket.
+    app.update(0.40);
+    let out = frame(&app);
+    let (_, landed_in, _) = turned_at(&out, in_on).expect("supafaust lit in the SFC main socket");
+    let (_, landed_out, _) = turned_at(&out, out_on).expect("snes9x lit in the expansion bay");
+    let (dx, dy) = sp::offset();
+    assert!((landed_in[0] + landed_in[2] / 2.0 - (266.0 + dx)).abs() < 1.5);
+    assert!((landed_in[1] + landed_in[3] / 2.0 - (242.0 + dy)).abs() < 1.5);
+    assert!((landed_out[0] + landed_out[2] / 2.0 - (624.5 + dx)).abs() < 1.5);
+    assert!((landed_out[1] + landed_out[3] / 2.0 - (207.0 + dy)).abs() < 1.5);
+    let expected_main = [
+        sp::CORE_CENTER_X + dx - sp::WHITE_FRAME_MAIN_W / 2.0,
+        sp::CORE_CENTER_Y + dy - sp::WHITE_FRAME_MAIN_H / 2.0,
+        sp::WHITE_FRAME_MAIN_W,
+        sp::WHITE_FRAME_MAIN_H,
+    ];
+    let (_, main_frame) = tex_at(&out, white_frame).expect("SFC bracket locked on new main core");
+    assert!(near(main_frame, expected_main));
+    assert!(tex_at(&out, swap.bare_sfc).is_some(), "bare plate stays through the settle");
+
+    app.update(0.5);
+    assert_eq!(app.core_picker(), None, "SFC swap 900 ms + close 320 ms finished");
+}
+
+#[test]
+fn gbc_promoting_armgba_returns_outgoing_mgba_to_the_upper_bay_and_keeps_gpsp_lower() {
+    let d = common::tmp_root_with_gb_carts(&["Tetris", "Zzz"]);
+    let gb = d.path().join("Games/GB");
+    let gbc = d.path().join("Games/GBC");
+    let _ = std::fs::remove_dir(&gbc);
+    std::fs::rename(&gb, &gbc).expect("move fixture cartridges into Games/GBC");
+    install_armgba(d.path());
+    let (_d, mut app) = booted_on_shelf(d);
+    fake_picker_faces(&mut app);
+    let swap = fake_swap_faces(&mut app);
+    let ext = TexId::from_raw(950);
+    let bracket = TexId::from_raw(951);
+    let caret = TexId::from_raw(952);
+    let standby_arm = TexId::from_raw(953);
+    let standby_gpsp = TexId::from_raw(954);
+    let standby_mgba = TexId::from_raw(955);
+    let mut standby = vec![TexId::from_raw(0); Core::EVERY.len()];
+    standby[Core::Armgba.index()] = standby_arm;
+    standby[Core::Gpsp.index()] = standby_gpsp;
+    standby[Core::Mgba.index()] = standby_mgba;
+    app.set_gbc_art_faces(ext, standby, bracket, caret);
+
+    app.apply(Action::GbaDown(Btn::Start));
+    app.update(0.5);
+    app.apply(Action::GbaDown(Btn::Right)); // gpSP, standby index 0 (lower bay)
+    app.apply(Action::GbaDown(Btn::Right)); // armGBA, standby index 1 (upper bay)
+    assert_eq!(app.core_picker(), Some(Core::Armgba));
+    app.apply(Action::GbaDown(Btn::A));
+    assert_eq!(app.core_picker_active(), Some(Core::Armgba));
+    assert_eq!(app.core_picker_standby(), vec![Core::Mgba, Core::Gpsp]);
+
+    // Lands ~820 ms after the press: outgoing mGBA fills the upper bay armGBA vacated;
+    // untouched gpSP stays on its lower-bay idle texture instead of being shuffled up.
+    app.update(0.82);
+    let out = frame(&app);
+    let (_, out_on) = swap.pair(Platform::Gbc, Core::Mgba);
+    let (_, landed_out, _) = turned_at(&out, out_on).expect("outgoing mGBA lit on companion board");
+    assert!((landed_out[0] + landed_out[2] / 2.0 - 500.8).abs() < 1.5, "mGBA center x {:?}", landed_out);
+    assert!((landed_out[1] + landed_out[3] / 2.0 - 212.4).abs() < 1.5, "mGBA must land in the upper bay");
+    let (bx, by, bw, bh) = slot_ui::gbc_picker::extension_bay_rect(1);
+    let (_, gpsp_rect) = tex_at(&out, standby_gpsp).expect("untouched gpSP stays drawn");
+    assert!(near(gpsp_rect, [bx.round(), by.round(), bw, bh]), "gpSP must keep the lower bay: {gpsp_rect:?}");
+    assert!(turned_at(&out, swap.pair(Platform::Gbc, Core::Armgba).1).is_some());
+    assert!(tex_at(&out, swap.socket).is_some());
 }

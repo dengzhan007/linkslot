@@ -25,6 +25,18 @@ pub const LIFT_MS: Millis = 260;
 pub const OPEN_MS: Millis = SLIDE_MS + LIFT_MS;
 pub const CLOSE_MS: Millis = 320;
 pub const HOP_MS: Millis = 180;
+/// 单主核心换芯动画时长（与 `slot_ui::core_swap::SWAP_MS` 一致）；合盖从其结束后开始。
+pub const EXCHANGE_MS: Millis = slot_ui::core_swap::SWAP_MS as Millis;
+
+/// 一次进行中的「双芯换位」：原主芯 `from` 与刚确认的待机芯 `to` 对调；
+/// `bay` 是 `to` 原来所在的待机位下标（0=上仓，1=下仓），也就是 `from` 的落点。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Exchange {
+    pub started: Millis,
+    pub from: Core,
+    pub to: Core,
+    pub bay: usize,
+}
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Press {
@@ -98,6 +110,10 @@ pub struct CorePicker {
     options: Vec<Core>,
     /// 非空 = 共享的「单主核心 + 扩展板待机位」模型（GBA / SFC / MD）。
     gba: Option<GbaState>,
+    /// 单主核心模型是否启用 900 ms 双芯换位动画（GBA / GB / GBC / SFC 为 true；FC / MD 保持现状）。
+    animate_swap: bool,
+    /// 已确认待机核心后的换芯动画；保留到合盖结束、picker 被丢弃。
+    exchange: Option<Exchange>,
     /// 2 核模式下选中的 options 下标；3 核模式下是选中核心的 options 下标。
     seat: usize,
     /// 正在/将要运行的核心 index（3 核模式下贴“运行”标签）。
@@ -120,6 +136,8 @@ impl CorePicker {
         let mut picker = CorePicker {
             options,
             gba: None,
+            animate_swap: false,
+            exchange: None,
             seat,
             active: seat,
             three: None,
@@ -154,6 +172,8 @@ impl CorePicker {
                 standby,
                 focus: GbaFocus::Main,
             }),
+            animate_swap: false,
+            exchange: None,
             seat: seat_index,
             active: seat_index,
             three: None,
@@ -167,9 +187,17 @@ impl CorePicker {
         }
     }
 
-    /// 兼容 GBA v4 既有调用名；实现与 MD 完全共用 `open_single_main`。
+    /// GBA 单主核心选择器：与 `open_single_main` 共用座位/焦点模型，但确认待机核心时
+    /// 播放经拍板的 900 ms 双芯换位动画。
     pub fn open_gba(seat: Core, options: Vec<Core>, now: Millis) -> Self {
-        Self::open_single_main(seat, options, now)
+        Self::open_single_main_animated(seat, options, now)
+    }
+
+    /// 单主核心 + 双芯换位动画（GBA / GB / GBC / SFC）。
+    pub fn open_single_main_animated(seat: Core, options: Vec<Core>, now: Millis) -> Self {
+        let mut picker = Self::open_single_main(seat, options, now);
+        picker.animate_swap = true;
+        picker
     }
 
     /// 3 核选择器：`alt` 是上次热插槽里的替代核心（gpSP / armGBA）。
@@ -271,6 +299,11 @@ impl CorePicker {
 
     pub fn is_three(&self) -> bool {
         self.three.is_some()
+    }
+
+    /// 本次换芯动画（若有）；从确认待机核心起一直保留到 picker 合盖结束。
+    pub fn exchange(&self) -> Option<Exchange> {
+        self.exchange
     }
 
     pub fn layout(&self) -> Option<ThreeLayout> {
@@ -472,6 +505,7 @@ impl CorePicker {
                     let Some(chosen) = gba.standby.get(i).copied() else {
                         return Outcome::Nothing;
                     };
+                    let outgoing = gba.active;
                     gba.active = chosen;
                     // Keep the expansion board in the stable installed order (U3, U4),
                     // regardless of which standby slot was confirmed; the outgoing
@@ -488,7 +522,21 @@ impl CorePicker {
                         .position(|core| *core == chosen)
                         .unwrap_or(self.seat);
                     self.seat = self.active;
-                    self.begin_close(now);
+                    if self.animate_swap {
+                        self.exchange = Some(Exchange {
+                            started: now,
+                            from: outgoing,
+                            to: chosen,
+                            bay: i,
+                        });
+                        // 换芯期间 `close.is_some()` 同时承担输入锁；合盖从 900 ms 后才开始。
+                        self.close = Some(Close {
+                            started: now.saturating_add(EXCHANGE_MS),
+                            from: 1.0,
+                        });
+                    } else {
+                        self.begin_close(now);
+                    }
                     Outcome::Write(chosen)
                 }
             },

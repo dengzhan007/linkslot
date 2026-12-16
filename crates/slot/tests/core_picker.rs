@@ -1,5 +1,6 @@
 use slot::core_picker::{
-    CorePicker, GbaFocus, Outcome, Press, ThreeLayout, CLOSE_MS, HOP_MS, LIFT_MS, OPEN_MS, SLIDE_MS,
+    CorePicker, Exchange, GbaFocus, Outcome, Press, ThreeLayout, CLOSE_MS, EXCHANGE_MS, HOP_MS,
+    LIFT_MS, OPEN_MS, SLIDE_MS,
 };
 use slot_store::Core;
 use slot_ui::Millis;
@@ -214,7 +215,19 @@ fn gba_keep_on_each_standby_promotes_it_and_returns_the_outgoing_core_to_a_stabl
     assert_eq!(p.gba_focus(), Some(GbaFocus::Main));
     assert_eq!(p.standby(), &[Core::Mgba, Core::Armgba]);
     assert!(p.closing());
-    assert!(p.finished(200 + CLOSE_MS));
+    assert_eq!(
+        p.exchange(),
+        Some(Exchange {
+            started: 200,
+            from: Core::Mgba,
+            to: Core::Gpsp,
+            bay: 0,
+        })
+    );
+    // The 900 ms dual-chip exchange still owns the page; the existing 320 ms close follows it.
+    assert!(!p.finished(200 + EXCHANGE_MS));
+    assert_eq!(p.openness(200 + EXCHANGE_MS - 1), 1.0);
+    assert!(p.finished(200 + EXCHANGE_MS + CLOSE_MS));
 
     // Confirming the second standby is the same single-seat model, not the old tray hot-swap.
     let mut p = opened_gba(Core::Mgba, gba_three(), 1000);
@@ -226,6 +239,69 @@ fn gba_keep_on_each_standby_promotes_it_and_returns_the_outgoing_core_to_a_stabl
     assert_eq!(p.gba_focus(), Some(GbaFocus::Main));
     assert_eq!(p.standby(), &[Core::Mgba, Core::Gpsp]);
     assert!(p.closing());
+    assert_eq!(
+        p.exchange(),
+        Some(Exchange {
+            started: 1003,
+            from: Core::Mgba,
+            to: Core::Armgba,
+            bay: 1,
+        })
+    );
+}
+
+#[test]
+fn gba_exchange_locks_input_until_the_animation_and_close_both_finish() {
+    let mut p = opened_gba(Core::Mgba, gba_three(), 0);
+    p.press(Press::Right, 100);
+    assert_eq!(p.press(Press::Keep, 200), Outcome::Write(Core::Gpsp));
+    for at in [201, 500, 200 + EXCHANGE_MS - 1] {
+        assert_eq!(p.press(Press::Left, at), Outcome::Nothing);
+        assert_eq!(p.press(Press::Right, at), Outcome::Nothing);
+        assert_eq!(p.press(Press::Keep, at), Outcome::Nothing);
+        assert_eq!(p.press(Press::Back, at), Outcome::Nothing);
+        assert_eq!(p.active(), Core::Gpsp, "the confirmed core never flips back mid-swap");
+        assert_eq!(p.exchange().map(|e| e.started), Some(200));
+    }
+    assert!(!p.finished(200 + EXCHANGE_MS + CLOSE_MS - 1));
+    assert!(p.finished(200 + EXCHANGE_MS + CLOSE_MS));
+}
+
+#[test]
+fn confirming_the_core_already_in_u1_skips_the_exchange() {
+    let mut p = opened_gba(Core::Mgba, gba_three(), 0);
+    assert_eq!(p.press(Press::Keep, 100), Outcome::Write(Core::Mgba));
+    assert_eq!(p.exchange(), None);
+    assert!(p.finished(100 + CLOSE_MS));
+}
+
+#[test]
+fn sfc_single_main_can_opt_into_the_same_900ms_exchange() {
+    let mut p = CorePicker::open_single_main_animated(Core::Snes9x, vec![Core::Snes9x, Core::Snes], 0);
+    p.start(0);
+    assert_eq!(p.press(Press::Right, 100), Outcome::Nothing);
+    assert_eq!(p.press(Press::Keep, 200), Outcome::Write(Core::Snes));
+    assert_eq!(
+        p.exchange(),
+        Some(Exchange {
+            started: 200,
+            from: Core::Snes9x,
+            to: Core::Snes,
+            bay: 0,
+        })
+    );
+    assert!(!p.finished(200 + EXCHANGE_MS));
+    assert!(p.finished(200 + EXCHANGE_MS + CLOSE_MS));
+}
+
+#[test]
+fn fc_keeps_the_immediate_swap_without_exchange_state() {
+    let mut p = CorePicker::open_single_main(Core::Nes, vec![Core::Nes, Core::Nestopia], 0);
+    p.start(0);
+    assert_eq!(p.press(Press::Right, 100), Outcome::Nothing);
+    assert_eq!(p.press(Press::Keep, 140), Outcome::Write(Core::Nestopia));
+    assert_eq!(p.exchange(), None);
+    assert!(p.finished(140 + CLOSE_MS), "FC keeps the original immediate close");
 }
 
 #[test]
