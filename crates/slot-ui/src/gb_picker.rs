@@ -9,8 +9,9 @@
 //! populate the GB motherboard.
 //!
 //! Runtime layers are deliberately separate:
-//! - [`game_title_face`] stamps the real cart stem in warm silkscreen ink inside the dark-green
-//!   `< GAME >` capsule (a blank capsule is baked into the plate);
+//! - [`link_save_face`] prints the fixed `LinkSave` wordmark in warm silkscreen ink inside the
+//!   dark-green capsule (a blank capsule is baked into the plate); the cart's game name is never
+//!   drawn on the opened PCB;
 //! - [`core_chip_face`] overlays the photographed mGBA label or a neutral alternate-core label
 //!   without changing any pin, frame or LED pixel;
 //! - [`extension_face`] / [`extension_chip_face`] expose the current GBC sage-olive independent
@@ -26,7 +27,6 @@
 use slot_store::{Cart, Core};
 
 use crate::art;
-use crate::board;
 use crate::cart::CartFace;
 
 const STAGE_PNG: &[u8] = include_bytes!("../assets/gb/stage.png");
@@ -77,27 +77,12 @@ pub const CARET_H: f32 = STAGE_H * (31.0 / TEX_H);
 pub const STANDBY_LIFT: f32 = 2.4;
 pub const STANDBY_REST_ALPHA: f32 = 0.92;
 
-/// Centre of the fixed cloud-save QFP on the new GB motherboard, in native GB stage texels.
-/// The photographed GBC cloud-save QFP was moved by (-48,+18) to the lower-right GB seat.
-pub const SYNC_CHIP_TEX_CX: f32 = 986.0;
-pub const SYNC_CHIP_TEX_CY: f32 = 875.0;
-pub const SYNC_CHIP_CENTER_X: f32 = STAGE_X + STAGE_W * SYNC_CHIP_TEX_CX / TEX_W;
-pub const SYNC_CHIP_CENTER_Y: f32 = STAGE_Y + STAGE_H * SYNC_CHIP_TEX_CY / TEX_H;
 /// Native stage rectangle of the photographed cloud-save QFP body (same layout as GBC).
 /// The selected sync mod's 118×106 QFP cut-out is scaled into this rectangle.
 pub const SYNC_QFP_TEX_X: u32 = 855;
 pub const SYNC_QFP_TEX_Y: u32 = 738;
 pub const SYNC_QFP_TEX_W: u32 = 264;
 pub const SYNC_QFP_TEX_H: u32 = 277;
-
-/// GB cloud-sync chooser camera at full lift. The portrait card closes in on the photographed
-/// lower-right cloud QFP while keeping its whole silhouette above the shared bottom legend and
-/// leaving the right margin for the selected sync-module tag (mirrors GBC's photographic flow).
-pub const SYNC_VIEW_ZOOM: f32 = 1.32;
-pub const SYNC_VIEW_FOCUS_X: f32 = 330.0;
-pub const SYNC_VIEW_FOCUS_Y: f32 = 205.0;
-pub const SYNC_VIEW_TAG_X: f32 = 584.0;
-pub const SYNC_VIEW_TAG_Y: f32 = 218.0;
 
 /// Native GB stage rectangle containing the fixed cloud-save lens and its complete soft halo.
 /// This is the approved GBC LED photo patch at its new GB seat: original GBC texel (936,908)
@@ -116,11 +101,16 @@ const EXT_BAY_TEX: [(f32, f32, f32, f32); 2] =
 const EXT_BODY_TEX: [(f32, f32, f32, f32); 2] =
     [(42.0, 138.0, 210.0, 208.0), (43.0, 454.0, 200.0, 202.0)];
 
-/// Runtime ROM title face at native photographic density.
-pub const TITLE_W: u32 = 284;
-pub const TITLE_H: u32 = 72;
+/// Runtime `LinkSave` wordmark face at native photographic density. The GB capsule interior is
+/// about 383×49 texels, so the wordmark is height-fitted with slightly wider tracking.
+pub const TITLE_W: u32 = 304;
+pub const TITLE_H: u32 = 66;
 pub const TITLE_CENTER_X: u32 = 590;
 pub const TITLE_CENTER_Y: u32 = 1147;
+const TITLE_MAX_W: f32 = 272.0;
+const TITLE_MAX_H: f32 = 66.0;
+const TITLE_BASE_PX: f32 = 54.0;
+const TITLE_MIN_PX: f32 = 24.0;
 
 /// Centre the portrait GB card + its independent companion board on narrower 640-wide canvases
 /// and lift the whole pair on taller square panels.
@@ -161,10 +151,19 @@ fn over_pixel(dst: &mut [u8], sr: u8, sg: u8, sb: u8, sa: f32) {
     dst[3] = (out_a.clamp(0.0, 1.0) * 255.0).round() as u8;
 }
 
-/// Real selected game name in warm ivory silkscreen, inheriting the GBC label face so both
-/// photographic cartridges share the same typography. Empty stems leave the baked capsule blank.
-pub fn game_title_face(stem: &str) -> CartFace {
-    crate::gbc_picker::game_title_face(stem)
+/// Fixed `LinkSave` wordmark in warm ivory silkscreen, using the same embedded label face and
+/// ink as GBC but fitted to GB's shallower, wider capsule. It never changes with the cartridge.
+pub fn link_save_face() -> CartFace {
+    crate::pcb_mark::wordmark_face(
+        TITLE_W,
+        TITLE_H,
+        TITLE_MAX_W,
+        TITLE_MAX_H,
+        TITLE_BASE_PX,
+        TITLE_MIN_PX,
+        0.10,
+        MARK_INK,
+    )
 }
 
 /// Active-core label: mGBA keeps its photographed pixels; promoted gpSP / armGBA restamp only the
@@ -240,8 +239,8 @@ fn uses_baked_warm_smoke(cart: &Cart) -> bool {
     cart.shell.is_none() && crate::shell::shell_for(cart).colour == crate::shell::DMG_SHELL.colour
 }
 
-/// Runtime GB cartridge: approved warm-smoke photograph with the real selected stem engraved in
-/// the bottom silkscreen capsule. PCB and both core QFPs are never recoloured.
+/// Runtime GB cartridge: approved warm-smoke photograph with the fixed `LinkSave` wordmark
+/// printed in the bottom silkscreen capsule. PCB and both core QFPs are never recoloured.
 pub fn stage_face(cart: &Cart) -> CartFace {
     stage_face_for_mod(cart, None)
 }
@@ -265,15 +264,9 @@ pub fn stage_face_for_sync(
             Some((145, 103, 1243, 1370)),
         );
     }
-    let mark = game_title_face(&cart.stem);
-    let lines = board::rom_marking(&cart.stem).len();
-    let centre_y = TITLE_CENTER_Y.saturating_sub(match lines {
-        0 | 1 => 0,
-        2 => 2,
-        _ => 4,
-    });
+    let mark = link_save_face();
     let ox = TITLE_CENTER_X as i32 - TITLE_W as i32 / 2;
-    let oy = centre_y as i32 - TITLE_H as i32 / 2;
+    let oy = TITLE_CENTER_Y as i32 - TITLE_H as i32 / 2;
     for y in 0..mark.h {
         for x in 0..mark.w {
             let si = ((y * mark.w + x) * 4) as usize;

@@ -403,6 +403,8 @@
     "web.overview.web_port": "内置 HTTP 服务 · 端口 {port}",
     "web.overview.read_failed": "读取失败",
     "web.status.connection_lost": "连接断开",
+    "web.update.available": "管理页面已更新，请刷新页面以使用最新功能。",
+    "web.update.refresh": "立即刷新",
     "web.error.device_status": "无法读取设备状态",
     "web.overview.online": "{ssid} · 在线",
     "web.overview.wifi_off": "WiFi 未连接",

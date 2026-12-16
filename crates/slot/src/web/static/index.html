@@ -6,9 +6,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#1a1a2e">
+<meta name="slot-asset-version" content="__SLOT_ASSET_VERSION__">
 <title data-i18n="web.page.title">linkSlot · Slot 掌机管理</title>
 <link rel="icon" type="image/svg+xml" href="/icon.svg">
-<link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/app.css?v=__SLOT_ASSET_VERSION__">
 </head>
 <body>
 
@@ -1837,6 +1838,10 @@
     </div>
   </div>
 </div>
+<div class="web-update-banner hidden" id="webUpdateNotice" role="status" aria-live="polite">
+  <span data-i18n="web.update.available">管理页面已更新，请刷新页面以使用最新功能。</span>
+  <button type="button" class="btn primary" id="webUpdateRefresh" data-i18n="web.update.refresh">立即刷新</button>
+</div>
 <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
 <dialog id="savePickDialog" class="modal save-pick-dialog" aria-labelledby="savePickTitle">
   <div class="dialog-head">
@@ -1900,6 +1905,6 @@
   </div>
 </dialog>
 <input type="file" id="uploadInput" hidden>
-<script src="/app.js"></script>
+<script src="/app.js?v=__SLOT_ASSET_VERSION__"></script>
 </body>
 </html>

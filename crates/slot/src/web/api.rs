@@ -368,6 +368,7 @@ fn status(shared: &Shared) -> Response {
             "web": {
                 "port": shared.port,
                 "url": &shared.url,
+                "asset_version": super::assets::asset_version(),
             },
             "network": wifi,
             "storage": storage,

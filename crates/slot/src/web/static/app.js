@@ -19,6 +19,12 @@
   var ROM_BATCH = 40;
   var SAVE_BATCH = 10;
   var EXPORT_PLAN_KEY = 'linkslot.exportPlan.v1';
+  // The build identity embedded in this page's stamped CSS/JS URLs and meta tag.
+  // /api/status reports the identity of the scripts the device is serving now.
+  var PAGE_ASSET_VERSION = (function () {
+    var meta = document.querySelector('meta[name="slot-asset-version"]');
+    return meta ? String(meta.getAttribute('content') || '') : '';
+  })();
 
   var state = {
     modGroupsClosed: {},
@@ -99,6 +105,7 @@
     uploadXhr: null,
     toastTimer: null,
     offlineNotified: false,
+    pageUpdateAvailable: false,
     achGame: null,
     achTab: 'public'
   };
@@ -399,6 +406,20 @@
   function showError(error, fallback) {
     var message = error && error.message ? error.message : fallback || t('web.error.operation');
     toast(message, 'error', 6000);
+  }
+
+  // An already-open tab keeps running the JS it loaded with.  When the device is
+  // upgraded underneath it, /api/status reports a different embedded asset
+  // identity; show a persistent manual refresh action instead of reloading
+  // under an in-progress upload/sync.
+  function checkPageUpdate(status) {
+    var latest = status && status.web && status.web.asset_version;
+    if (!PAGE_ASSET_VERSION || !latest || latest === PAGE_ASSET_VERSION) return;
+    if (state.pageUpdateAvailable) return;
+    state.pageUpdateAvailable = true;
+    var notice = $('webUpdateNotice');
+    if (notice) notice.classList.remove('hidden');
+    toast(t('web.update.available'), 'warn', 8000);
   }
 
   // --------------------------------------------------------------- 网络请求
@@ -824,6 +845,7 @@
       .then(function (status) {
         state.status = status;
         state.offlineNotified = false;
+        checkPageUpdate(status);
         renderStatus();
         applyWritable();
         return status;
@@ -15071,6 +15093,14 @@
     if ($('upgradeUpload')) $('upgradeUpload').addEventListener('click', uploadUpgrade);
   }
 
+  function bindPageUpdate() {
+    var button = $('webUpdateRefresh');
+    if (!button) return;
+    button.addEventListener('click', function () {
+      window.location.reload();
+    });
+  }
+
   // ------------------------------------------------------------- 扩展包
 
   function loadPacks() {
@@ -15671,6 +15701,7 @@
     bindShots();
     bindScan();
     bindUpgrade();
+    bindPageUpdate();
     bindLogExport();
     bindPacks();
     bindSettings();

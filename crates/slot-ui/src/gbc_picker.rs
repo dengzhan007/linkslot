@@ -5,7 +5,7 @@
 //! canvas:
 //! - the real opened polycarbonate shell hugs the emerald solder-mask PCB; the white studio
 //!   backdrop has been cut to transparent, and the `MATCHA` silkscreen lettering inside the
-//!   pill has been cleaned away so the selected cart stem can be engraved at runtime;
+//!   pill has been cleaned away so the fixed `LinkSave` wordmark can be printed at runtime;
 //! - the left QFP is the active core seat (mGBA photographed in place); the right QFP is the
 //!   fixed cloud-save co-processor (`LS-SYNC 云存档`), both with their lit mint activity pills;
 //! - `stage_shell_mask.png` marks every visible shell pixel (lid, side rims, lower rim) so a
@@ -13,8 +13,8 @@
 //!   explicit Clear finish or the neutral default clear plastic keeps the native transparent
 //!   grey-white photograph (never a violet cast); a red/blue/green custom shell dyes the plastic
 //!   while the PCB keeps its original photo pixels byte-for-byte;
-//! - the mask-ROM game title is engraved at runtime by [`stage_face`] in warm silkscreen
-//!   `MARK_INK` inside the bottom capsule.
+//! - the bottom capsule carries the static [`link_save_face`] in warm silkscreen `MARK_INK`.
+//!   The opened PCB never displays the cartridge's game name.
 //! - the right QFP (`LS-SYNC 云存档`) is also the cloud-sync focal point. Its photographed
 //!   mint lens can be re-lit as a moving ice-blue activity packet for the long-press preview;
 //!   [`cloud_led_sweep_frames`] recolours only that lens and its halo, leaving labels, pins,
@@ -31,7 +31,6 @@
 use slot_store::{Cart, Core, ShellFinish};
 
 use crate::art;
-use crate::board;
 use crate::cart::CartFace;
 use crate::text;
 
@@ -131,23 +130,18 @@ pub const STANDBY_LIFT: f32 = 2.4;
 /// Resting brightness of an unfocused installed standby core.
 pub const STANDBY_REST_ALPHA: f32 = 0.86;
 
-/// Runtime ROM title face at native photo density, centred inside the silkscreen capsule.
-pub const TITLE_W: u32 = 284;
-pub const TITLE_H: u32 = 72;
-pub const TITLE_CENTER_X: u32 = 675;
-pub const TITLE_CENTER_Y: u32 = 1305;
-const TITLE_MAX_W: f32 = 250.0;
-const TITLE_MAX_H: f32 = 58.0;
-const TITLE_BASE_PX: f32 = 60.0;
-const TITLE_MIN_PX: f32 = 15.0;
+/// Runtime `LinkSave` wordmark face at native photo density, centred inside the white silkscreen
+/// capsule. The capsule interior is about 295×59 texels; the 304×80 face only carries padding
+/// around the fitted glyphs.
+pub const TITLE_W: u32 = 304;
+pub const TITLE_H: u32 = 80;
+pub const TITLE_CENTER_X: u32 = 674;
+pub const TITLE_CENTER_Y: u32 = 1303;
+const TITLE_MAX_W: f32 = 280.0;
+const TITLE_MAX_H: f32 = 80.0;
+const TITLE_BASE_PX: f32 = 64.0;
+const TITLE_MIN_PX: f32 = 24.0;
 
-/// Centre of the fixed cloud-save QFP on the photographic main card, in native master texels.
-/// Used by the Y cloud-sync chooser: the camera pushes in on this chip, the breathing mint
-/// reticle orbits it and the selected sync-module tag unfolds into the right-hand margin.
-pub const SYNC_CHIP_TEX_CX: f32 = 1034.0;
-pub const SYNC_CHIP_TEX_CY: f32 = 857.0;
-pub const SYNC_CHIP_CENTER_X: f32 = STAGE_X + STAGE_W * SYNC_CHIP_TEX_CX / TEX_W;
-pub const SYNC_CHIP_CENTER_Y: f32 = STAGE_Y + STAGE_H * SYNC_CHIP_TEX_CY / TEX_H;
 /// Native stage rectangle occupied by the photographed right-hand cloud-save QFP body.
 /// A mod's 118×106 QFP cut-out is scaled into this rectangle so the selected sync
 /// service replaces the baked `云存档` face without disturbing its pins or frame.
@@ -155,15 +149,6 @@ pub const SYNC_QFP_TEX_X: u32 = 903;
 pub const SYNC_QFP_TEX_Y: u32 = 720;
 pub const SYNC_QFP_TEX_W: u32 = 264;
 pub const SYNC_QFP_TEX_H: u32 = 277;
-
-/// GBC cloud-sync chooser camera at full lift. The portrait card closes in from the regular
-/// picker, keeping its whole silhouette above the shared bottom legend and leaving the right
-/// margin for the module tag. GBA uses its own 1.17× camera on the landscape board.
-pub const SYNC_VIEW_ZOOM: f32 = 1.32;
-pub const SYNC_VIEW_FOCUS_X: f32 = 330.0;
-pub const SYNC_VIEW_FOCUS_Y: f32 = 205.0;
-pub const SYNC_VIEW_TAG_X: f32 = 584.0;
-pub const SYNC_VIEW_TAG_Y: f32 = 218.0;
 
 /// Native photo rectangle containing the fixed cloud-save LED and its complete soft halo.
 /// Every activity frame is an opaque RGBA patch of this size: pixels outside the LED geometry
@@ -295,71 +280,25 @@ pub fn uses_native_clear_shell(cart: &Cart) -> bool {
     hi.saturating_sub(lo) <= 24 && hi >= 96
 }
 
-fn title_centre_y(lines: usize) -> u32 {
-    match lines {
-        0 | 1 => TITLE_CENTER_Y,
-        2 => TITLE_CENTER_Y - 2,
-        _ => TITLE_CENTER_Y - 4,
-    }
-}
-
-/// Dynamic silkscreen engraving for the selected cart, inside the bottom capsule.
-/// Uses the existing `board::rom_marking` line splitter (cleaned uppercase stem, up to three
-/// lines) and fits it into `TITLE_MAX_W × TITLE_MAX_H` native photo texels.
-pub fn game_title_face(stem: &str) -> CartFace {
-    let mut face = CartFace {
-        rgba: vec![0; (TITLE_W * TITLE_H * 4) as usize],
-        w: TITLE_W,
-        h: TITLE_H,
-    };
-    let lines = board::rom_marking(stem);
-    if lines.is_empty() || lines.iter().all(|line| line.trim().is_empty()) {
-        return face;
-    }
-    let Some(font) = text::label_font() else {
-        return face;
-    };
-    let count = lines.len() as f32;
-    let (mut px, max_w, max_h) = match lines.len() {
-        0 | 1 => (TITLE_BASE_PX, TITLE_MAX_W, TITLE_MAX_H),
-        2 => (TITLE_BASE_PX * 0.72, TITLE_MAX_W, TITLE_MAX_H),
-        _ => (TITLE_BASE_PX * 0.60, TITLE_MAX_W, TITLE_MAX_H),
-    };
-    // Keep the photo's clean sans tracking; zero tracking lets longer stems stay legible.
-    let tracking = 0.0_f32;
-    while px > TITLE_MIN_PX {
-        let widest = lines
-            .iter()
-            .map(|line| text::line_width(font, line, px, tracking))
-            .fold(0.0_f32, f32::max);
-        let block_h = text::line_height(px) * count;
-        if widest <= max_w && block_h <= max_h {
-            break;
-        }
-        px -= 0.25;
-    }
-    let layout = text::Layout {
-        lines,
-        px,
-        tracking,
-    };
-    let cov = text::coverage(TITLE_W, TITLE_H, &layout);
-    for (i, mask) in cov.into_iter().enumerate() {
-        if mask > 0 {
-            face.rgba[i * 4..i * 4 + 4].copy_from_slice(&[
-                MARK_INK[0],
-                MARK_INK[1],
-                MARK_INK[2],
-                mask,
-            ]);
-        }
-    }
-    face
+/// Static `LinkSave` silkscreen wordmark inside the bottom capsule, shared verbatim by GBC and
+/// GB (which places the same face on its own capsule). It is independent of the cartridge stem.
+pub fn link_save_face() -> CartFace {
+    crate::pcb_mark::wordmark_face(
+        TITLE_W,
+        TITLE_H,
+        TITLE_MAX_W,
+        TITLE_MAX_H,
+        TITLE_BASE_PX,
+        TITLE_MIN_PX,
+        0.0,
+        MARK_INK,
+    )
 }
 
 /// Final runtime stage: opened clear-shell GBC picture dyed from `shell_for(cart).colour`,
-/// with the real selected game title engraved in the silkscreen capsule. The PCB rectangle
-/// (including chips, silkscreen and gold fingers) is never recoloured.
+/// with the fixed `LinkSave` wordmark in the white silkscreen capsule. The cartridge's game
+/// name is never drawn on the PCB, and the PCB rectangle (chips, silkscreen, gold fingers) is
+/// never recoloured.
 pub fn stage_face(cart: &Cart) -> CartFace {
     stage_face_for_mod(cart, None)
 }
@@ -383,10 +322,9 @@ pub fn stage_face_for_sync(
             STAGE_SHELL_MASK_PNG,
         );
     }
-    let mark = game_title_face(&cart.stem);
-    let lines = board::rom_marking(&cart.stem).len() as u32;
+    let mark = link_save_face();
     let ox = TITLE_CENTER_X as i32 - TITLE_W as i32 / 2;
-    let oy = title_centre_y(lines as usize) as i32 - TITLE_H as i32 / 2;
+    let oy = TITLE_CENTER_Y as i32 - TITLE_H as i32 / 2;
     for y in 0..mark.h {
         for x in 0..mark.w {
             let si = ((y * mark.w + x) * 4) as usize;

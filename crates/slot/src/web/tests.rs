@@ -1582,6 +1582,11 @@ fn status_json_shape() {
     assert!(value["uptime_secs"].as_u64().is_some());
     assert_eq!(value["web"]["port"], 18080);
     assert!(value["web"]["url"].as_str().unwrap().starts_with("http://"));
+    assert_eq!(
+        value["web"]["asset_version"],
+        crate::web::assets::asset_version(),
+        "status must identify the embedded manager build so open pages can prompt for refresh"
+    );
     assert_eq!(value["network"]["connected"], false);
     assert_eq!(value["storage"]["games"], 2);
     assert_eq!(value["storage"]["states"], 3);

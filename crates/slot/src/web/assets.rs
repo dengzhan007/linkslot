@@ -35,6 +35,35 @@ const CACHE_CONTROL: &str = "no-store";
 /// it for a day so a second visit does not re-download a megabyte.
 const CORE_CACHE_CONTROL: &str = "private, max-age=86400";
 
+/// Identity of this build's embedded Web manager scripts.  Dirty local builds get a suffix so
+/// editing the importer without committing never reuses the previous clean build's URL.
+pub(crate) fn asset_version() -> &'static str {
+    static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VERSION
+        .get_or_init(|| {
+            let hash = env!("SLOT_GIT_HASH");
+            if env!("SLOT_GIT_DIRTY") == "1" {
+                format!("{hash}-dirty")
+            } else {
+                hash.to_string()
+            }
+        })
+        .as_str()
+}
+
+/// Version-stamp the manager page's CSS/JS URLs with the build identity.  The
+/// plain `/app.js` URL was reused across firmware upgrades, so a stale browser
+/// copy of the old mod importer could silently drop newer mod-owned artwork
+/// (`sync-pcb-*.png`).  A per-build query makes every upgrade a fresh URL even
+/// if an intermediate cache ignored `no-store`.  The same identity is embedded
+/// as a meta tag and returned by `/api/status` so an already-open page can
+/// notice that the device now serves a newer manager and offer a refresh.
+fn index_html() -> &'static str {
+    static HTML: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    HTML.get_or_init(|| INDEX_HTML.replace("__SLOT_ASSET_VERSION__", asset_version()))
+        .as_str()
+}
+
 /// Serve the manager page.  The Web UI keeps the original cyan SaveContinue
 /// style; the device's paper/warm preset only affects the handheld UI.
 pub fn route_with_theme(path: &str, _theme: &str) -> Response {
@@ -44,14 +73,14 @@ pub fn route_with_theme(path: &str, _theme: &str) -> Response {
     Response::new(
         200,
         "text/html; charset=utf-8",
-        INDEX_HTML.as_bytes().to_vec(),
+        index_html().as_bytes().to_vec(),
     )
     .with_header("Cache-Control", CACHE_CONTROL)
 }
 
 pub fn route(path: &str) -> Response {
     let response = match path {
-        "/" | "/index.html" => text("text/html; charset=utf-8", INDEX_HTML),
+        "/" | "/index.html" => text("text/html; charset=utf-8", index_html()),
         "/app.css" => text("text/css; charset=utf-8", APP_CSS),
         "/app.js" => text("application/javascript; charset=utf-8", APP_JS),
         "/icon.svg" | "/favicon.svg" | "/favicon.ico" => text("image/svg+xml", ICON_SVG),
@@ -211,6 +240,38 @@ mod tests {
             }
         }
         assert!(missing.is_empty(), "missing dynamic translations: {missing:?}");
+    }
+
+    #[test]
+    fn manager_assets_are_version_stamped_and_never_cached() {
+        let version = asset_version();
+        let page = route_with_theme("/", "cyan");
+        let body = String::from_utf8_lossy(&page.body);
+        assert!(body.contains(&format!("/app.css?v={version}")));
+        assert!(body.contains(&format!("/app.js?v={version}")));
+        assert!(body.contains(&format!(
+            "<meta name=\"slot-asset-version\" content=\"{version}\">"
+        )));
+        assert!(body.contains("id=\"webUpdateNotice\""));
+        assert!(body.contains("id=\"webUpdateRefresh\""));
+        assert!(APP_JS.contains("meta[name=\"slot-asset-version\"]"));
+        assert!(APP_JS.contains("function checkPageUpdate("));
+        assert!(APP_JS.contains("status.web.asset_version"));
+        assert!(APP_JS.contains("window.location.reload()"));
+        assert!(!body.contains("__SLOT_ASSET_VERSION__"));
+        let uncached = |response: &Response| {
+            response.headers.iter().any(|(name, value)| {
+                name.eq_ignore_ascii_case("cache-control") && value == "no-store"
+            })
+        };
+        assert!(uncached(&page), "the stamped manager HTML must not be cached");
+        for path in ["/app.js", "/app.css"] {
+            let asset = route(path);
+            assert_eq!(asset.status, 200);
+            assert!(uncached(&asset), "{path} must not be cached across upgrades");
+        }
+        let direct = route("/index.html");
+        assert!(String::from_utf8_lossy(&direct.body).contains(&format!("/app.js?v={version}")));
     }
 
     #[test]
@@ -447,8 +508,11 @@ mod tests {
 
     #[test]
     fn index_references_the_embedded_assets() {
-        assert!(INDEX_HTML.contains("href=\"/app.css\""));
-        assert!(INDEX_HTML.contains("src=\"/app.js\""));
+        let page = index_html();
+        let version = asset_version();
+        assert!(page.contains(&format!("href=\"/app.css?v={version}\"")));
+        assert!(page.contains(&format!("src=\"/app.js?v={version}\"")));
+        assert!(!page.contains("__SLOT_ASSET_VERSION__"));
         assert!(INDEX_HTML.contains("/icon.svg"));
         assert!(INDEX_HTML.contains("lang=\"zh-CN\""));
         assert!(INDEX_HTML.contains("viewport"));

@@ -195,32 +195,26 @@ pub fn sync_label_face(label: &str) -> CartFace {
     ink_face(SYNC_LABEL_TEX_W, SYNC_LABEL_TEX_H, label, 29.0, 12.0, 178.0, CHIP_INK)
 }
 
-/// Dynamic game-title engraving for the left ROM DIP, neutral MARK_INK grey.
-pub fn rom_title_face(stem: &str) -> CartFace {
-    let mut face = CartFace {
-        rgba: vec![0; (ROM_TITLE_TEX_W * ROM_TITLE_TEX_H * 4) as usize],
-        w: ROM_TITLE_TEX_W,
-        h: ROM_TITLE_TEX_H,
-    };
-    let title = stem.replace(['_', '-'], " ").trim().to_uppercase();
-    if title.is_empty() {
-        return face;
-    }
-    let Some(font) = text::label_font() else {
-        return face;
-    };
-    let layout = text::fit(font, &title, 250.0, 1, 34.0, 18.0);
-    for (i, a) in text::coverage(ROM_TITLE_TEX_W, ROM_TITLE_TEX_H, &layout).into_iter().enumerate() {
-        if a > 0 {
-            face.rgba[i * 4..i * 4 + 4].copy_from_slice(&[MARK_INK[0], MARK_INK[1], MARK_INK[2], a]);
-        }
-    }
-    face
+/// Static `LinkSave` wordmark stamped on the left ROM DIP in neutral `MARK_INK` grey. It is
+/// slightly larger than the old uppercase game-title engraving, preserves mixed case, and never
+/// changes with the selected cartridge.
+pub fn link_save_face() -> CartFace {
+    crate::pcb_mark::wordmark_face(
+        ROM_TITLE_TEX_W,
+        ROM_TITLE_TEX_H,
+        250.0,
+        56.0,
+        38.0,
+        20.0,
+        0.10,
+        MARK_INK,
+    )
 }
 
-/// Static baked FC cartridge interior + new PCB, with the selected game's title
-/// engraved dynamically on its left ROM DIP. The photographed opened-back plastic follows
-/// `shell_for(cart).colour`; the PCB, chips, gold contacts and cast shadows stay untouched.
+/// Static baked FC cartridge interior + new PCB, with the fixed `LinkSave` wordmark on its left
+/// ROM DIP. The cartridge's game name is never drawn on the PCB. The photographed opened-back
+/// plastic follows `shell_for(cart).colour`; the PCB, chips, gold contacts and cast shadows stay
+/// untouched.
 pub fn stage_face(cart: &Cart) -> CartFace {
     stage_face_for_mod(cart, None)
 }
@@ -237,8 +231,8 @@ pub fn stage_face_for_sync(
     fallback_label: Option<&str>,
 ) -> CartFace {
     let mut face = decode_asset(STAGE_PNG);
-    let mark = rom_title_face(&cart.stem);
-    // Stage texture is 2× logical. Centre the title face on the ROM DIP's screen centre.
+    let mark = link_save_face();
+    // Stage texture is 2× logical. Centre the wordmark face on the ROM DIP's screen centre.
     let ox = (ROM_TITLE_CX * 2.0 - mark.w as f32 / 2.0).round() as u32;
     let oy = (ROM_TITLE_CY * 2.0 - mark.h as f32 / 2.0).round() as u32;
     for y in 0..mark.h {

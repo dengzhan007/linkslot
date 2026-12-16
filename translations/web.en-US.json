@@ -403,6 +403,8 @@
     "web.overview.web_port": "Built-in HTTP service · port {port}",
     "web.overview.read_failed": "Read failed",
     "web.status.connection_lost": "Connection lost",
+    "web.update.available": "The management page has been updated. Refresh to use the latest version.",
+    "web.update.refresh": "Refresh now",
     "web.error.device_status": "Could not read the device status",
     "web.overview.online": "{ssid} · Online",
     "web.overview.wifi_off": "Wi-Fi not connected",

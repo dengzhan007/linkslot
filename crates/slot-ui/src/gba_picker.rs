@@ -12,7 +12,8 @@
 //! cartridge keeps the same plastic colour when opened, including the real outer silhouette,
 //! screw boss, side clips and lower rails.
 //! All lettering uses the upstream neutral inks: `#F2F2F2` on chips, `#EEF5E6`
-//! on the outline socket, `#BDBDBD` for ROM engraving.  No blue/mint text tint.
+//! on the outline socket, plus the warm green-white `CAPSULE_INK` silkscreen for the
+//! static `LinkSave` wordmark.  No blue/mint text tint.
 
 use slot_store::{Cart, Core};
 
@@ -527,34 +528,43 @@ fn stamp_centered_ink(
     }
 }
 
-/// Width-aware cartridge-name fitting: first shrink within the capsule, then truncate by whole
-/// Unicode characters and append an ellipsis. Native texture pixels (744×418 baseline).
-pub fn fitted_cart_name(stem: &str) -> (String, f32) {
-    let title = stem.trim().to_uppercase();
-    let Some(font) = text::label_font() else {
-        return (title, 30.0);
-    };
-    let width = |s: &str, px: f32| text::line_width(font, s, px, text::tracking(px));
-    let max_w = 140.0;
-    let mut px = 30.0_f32;
-    while px >= 25.0 && width(&title, px) > max_w {
-        px -= 0.5;
-    }
-    if width(&title, px) <= max_w {
-        return (title, px);
-    }
-    let chars: Vec<char> = title.chars().collect();
-    for cut in (1..chars.len()).rev() {
-        let mut trial: String = chars[..cut].iter().collect();
-        while trial.ends_with(char::is_whitespace) {
-            trial.pop();
+/// Warm green-white capsule silkscreen ink shared with the fixed GBA `LinkSave` wordmark.
+pub const CAPSULE_INK: [u8; 3] = [228, 236, 216];
+
+/// Static `LinkSave` wordmark printed inside the bottom white-outlined capsule of the GBA
+/// photographic stage. The capsule interior is about 162×33 texels; the face carries only
+/// transparent padding around the fitted mixed-case wordmark. The selected game's name is never
+/// drawn on the PCB.
+pub fn link_save_face() -> CartFace {
+    crate::pcb_mark::wordmark_face(180, 40, 152.0, 40.0, 32.0, 20.0, 0.05, CAPSULE_INK)
+}
+
+/// Overlay a transparent RGBA face centred on a logical point of a native stage texture.
+fn stamp_face_centred(face: &mut CartFace, mark: &CartFace, centre_x: f32, centre_y: f32) {
+    let ox = centre_x.round() as i32 - mark.w as i32 / 2;
+    let oy = centre_y.round() as i32 - mark.h as i32 / 2;
+    for y in 0..mark.h {
+        for x in 0..mark.w {
+            let si = ((y * mark.w + x) * 4) as usize;
+            let sa = mark.rgba[si + 3];
+            if sa == 0 {
+                continue;
+            }
+            let px = ox + x as i32;
+            let py = oy + y as i32;
+            if px < 0 || py < 0 || px >= face.w as i32 || py >= face.h as i32 {
+                continue;
+            }
+            let di = ((py as u32 * face.w + px as u32) * 4) as usize;
+            over_pixel(
+                &mut face.rgba[di..di + 4],
+                mark.rgba[si],
+                mark.rgba[si + 1],
+                mark.rgba[si + 2],
+                sa as f32 / 255.0,
+            );
         }
-        trial.push('…');
-        if width(&trial, px) <= max_w {
-            return (trial, px);
-        }
     }
-    ("…".into(), px)
 }
 
 /// Runtime opened GBA stage with the active core powered and its shallow-green LED lit.
@@ -777,7 +787,7 @@ fn fitted_active_core_px(label: &str) -> f32 {
 
 /// Artwork-only GBA stage: the active-core LED window is transparent until runtime lights it;
 /// the fixed cloud-save lens carries its unlit frosted glass colour, with labels baked on top.
-pub fn stage_face_unlit(cart: &Cart, active: Core) -> CartFace {
+pub fn stage_face_unlit(_cart: &Cart, active: Core) -> CartFace {
     let mut face = decode_asset(STAGE_PNG);
     let label_px = fitted_active_core_px(active.chip_text());
     stamp_centered_ink(
@@ -788,8 +798,8 @@ pub fn stage_face_unlit(cart: &Cart, active: Core) -> CartFace {
         171.0,
         [178, 182, 191],
     );
-    let (name, px) = fitted_cart_name(&cart.stem);
-    stamp_centered_ink(&mut face, &name, px, 302.5, 298.5, [228, 236, 216]);
+    let mark = link_save_face();
+    stamp_face_centred(&mut face, &mark, 302.5, 299.5);
     face
 }
 
@@ -801,8 +811,9 @@ pub fn stage_face_for(cart: &Cart, active: Core) -> CartFace {
 
 /// Runtime photographic stage with optional artwork supplied by the active sync mod. `skin_png`
 /// is that mod's `sync-pcb-gba.png` bytes; absent, malformed or wrong-sized artwork leaves the
-/// built-in LS-SYNC QFP finish in place. Active-core stamping, game name, interior shell dye and
-/// the lit core LED are applied identically whether or not a mod skin was accepted.
+/// built-in LS-SYNC QFP finish in place. Active-core stamping, the fixed `LinkSave` capsule
+/// wordmark, interior shell dye and the lit core LED are applied identically whether or not a mod
+/// skin was accepted.
 pub fn stage_face_for_mod(cart: &Cart, active: Core, skin_png: Option<&[u8]>) -> CartFace {
     stage_face_for_sync(cart, active, skin_png, None)
 }
