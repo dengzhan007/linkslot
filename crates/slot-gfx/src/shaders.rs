@@ -76,33 +76,6 @@ void main() {
     vec3 c = texture2D(u_game, uv).rgb;
     bool inside = all(greaterThanEqual(uv, u_pic.xy)) && all(lessThan(uv, u_pic.zw));
     if (!inside) {
-    } else if (u_mode > 6.5) {
-        // 反射：先由 REFLECT_FRAG 把慢响应残影叠进 u_game，这里再轻微柔化、
-        // 压出细像素栅格，并在画面上下各留一条柔和的玻璃反光带。
-        vec2 texel = 1.0 / u_src;
-        vec2 lo = u_pic.xy + 0.5 * texel;
-        vec2 hi = u_pic.zw - 0.5 * texel;
-        vec2 at = clamp(uv, lo, hi);
-        vec2 soft = texel * 0.85;
-        vec3 blurred = texture2D(u_game, at).rgb * 0.40;
-        blurred += texture2D(u_game, clamp(at + vec2(soft.x, 0.0), lo, hi)).rgb * 0.15;
-        blurred += texture2D(u_game, clamp(at - vec2(soft.x, 0.0), lo, hi)).rgb * 0.15;
-        blurred += texture2D(u_game, clamp(at + vec2(0.0, soft.y), lo, hi)).rgb * 0.15;
-        blurred += texture2D(u_game, clamp(at - vec2(0.0, soft.y), lo, hi)).rgb * 0.15;
-        vec3 tone = pow(clamp(blurred, 0.0, 1.0), vec3(0.93));
-        float luma = dot(tone, luma_coeff);
-        tone = mix(vec3(luma), tone, 1.06);
-        vec2 edge = min(f, 1.0 - f);
-        vec2 gap = 1.0 - smoothstep(vec2(0.035), vec2(0.14), edge);
-        tone *= 1.0 - gap.x * 0.15 - gap.y * 0.09 + gap.x * gap.y * 0.0135;
-        float top_d = (v_uv.y - 0.065) / 0.042;
-        float bottom_d = (v_uv.y - 0.935) / 0.045;
-        float top = exp(-top_d * top_d);
-        float bottom = exp(-bottom_d * bottom_d);
-        float across = 0.72 + 0.28 * smoothstep(0.0, 1.0, v_uv.x);
-        vec3 gloss = (top * vec3(0.10, 0.12, 0.145) + bottom * vec3(0.10, 0.105, 0.115)) * across;
-        tone += (1.0 - tone) * gloss;
-        c = clamp(tone, 0.0, 1.0);
     } else if (u_mode > 5.5) {
         // dot.glsl（Themaister，public domain）的忠实版：gamma 2.4、blend 0.65、
         // shine 0.05，不再混回原图。数值与 lcd3x.rs 的 halftone_* 常量一致。
@@ -202,22 +175,64 @@ void main() {
 }
 "#;
 
-/// 反射式 LCD 的慢响应：像素由亮转暗比由暗转亮快，每帧只向当前帧靠近一部分；
-/// 差值落到 8 位精度以内时直接收尾，避免残影永远拖着一档。与 `reflective.rs`
-/// 的 `response()` / `settle()` 保持同一套数值。
-pub const REFLECT_FRAG: &str = r#"
+/// 屏幕反射（漏光）的 3×3 盒式模糊：把当前游戏帧按源纹素九宫格取平均，写入与源帧
+/// 同分辨率的 `blur` 目标。展平成九次采样，避免部分 GLES 1.00 驱动拒绝片段着色器里的
+/// 动态循环。
+///
+/// 移植自 RetroGame66/LUCKLUCK-SLOT（MIT，commit 25e39ec）`crates/slot-gfx/src/shaders.rs`
+/// 的 `BLUR_FRAG`；详见 `licenses/luckluck-slot-glow-NOTICE.txt`。
+pub const BLUR_FRAG: &str = r#"
 precision mediump float;
 uniform sampler2D u_tex;
-uniform sampler2D u_prev;
-uniform vec2 u_keep;
+uniform vec2 u_step;
 varying vec2 v_uv;
 void main() {
-    vec3 now = texture2D(u_tex, v_uv).rgb;
-    vec3 was = texture2D(u_prev, v_uv).rgb;
-    vec3 keep = mix(vec3(u_keep.y), vec3(u_keep.x), step(was, now));
-    vec3 c = mix(now, was, keep);
-    c = mix(c, now, step(abs(now - was), vec3(1.5 / 255.0)));
-    FRAG_COLOR = vec4(c, 1.0);
+    vec3 s =
+        texture2D(u_tex, v_uv + vec2(-1.0, -1.0) * u_step).rgb +
+        texture2D(u_tex, v_uv + vec2( 0.0, -1.0) * u_step).rgb +
+        texture2D(u_tex, v_uv + vec2( 1.0, -1.0) * u_step).rgb +
+        texture2D(u_tex, v_uv + vec2(-1.0,  0.0) * u_step).rgb +
+        texture2D(u_tex, v_uv).rgb +
+        texture2D(u_tex, v_uv + vec2( 1.0,  0.0) * u_step).rgb +
+        texture2D(u_tex, v_uv + vec2(-1.0,  1.0) * u_step).rgb +
+        texture2D(u_tex, v_uv + vec2( 0.0,  1.0) * u_step).rgb +
+        texture2D(u_tex, v_uv + vec2( 1.0,  1.0) * u_step).rgb;
+    FRAG_COLOR = vec4(s / 9.0, 1.0);
+}
+"#;
+
+/// 屏幕反射（漏光）：把模糊帧的自身边缘颜色一直向外延伸到屏幕窗口之外，按到窗口的
+/// 像素距离平方衰减，只在遮罩 alpha < 0.5 的透光孔里显示。它不是镜面倒影——`clamp`
+/// 让光沿直线继续走，不折返。
+///
+/// `u_win` 是离屏像素中的游戏窗口矩形；`u_panel` 是整块面板像素尺寸（不能叫
+/// `u_target`：顶点阶段的同名 uniform 默认 highp，与这里的 mediump 精度不同会在部分
+/// 驱动上链接失败）。`u_margin` 是衰减到零的距离，`u_gain` 是窗口边缘的最大不透明度。
+/// 遮罩只决定“孔/墙”，不缩放亮度。
+///
+/// 移植自 RetroGame66/LUCKLUCK-SLOT（MIT，commit 25e39ec）的 `REFLECT_FRAG`；去掉其
+/// 色彩矩阵/色板分支（本项目的 GAME_FRAG 没有同名 uniform），其余坐标、衰减、遮罩逻辑
+/// 保持一致。详见 `licenses/luckluck-slot-glow-NOTICE.txt`。
+pub const REFLECT_FRAG: &str = r#"
+precision mediump float;
+uniform sampler2D u_blur;
+uniform sampler2D u_mask;
+uniform vec4 u_win;
+uniform vec2 u_panel;
+uniform float u_margin;
+uniform float u_gain;
+varying vec2 v_uv;
+void main() {
+    vec2 panel = v_uv * u_panel;
+    vec2 t = (panel - u_win.xy) / u_win.zw;
+    vec2 m = clamp(t, 0.0, 1.0);
+    vec3 c = texture2D(u_blur, vec2(m.x, 1.0 - m.y)).rgb;
+    vec2 d = max(vec2(0.0), max(-t, t - 1.0)) * u_win.zw;
+    float fade = clamp(1.0 - max(d.x, d.y) / u_margin, 0.0, 1.0);
+    fade *= fade;
+    float outside = (t.x < 0.0 || t.y < 0.0 || t.x > 1.0 || t.y > 1.0) ? 1.0 : 0.0;
+    float hole = texture2D(u_mask, v_uv).a < 0.5 ? 1.0 : 0.0;
+    FRAG_COLOR = vec4(c, fade * outside * hole * u_gain);
 }
 "#;
 
@@ -245,15 +260,28 @@ mod tests {
     }
 
     #[test]
-    fn the_reflection_branch_keeps_its_blur_mesh_and_two_glass_bands() {
-        let frag = super::GAME_FRAG;
-        assert!(frag.contains("u_mode > 6.5"), "反射分支必须排在网点之前");
-        assert!(frag.contains("vec2 soft = texel * 0.85;"), "柔化偏移不在了");
-        assert!(frag.contains("vec2 gap = 1.0 - smoothstep"), "像素栅格不在了");
-        assert!(frag.contains("v_uv.y - 0.065"), "上反光带不在了");
-        assert!(frag.contains("v_uv.y - 0.935"), "下反光带不在了");
-        assert!(super::REFLECT_FRAG.contains("u_keep.x"), "转亮保留系数不在了");
-        assert!(super::REFLECT_FRAG.contains("u_keep.y"), "转暗保留系数不在了");
-        assert!(super::REFLECT_FRAG.contains("1.5 / 255.0"), "收尾阈值不在了");
+    fn the_old_lcd_reflective_ghosting_branch_is_gone() {
+        let game = super::GAME_FRAG;
+        assert!(!game.contains("u_mode > 6.5"), "旧反射分支还留着");
+        assert!(!game.contains("vec2 soft = texel * 0.85;"), "旧柔化分支还留着");
+        assert!(!game.contains("v_uv.y - 0.065"), "旧玻璃反光带还留着");
+        assert!(!super::REFLECT_FRAG.contains("u_prev"), "旧残影反馈还在");
+        assert!(!super::REFLECT_FRAG.contains("u_keep"), "旧残影时间常数还在");
+    }
+
+    #[test]
+    fn the_screen_glow_keeps_the_luckluck_blur_edge_and_alpha_only_zone() {
+        let blur = super::BLUR_FRAG;
+        assert_eq!(blur.matches("texture2D(u_tex").count(), 9, "必须是 3×3 九次采样");
+        assert!(blur.contains("s / 9.0"), "盒式平均分母不在了");
+        let frag = super::REFLECT_FRAG;
+        assert!(frag.contains("vec2 m = clamp(t, 0.0, 1.0);"), "边缘外溢不能是镜像");
+        assert!(frag.contains("1.0 - m.y"), "模糊目标的 y 翻转不在了");
+        assert!(frag.contains("fade *= fade;"), "平方衰减不在了");
+        assert!(frag.contains("float outside ="), "窗口外限制不在了");
+        assert!(frag.contains(".a < 0.5 ? 1.0 : 0.0;"), "遮罩只能当孔/墙");
+        assert!(!frag.contains("u_target"), "片段阶段不能复用顶点阶段的 u_target 名称");
+        assert!(!frag.contains("u_prev"), "漏光不能依赖上一帧");
+        assert!(!frag.contains("u_pix"), "像素画量化不能印到模糊漏光上");
     }
 }

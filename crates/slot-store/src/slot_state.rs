@@ -426,26 +426,25 @@ pub enum Shader {
     Halftone,
     Simpletex,
     FourPass,
-    /// 反射式 LCD：柔化 + 慢响应残影 + 上下两条玻璃反光。
+    /// 旧版「反射」着色器已停用：只保留这个持久化名字，让旧配置还能解析；
+    /// 它不再出现在可选列表里，运行时按普通画面处理。屏幕漏光由反射遮罩自动启用。
     Reflective,
 }
 
 impl Shader {
-    pub const GBA: [Shader; 7] = [
+    pub const GBA: [Shader; 6] = [
         Shader::Off,
         Shader::Lcd3x,
         Shader::Grid,
         Shader::Dot,
         Shader::Halftone,
         Shader::FourPass,
-        Shader::Reflective,
     ];
-    pub const GB: [Shader; 5] = [
+    pub const GB: [Shader; 4] = [
         Shader::Off,
         Shader::Grid,
         Shader::Simpletex,
         Shader::FourPass,
-        Shader::Reflective,
     ];
 
     pub fn name(self) -> &'static str {

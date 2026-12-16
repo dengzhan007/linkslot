@@ -1,5 +1,6 @@
 use crate::canvas::Canvas;
 use crate::draw::{Draw, Sprites, TexId};
+use crate::glow::{GlowPass, REFLECT_GAIN, REFLECT_MARGIN};
 use crate::grade::blue_light_gain;
 use crate::pipeline::GamePass;
 use crate::quad::Quad;
@@ -32,6 +33,11 @@ pub struct Compositor {
     quad: Quad,
     game: GamePass,
     sprites: Sprites,
+    /// Optional screen-glow (reflective overlay) pass. Missing on a driver that rejects its
+    /// programs/FBO: the picture still renders normally without the effect.
+    glow: Option<GlowPass>,
+    /// The overlay texture whose alpha is the glow's hole/wall mask, set every frame.
+    glow_mask: Option<TexId>,
     bezel_prog: gl::types::GLuint,
     u_bezel_gain: gl::types::GLint,
     u_bezel_alpha: gl::types::GLint,
@@ -117,6 +123,13 @@ impl Compositor {
                 }
             };
             crate::boot_mark::mark("compositor sprites");
+            let glow = match GlowPass::new() {
+                Ok(pass) => Some(pass),
+                Err(err) => {
+                    eprintln!("slot: screen glow unavailable: {err}");
+                    None
+                }
+            };
 
             Ok(Compositor {
                 canvas,
@@ -134,6 +147,8 @@ impl Compositor {
                 quad: Quad::new(),
                 game,
                 sprites,
+                glow,
+                glow_mask: None,
                 bezel_prog,
                 u_bezel_gain,
                 u_bezel_alpha,
@@ -201,6 +216,10 @@ impl Compositor {
                     self.sprites.draw(&items[from..i], &self.quad);
                     self.game.draw(&self.quad);
                 }
+                Draw::Glow => {
+                    self.sprites.draw(&items[from..i], &self.quad);
+                    self.draw_glow();
+                }
                 Draw::Shot { tex } => {
                     self.sprites.draw(&items[from..i], &self.quad);
                     if let Some(tex) = self.sprites.source(tex) {
@@ -212,6 +231,54 @@ impl Compositor {
             from = i + 1;
         }
         self.sprites.draw(&items[from..], &self.quad);
+    }
+
+    /// Select (or clear) the reflective overlay whose alpha marks where the screen glow shows.
+    /// `None` disables the glow for this frame; a non-reflective overlay always passes `None`.
+    pub fn set_glow_mask(&mut self, mask: Option<TexId>) {
+        self.glow_mask = mask;
+    }
+
+    /// The screen glow ported from LUCKLUCK-SLOT: blur the current frame, extend its nearest
+    /// edge outside the game window, fade with squared distance, and show only through the
+    /// overlay's transparent holes. It never reads a previous frame.
+    fn draw_glow(&mut self) {
+        let Some(mask_id) = self.glow_mask else {
+            return;
+        };
+        let Some(gain) = Some(self.screen.clamp(0.0, 1.0) * REFLECT_GAIN).filter(|g| *g > 0.0)
+        else {
+            return;
+        };
+        let Some(mask_tex) = self.sprites.source(mask_id).filter(|tex| *tex != 0) else {
+            return;
+        };
+        let Some(present) = self.game.last_present() else {
+            return;
+        };
+        let Some(glow) = self.glow.as_mut() else {
+            return;
+        };
+        let sx = self.size.0 as f32 / self.canvas.w() as f32;
+        let sy = self.size.1 as f32 / self.canvas.h() as f32;
+        let win = [
+            present.rect[0] * sx,
+            present.rect[1] * sy,
+            present.rect[2] * sx,
+            present.rect[3] * sy,
+        ];
+        let margin = REFLECT_MARGIN * (sx + sy) * 0.5;
+        glow.draw(
+            &self.quad,
+            self.fbo,
+            self.size,
+            present.texture,
+            present.source,
+            win,
+            mask_tex,
+            gain,
+            margin,
+        );
     }
 
     pub fn create_texture(&mut self, w: u32, h: u32, rgba: &[u8]) -> TexId {

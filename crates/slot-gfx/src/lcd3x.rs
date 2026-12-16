@@ -17,11 +17,8 @@ pub enum ScreenEffect {
     Dot,
     Simpletex,
     FourPass,
-    /// dot.glsl 的忠实版。序号就是 `u_mode`（6），必须排在「反射」之前。
+    /// dot.glsl 的忠实版。序号就是 `u_mode`（6）。
     Halftone,
-    /// 反射式 LCD：慢响应残影、轻微柔化与上下两条玻璃反光。
-    /// 同样必须留在末尾：序号就是 `u_mode`（7）。
-    Reflective,
 }
 
 impl ScreenEffect {
