@@ -24,6 +24,8 @@ pub(crate) struct GlowPass {
     reflect_prog: gl::types::GLuint,
     blur_fbo: gl::types::GLuint,
     blur_tex: gl::types::GLuint,
+    /// 1×1 全透明遮罩：没有选择遮罩但手动开启「反射」滤镜时，整圈窗口外都可漏光。
+    open_mask: gl::types::GLuint,
     blur_size: (u32, u32),
     u_blur_tex: gl::types::GLint,
     u_blur_step: gl::types::GLint,
@@ -60,6 +62,14 @@ impl GlowPass {
             gl::UseProgram(reflect_prog);
             gl::Uniform1i(crate::gl::uniform_location(reflect_prog, "u_blur"), 0);
             gl::Uniform1i(crate::gl::uniform_location(reflect_prog, "u_mask"), 1);
+            let open_mask = crate::gl::texture(
+                1,
+                1,
+                gl::NEAREST,
+                gl::CLAMP_TO_EDGE,
+                gl::RGBA,
+                Some(&[0, 0, 0, 0]),
+            );
             let u_reflect_blur = crate::gl::uniform_location(reflect_prog, "u_blur");
             let u_reflect_mask = crate::gl::uniform_location(reflect_prog, "u_mask");
             let u_reflect_target = crate::gl::uniform_location(reflect_prog, "u_target");
@@ -73,6 +83,7 @@ impl GlowPass {
                 reflect_prog,
                 blur_fbo: 0,
                 blur_tex: 0,
+                open_mask,
                 blur_size: (0, 0),
                 u_blur_tex,
                 u_blur_step,
@@ -142,13 +153,12 @@ impl GlowPass {
         frame: gl::types::GLuint,
         source_size: (u32, u32),
         win: [f32; 4],
-        mask: gl::types::GLuint,
+        mask: Option<gl::types::GLuint>,
         gain: f32,
         margin: f32,
     ) {
         if out_fbo == 0
             || frame == 0
-            || mask == 0
             || source_size.0 == 0
             || source_size.1 == 0
             || win[2] <= 1.0
@@ -163,6 +173,7 @@ impl GlowPass {
         }
         let (bw, bh) = self.blur_size;
         let (ow, oh) = out_size;
+        let mask = mask.unwrap_or(self.open_mask);
         unsafe {
             // 1. 3×3 盒式平均：当前游戏帧 → 同分辨率模糊目标。
             gl::BindFramebuffer(gl::FRAMEBUFFER, self.blur_fbo);
@@ -215,6 +226,7 @@ impl Drop for GlowPass {
             if self.blur_tex != 0 {
                 gl::DeleteTextures(1, &self.blur_tex);
             }
+            gl::DeleteTextures(1, &self.open_mask);
             gl::DeleteProgram(self.blur_prog);
             gl::DeleteProgram(self.reflect_prog);
         }
