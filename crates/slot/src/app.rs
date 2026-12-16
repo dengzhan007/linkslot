@@ -38,7 +38,9 @@ static PREFETCH_SCAN: OnceLock<Mutex<Option<(PathBuf, std::thread::JoinHandle<Ve
     OnceLock::new();
 use crate::boot_mods::{BootJob, BootSchedule};
 use crate::cart_transfer::{Stage as TransferStage, Transfer, TransferMode};
-use crate::core_picker::{Chip, CorePicker, GbaFocus, Outcome, Press, ThreeLayout, CLOSE_MS, OPEN_MS};
+use crate::core_picker::{
+    Chip, CorePicker, Exchange, GbaFocus, Outcome, Press, ThreeLayout, CLOSE_MS, OPEN_MS,
+};
 use crate::link_kind::{link_carried, link_kind, serial_option, LinkKind};
 use crate::link_radio::{radio_jobs, LinkRole, RadioJob, RadioJobs};
 use crate::link_screen::LinkSprites;
@@ -2388,6 +2390,13 @@ struct ImportPacksTask {
     last_done: usize,
 }
 
+/// LED off/on swap sprite textures for one (platform, core).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct SwapChipTex {
+    pub off: TexId,
+    pub on: TexId,
+}
+
 pub struct App {
     pub utility: Option<(u8,usize)>,
     theme_preset: ThemePreset,
@@ -2546,6 +2555,14 @@ pub struct App {
     /// GBC approved white corner-bracket selection frame and caret.
     gbc_highlight_face: Option<TexId>,
     gbc_caret_face: Option<TexId>,
+    /// Single-main PCB core-swap animation textures keyed by platform, then core index.
+    swap_chip_faces: Vec<Vec<Option<SwapChipTex>>>,
+    /// Bare companion plates (GBA bright / SFC) used while swapping.
+    swap_bare_ext: Vec<Option<TexId>>,
+    /// Shared empty QFP socket footprint, soft shadow and mint LED bloom.
+    swap_socket_face: Option<TexId>,
+    swap_shadow_face: Option<TexId>,
+    swap_glow_face: Option<TexId>,
     /// GBA cloud-save LED animation: ice-blue moving packets and the shallow-green full lens.
     gba_cloud_led_frames: Vec<TexId>,
     /// GBC photographic cloud-save LED: opaque photo patches with a moving ice-blue packet.
@@ -3737,8 +3754,13 @@ impl App {
         gba_tray_variants: Vec::new(),
         gbc_extension_face: None,
         gbc_standby_chip_faces: Vec::new(),
-        gbc_highlight_face: None,
-        gbc_caret_face: None,
+            gbc_highlight_face: None,
+            gbc_caret_face: None,
+            swap_chip_faces: Vec::new(),
+            swap_bare_ext: Vec::new(),
+            swap_socket_face: None,
+            swap_shadow_face: None,
+            swap_glow_face: None,
         gba_cloud_led_frames: Vec::new(),
         gbc_cloud_led_frames: Vec::new(),
         gb_cloud_led_frames: Vec::new(),
@@ -21288,6 +21310,39 @@ impl App {
         self.gba_cloud_led_solid = Some(solid);
     }
 
+    /// Install the single-main PCB core-swap art (GBA / GB / GBC / SFC).
+    /// `chips` carries `(platform, core, off_led, on_led)`; `bare` the empty companion plates.
+    pub fn set_core_swap_faces(
+        &mut self,
+        chips: Vec<(Platform, Core, TexId, TexId)>,
+        bare: Vec<(Platform, TexId)>,
+        socket: TexId,
+        shadow: TexId,
+        glow: TexId,
+    ) {
+        let platforms = Platform::ALL.len();
+        let cores = Core::EVERY.len();
+        let mut dense = vec![vec![None; cores]; platforms];
+        for (platform, core, off, on) in chips {
+            if let Some(row) = dense.get_mut(platform.index()) {
+                if let Some(slot) = row.get_mut(core.index()) {
+                    *slot = Some(SwapChipTex { off, on });
+                }
+            }
+        }
+        self.swap_chip_faces = dense;
+        let mut bare_tex = vec![None; platforms];
+        for (platform, tex) in bare {
+            if let Some(slot) = bare_tex.get_mut(platform.index()) {
+                *slot = Some(tex);
+            }
+        }
+        self.swap_bare_ext = bare_tex;
+        self.swap_socket_face = Some(socket);
+        self.swap_shadow_face = Some(shadow);
+        self.swap_glow_face = Some(glow);
+    }
+
     pub fn set_gbc_cloud_led_frames(&mut self, frames: Vec<TexId>) {
         self.gbc_cloud_led_frames = frames;
     }
@@ -22780,6 +22835,259 @@ impl App {
         ]
     }
 
+    // ── Single-main PCB core swap (GBA / GB / GBC / SFC) ────────────────────────────────────
+
+    fn swap_elapsed(now: Millis, exchange: Exchange) -> f32 {
+        now.saturating_sub(exchange.started) as f32
+    }
+
+    /// White bracket alpha for the active picker: 1 normally, 0 until lock-in during a swap,
+    /// then a short fade-in around 780 ms.
+    fn swap_lock_at(&self, picker: &CorePicker, now: Millis) -> f32 {
+        picker
+            .exchange()
+            .map(|exchange| slot_ui::core_swap::lock_factor(Self::swap_elapsed(now, exchange)))
+            .unwrap_or(1.0)
+    }
+
+    /// Physical bay the outgoing core lands in after the swap (0 = upper, 1 = lower).
+    fn swap_destination_bay(&self, platform: Platform, picker: &CorePicker, exchange: Exchange) -> usize {
+        match platform {
+            Platform::Gba => {
+                let bays = slot_ui::gba_picker::bright_bays(picker.active(), picker.standby());
+                if bays.top == Some(exchange.from) {
+                    0
+                } else if bays.bottom == Some(exchange.from) {
+                    1
+                } else {
+                    exchange.bay.min(1)
+                }
+            }
+            Platform::Gb | Platform::Gbc => {
+                let bays = slot_ui::gbc_picker::standby_bays(picker.active(), picker.standby());
+                if bays[0] == Some(exchange.from) {
+                    0
+                } else if bays[1] == Some(exchange.from) {
+                    1
+                } else {
+                    exchange.bay.min(1)
+                }
+            }
+            Platform::Sfc => 0,
+            _ => exchange.bay.min(1),
+        }
+    }
+
+    fn swap_geometry_at(platform: Platform, dx: f32, dy: f32) -> Option<slot_ui::swap_art::SwapGeometry> {
+        let mut geom = slot_ui::swap_art::swap_geometry(platform)?;
+        geom.main_center = (geom.main_center.0 + dx, geom.main_center.1 + dy);
+        for c in geom.bay_centers.iter_mut() {
+            *c = (c.0 + dx, c.1 + dy);
+        }
+        geom.socket_rect = (
+            geom.socket_rect.0 + dx,
+            geom.socket_rect.1 + dy,
+            geom.socket_rect.2,
+            geom.socket_rect.3,
+        );
+        Some(geom)
+    }
+
+    /// A non-swapping standby module that stays on the bare companion board (GBA only).
+    fn draw_swap_static_chip(
+        &self,
+        out: &mut Vec<Draw>,
+        platform: Platform,
+        core: Core,
+        center: (f32, f32),
+        size: (f32, f32),
+        alpha: f32,
+        slide: f32,
+    ) {
+        let Some(pair) = self
+            .swap_chip_faces
+            .get(platform.index())
+            .and_then(|row| row.get(core.index()))
+            .copied()
+            .flatten()
+        else {
+            return;
+        };
+        out.push(Draw::Tex {
+            x: (center.0 - size.0 / 2.0 + slide).round(),
+            y: (center.1 - size.1 / 2.0).round(),
+            w: size.0,
+            h: size.1,
+            tex: pair.on,
+            alpha,
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_swap_pose(
+        &self,
+        out: &mut Vec<Draw>,
+        platform: Platform,
+        core: Core,
+        pose: &slot_ui::core_swap::SwapPose,
+        elapsed: f32,
+        geom: &slot_ui::swap_art::SwapGeometry,
+        incoming: bool,
+        attach: &dyn Fn(f32, f32, f32, f32) -> [f32; 4],
+        ext_alpha: f32,
+        ext_slide: f32,
+        release: f32,
+    ) {
+        let Some(pair) = self
+            .swap_chip_faces
+            .get(platform.index())
+            .and_then(|row| row.get(core.index()))
+            .copied()
+            .flatten()
+        else {
+            return;
+        };
+        let (mapped, alpha) = if incoming {
+            (
+                attach(pose.cx - pose.w / 2.0, pose.cy - pose.h / 2.0, pose.w, pose.h),
+                1.0,
+            )
+        } else if elapsed >= slot_ui::core_swap::SWAP_BAY_LED_MS as f32 {
+            let t = ((elapsed - slot_ui::core_swap::SWAP_BAY_LED_MS as f32) / 40.0).clamp(0.0, 1.0);
+            let k = t * t * (3.0 - 2.0 * t);
+            (
+                [
+                    pose.cx - pose.w / 2.0 + ext_slide,
+                    pose.cy - pose.h / 2.0,
+                    pose.w,
+                    pose.h,
+                ],
+                (1.0 + (geom.standby_alpha - 1.0) * k) * ext_alpha,
+            )
+        } else {
+            (
+                attach(pose.cx - pose.w / 2.0, pose.cy - pose.h / 2.0, pose.w, pose.h),
+                1.0 - 0.07 * pose.air,
+            )
+        };
+        let push = |out: &mut Vec<Draw>, tex: TexId, alpha: f32| {
+            out.push(Draw::Turned {
+                x: mapped[0],
+                y: mapped[1],
+                w: mapped[2],
+                h: mapped[3],
+                tex,
+                alpha,
+                turn: pose.turn,
+            });
+        };
+        if pose.led_on {
+            push(out, pair.on, alpha);
+        } else {
+            push(out, pair.off, alpha);
+            // LED 熄灭前 80 ms：熄灭态垫底，点亮态按 release 淡出，避免生硬切换。
+            if release > 0.001 {
+                push(out, pair.on, alpha * release);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_core_swap_overlay(
+        &self,
+        out: &mut Vec<Draw>,
+        platform: Platform,
+        exchange: Exchange,
+        now: Millis,
+        geom: &slot_ui::swap_art::SwapGeometry,
+        bay: usize,
+        attach: &dyn Fn(f32, f32, f32, f32) -> [f32; 4],
+        ext_alpha: f32,
+        ext_slide: f32,
+    ) {
+        let elapsed = Self::swap_elapsed(now, exchange);
+        let frame = slot_ui::core_swap::swap_frame(
+            elapsed,
+            geom.main_center,
+            geom.main_size,
+            geom.bay_centers[bay.min(1)],
+            geom.bay_size,
+        );
+        // Empty QFP footprint over the baked main chip for the whole swap + close.
+        if let Some(tex) = self.swap_socket_face {
+            let s = geom.socket_rect;
+            let [x, y, w, h] = attach(s.0, s.1, s.2, s.3);
+            out.push(Draw::Tex { x, y, w, h, tex, alpha: 1.0 });
+        }
+        // Soft shadows on the board plane, drawn before either chip.
+        if let Some(tex) = self.swap_shadow_face {
+            for (pose, incoming) in [(&frame.outgoing, false), (&frame.incoming, true)] {
+                if pose.air <= 0.02 {
+                    continue;
+                }
+                let scale = 1.0 + 0.16 * pose.air;
+                let sw = pose.w * 1.58 * scale;
+                let sh = pose.h * 1.38 * scale;
+                let cx = pose.ground.0;
+                let cy = pose.ground.1 + 3.0 + 8.0 * pose.air;
+                let [x, y, w, h] = attach(cx - sw / 2.0, cy - sh / 2.0, sw, sh);
+                let base = if incoming { 0.82 } else { 0.66 };
+                out.push(Draw::Tex {
+                    x,
+                    y,
+                    w,
+                    h,
+                    tex,
+                    alpha: base * (1.0 - 0.32 * pose.air),
+                });
+            }
+        }
+        // Outgoing (behind) first, then the incoming hero chip in front.
+        self.draw_swap_pose(
+            out,
+            platform,
+            exchange.from,
+            &frame.outgoing,
+            elapsed,
+            geom,
+            false,
+            attach,
+            ext_alpha,
+            ext_slide,
+            frame.release,
+        );
+        self.draw_swap_pose(
+            out,
+            platform,
+            exchange.to,
+            &frame.incoming,
+            elapsed,
+            geom,
+            true,
+            attach,
+            ext_alpha,
+            ext_slide,
+            frame.release,
+        );
+        if frame.glow > 0.001 {
+            if let Some(tex) = self.swap_glow_face {
+                let cx = geom.main_center.0 + geom.led_offset.0;
+                let cy = geom.main_center.1 + geom.led_offset.1;
+                let w = geom.main_size.0 * 0.82;
+                let h = geom.main_size.1 * 0.36;
+                let [x, y, w, h] = attach(cx - w / 2.0, cy - h / 2.0, w, h);
+                out.push(Draw::Tex {
+                    x,
+                    y,
+                    w,
+                    h,
+                    tex,
+                    alpha: frame.glow * 0.95,
+                });
+            }
+        }
+    }
+
     fn draw_gba_core_picker(&self, picker: &CorePicker, out: &mut Vec<Draw>) {
         use slot_ui::gba_picker as gp;
         let now = self.now();
@@ -22799,6 +23107,10 @@ impl App {
         let u2y = if bright { gp::BRIGHT_U2_CENTER_Y } else { gp::U2_CENTER_Y } + dy;
         let ex_cx = if bright { gp::BRIGHT_EXPANSION_CENTER_X } else { gp::EXPANSION_CENTER_X } + dx;
         let standby = picker.standby();
+        let exchange = picker.exchange();
+        let lock = self.swap_lock_at(picker, now);
+        let swap_bay = exchange.map(|ex| self.swap_destination_bay(Platform::Gba, picker, ex));
+        let swap_geom = Self::swap_geometry_at(Platform::Gba, dx, dy);
         // Bright photo: armGBA keeps the upper bay, gpSP the lower bay, and the outgoing
         // mGBA fills the bay vacated by the active core. Never infer the bay from the
         // logical standby index alone: options order and physical placement differ.
@@ -22878,7 +23190,7 @@ impl App {
             }
             // expansion board is independent: no wire, connector or flex tail to the main board
             if !standby.is_empty() && reveal > 0.001 {
-                let tray_tex = if bright {
+                let mut tray_tex = if bright {
                     tray_variant
                         .and_then(|index| self.gba_tray_variants.get(index).copied())
                         .or(self.gba_tray_face)
@@ -22886,6 +23198,11 @@ impl App {
                 } else {
                     self.core_tray_face
                 };
+                if exchange.is_some() {
+                    if let Some(bare) = self.swap_bare_ext.get(Platform::Gba.index()).copied().flatten() {
+                        tray_tex = Some(bare);
+                    }
+                }
                 if let Some(tex) = tray_tex {
                     out.push(Draw::Tex {
                         x: (ext_x + (1.0 - reveal) * 8.0).round(),
@@ -22900,7 +23217,7 @@ impl App {
 
             // Legacy vector fallback only: the bright photographic picker uses the shared
             // GB/GBC white corner brackets below, with no teal underglow.
-            if !bright {
+            if !bright && exchange.is_none() {
                 if let Some(glow) = self.core_selection_glow {
                     match picker.gba_focus() {
                         Some(GbaFocus::Main) => {
@@ -22936,6 +23253,7 @@ impl App {
 
             if let Some(row) = self.core_chip_faces.get(Platform::Gba.index()) {
                 // U1: the only active/running core module, sitting in the original mGBA seat
+                if exchange.is_none() {
                 if let Some(tex) = row.get(picker.active().index()).copied() {
                     let [x, y, w, h] = attach(
                         u1x - gp::CHIP_W / 2.0,
@@ -22951,6 +23269,7 @@ impl App {
                         tex,
                         alpha: 1.0,
                     });
+                }
                 }
                 // U2: fixed soldered-down cloud-sync chip, no focus/selection state
                 if let Some(tex) = self.gba_sync_face.or(self.network_face) {
@@ -22970,6 +23289,7 @@ impl App {
                     });
                 }
                 // standby modules on the independent expansion board
+                if exchange.is_none() {
                 for (i, core) in standby.iter().enumerate() {
                     if i >= gp::BAY_CENTERS_Y.len() {
                         break;
@@ -22988,9 +23308,10 @@ impl App {
                         alpha: lift * reveal * if focused { 1.0 } else { gp::STANDBY_REST_ALPHA },
                     });
                 }
+                }
             }
             // empty standby bay(s): upstream outline socket with neutral text
-            if !standby.is_empty() && standby.len() < gp::BAY_CENTERS_Y.len() && reveal > 0.001 {
+            if exchange.is_none() && !standby.is_empty() && standby.len() < gp::BAY_CENTERS_Y.len() && reveal > 0.001 {
                 if let Some(tex) = self.core_blank_chip_faces.get(Platform::Gba.index()).copied() {
                     for i in standby.len()..gp::BAY_CENTERS_Y.len() {
                         let cy = visual_bay_y(i) + dy;
@@ -23005,12 +23326,79 @@ impl App {
                     }
                 }
             }
+            // Single-main swap: bare companion board + untouched standby + two flying QFPs.
+            if let (Some(ex), Some(geom), Some(bay)) = (exchange, swap_geom.as_ref(), swap_bay) {
+                let final_bays = gp::bright_bays(picker.active(), standby);
+                for (bay_index, placed) in [final_bays.top, final_bays.bottom].into_iter().enumerate() {
+                    let Some(core) = placed else { continue };
+                    if core == ex.from || core == ex.to {
+                        continue;
+                    }
+                    self.draw_swap_static_chip(
+                        out,
+                        Platform::Gba,
+                        core,
+                        geom.bay_centers[bay_index],
+                        geom.bay_size,
+                        lift * reveal * geom.standby_alpha,
+                        ext_slide,
+                    );
+                }
+                let attach_draw = |x: f32, y: f32, w: f32, h: f32| attach(x, y, w, h);
+                self.draw_core_swap_overlay(
+                    out,
+                    Platform::Gba,
+                    ex,
+                    now,
+                    geom,
+                    bay,
+                    &attach_draw,
+                    lift * reveal,
+                    ext_slide,
+                );
+            }
+            // Old standby bracket fades out over the first 80 ms of the exchange.
+            if bright && lock <= 0.001 {
+                if let (Some(ex), Some(bay)) = (exchange, swap_bay) {
+                    let rel = slot_ui::core_swap::release_factor(Self::swap_elapsed(now, ex));
+                    if rel > 0.001 {
+                        if let Some(frame_tex) = self.gbc_highlight_face {
+                            let cy = gp::BRIGHT_BAY_CENTERS_Y[bay] + dy - gp::STANDBY_LIFT;
+                            let frame_x = ex_cx - gp::WHITE_FRAME_STANDBY_W / 2.0 + ext_slide;
+                            let frame_y = cy - gp::WHITE_FRAME_STANDBY_H / 2.0;
+                            out.push(Draw::Tex {
+                                x: frame_x.round(),
+                                y: frame_y.round(),
+                                w: gp::WHITE_FRAME_STANDBY_W,
+                                h: gp::WHITE_FRAME_STANDBY_H,
+                                tex: frame_tex,
+                                alpha: lift * reveal * 0.96 * rel,
+                            });
+                            if let Some(caret) = self.gbc_caret_face {
+                                let cw = gp::WHITE_CARET_W;
+                                let ch = gp::WHITE_CARET_H;
+                                let centre_x = frame_x + gp::WHITE_FRAME_STANDBY_W + ch * 0.7;
+                                out.push(Draw::Turned {
+                                    x: (centre_x - cw / 2.0).round(),
+                                    y: (cy - ch / 2.0).round(),
+                                    w: cw,
+                                    h: ch,
+                                    tex: caret,
+                                    alpha: lift * reveal * rel,
+                                    turn: -std::f32::consts::FRAC_PI_2,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
 
             // Selection cue. The bright photographic board reuses the exact GB/GBC textures:
             // white rounded corner brackets around the focused module plus the white caret
             // above the main QFP (turned 90° to the right of a focused standby module).
             // No GBA-only rim, teal caret or underglow is drawn here.
             if bright {
+                if lock > 0.001 {
                 if let Some(frame) = self.gbc_highlight_face {
                     match picker.gba_focus() {
                         Some(GbaFocus::Main) => {
@@ -23026,7 +23414,7 @@ impl App {
                                 w,
                                 h,
                                 tex: frame,
-                                alpha: lift * 0.98,
+                                    alpha: lift * 0.98 * lock,
                             });
                             if let Some(caret) = self.gbc_caret_face {
                                 let [x, y, w, h] = attach(
@@ -23041,7 +23429,7 @@ impl App {
                                     w,
                                     h,
                                     tex: caret,
-                                    alpha: lift,
+                                    alpha: lift * lock,
                                 });
                             }
                         }
@@ -23055,7 +23443,7 @@ impl App {
                                 w: gp::WHITE_FRAME_STANDBY_W,
                                 h: gp::WHITE_FRAME_STANDBY_H,
                                 tex: frame,
-                                alpha: lift * reveal * 0.96,
+                                    alpha: lift * reveal * 0.96 * lock,
                             });
                             if let Some(caret) = self.gbc_caret_face {
                                 let cw = gp::WHITE_CARET_W;
@@ -23069,7 +23457,7 @@ impl App {
                                     w: cw,
                                     h: ch,
                                     tex: caret,
-                                    alpha: lift * reveal,
+                                    alpha: lift * reveal * lock,
                                     turn: -std::f32::consts::FRAC_PI_2,
                                 });
                             }
@@ -23077,7 +23465,9 @@ impl App {
                         _ => {}
                     }
                 }
+                }
             } else if let Some(highlight) = self.core_highlight_face {
+                if lock > 0.001 {
                 // Legacy vector fallback: double mint rim, gentle glow and teal caret.
                 match picker.gba_focus() {
                     Some(GbaFocus::Main) => {
@@ -23093,7 +23483,7 @@ impl App {
                             w,
                             h,
                             tex: highlight,
-                            alpha: lift * 0.96,
+                            alpha: lift * 0.96 * lock,
                         });
                         if let Some(caret) = self.core_selection_caret {
                             let caret_dy = if bright { gp::BRIGHT_CHIP_HALF_H + 9.0 } else { 30.2 };
@@ -23104,7 +23494,7 @@ impl App {
                                 w,
                                 h,
                                 tex: caret,
-                                alpha: lift,
+                                alpha: lift * lock,
                             });
                         }
                     }
@@ -23116,7 +23506,7 @@ impl App {
                             w: cue_w,
                             h: cue_h_now,
                             tex: highlight,
-                            alpha: lift * reveal * 0.96,
+                            alpha: lift * reveal * 0.96 * lock,
                         });
                         if let Some(caret) = self.core_selection_caret {
                             // Rotate the downward caret -90° so it points right, toward the standby chip.
@@ -23129,12 +23519,13 @@ impl App {
                                 w: cw,
                                 h: ch,
                                 tex: caret,
-                                alpha: lift * reveal,
+                                alpha: lift * reveal * lock,
                                 turn: -std::f32::consts::FRAC_PI_2,
                             });
                         }
                     }
                     _ => {}
+                }
                 }
             }
         }
@@ -23254,6 +23645,10 @@ impl App {
         let ext_x = gp::EXTENSION_X + dx;
         let ext_y = gp::EXTENSION_Y + dy;
         let standby = picker.standby();
+        let exchange = picker.exchange();
+        let lock = self.swap_lock_at(picker, now);
+        let swap_bay = exchange.map(|ex| self.swap_destination_bay(Platform::Gb, picker, ex));
+        let swap_geom = Self::swap_geometry_at(Platform::Gb, dx, dy);
         let single = picker.options().len() <= 1;
         let reveal = if standby.is_empty() { 1.0 } else { picker.tray_reveal(now) };
         let (rest, scale) = self.shelf().selected_at();
@@ -23328,6 +23723,7 @@ impl App {
                 }
             }
             // Active core label: photographed mGBA or the shared neutral gpSP / armGBA restamp.
+            if exchange.is_none() {
             if let Some(row) = self.core_chip_faces.get(Platform::Gb.index()) {
                 if let Some(tex) = row.get(picker.active().index()).copied() {
                     let [x, y, w, h] = attach(
@@ -23346,25 +23742,29 @@ impl App {
                     });
                 }
             }
-            // armGBA prefers the upper bay; gpSP and promoted fallbacks prefer the lower bay.
-            let mut bays: [Option<usize>; 2] = [None, None];
-            let mut placement = vec![None; standby.len()];
-            for (i, core) in standby.iter().enumerate() {
-                let pref = gp::standby_bay(*core);
-                let bay = if bays[pref].is_none() {
-                    pref
-                } else if bays[1 - pref].is_none() {
-                    1 - pref
-                } else {
-                    continue;
-                };
-                bays[bay] = Some(i);
-                placement[i] = Some(bay);
             }
+            // armGBA prefers the upper bay; gpSP and promoted fallbacks prefer the lower bay.
+            // Same stable rule as GBA: untouched modules stay, outgoing mGBA fills the vacated bay.
+            let layout = slot_ui::gbc_picker::standby_bays(picker.active(), standby);
+            let placement: Vec<Option<usize>> = standby
+                .iter()
+                .map(|core| {
+                    if layout[0] == Some(*core) {
+                        Some(0)
+                    } else if layout[1] == Some(*core) {
+                        Some(1)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
             for (i, core) in standby.iter().enumerate() {
                 let Some(bay) = placement[i] else {
                     continue;
                 };
+                if exchange.is_some_and(|ex| *core == ex.from) {
+                    continue;
+                }
                 let focused = picker.gba_focus() == Some(GbaFocus::Standby(i));
                 let (bx, by, bw, bh) = gp::extension_bay_rect(bay);
                 let Some(tex) = self.gbc_standby_chip_faces.get(core.index()).copied() else {
@@ -23379,9 +23779,60 @@ impl App {
                     alpha: lift * reveal * if focused { 1.0 } else { gp::STANDBY_REST_ALPHA },
                 });
             }
+            // Single-main swap overlay: empty main socket + flying / landed QFP sprites.
+            if let (Some(ex), Some(geom), Some(bay)) = (exchange, swap_geom.as_ref(), swap_bay) {
+                let attach_draw = |x: f32, y: f32, w: f32, h: f32| {
+                    Self::attached_rect(stage_draw, stage_rest, Placed { x, y, w, h })
+                };
+                self.draw_core_swap_overlay(
+                    out,
+                    Platform::Gb,
+                    ex,
+                    now,
+                    geom,
+                    bay,
+                    &attach_draw,
+                    lift * reveal,
+                    ext_slide,
+                );
+            }
+            if lock <= 0.001 {
+                if let (Some(ex), Some(bay)) = (exchange, swap_bay) {
+                    let rel = slot_ui::core_swap::release_factor(Self::swap_elapsed(now, ex));
+                    if rel > 0.001 {
+                        if let Some(frame_tex) = self.gbc_highlight_face {
+                            let (bx, by, bw, bh) = gp::extension_bay_box(bay);
+                            out.push(Draw::Tex {
+                                x: (bx + dx + ext_slide).round(),
+                                y: (by + dy - gp::STANDBY_LIFT).round(),
+                                w: bw,
+                                h: bh,
+                                tex: frame_tex,
+                                alpha: lift * reveal * 0.96 * rel,
+                            });
+                            if let Some(caret) = self.gbc_caret_face {
+                                let cw = gp::CARET_W;
+                                let ch = gp::CARET_H;
+                                let centre_x = bx + bw + dx + ext_slide + ch * 0.7;
+                                let centre_y = by + bh / 2.0 + dy - gp::STANDBY_LIFT;
+                                out.push(Draw::Turned {
+                                    x: (centre_x - cw / 2.0).round(),
+                                    y: (centre_y - ch / 2.0).round(),
+                                    w: cw,
+                                    h: ch,
+                                    tex: caret,
+                                    alpha: lift * reveal * rel,
+                                    turn: -std::f32::consts::FRAC_PI_2,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
 
             // Shared GBC white rounded brackets + caret: full size on the active main QFP, and
             // the same frame / turned caret around a focused standby module.
+            if lock > 0.001 {
             if let Some(frame) = self.gbc_highlight_face {
                 match picker.gba_focus() {
                     Some(GbaFocus::Main) => {
@@ -23397,7 +23848,7 @@ impl App {
                             w,
                             h,
                             tex: frame,
-                            alpha: lift * 0.98,
+                            alpha: lift * 0.98 * lock,
                         });
                         if let Some(caret) = self.gbc_caret_face {
                             let [x, y, w, h] =
@@ -23408,7 +23859,7 @@ impl App {
                                 w,
                                 h,
                                 tex: caret,
-                                alpha: lift,
+                                alpha: lift * lock,
                             });
                         }
                     }
@@ -23421,7 +23872,7 @@ impl App {
                                 w: bw,
                                 h: bh,
                                 tex: frame,
-                                alpha: lift * reveal * 0.96,
+                                alpha: lift * reveal * 0.96 * lock,
                             });
                             if let Some(caret) = self.gbc_caret_face {
                                 let cw = gp::CARET_W;
@@ -23434,7 +23885,7 @@ impl App {
                                     w: cw,
                                     h: ch,
                                     tex: caret,
-                                    alpha: lift * reveal,
+                                    alpha: lift * reveal * lock,
                                     turn: -std::f32::consts::FRAC_PI_2,
                                 });
                             }
@@ -23442,6 +23893,7 @@ impl App {
                     }
                     _ => {}
                 }
+            }
             }
         }
 
@@ -23566,6 +24018,10 @@ impl App {
         let ext_x = gp::EXTENSION_X + dx;
         let ext_y = gp::EXTENSION_Y + dy;
         let standby = picker.standby();
+        let exchange = picker.exchange();
+        let lock = self.swap_lock_at(picker, now);
+        let swap_bay = exchange.map(|ex| self.swap_destination_bay(Platform::Gbc, picker, ex));
+        let swap_geom = Self::swap_geometry_at(Platform::Gbc, dx, dy);
         let single = picker.options().len() <= 1;
         let reveal = if standby.is_empty() { 1.0 } else { picker.tray_reveal(now) };
         let (rest, scale) = self.shelf().selected_at();
@@ -23632,6 +24088,7 @@ impl App {
             }
             // Active core label patch over the photographed left QFP: mGBA keeps the original
             // photo lettering, promoted gpSP / armGBA relabel the cleaned epoxy body.
+            if exchange.is_none() {
             if let Some(row) = self.core_chip_faces.get(Platform::Gbc.index()) {
                 if let Some(tex) = row.get(picker.active().index()).copied() {
                     let [x, y, w, h] = attach(
@@ -23650,26 +24107,29 @@ impl App {
                     });
                 }
             }
+            }
             // Assign each installed standby core to its physical bay (armGBA upper, the rest
             // lower) and draw the photo module sprite, lifting the focused one slightly.
-            let mut bays: [Option<usize>; 2] = [None, None];
-            let mut placement = vec![None; standby.len()];
-            for (i, core) in standby.iter().enumerate() {
-                let pref = gp::standby_bay(*core);
-                let bay = if bays[pref].is_none() {
-                    pref
-                } else if bays[1 - pref].is_none() {
-                    1 - pref
-                } else {
-                    continue;
-                };
-                bays[bay] = Some(i);
-                placement[i] = Some(bay);
-            }
+            let layout = slot_ui::gbc_picker::standby_bays(picker.active(), standby);
+            let placement: Vec<Option<usize>> = standby
+                .iter()
+                .map(|core| {
+                    if layout[0] == Some(*core) {
+                        Some(0)
+                    } else if layout[1] == Some(*core) {
+                        Some(1)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
             for (i, core) in standby.iter().enumerate() {
                 let Some(bay) = placement[i] else {
                     continue;
                 };
+                if exchange.is_some_and(|ex| *core == ex.from) {
+                    continue;
+                }
                 let focused = picker.gba_focus() == Some(GbaFocus::Standby(i));
                 let (bx, by, bw, bh) = gp::extension_bay_rect(bay);
                 let Some(tex) = self.gbc_standby_chip_faces.get(core.index()).copied() else {
@@ -23684,8 +24144,58 @@ impl App {
                     alpha: lift * reveal * if focused { 1.0 } else { gp::STANDBY_REST_ALPHA },
                 });
             }
+            if let (Some(ex), Some(geom), Some(bay)) = (exchange, swap_geom.as_ref(), swap_bay) {
+                let attach_draw = |x: f32, y: f32, w: f32, h: f32| {
+                    Self::attached_rect(stage_draw, stage_rest, Placed { x, y, w, h })
+                };
+                self.draw_core_swap_overlay(
+                    out,
+                    Platform::Gbc,
+                    ex,
+                    now,
+                    geom,
+                    bay,
+                    &attach_draw,
+                    lift * reveal,
+                    ext_slide,
+                );
+            }
+            if lock <= 0.001 {
+                if let (Some(ex), Some(bay)) = (exchange, swap_bay) {
+                    let rel = slot_ui::core_swap::release_factor(Self::swap_elapsed(now, ex));
+                    if rel > 0.001 {
+                        if let Some(frame_tex) = self.gbc_highlight_face {
+                            let (bx, by, bw, bh) = gp::extension_bay_box(bay);
+                            out.push(Draw::Tex {
+                                x: (bx + dx + ext_slide).round(),
+                                y: (by + dy - gp::STANDBY_LIFT).round(),
+                                w: bw,
+                                h: bh,
+                                tex: frame_tex,
+                                alpha: lift * reveal * 0.96 * rel,
+                            });
+                            if let Some(caret) = self.gbc_caret_face {
+                                let cw = gp::CARET_W;
+                                let ch = gp::CARET_H;
+                                let centre_x = bx + bw + dx + ext_slide + ch * 0.7;
+                                let centre_y = by + bh / 2.0 + dy - gp::STANDBY_LIFT;
+                                out.push(Draw::Turned {
+                                    x: (centre_x - cw / 2.0).round(),
+                                    y: (centre_y - ch / 2.0).round(),
+                                    w: cw,
+                                    h: ch,
+                                    tex: caret,
+                                    alpha: lift * reveal * rel,
+                                    turn: -std::f32::consts::FRAC_PI_2,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
 
             // Approved white rounded corner brackets + caret around the focused module.
+            if lock > 0.001 {
             if let Some(frame) = self.gbc_highlight_face {
                 match picker.gba_focus() {
                     Some(GbaFocus::Main) => {
@@ -23701,7 +24211,7 @@ impl App {
                             w,
                             h,
                             tex: frame,
-                            alpha: lift * 0.98,
+                            alpha: lift * 0.98 * lock,
                         });
                         if let Some(caret) = self.gbc_caret_face {
                             let [x, y, w, h] =
@@ -23712,7 +24222,7 @@ impl App {
                                 w,
                                 h,
                                 tex: caret,
-                                alpha: lift,
+                                alpha: lift * lock,
                             });
                         }
                     }
@@ -23725,7 +24235,7 @@ impl App {
                                 w: bw,
                                 h: bh,
                                 tex: frame,
-                                alpha: lift * reveal * 0.96,
+                                alpha: lift * reveal * 0.96 * lock,
                             });
                             if let Some(caret) = self.gbc_caret_face {
                                 let cw = gp::CARET_W;
@@ -23738,7 +24248,7 @@ impl App {
                                     w: cw,
                                     h: ch,
                                     tex: caret,
-                                    alpha: lift * reveal,
+                                    alpha: lift * reveal * lock,
                                     turn: -std::f32::consts::FRAC_PI_2,
                                 });
                             }
@@ -23746,6 +24256,7 @@ impl App {
                     }
                     _ => {}
                 }
+            }
             }
         }
 
@@ -23862,6 +24373,10 @@ impl App {
         let _u2y = sp::U2_CENTER_Y + dy;
         let ex_cx = sp::EXPANSION_CENTER_X + dx;
         let standby = picker.standby();
+        let exchange = picker.exchange();
+        let lock = self.swap_lock_at(picker, now);
+        let swap_bay = exchange.map(|ex| self.swap_destination_bay(Platform::Sfc, picker, ex));
+        let swap_geom = Self::swap_geometry_at(Platform::Sfc, dx, dy);
         let single = picker.options().len() <= 1;
         let reveal = if standby.is_empty() { 1.0 } else { picker.tray_reveal(now) };
         let (rest, scale) = self.shelf().selected_at();
@@ -23904,11 +24419,16 @@ impl App {
             }
             // Independent SFC companion board; never connected to the cartridge.
             if !standby.is_empty() && reveal > 0.001 {
-                let tray = if standby.first() == Some(&Core::Snes9x) {
+                let mut tray = if standby.first() == Some(&Core::Snes9x) {
                     self.sfc_tray_snes9x_face.or(self.sfc_tray_face)
                 } else {
                     self.sfc_tray_face
                 };
+                if exchange.is_some() {
+                    if let Some(bare) = self.swap_bare_ext.get(Platform::Sfc.index()).copied().flatten() {
+                        tray = Some(bare);
+                    }
+                }
                 if let Some(tex) = tray {
                     out.push(Draw::Tex {
                         x: (ext_x + (1.0 - reveal) * 8.0).round(),
@@ -23923,6 +24443,7 @@ impl App {
             // GBA-family cloud-sync activity: an ice-blue packet sweeps across the real GBA
             // cloud-save lens while Y is held, then fades on release.
             self.draw_sfc_cloud_led_overlay(stage_draw, out);
+            if exchange.is_none() {
             if let Some(row) = self.core_chip_faces.get(Platform::Sfc.index()) {
                 // U1: sole active/running SFC core module.
                 if let Some(tex) = row.get(picker.active().index()).copied() {
@@ -23943,10 +24464,60 @@ impl App {
                 }
                 // U2 GBA cloud-save QFP and standby QFPs are baked into their photographic plates.
             }
+            }
+            if let (Some(ex), Some(geom), Some(bay)) = (exchange, swap_geom.as_ref(), swap_bay) {
+                let attach_draw = |x: f32, y: f32, w: f32, h: f32| attach(x, y, w, h);
+                self.draw_core_swap_overlay(
+                    out,
+                    Platform::Sfc,
+                    ex,
+                    now,
+                    geom,
+                    bay,
+                    &attach_draw,
+                    lift * reveal,
+                    ext_slide,
+                );
+            }
+            if lock <= 0.001 {
+                if let (Some(ex), Some(bay)) = (exchange, swap_bay) {
+                    let rel = slot_ui::core_swap::release_factor(Self::swap_elapsed(now, ex));
+                    if rel > 0.001 {
+                        if let Some(frame_tex) = self.gbc_highlight_face {
+                            let cy = sp::BAY_CENTERS_Y[bay.min(1)] + dy - sp::STANDBY_LIFT;
+                            let frame_x = ex_cx - sp::WHITE_FRAME_STANDBY_W / 2.0 + ext_slide;
+                            let frame_y = cy - sp::WHITE_FRAME_STANDBY_H / 2.0;
+                            out.push(Draw::Tex {
+                                x: frame_x.round(),
+                                y: frame_y.round(),
+                                w: sp::WHITE_FRAME_STANDBY_W,
+                                h: sp::WHITE_FRAME_STANDBY_H,
+                                tex: frame_tex,
+                                alpha: lift * reveal * 0.96 * rel,
+                            });
+                            if let Some(caret) = self.gbc_caret_face {
+                                let cw = sp::WHITE_CARET_W;
+                                let ch = sp::WHITE_CARET_H;
+                                let centre_x = frame_x + sp::WHITE_FRAME_STANDBY_W + ch * 0.7;
+                                out.push(Draw::Turned {
+                                    x: (centre_x - cw / 2.0).round(),
+                                    y: (cy - ch / 2.0).round(),
+                                    w: cw,
+                                    h: ch,
+                                    tex: caret,
+                                    alpha: lift * reveal * rel,
+                                    turn: -std::f32::consts::FRAC_PI_2,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
             // Reserved empty bay is part of the baked photographic companion plate.
             // Selection cue: the exact GB/GBC white rounded brackets and white caret, centred on
             // the actual photographed QFP body (not the legacy overlay rectangle). Standby uses
             // the native GBC standby-bracket footprint and a right-pointing turned caret.
+            if lock > 0.001 {
             if let Some(frame) = self.gbc_highlight_face {
                 match picker.gba_focus() {
                     Some(GbaFocus::Main) => {
@@ -23962,7 +24533,7 @@ impl App {
                             w,
                             h,
                             tex: frame,
-                            alpha: lift * 0.98,
+                            alpha: lift * 0.98 * lock,
                         });
                         if let Some(caret) = self.gbc_caret_face {
                             let [x, y, w, h] = attach(
@@ -23978,7 +24549,7 @@ impl App {
                                 w,
                                 h,
                                 tex: caret,
-                                alpha: lift,
+                                alpha: lift * lock,
                             });
                         }
                     }
@@ -23992,7 +24563,7 @@ impl App {
                             w: sp::WHITE_FRAME_STANDBY_W,
                             h: sp::WHITE_FRAME_STANDBY_H,
                             tex: frame,
-                            alpha: lift * reveal * 0.96,
+                            alpha: lift * reveal * 0.96 * lock,
                         });
                         if let Some(caret) = self.gbc_caret_face {
                             let cw = sp::WHITE_CARET_W;
@@ -24006,13 +24577,14 @@ impl App {
                                 w: cw,
                                 h: ch,
                                 tex: caret,
-                                alpha: lift * reveal,
+                                alpha: lift * reveal * lock,
                                 turn: -std::f32::consts::FRAC_PI_2,
                             });
                         }
                     }
                     _ => {}
                 }
+            }
             }
         }
 
@@ -26180,11 +26752,16 @@ impl App {
         let now = self.now();
         let seat = slot_store::core_for_platform(&root, &cart.stem, cart.platform);
         let mut picker = match cart.platform {
-            // GBA, GB, FC, SFC and MD share one persistent active-core model.
+            // GBA, GB, GBC, FC, SFC and MD share one persistent active-core model.
+            // GBA / GB / GBC / SFC play the approved 900 ms dual-chip exchange;
+            // FC stays on the immediate swap (DIP ↔ QFP packaging differs); MD is single-core.
             // FC: fceumm (bundled default) / optional Nestopia → one standby at most.
             // SFC: snes9x (bundled default) / optional supafaust → one standby at most.
             // MD currently offers only GPGX, so its standby list is empty.
-            Platform::Gba | Platform::Gb | Platform::Gbc | Platform::Fc | Platform::Sfc | Platform::Md => {
+            Platform::Gba | Platform::Gb | Platform::Gbc | Platform::Sfc => {
+                CorePicker::open_single_main_animated(seat, options, now)
+            }
+            Platform::Fc | Platform::Md => {
                 CorePicker::open_single_main(seat, options, now)
             }
             _ => CorePicker::open(seat, options, now),

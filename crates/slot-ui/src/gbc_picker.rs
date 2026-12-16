@@ -169,6 +169,17 @@ pub fn standby_bay(core: Core) -> usize {
     }
 }
 
+/// Physical bay assignment for the shared single-main model on GB/GBC.
+///
+/// Same rule as GBA's bright companion board: the fixed modules keep their
+/// preferred bays (armGBA upper, gpSP lower); the outgoing mGBA fallback takes
+/// the bay vacated by the promoted core, so a swap never shuffles an untouched
+/// standby module between bays.
+pub fn standby_bays(active: Core, standby: &[Core]) -> [Option<Core>; 2] {
+    let bays = crate::gba_picker::bright_bays(active, standby);
+    [bays.top, bays.bottom]
+}
+
 /// Screen-space rectangle of a companion-board module sprite placed in `bay` on the baseline.
 pub fn extension_bay_rect(bay: usize) -> (f32, f32, f32, f32) {
     let (tx, ty, tw, th) = EXT_BAY_TEX[bay.min(1)];

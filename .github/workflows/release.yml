@@ -18,11 +18,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Checkout LinkSave v0.0.8
+      - name: Checkout LinkSave v0.0.9
         uses: actions/checkout@v4
         with:
           repository: luguiyi/LinkSave
-          ref: v0.0.8
+          ref: v0.0.9
           path: LinkSave
 
       - name: Install tools

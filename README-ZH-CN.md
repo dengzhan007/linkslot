@@ -854,8 +854,11 @@ H700 系列有三种**画幅**，前端按面板的宽高比**自动选画幅**�
 - 密码留空表示保留已保存的密码；环境变量 `LINKSLOT_WEBDAV_PASSWORD` 优先；
 - 至少保留一个同步方式。
 
-> 「LinkSave 服务器」类型需要卡内 LinkSave ≥ 0.0.4（本版卡包已内置）。旧卡包的
-> 引擎会以「配置错误」拒绝 `kind = "http"`，不影响 WebDAV 同步。
+> 「LinkSave 服务器」类型需要卡内 LinkSave ≥ 0.0.4（CI 与发布流程固定到 v0.0.9）。
+> 旧卡包的引擎会以「配置错误」拒绝 `kind = "http"`，不影响 WebDAV 同步。
+> LinkSave 0.0.9 引擎本身还支持 S3 兼容对象存储与 `verify` / `history` / `restore` /
+> `conflicts export` 命令；**本版 linkSlot 的 Web 表单仍只编辑 WebDAV 与 LinkSave 服务器**，
+> S3 暂未接入，详见 10.6。
 
 也可以直接编辑 `linkSlot/Config/config.toml`：
 
@@ -891,9 +894,10 @@ timeout_secs = 30
 #### 10.1.1 自建 LinkSave 服务器（可选）
 
 `linksave-server` 是 LinkSave 仓库 `server/` 下的独立 Go 程序（发行包里带
-`linksave-server-v0.3.2-<平台>` 预编译二进制，x86_64 / aarch64 都有，飞牛 NAS 还提供
-`.fpk` 安装包）。它只做文件级对象存储，云端布局、版本、缓存与冲突处理仍由卡上的
-LinkSave 完成；它不是 WebDAV 服务端，也不会替代现有 WebDAV 部署。
+`linksave-server-v0.3.9-<平台>` 预编译二进制，x86_64 / aarch64 都有，飞牛 NAS 还提供
+`.fpk` 安装包）。它的 `/v1` API 仍只做对象存储，云端布局、版本、缓存与冲突处理仍由卡上的
+LinkSave 完成；同时自带 Web 管理页，可管理本地、WebDAV 与 S3 兼容对象存储库。它不是
+WebDAV 服务端，也不会替代现有 WebDAV 部署。
 
 ```sh
 # 在 NAS / 小主机 / 电脑上运行；-root 是服务端自己的数据目录
@@ -903,18 +907,29 @@ export LINKSAVE_SERVER_PASSWORD='change-me'   # 密码走环境变量，避免�
 
 - 客户端地址填 `http://<主机>:8788/v1`（API 根，必须带 `/v1`），账号密码同上；
 - 浏览器打开 `http://<主机>:8788/` 是服务端自带的 **Web 管理页**（同一套 Basic 认证）：
-  查看游戏/单元版本、下载存档、按单元或整游戏删除（删除不可撤销，需页面二次确认）；
-  它只是查看/管理入口，不是客户端要填的 API 地址；
+  0.3.9 起可查看游戏/单元版本与历史、上传/替换存档、删除到回收站并恢复、把选中的存档
+  同步到另一个库（目标已有项跳过，确认期间源或目标变化会要求重新确认）、在“历史与恢复”
+  里把历史快照/云端冲突备份/本机冲突恢复包恢复为新版本；还提供完整性校验、写入审计、
+  整库导出/导入备份（导入只接受空库、上限 1 GiB、逐项复验失败回滚）。它只是管理入口，
+  不是客户端要填的 API 地址；
 - 管理页查询走服务端本地的 SQLite 索引：默认生成在程序旁的 `linksave-server.sqlite`，
   可用 `-index <文件>`（或 `LINKSAVE_SERVER_INDEX`）改位置、`-index off` 关闭；索引只是
   派生缓存，删掉会按需重建；
 - HTTPS 可用 `-tls-cert` / `-tls-key`，或在前方挂 TLS 终止代理；自签证书在卡上填 CA
   或勾选「跳过 TLS 校验」；
-- 0.3.2 起服务端**默认监听 `0.0.0.0:8788`**；没配 `-username` 时启动日志会警告认证已
-  关闭。公网/不可信网络请务必配置认证或改回 `-listen 127.0.0.1:8788`。
+- **监听与认证（0.3.9 起）**：服务端默认只监听 **`127.0.0.1:8788`**；要供局域网内的掌机
+  连接，必须像上面示例一样显式 `-listen 0.0.0.0:8788` 并配置认证（`-username`，密码走
+  `LINKSAVE_SERVER_PASSWORD`），或显式加 `-allow-anonymous` /
+  `LINKSAVE_SERVER_ALLOW_ANONYMOUS=true`，否则绑定非回环地址时会拒绝启动。0.3.2–0.3.8
+  的“默认监听 `0.0.0.0`、未认证只警告”已改变，旧部署升级前请检查启动参数；公网或不可信
+  网络不要使用匿名模式；
+- HTTP API 仍是 v1，兼容旧卡引擎（CLI 0.0.8）与 CLI 0.0.9；推荐卡包与自建服务端配套到
+  CLI 0.0.9 / server 0.3.9，以取得完整的校验、历史与恢复能力。
 
-> 扩展（成就、游戏时长）通过 `remote batch` 读写当前生效的同步方式，两种后端都支持；
-> 插件的云端目录（`ctx.webdav`）目前只认 WebDAV 类型，`kind = "http"` 的条目会被跳过。
+> 扩展（成就、游戏时长）通过 `remote batch` 读写当前生效的同步方式，linkSlot 目前只接入
+> WebDAV 与 LinkSave 服务器两种；插件的云端目录（`ctx.webdav`）只认 WebDAV 类型，
+> `kind = "http"` 的条目会被跳过。LinkSave 0.0.9 的 `remote batch` 引擎层已支持 S3，
+> 但本版 linkSlot 的配置界面与插件目录尚未适配 S3，请继续使用 WebDAV / HTTP，或等后续版本。
 
 ### 10.2 设备端同步
 
@@ -989,10 +1004,19 @@ export LINKSAVE_SERVER_PASSWORD='change-me'   # 密码走环境变量，避免�
 - 普通 `sync` 发现冲突时不会覆盖：设备上显示冲突页，分页为
   全部 / 即时存档 / 电池存档；
 - ←/→ 切页，↑/↓ 选方向「覆盖本地 / 覆盖云端」，A 确认该页，B 放弃剩余单元；
-- 覆盖前自动备份被覆盖方：
+- 覆盖前自动备份被覆盖方（LinkSave 0.0.9 起备份会写隐藏校验清单并回读验证）：
   - 本地即时存档 → `States/<平台>/<核心>/<游戏>.conflict.<时间戳>/`；
   - 本地电池存档 → `Saves/<平台>/<游戏>.conflict.<时间戳>.sav`；
-  - 云端旧版本 → `<unit>/.conflict.<时间戳>/`（仅在强制上传时）；
+  - 云端旧版本（仅在强制上传时）→ `<unit>/.conflict.<时间戳>-<id>/`，逐文件回读校验；
+- **普通上传的云端历史快照（LinkSave 0.0.9 起）**：普通 `sync` 发现内容变化、要覆盖已有
+  云端版本时，会先把旧 `meta.json` 和全部旧文件写到
+  `<unit>/.linksave-history.<时间戳>-<id>/`，逐文件上传、回读校验并写清单，确认完整后才
+  替换云端文件；首次上传或内容一致不写历史，强制覆盖走上面的 `.conflict.*`。这会增加上传
+  与回读请求，并多保留一份完整旧版本：**首次覆盖同一游戏时，长按 Y 的同步耗时和云端
+  占用会上升**（尚未做 H700 真机实测，取决于网络和存档大小）。`keep_remote` 只管旧
+  数据文件清理，不会阻止历史快照写入；直连 WebDAV/S3 不会自动清理这些历史目录，可用
+  `linksave history` 查看，服务端 0.3.9 可在 Web“历史与恢复”里固定/清理服务端历史。本机
+  `.conflict.*` 副本也可用 `linksave restore --snapshot <备份名> --local` 校验后恢复；
 - 只传输与云端 `meta.json` 记录不一致的文件；未变化文件不重传；
 - `--full` 修复：手动 CLI 可强制整单元重传/重下，用于修复被其他工具改坏的
   本地或云端文件；`sync --full` 只在判定需要传输时忽略差量；
@@ -1028,6 +1052,10 @@ linksave sync   --platform GBA --emulator mgba --game <游戏名> [--rom <ROM �
 linksave push|pull --platform ... --game ... [--only <unit>] [--force] [--full]
                 --profile linkslot --data-dir linkSlot
 linksave status --platform ... --game ... [--offline] [--json]
+linksave verify  --platform ... --game ... [--only state|sav] [--json]
+linksave history --platform ... --game ... [--only state|sav] [--json]
+linksave restore --platform ... --game ... --snapshot <备份名> [--only state|sav] [--local] [--json]
+linksave conflicts export --platform ... --game ... --out <恢复包.tar> [--only state|sav] [--json]
 linksave resolve --platform ... --game ... [--json]
 linksave config init | show [--json] | set ...
 linksave cache query [--json]
@@ -1049,11 +1077,31 @@ linksave_ext post-sync --platform ... --emulator ... --game ... --root <卡根>
   （linkSlot 即 `linkslot`，同一前端设备共享）；两者互斥；
 - 旧云端 `state/<核心>/` 属于 legacy lane，第一次同步会返回 `state-format` 冲突，需要
   `--resolve state=download|upload` 显式导入一次。
+- `verify` / `history` / `restore` / `conflicts export` 为 LinkSave 0.0.9 新增（卡上引擎仍是
+  旧版时会报未知命令）：`verify` 只读下载云端活动单元并逐文件核验大小与 SHA-256；
+  `history` 列出云端 `.linksave-history.*` / `.conflict.*` 备份以及本机冲突副本；
+  `restore` 必须先校验备份清单与实际字节再恢复，并先把当前版本另存备份——恢复云端快照用
+  `--snapshot <备份目录名>`，恢复本机冲突副本在该参数之外再加 `--local`；`conflicts export`
+  把完整校验通过的本机冲突副本打成 TAR，可交给 server 0.3.9 Web“历史与恢复”上传并恢复为
+  云端新版本。以上命令同样要带 `--profile linkslot --data-dir linkSlot`。
 
-同步方式在配置里由 `kind` 选择：`webdav`（默认）或 `http`（自建 `linksave-server`，
-地址填 API 根 `/v1`）。`kind = "http"` 需要 LinkSave ≥ 0.0.4；旧引擎会以配置错误
-拒绝，不会静默换成别的后端。即时存档 lane 需要 LinkSave ≥ 0.0.6（`state-format`），
-旧引擎会退回私有 lane。
+同步方式在配置里由 `kind` 选择：`webdav`（默认）、`http`（自建 `linksave-server`，地址
+填 API 根 `/v1`）或 `s3`（S3 兼容对象存储，LinkSave ≥ 0.0.9 的 `s3-backend`）。`kind =
+"http"` 需要 LinkSave ≥ 0.0.4；旧引擎会以配置错误拒绝，不会静默换成别的后端。即时存档
+lane 需要 LinkSave ≥ 0.0.6（`state-format`），旧引擎会退回私有 lane。
+
+`kind = "s3"` 的 `url` 是 endpoint（只能是 `scheme://host[:port]`，不能带路径），另需
+`s3_bucket`、`s3_region`、`s3_access_key`、`s3_secret_key`（建议用环境变量
+`LINKSAVE_S3_ACCESS_KEY` / `LINKSAVE_S3_SECRET_KEY` / `LINKSAVE_S3_SESSION_TOKEN` 注入）
+和可选的 `s3_path_style = "auto" | "on" | "off"`；`remote_root` 是桶内 key 前缀（可空
+表示桶根）。字段与示例见 LinkSave 的 `docs/CONFIG.md` §3.1；S3 下的普通上传同样会产生上面
+10.4 的云端历史快照，且 S3 的请求次数与延迟通常高于 WebDAV。
+
+> **注意**：本版 linkSlot 只接入了 WebDAV 与 LinkSave 服务器两种同步方式，S3 仅是引擎侧
+> 能力，尚未接入 Web 设置页、掌机同步选择器和插件云端目录。若用 LinkSave 命令行把 S3 配成
+> 生效方式，linkSlot Web 页会因主配置含 `[[storage]]` 给出警告且不会展示/编辑它，依赖
+> `ctx.webdav` 的插件也会跳过该配置；在后续版本完成适配前，请继续通过 WebDAV 或 LinkSave
+> 服务器使用 linkSlot 的 Web 配置与插件云同步。
 
 联网不再由引擎负责：LinkSave 0.0.3 删掉了 `net status|test|up`。卡内脚本
 `sh System/linkSlot/shell/linkslot-net.sh status|up` 负责联网；`linkslot.sh net ...`
