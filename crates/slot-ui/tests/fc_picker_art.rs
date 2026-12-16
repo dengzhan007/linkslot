@@ -45,19 +45,40 @@ fn cold_assets_are_high_density_rgba_and_keep_gold_shell_and_emerald_pcb() {
 }
 
 #[test]
-fn rom_title_is_dynamic_and_stage_is_deterministic() {
+fn pcb_shows_static_link_save_wordmark_instead_of_game_title() {
+    assert_eq!(slot_ui::pcb_mark::LINKSAVE_WORDMARK, "LinkSave");
     let a = fc_picker::stage_face(&cart("MATCHA"));
-    let b = fc_picker::stage_face(&cart("CONTRA"));
-    assert_ne!(a.rgba, b.rgba, "different FC stems must change the engraved ROM title");
-    assert_eq!(a.rgba, fc_picker::stage_face(&cart("MATCHA")).rgba);
-    let blank = fc_picker::rom_title_face("");
-    assert!(blank.rgba.iter().all(|v| *v == 0));
-    let mark = fc_picker::rom_title_face("MATCHA");
-    assert_eq!((mark.w, mark.h), (fc_picker::ROM_TITLE_TEX_W, fc_picker::ROM_TITLE_TEX_H));
-    assert!(mark.rgba.chunks_exact(4).any(|p| p[3] > 0));
-    for p in mark.rgba.chunks_exact(4).filter(|p| p[3] > 0) {
-        assert_eq!(&p[..3], &fc_picker::MARK_INK, "ROM engraving uses neutral upstream MARK_INK only");
+    for stem in ["", "CONTRA", "A VERY LONG GAME NAME THAT USED TO SHRINK ON THE CHIP"] {
+        assert_eq!(
+            a.rgba,
+            fc_picker::stage_face(&cart(stem)).rgba,
+            "game name must not change the opened FC PCB: {stem:?}"
+        );
     }
+    assert_eq!(a.rgba, fc_picker::stage_face(&cart("MATCHA")).rgba);
+    let mark = fc_picker::link_save_face();
+    assert_eq!((mark.w, mark.h), (fc_picker::ROM_TITLE_TEX_W, fc_picker::ROM_TITLE_TEX_H));
+    let inked = mark.rgba.chunks_exact(4).filter(|p| p[3] > 0).count();
+    assert!(inked > 800, "LinkSave wordmark should be clearly rendered, only {inked} ink pixels");
+    for p in mark.rgba.chunks_exact(4).filter(|p| p[3] > 0) {
+        assert_eq!(&p[..3], &fc_picker::MARK_INK, "LinkSave wordmark uses neutral upstream MARK_INK only");
+    }
+    // The stamped wordmark is present inside the photographed ROM DIP's screen rectangle.
+    let mut neutral = 0usize;
+    for y in 500..600 {
+        for x in 400..700 {
+            let at = ((y * a.w + x) * 4) as usize;
+            let p = &a.rgba[at..at + 4];
+            if p[0] == fc_picker::MARK_INK[0]
+                && p[1] == fc_picker::MARK_INK[1]
+                && p[2] == fc_picker::MARK_INK[2]
+                && p[3] == 255
+            {
+                neutral += 1;
+            }
+        }
+    }
+    assert!(neutral > 600, "expected solid neutral MARK_INK LinkSave glyphs on the FC ROM DIP, found {neutral}");
 }
 
 #[test]

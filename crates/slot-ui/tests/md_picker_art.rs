@@ -44,29 +44,37 @@ fn md_stage_is_high_density_charcoal_shell_around_weathered_emerald_pcb() {
 }
 
 #[test]
-fn actual_md_game_title_is_engraved_in_neutral_mark_ink_and_static_pcb_stays_identical() {
+fn pcb_shows_static_link_save_wordmark_instead_of_game_title() {
+    assert_eq!(slot_ui::pcb_mark::LINKSAVE_WORDMARK, "LinkSave");
     let a = md_picker::stage_face(&cart("MATCHA"));
-    let b = md_picker::stage_face(&cart("OOLONG"));
-    assert_ne!(a.rgba, b.rgba, "different stems must change the mask-ROM engraving");
+    for stem in ["", "OOLONG", "A VERY LONG GAME NAME THAT USED TO SHRINK ON THE MASK ROM"] {
+        assert_eq!(
+            a.rgba,
+            md_picker::stage_face(&cart(stem)).rgba,
+            "game name must not change the opened MD PCB: {stem:?}"
+        );
+    }
     assert_eq!(a.rgba, md_picker::stage_face(&cart("MATCHA")).rgba);
-    // Inspect the dynamic horizontal ROM bay only: other pixels stay byte-identical.
+    // Inspect the horizontal ROM bay only: the neutral LinkSave wordmark is clearly rendered.
     let mut neutral = 0usize;
-    for y in 0..a.h {
-        for x in 0..a.w {
+    for y in 300..460 {
+        for x in 324..720 {
             let at = ((y * a.w + x) * 4) as usize;
-            let inside_rom = (330..714).contains(&x) && (252..480).contains(&y);
-            if inside_rom {
-                let p = &a.rgba[at..at + 4];
-                if p[0] == MARK_INK[0] && p[1] == MARK_INK[1] && p[2] == MARK_INK[2] && p[3] == 255 {
-                    neutral += 1;
-                }
-            } else {
-                assert_eq!(&a.rgba[at..at + 4], &b.rgba[at..at + 4]);
+            let p = &a.rgba[at..at + 4];
+            if p[0] == MARK_INK[0] && p[1] == MARK_INK[1] && p[2] == MARK_INK[2] && p[3] == 255 {
+                neutral += 1;
             }
         }
     }
-    assert!(neutral > 200, "expected neutral #BDBDBD MD ROM glyphs, found {neutral}");
+    assert!(neutral > 2000, "expected neutral #BDBDBD MD LinkSave glyphs, found {neutral}");
     assert_eq!(MARK_INK, [189, 189, 189]);
+    let mark = md_picker::link_save_face();
+    assert_eq!((mark.w, mark.h), (384, 228));
+    let inked = mark.rgba.chunks_exact(4).filter(|p| p[3] > 0).count();
+    assert!(inked > 3000, "LinkSave wordmark should be clearly rendered, only {inked} ink pixels");
+    for p in mark.rgba.chunks_exact(4).filter(|p| p[3] > 0) {
+        assert_eq!(&p[..3], &MARK_INK, "LinkSave wordmark uses neutral MARK_INK only");
+    }
 }
 
 #[test]

@@ -15,9 +15,10 @@
 //! background chroma-keyed away.
 //!
 //! `stage.png` is the shell + main PCB at 3× logical density. The dynamic active-core
-//! QFP label and the real game title are painted at runtime with the embedded Slot
+//! QFP label and the fixed `LinkSave` wordmark are painted at runtime with the embedded Slot
 //! face and the upstream neutral inks (`CHIP_INK #F2F2F2`, `SOCKET_INK #EEF5E6`,
-//! `MARK_INK #BDBDBD`). `chip_base.png` is linkSlot's original QFP artwork;
+//! `MARK_INK #BDBDBD`); the selected game's name is never drawn on the PCB.
+//! `chip_base.png` is linkSlot's original QFP artwork;
 //! `socket_base.png` is a resized derivative of upstream slot's GPL-3.0-or-later
 //! `assets/socket.png`; see `licenses/slot-md-art-NOTICE.txt`.
 
@@ -261,48 +262,21 @@ pub fn highlight_face() -> CartFace {
     face
 }
 
-/// Render the real cart stem into the MD ROM bay: neutral MARK_INK grey centred on
-/// the large dark-navy mask ROM, auto-fitted like the GBA engraving.
-pub fn rom_title_face(stem: &str) -> CartFace {
+/// Static `LinkSave` wordmark for the MD ROM bay: neutral `MARK_INK` grey centred on the large
+/// dark-navy mask ROM. The navy package is about 396×180 texels; the 384×228 transparent face
+/// only pads the fitted mixed-case wordmark, which is independent of the cartridge stem.
+pub fn link_save_face() -> CartFace {
     const W: u32 = 384;
     const H: u32 = 228;
-    const MIN_PX: f32 = 22.0;
-    const START_PX: f32 = 72.0;
-    const MAX_W: f32 = 328.0;
-    let mut face = CartFace {
-        rgba: vec![0; (W * H * 4) as usize],
-        w: W,
-        h: H,
-    };
-    let title = stem.replace(['_', '-'], " ").trim().to_uppercase();
-    if title.is_empty() {
-        return face;
-    }
-    let Some(font) = text::label_font() else {
-        return face;
-    };
-    let mut px = START_PX;
-    let mut tracking = text::tracking(px);
-    while px > MIN_PX && text::line_width(font, &title, px, tracking) > MAX_W {
-        px -= 0.5;
-        tracking = text::tracking(px);
-    }
-    let layout = text::Layout {
-        lines: vec![title],
-        px,
-        tracking,
-    };
-    let cov = text::coverage(W, H, &layout);
-    for (i, a) in cov.into_iter().enumerate() {
-        if a > 0 {
-            face.rgba[i * 4..i * 4 + 4].copy_from_slice(&[MARK_INK[0], MARK_INK[1], MARK_INK[2], a]);
-        }
-    }
-    face
+    const MIN_PX: f32 = 24.0;
+    const START_PX: f32 = 74.0;
+    const MAX_W: f32 = 380.0;
+    const MAX_H: f32 = 96.0;
+    crate::pcb_mark::wordmark_face(W, H, MAX_W, MAX_H, START_PX, MIN_PX, 0.10, MARK_INK)
 }
 
 /// Opened MD cartridge stage: original charcoal shell mouldings around the new PCB,
-/// with the actual game's name engraved in the horizontal ROM bay.
+/// with the fixed `LinkSave` wordmark in the horizontal ROM bay. The game name is never drawn.
 pub fn stage_face(cart: &Cart) -> CartFace {
     let mut face = decode_asset(STAGE_PNG);
     crate::picker_shell::tint_plastic(
@@ -314,7 +288,7 @@ pub fn stage_face(cart: &Cart) -> CartFace {
     // (matte SOIC epoxy, aluminium capacitor tops, crystal can, dark mounting holes).
     // Those are real components and must keep their own colours; only the plastic shell
     // outside the board bounds is dyed with the cart colour above.
-    let mark = rom_title_face(&cart.stem);
+    let mark = link_save_face();
     // stage.png is 3× density; the new wide DIP ROM bay is centred at texture (522,366).
     const OX: u32 = 330; // 522 - 384/2
     const OY: u32 = 252; // 366 - 228/2

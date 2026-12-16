@@ -25,6 +25,7 @@ pub mod gbc_picker;
 pub mod fc_picker;
 pub mod md_picker;
 pub mod sfc_picker;
+pub mod pcb_mark;
 pub mod guide;
 mod hud;
 mod icon;

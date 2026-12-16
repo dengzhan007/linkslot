@@ -129,82 +129,66 @@ fn gb_uses_two_diagonally_staggered_photographic_qfps_like_gbc_but_not_gbcs_layo
 }
 
 #[test]
-fn gb_real_title_is_stamped_at_runtime_only_in_the_bottom_silkscreen_capsule() {
-    let blank = gb_picker::stage_face(&cart(""));
-    let a = gb_picker::stage_face(&cart("MATCHA"));
-    let b = gb_picker::stage_face(&cart("OOLONG"));
-    assert_ne!(
-        blank.rgba, a.rgba,
-        "the real cart stem must be stamped at runtime"
+fn gb_pcb_shows_static_link_save_wordmark_instead_of_game_title() {
+    assert_eq!(slot_ui::pcb_mark::LINKSAVE_WORDMARK, "LinkSave");
+    let (raw_rgba, w, h) = slot_ui::decode_bytes(include_bytes!("../assets/gb/stage.png"))
+        .expect("embedded GB stage must decode");
+    let raw = slot_ui::CartFace { rgba: raw_rgba, w, h };
+    // Baked capsule is dark green before runtime prints the warm ivory wordmark.
+    let blank_bg = px(&raw, 600, 1125);
+    assert!(
+        blank_bg[1] > blank_bg[0] && blank_bg[1] > blank_bg[2],
+        "baked capsule should be dark green: {blank_bg:?}"
     );
-    assert_ne!(
-        a.rgba, b.rgba,
-        "different stems must produce different game titles"
-    );
+
+    let reference = gb_picker::stage_face(&cart("MATCHA"));
+    for stem in [
+        "",
+        "OOLONG",
+        "Pokemon Crystal",
+        "A VERY LONG GAME NAME THAT USED TO WRAP INTO TINY TEXT",
+    ] {
+        assert_eq!(
+            reference.rgba,
+            gb_picker::stage_face(&cart(stem)).rgba,
+            "game name must not change the opened GB PCB: {stem:?}"
+        );
+    }
     assert_eq!(
-        a.rgba,
+        reference.rgba,
         gb_picker::stage_face(&cart("MATCHA")).rgba,
         "deterministic"
     );
     let mut changed = 0usize;
-    for i in (0..blank.rgba.len()).step_by(4) {
-        if blank.rgba[i..i + 4] != a.rgba[i..i + 4] {
+    let mut solid_ink = 0usize;
+    for i in (0..raw.rgba.len()).step_by(4) {
+        if raw.rgba[i..i + 4] != reference.rgba[i..i + 4] {
             let p = i / 4;
-            let x = p as u32 % a.w;
-            let y = p as u32 / a.w;
+            let x = p as u32 % reference.w;
+            let y = p as u32 / reference.w;
             assert!(
                 (448..732).contains(&x) && (1111..1183).contains(&y),
-                "runtime title ink escaped the approved GB capsule at ({x},{y})"
+                "LinkSave wordmark pixel escaped the approved GB capsule at ({x},{y})"
             );
             changed += 1;
-        }
-    }
-    assert!(
-        changed > 500,
-        "MATCHA engraving should be visibly present, only {changed} pixels changed"
-    );
-    // Baked capsule is dark green in the blank asset and carries warm ivory ink once engraved.
-    let blank_bg = px(&blank, 600, 1125);
-    assert!(
-        blank_bg[1] > blank_bg[0] && blank_bg[1] > blank_bg[2],
-        "blank capsule should be dark green: {blank_bg:?}"
-    );
-    let mut ivory = 0usize;
-    for y in 1111..1183 {
-        for x in 448..732 {
-            let p = px(&a, x, y);
-            if p[0] > 195 && p[1] > 185 && p[2] > 155 {
-                ivory += 1;
+            if reference.rgba[i..i + 3] == gb_picker::MARK_INK {
+                solid_ink += 1;
             }
         }
     }
     assert!(
-        ivory > 350,
-        "engraved title should use warm ivory silkscreen: {ivory}"
+        changed > 2000,
+        "LinkSave wordmark should be clearly printed, only {changed} pixels changed"
     );
-}
-
-#[test]
-fn longer_gb_titles_still_fit_the_same_capsule() {
-    let blank = gb_picker::stage_face(&cart(""));
-    let long = gb_picker::stage_face(&cart("Pokemon Crystal"));
-    let mut changed = 0usize;
-    for i in (0..blank.rgba.len()).step_by(4) {
-        if blank.rgba[i..i + 4] != long.rgba[i..i + 4] {
-            let p = i / 4;
-            let x = p as u32 % long.w;
-            let y = p as u32 / long.w;
-            assert!(
-                (448..732).contains(&x) && (1107..1183).contains(&y),
-                "multi-line title escaped its capsule block at ({x},{y})"
-            );
-            changed += 1;
-        }
-    }
     assert!(
-        changed > 500,
-        "long title should remain readable, only {changed} pixels"
+        solid_ink > 1000,
+        "LinkSave wordmark should use warm ivory MARK_INK, got {solid_ink} solid pixels"
     );
+    let mark = gb_picker::link_save_face();
+    assert_eq!((mark.w, mark.h), (gb_picker::TITLE_W, gb_picker::TITLE_H));
+    for p in mark.rgba.chunks_exact(4).filter(|p| p[3] > 0) {
+        assert_eq!(&p[..3], &gb_picker::MARK_INK);
+    }
 }
 
 #[test]

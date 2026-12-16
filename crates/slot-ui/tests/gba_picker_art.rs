@@ -181,15 +181,44 @@ fn bright_companion_board_variants_follow_the_active_and_standby_cores() {
 }
 
 #[test]
-fn actual_game_title_is_engraved_per_cart_without_changing_the_static_pcb() {
+fn pcb_shows_static_link_save_wordmark_instead_of_game_title() {
+    assert_eq!(slot_ui::pcb_mark::LINKSAVE_WORDMARK, "LinkSave");
     let a = gba_picker::stage_face(&cart("MATCHA"));
-    let b = gba_picker::stage_face(&cart("OOLONG"));
-    assert_ne!(
-        a.rgba, b.rgba,
-        "different cart stems must produce different ROM markings"
-    );
+    for stem in ["", "OOLONG", "POKEMON EMERALD OVERDRIVE"] {
+        assert_eq!(
+            a.rgba,
+            gba_picker::stage_face(&cart(stem)).rgba,
+            "game name must not change the opened GBA PCB: {stem:?}"
+        );
+    }
     let same = gba_picker::stage_face(&cart("MATCHA"));
     assert_eq!(a.rgba, same.rgba, "stage rendering is deterministic");
+    let mark = gba_picker::link_save_face();
+    assert_eq!((mark.w, mark.h), (180, 40));
+    let mut inked = 0usize;
+    let mut solid = 0usize;
+    for (index, p) in mark.rgba.chunks_exact(4).enumerate() {
+        if p[3] == 0 {
+            continue;
+        }
+        let x = index as u32 % mark.w;
+        let y = index as u32 / mark.w;
+        assert_eq!(
+            &p[..3],
+            &gba_picker::CAPSULE_INK,
+            "LinkSave wordmark must use the capsule silkscreen ink only"
+        );
+        assert!(
+            (15..166).contains(&x) && (5..36).contains(&y),
+            "wordmark ink escaped the white GBA capsule interior at ({x},{y})"
+        );
+        inked += 1;
+        if p[3] == 255 {
+            solid += 1;
+        }
+    }
+    assert!(inked > 800, "LinkSave wordmark should be clearly rendered, only {inked} ink pixels");
+    assert!(solid > 400, "LinkSave wordmark should have solid glyph strokes, only {solid} solid pixels");
 }
 
 #[test]
@@ -294,7 +323,7 @@ fn bright_emerald_pcb_is_photographic_and_interior_shell_follows_the_carts_colou
 }
 
 #[test]
-fn active_core_and_game_name_are_dynamic_while_the_pcb_art_stays_static() {
+fn active_core_is_dynamic_while_the_pcb_art_and_link_save_wordmark_stay_static() {
     let base = gba_picker::stage_face(&cart("MATCHA"));
     let mgba = gba_picker::stage_face_for(&cart("MATCHA"), Core::Mgba);
     let gpsp = gba_picker::stage_face_for(&cart("MATCHA"), Core::Gpsp);
@@ -307,13 +336,21 @@ fn active_core_and_game_name_are_dynamic_while_the_pcb_art_stays_static() {
         &gpsp.rgba[((250 * 744 + 400) * 4) as usize..][..4],
         "changing active core must not alter fixed PCB pixels"
     );
-    assert_eq!(gba_picker::fitted_cart_name("MATCHA").0, "MATCHA");
-    let (long, _) = gba_picker::fitted_cart_name("POKEMON EMERALD OVERDRIVE");
-    assert!(
-        long.ends_with('…'),
-        "very long game name must be visibly truncated: {long}"
-    );
-    assert!(long.chars().count() < "POKEMON EMERALD OVERDRIVE".chars().count());
+    // The capsule wordmark is identical regardless of which active core or cart is selected.
+    let capsule = |face: &slot_ui::CartFace| {
+        let mut pixels = Vec::new();
+        for y in 284..317 {
+            for x in 222..384 {
+                let at = ((y * face.w + x) * 4) as usize;
+                pixels.extend_from_slice(&face.rgba[at..at + 4]);
+            }
+        }
+        pixels
+    };
+    let reference = capsule(&mgba);
+    assert_eq!(reference, capsule(&gpsp));
+    assert_eq!(reference, capsule(&arm));
+    assert_eq!(reference, capsule(&gba_picker::stage_face(&cart("POKEMON EMERALD OVERDRIVE"))));
 }
 
 #[test]

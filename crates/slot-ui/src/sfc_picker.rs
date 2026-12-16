@@ -13,7 +13,8 @@
 //! - U1: the one active/running core (`snes9x` or optional `supafaust`), raw
 //!   upstream dark-navy `chip.png` styling provided by [`crate::gba_picker`];
 //! - U2: fixed soldered cloud-sync module, neutral `CHIP_INK #F2F2F2`;
-//! - ROM engraving: the real selected cart stem in neutral `MARK_INK #BDBDBD`;
+//! - bottom capsule: the fixed `LinkSave` wordmark in warm photographic silkscreen, never the
+//!   selected game's name;
 //! - on-demand SFC companion board: graphite frame + weathered emerald PCB,
 //!   titled `EXT-CORE · SFC-2`, with installed standby core(s) and reserved
 //!   outline `socket.png` bays, never connected to the cartridge.
@@ -22,7 +23,6 @@ use slot_store::{Cart, Core};
 
 use crate::art;
 use crate::cart::CartFace;
-use crate::text;
 
 const STAGE_PNG: &[u8] = include_bytes!("../assets/sfc/stage.png");
 const STAGE_SHELL_MASK_PNG: &[u8] = include_bytes!("../assets/sfc/stage_shell_mask.png");
@@ -151,42 +151,26 @@ pub fn extension_face_for_snes9x() -> CartFace {
     decode_asset(EXTENSION_SNES9X_PNG)
 }
 
-/// Dynamic ROM engraving: the selected SFC cart stem in neutral MARK_INK grey.
+/// Static `LinkSave` wordmark for the white-outlined bottom silkscreen capsule.
 ///
-/// Coordinates are texture pixels at 2× logical density. The face is centred on
-/// the big navy mask ROM's title area, above the baked `SFC GAME ROM · 48M` caption.
-pub fn rom_title_face(stem: &str) -> CartFace {
+/// Coordinates are texture pixels at 2× logical density. The face is 148×36 around the capsule
+/// interior (about 135×25 texels), and the mixed-case wordmark is fitted to stay clear of the
+/// outline. It is independent of the cartridge stem.
+pub fn link_save_face() -> CartFace {
     const W: u32 = 148;
     const H: u32 = 36;
-    const MAX_PX: f32 = 19.0;
-    const MIN_PX: f32 = 10.0;
-    const MAX_W: f32 = 138.0;
-    let mut face = CartFace {
-        rgba: vec![0; (W * H * 4) as usize],
-        w: W,
-        h: H,
-    };
-    let title = stem.replace(['_', '-'], " ").trim().to_uppercase();
-    if title.is_empty() {
-        return face;
-    }
-    let Some(font) = text::label_font() else {
-        return face;
-    };
-    let layout = text::fit(font, &title, MAX_W, 1, MAX_PX, MIN_PX);
-    let cov = text::coverage(W, H, &layout);
-    for (i, a) in cov.into_iter().enumerate() {
-        if a > 0 {
-            // warm photographic silkscreen used by the approved SFC capsule
-            face.rgba[i * 4..i * 4 + 4].copy_from_slice(&[242, 234, 209, a]);
-        }
-    }
-    face
+    const MAX_PX: f32 = 24.0;
+    const MIN_PX: f32 = 12.0;
+    const MAX_W: f32 = 124.0;
+    const MAX_H: f32 = 32.0;
+    // Warm photographic silkscreen used by the approved SFC capsule.
+    const INK: [u8; 3] = [242, 234, 209];
+    crate::pcb_mark::wordmark_face(W, H, MAX_W, MAX_H, MAX_PX, MIN_PX, 0.08, INK)
 }
 
 /// Final runtime face for the SFC picker background: the original shell, rear well, foreground
 /// bosses and clips are recoloured from `shell_for(cart)`, while the photographic PCB, its
-/// neutral lettering and the actual game title remain untouched.
+/// neutral lettering and the fixed `LinkSave` capsule wordmark remain untouched.
 pub fn stage_face(cart: &Cart) -> CartFace {
     stage_face_for_mod(cart, None)
 }
@@ -203,8 +187,8 @@ pub fn stage_face_for_sync(
     fallback_label: Option<&str>,
 ) -> CartFace {
     let mut face = decode_asset(STAGE_PNG);
-    let mark = rom_title_face(&cart.stem);
-    // Texture-local top-left of the warm SFC capsule title, at 2× logical density.
+    let mark = link_save_face();
+    // Texture-local top-left of the warm SFC capsule wordmark, at 2× logical density.
     // Capsule centre is screen (341,314) → stage-local (458,404).
     const OX: u32 = 384;
     const OY: u32 = 386;

@@ -40,18 +40,30 @@ fn photographic_sfc_stage_and_companion_decode() {
 }
 
 #[test]
-fn actual_sfc_title_is_engraved_in_warm_silkscreen_ink() {
+fn pcb_shows_static_link_save_wordmark_instead_of_game_title() {
+    assert_eq!(slot_ui::pcb_mark::LINKSAVE_WORDMARK, "LinkSave");
     let a = sfc_picker::stage_face(&cart("STARFALL"));
-    let b = sfc_picker::stage_face(&cart("CHRONO_TRIGGER"));
-    assert_ne!(a.rgba, b.rgba);
+    for stem in ["", "CHRONO_TRIGGER", "A VERY LONG GAME NAME THAT USED TO SHRINK IN THE CAPSULE"] {
+        assert_eq!(
+            a.rgba,
+            sfc_picker::stage_face(&cart(stem)).rgba,
+            "game name must not change the opened SFC PCB: {stem:?}"
+        );
+    }
     assert_eq!(a.rgba, sfc_picker::stage_face(&cart("STARFALL")).rgba);
     let ink = a
         .rgba
         .chunks_exact(4)
         .filter(|p| p[0] == 242 && p[1] == 234 && p[2] == 209 && p[3] == 255)
         .count();
-    assert!(ink > 20, "expected warm photographic title ink, found {ink}");
-    assert!(sfc_picker::rom_title_face("").rgba.iter().all(|v| *v == 0));
+    assert!(ink > 180, "expected solid warm photographic LinkSave wordmark ink, found {ink}");
+    let mark = sfc_picker::link_save_face();
+    assert_eq!((mark.w, mark.h), (148, 36));
+    let inked = mark.rgba.chunks_exact(4).filter(|p| p[3] > 0).count();
+    assert!(inked > 500, "LinkSave wordmark should be clearly rendered, only {inked} ink pixels");
+    for p in mark.rgba.chunks_exact(4).filter(|p| p[3] > 0) {
+        assert_eq!(&p[..3], &[242, 234, 209], "LinkSave wordmark uses the warm SFC capsule ink only");
+    }
 }
 
 #[test]

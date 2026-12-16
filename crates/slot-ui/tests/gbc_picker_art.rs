@@ -91,107 +91,73 @@ fn photographic_stage_is_native_density_rgba_with_grey_shell_and_emerald_pcb() {
 }
 
 #[test]
-fn title_capsule_is_blank_green_pcb_before_runtime_engraving() {
-    let blank = gbc_picker::stage_face(&cart(""));
-    let titled = gbc_picker::stage_face(&cart("MATCHA"));
-    assert_ne!(
-        blank.rgba, titled.rgba,
-        "runtime must engrave the real cart title"
-    );
-    // The cleaned capsule centre is bare green solder mask, not the old navy ROM body.
+fn pcb_shows_static_link_save_wordmark_instead_of_game_title() {
+    assert_eq!(slot_ui::pcb_mark::LINKSAVE_WORDMARK, "LinkSave");
+    let (raw_rgba, w, h) = slot_ui::decode_bytes(include_bytes!("../assets/gbc/stage.png"))
+        .expect("embedded GBC stage must decode");
+    let raw = CartFace { rgba: raw_rgba, w, h };
+    // The cleaned capsule in the baked plate is bare green solder mask.
     let centre = px(
-        &blank,
+        &raw,
         gbc_picker::TITLE_CENTER_X,
         gbc_picker::TITLE_CENTER_Y,
     );
     assert_eq!(centre[3], 255);
     assert!(
         centre[1] > centre[0] && centre[1] > centre[2],
-        "blank capsule should be green PCB, got {centre:?}"
+        "baked capsule should be green PCB before the wordmark, got {centre:?}"
     );
-}
 
-#[test]
-fn actual_game_titles_are_engraved_only_inside_the_capsule_in_warm_mark_ink() {
-    let blank = gbc_picker::stage_face(&cart(""));
-    let a = gbc_picker::stage_face(&cart("MATCHA"));
-    let b = gbc_picker::stage_face(&cart("OOLONG"));
-    assert_ne!(
-        a.rgba, b.rgba,
-        "different stems must produce different engravings"
-    );
-    let a_vs_b = a
-        .rgba
-        .chunks_exact(4)
-        .zip(b.rgba.chunks_exact(4))
-        .filter(|(p, q)| p != q)
-        .count();
-    assert!(
-        a_vs_b > 100,
-        "MATCHA vs OOLONG should visibly replace the glyphs, only {a_vs_b} pixels differ"
-    );
+    let reference = gbc_picker::stage_face(&cart("MATCHA"));
+    for stem in [
+        "",
+        "OOLONG",
+        "Pokemon Crystal",
+        "A VERY LONG GAME NAME THAT USED TO SHRINK TO TINY TEXT",
+    ] {
+        assert_eq!(
+            reference.rgba,
+            gbc_picker::stage_face(&cart(stem)).rgba,
+            "game name must not change the opened GBC PCB: {stem:?}"
+        );
+    }
     assert_eq!(
-        a.rgba,
+        reference.rgba,
         gbc_picker::stage_face(&cart("MATCHA")).rgba,
         "deterministic"
     );
     assert_eq!(MARK_INK, [239, 231, 212], "approved warm silkscreen ink");
     let mut changed = 0usize;
     let mut solid_ink = 0usize;
-    for i in (0..blank.rgba.len()).step_by(4) {
-        if blank.rgba[i..i + 4] != a.rgba[i..i + 4] {
+    for i in (0..raw.rgba.len()).step_by(4) {
+        if raw.rgba[i..i + 4] != reference.rgba[i..i + 4] {
             let p = i / 4;
-            let x = p as u32 % a.w;
-            let y = p as u32 / a.w;
+            let x = p as u32 % reference.w;
+            let y = p as u32 / reference.w;
             assert!(
-                (520..830).contains(&x) && (1270..1340).contains(&y),
-                "title pixel escaped the silkscreen capsule at ({x},{y})"
+                (530..820).contains(&x) && (1274..1333).contains(&y),
+                "LinkSave wordmark pixel escaped the white silkscreen capsule at ({x},{y})"
             );
             changed += 1;
-            if a.rgba[i..i + 3] == MARK_INK {
+            if reference.rgba[i..i + 3] == MARK_INK {
                 solid_ink += 1;
             }
         }
     }
     assert!(
-        changed > 300,
-        "MATCHA should be clearly engraved, only {changed} pixels changed"
+        changed > 3000,
+        "LinkSave wordmark should be clearly printed, only {changed} pixels changed"
     );
     assert!(
-        solid_ink > 120,
-        "engraving should use warm MARK_INK, got {solid_ink} solid pixels"
+        solid_ink > 1500,
+        "LinkSave wordmark should use solid warm MARK_INK, got {solid_ink} pixels"
     );
-}
-
-#[test]
-fn longer_title_wraps_and_still_fits_the_same_capsule() {
-    let blank = gbc_picker::stage_face(&cart(""));
-    let long = gbc_picker::stage_face(&cart("Pokemon Crystal"));
-    let mut changed = 0usize;
-    let mut solid_ink = 0usize;
-    for i in (0..blank.rgba.len()).step_by(4) {
-        if blank.rgba[i..i + 4] != long.rgba[i..i + 4] {
-            let p = i / 4;
-            let x = p as u32 % long.w;
-            let y = p as u32 / long.w;
-            assert!(
-                (520..830).contains(&x) && (1270..1340).contains(&y),
-                "multi-line title escaped the capsule at ({x},{y})"
-            );
-            changed += 1;
-            if long.rgba[i..i + 3] == MARK_INK {
-                solid_ink += 1;
-            }
-        }
+    // The face itself is the static mixed-case mark, never a cart-dependent title.
+    let mark = gbc_picker::link_save_face();
+    assert_eq!((mark.w, mark.h), (gbc_picker::TITLE_W, gbc_picker::TITLE_H));
+    for p in mark.rgba.chunks_exact(4).filter(|p| p[3] > 0) {
+        assert_eq!(&p[..3], &MARK_INK);
     }
-    assert!(
-        changed > 350,
-        "two-line title should be visible, got {changed} changed pixels"
-    );
-    assert!(
-        solid_ink > 120,
-        "multi-line engraving should use warm MARK_INK"
-    );
 }
 
 #[test]
