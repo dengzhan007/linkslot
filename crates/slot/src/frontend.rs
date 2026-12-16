@@ -3405,7 +3405,10 @@ impl Frontend {
     fn sync_masks(&mut self, compositor: &mut Compositor) {
         let app = self.session.app();
         let wanted = app.mask_wanted();
-        let reflects = wanted && app.current_mask_reflects();
+        // 「反射」滤镜本身就要漏光（不选遮罩时用全透明 open mask）；此外带 x 的反射遮罩
+        // 仍按上游约定在任何滤镜下自动启用。
+        let glow = app.screen_shader() == slot_store::Shader::Reflective
+            || (wanted && app.current_mask_reflects());
         let name = app.current_mask().map(str::to_string);
         let dir = app.mask_dir_name().unwrap_or("FC");
         if wanted {
@@ -3446,12 +3449,13 @@ impl Frontend {
         } else if self.session.app().mask_face().is_some() {
             self.session.app_mut().set_mask_face(None);
         }
-        // 漏光只跟随带 `x` 标记的反射遮罩；遮罩未上传成功、普通遮罩或无遮罩都清除它。
-        compositor.set_glow_mask(if reflects {
+        // 选了遮罩（反射或普通）就按它的 alpha 当孔/墙；没选遮罩时由 open mask 整圈外溢。
+        compositor.set_glow_mask(if wanted {
             self.session.app().mask_face()
         } else {
             None
         });
+        compositor.set_glow_enabled(glow);
 
         // Each mask row prints its chosen file name, so its value is a dynamic
         // face rather than one of the fixed QuickValues.
@@ -3708,7 +3712,7 @@ impl Frontend {
             slot_store::Shader::Halftone => ScreenEffect::Halftone,
             slot_store::Shader::Simpletex => ScreenEffect::Simpletex,
             slot_store::Shader::FourPass => ScreenEffect::FourPass,
-            // 旧「反射」档位已退役：配置仍可解析，但不再有胶片的慢响应效果。
+            // 「反射」现在由独立的 GlowPass 实现，基础画面保持干净的原图。
             slot_store::Shader::Reflective => ScreenEffect::None,
         });
         compositor.set_shake(self.session.app().screen_shake());

@@ -38,6 +38,9 @@ pub struct Compositor {
     glow: Option<GlowPass>,
     /// The overlay texture whose alpha is the glow's hole/wall mask, set every frame.
     glow_mask: Option<TexId>,
+    /// Whether the current frame asks for the glow (the Reflective shader or a reflective
+    /// overlay). A missing overlay with this set uses the pass's all-transparent mask.
+    glow_enabled: bool,
     bezel_prog: gl::types::GLuint,
     u_bezel_gain: gl::types::GLint,
     u_bezel_alpha: gl::types::GLint,
@@ -149,6 +152,7 @@ impl Compositor {
                 sprites,
                 glow,
                 glow_mask: None,
+                glow_enabled: false,
                 bezel_prog,
                 u_bezel_gain,
                 u_bezel_alpha,
@@ -239,20 +243,27 @@ impl Compositor {
         self.glow_mask = mask;
     }
 
+    /// Enable the screen glow for this frame even without a reflective overlay (selecting the
+    /// Reflective shader). With no overlay mask the glow radiates around the whole window.
+    pub fn set_glow_enabled(&mut self, enabled: bool) {
+        self.glow_enabled = enabled;
+    }
+
     /// The screen glow ported from LUCKLUCK-SLOT: blur the current frame, extend its nearest
     /// edge outside the game window, fade with squared distance, and show only through the
     /// overlay's transparent holes. It never reads a previous frame.
     fn draw_glow(&mut self) {
-        let Some(mask_id) = self.glow_mask else {
+        if !self.glow_enabled {
             return;
-        };
+        }
         let Some(gain) = Some(self.screen.clamp(0.0, 1.0) * REFLECT_GAIN).filter(|g| *g > 0.0)
         else {
             return;
         };
-        let Some(mask_tex) = self.sprites.source(mask_id).filter(|tex| *tex != 0) else {
-            return;
-        };
+        let mask_tex = self
+            .glow_mask
+            .and_then(|mask_id| self.sprites.source(mask_id))
+            .filter(|tex| *tex != 0);
         let Some(present) = self.game.last_present() else {
             return;
         };
