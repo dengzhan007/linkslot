@@ -35,14 +35,32 @@ const CACHE_CONTROL: &str = "no-store";
 /// it for a day so a second visit does not re-download a megabyte.
 const CORE_CACHE_CONTROL: &str = "private, max-age=86400";
 
+/// Identity of this build's embedded Web manager scripts.  Dirty local builds get a suffix so
+/// editing the importer without committing never reuses the previous clean build's URL.
+pub(crate) fn asset_version() -> &'static str {
+    static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VERSION
+        .get_or_init(|| {
+            let hash = env!("SLOT_GIT_HASH");
+            if env!("SLOT_GIT_DIRTY") == "1" {
+                format!("{hash}-dirty")
+            } else {
+                hash.to_string()
+            }
+        })
+        .as_str()
+}
+
 /// Version-stamp the manager page's CSS/JS URLs with the build identity.  The
 /// plain `/app.js` URL was reused across firmware upgrades, so a stale browser
 /// copy of the old mod importer could silently drop newer mod-owned artwork
 /// (`sync-pcb-*.png`).  A per-build query makes every upgrade a fresh URL even
-/// if an intermediate cache ignored `no-store`.
+/// if an intermediate cache ignored `no-store`.  The same identity is embedded
+/// as a meta tag and returned by `/api/status` so an already-open page can
+/// notice that the device now serves a newer manager and offer a refresh.
 fn index_html() -> &'static str {
     static HTML: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    HTML.get_or_init(|| INDEX_HTML.replace("__SLOT_ASSET_VERSION__", env!("SLOT_GIT_HASH")))
+    HTML.get_or_init(|| INDEX_HTML.replace("__SLOT_ASSET_VERSION__", asset_version()))
         .as_str()
 }
 
@@ -226,11 +244,20 @@ mod tests {
 
     #[test]
     fn manager_assets_are_version_stamped_and_never_cached() {
-        let version = env!("SLOT_GIT_HASH");
+        let version = asset_version();
         let page = route_with_theme("/", "cyan");
         let body = String::from_utf8_lossy(&page.body);
         assert!(body.contains(&format!("/app.css?v={version}")));
         assert!(body.contains(&format!("/app.js?v={version}")));
+        assert!(body.contains(&format!(
+            "<meta name=\"slot-asset-version\" content=\"{version}\">"
+        )));
+        assert!(body.contains("id=\"webUpdateNotice\""));
+        assert!(body.contains("id=\"webUpdateRefresh\""));
+        assert!(APP_JS.contains("meta[name=\"slot-asset-version\"]"));
+        assert!(APP_JS.contains("function checkPageUpdate("));
+        assert!(APP_JS.contains("status.web.asset_version"));
+        assert!(APP_JS.contains("window.location.reload()"));
         assert!(!body.contains("__SLOT_ASSET_VERSION__"));
         let uncached = |response: &Response| {
             response.headers.iter().any(|(name, value)| {
@@ -482,7 +509,7 @@ mod tests {
     #[test]
     fn index_references_the_embedded_assets() {
         let page = index_html();
-        let version = env!("SLOT_GIT_HASH");
+        let version = asset_version();
         assert!(page.contains(&format!("href=\"/app.css?v={version}\"")));
         assert!(page.contains(&format!("src=\"/app.js?v={version}\"")));
         assert!(!page.contains("__SLOT_ASSET_VERSION__"));
