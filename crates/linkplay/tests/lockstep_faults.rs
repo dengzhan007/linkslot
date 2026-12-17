@@ -441,3 +441,96 @@ fn a_stalled_host_rearms_both_ends_from_a_fresh_state() {
     assert_eq!(host.state, joiner.state);
     assert_eq!(host_engine.status().resyncs, 1);
 }
+
+#[test]
+fn legacy_resync_mode_reports_pause_without_rearming_and_surfaces_resync_frames() {
+    let net = net();
+    let (mut host_engine, mut join_engine) = net.engines();
+    host_engine.set_auto_rearm(false);
+    join_engine.set_auto_rearm(false);
+    let mut host = SimHost::new(0x2222_3333_4444_5555);
+    let mut joiner = SimHost::new(0);
+    host.strict_pads = false;
+    joiner.strict_pads = false;
+    drive(
+        &mut host_engine,
+        &mut join_engine,
+        &mut host,
+        &mut joiner,
+        10,
+        |_| {},
+    );
+    assert_eq!(host.hashes, joiner.hashes);
+    assert!(host_engine.armed());
+
+    // A RESYNC from the peer is handed to the session layer, not acted on.
+    assert!(join_engine.send_control(&resync_packet()));
+    let mut surfaced = false;
+    for _ in 0..20 {
+        if let Step::RunFrame(input) = host_engine.tick(&mut host) {
+            host.run(&input);
+        }
+        if host_engine
+            .take_session_frames()
+            .iter()
+            .any(|f| is_resync(f))
+        {
+            surfaced = true;
+            break;
+        }
+    }
+    assert!(surfaced, "legacy mode must surface RESYNC frames");
+    assert_eq!(host_engine.status().resyncs, 0);
+
+    // With the joiner quiet, the stalled host pauses for the session to
+    // detach, keeps its cable (no internal re-arm) and finally ends as Lost.
+    let mut paused = false;
+    let mut stalled_at = None;
+    let mut lost = false;
+    for _ in 0..600u32 {
+        match host_engine.tick(&mut host) {
+            Step::Paused(linkplay::engine::PauseReason::Resync { from_frame }) => {
+                paused = true;
+                stalled_at = Some(from_frame);
+            }
+            Step::Ended(EndReason::Lost) => {
+                lost = true;
+                break;
+            }
+            Step::Ended(reason) => panic!("unexpected end: {reason:?}"),
+            Step::RunFrame(input) => {
+                if input.frame == 0 && host.frame != 0 {
+                    panic!("legacy mode re-armed internally (frame reset to 0)");
+                }
+                host.run(&input);
+            }
+            _ => {}
+        }
+    }
+    assert!(paused, "host never reported Paused(Resync)");
+    assert!(stalled_at.unwrap() >= 10);
+    assert!(lost, "a stalled legacy cable must eventually end as Lost");
+    assert_eq!(host_engine.status().resyncs, 1);
+}
+
+#[test]
+fn hello_is_repeated_while_the_peer_has_not_answered() {
+    let net = net();
+    let (mut host_engine, _join_engine) = net.engines();
+    let mut host = SimHost::new(7);
+    for _ in 0..70u32 {
+        let _ = host_engine.tick(&mut host);
+    }
+    let hellos = net
+        .to_joiner
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|packet| packet.first() == Some(&KIND_HELLO))
+        .count();
+    assert!(hellos >= 3, "expected periodic HELLO resends, saw {hellos}");
+    assert_eq!(host_engine.peer_hello(), None);
+    assert!(!host_engine.armed());
+    assert_eq!(host_engine.frames_in(), 0);
+    assert_eq!(host_engine.state_bytes_in(), 0);
+}

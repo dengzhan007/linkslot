@@ -29,6 +29,8 @@ use crate::transport::{Channel, NETPACKET_RELIABLE};
 
 /// How many ticks the host waits for READY before repeating the state chunks.
 pub const STATE_RESEND_TICKS: u32 = 30;
+/// How many ticks without the peer's HELLO before repeating our own.
+pub const HELLO_RESEND_TICKS: u32 = 30;
 
 pub struct LockstepEngine {
     player: u8,
@@ -52,6 +54,12 @@ pub struct LockstepEngine {
     /// Host only: after a re-arm, masks from the previous lockstep generation
     /// can still arrive before the joiner's new READY; drop them until then.
     ignore_masks: bool,
+    /// When true (default) RESYNC re-arms the pair inside the engine. When
+    /// false the engine only reports the pause; the frontend's session layer
+    /// detaches the cable and re-attaches from a fresh state (legacy flow).
+    auto_rearm: bool,
+    /// Ticks spent waiting for the peer's HELLO, for periodic re-sends.
+    hello_wait_ticks: u32,
 }
 
 impl LockstepEngine {
@@ -78,6 +86,8 @@ impl LockstepEngine {
             last_heard: Instant::now(),
             silence: None,
             ignore_masks: false,
+            auto_rearm: true,
+            hello_wait_ticks: 0,
         }
     }
 
@@ -94,6 +104,46 @@ impl LockstepEngine {
     /// has decided on its heartbeat policy.
     pub fn set_silence_timeout(&mut self, timeout: Option<Duration>) {
         self.silence = timeout;
+    }
+
+    /// Choose how RESYNC is handled: `true` (default) re-arms the pair inside
+    /// the engine; `false` reports `Step::Paused(PauseReason::Resync)` and
+    /// leaves the cable untouched for the frontend to detach/re-attach, and
+    /// surfaces received RESYNC frames through `take_session_frames()`.
+    pub fn set_auto_rearm(&mut self, enabled: bool) {
+        self.auto_rearm = enabled;
+    }
+
+    /// State bytes accepted by the cable so far (hand-over progress).
+    pub fn state_bytes_in(&self) -> u64 {
+        self.cable.state_bytes_in()
+    }
+
+    /// Frames accepted by the cable so far.
+    pub fn frames_in(&self) -> u64 {
+        self.cable.frames_in()
+    }
+
+    /// Whether the cable is ready to run locked frames.
+    pub fn armed(&self) -> bool {
+        self.cable.armed()
+    }
+
+    pub fn primed(&self) -> bool {
+        self.cable.primed()
+    }
+
+    pub fn peer_ready(&self) -> bool {
+        self.cable.peer_ready()
+    }
+
+    /// What the peer announced in its HELLO, once received.
+    pub fn peer_hello(&self) -> Option<Hello> {
+        self.cable.peer_hello()
+    }
+
+    pub fn stalled(&self) -> u32 {
+        self.cable.stalled()
     }
 
     /// When anything was last heard from the peer.
@@ -143,6 +193,7 @@ impl LockstepEngine {
         self.state_sent = false;
         self.waiting_state_ticks = 0;
         self.playing_announced = false;
+        self.hello_wait_ticks = 0;
     }
 
     fn send(&mut self, buf: &[u8]) {
@@ -177,11 +228,16 @@ impl LockstepEngine {
                 return Some(step);
             }
             if is_resync(&buf) {
-                // The peer lost frame lockstep: both ends start over from the
-                // host's fresh state at frame 0. Frames after RESYNC on the
-                // stream belong to the new generation and are processed below.
-                self.rearm();
-                self.ignore_masks = self.player == 0;
+                if self.auto_rearm {
+                    // The peer lost frame lockstep: both ends start over from
+                    // the host's fresh state at frame 0. Frames after RESYNC on
+                    // the stream belong to the new generation (processed below).
+                    self.rearm();
+                    self.ignore_masks = self.player == 0;
+                } else {
+                    // Legacy flow: let the session layer detach and re-attach.
+                    self.session_frames.push(buf);
+                }
                 continue;
             }
             if self.ignore_masks && !self.cable.peer_ready() && decode_mask(&buf).is_some() {
@@ -253,6 +309,13 @@ impl Engine for LockstepEngine {
                 self.send(&hello_packet(hello));
             }
             self.hello_sent = true;
+        } else if let Some(hello) = self.hello {
+            if self.cable.peer_hello().is_none() {
+                self.hello_wait_ticks = self.hello_wait_ticks.saturating_add(1);
+                if self.hello_wait_ticks.is_multiple_of(HELLO_RESEND_TICKS) {
+                    self.send(&hello_packet(hello));
+                }
+            }
         }
 
         // 2. The host serialises its console once and hands the state over.
@@ -332,14 +395,19 @@ impl Engine for LockstepEngine {
         if self.player == 0 && stalls == RESYNC_AFTER && self.cable.request_resync() {
             self.send(&resync_packet());
             self.resyncs = self.resyncs.saturating_add(1);
-            self.rearm();
-            self.ignore_masks = true;
             host.on_event(&Event::Resynced {
                 from_frame: stalled_at,
             });
+            if self.auto_rearm {
+                self.rearm();
+                self.ignore_masks = true;
+            }
             return Step::Paused(PauseReason::Resync {
                 from_frame: stalled_at,
             });
+        }
+        if !self.auto_rearm && stalls >= QUIET_FRAMES {
+            return self.finish(host, EndReason::Lost);
         }
         Step::Waiting(WaitReason::PeerInput)
     }
