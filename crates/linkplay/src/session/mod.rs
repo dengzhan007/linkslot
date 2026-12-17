@@ -19,6 +19,7 @@ pub mod link_control;
 pub mod pairing;
 pub mod pause;
 pub mod preview;
+pub mod role;
 pub mod room_buffer;
 pub mod room_state;
 pub mod room_wire;

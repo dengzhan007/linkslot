@@ -2194,8 +2194,9 @@ impl Session {
         // the per-stem cache answers instantly, and only a cold cart pays
         // for the full read.
         let rom = cart.map_or([0u8; 32], |cart| self.app.cart_hash(&cart.stem, &cart.rom));
-        linkplay::session::pairing::cable_pairing(
-            true,
+        linkplay::session::role::link_pairing(
+            self.app.single_machine_link(),
+            self.app.arcade_link(),
             self.app.platform().index() as u8,
             self.app.core().index() as u8,
             rom,
@@ -2224,13 +2225,18 @@ impl Session {
     /// whose set really seats four; both feed `run_frame_pads`, the only
     /// difference is that FBNeo polls the extra ports by itself.
     fn four_pad_room(&self) -> bool {
-        matches!(self.app.platform(), Platform::Fc) || self.app.arcade_room()
+        linkplay::session::role::four_pad_room(
+            matches!(self.app.platform(), Platform::Fc),
+            self.app.arcade_room(),
+        )
     }
 
     fn cable_link(&self) -> bool {
-        self.app.single_machine_link()
-            || self.app.arcade_link()
-            || self.app.core() == slot_store::Core::Mgba
+        linkplay::session::role::cable_link(
+            self.app.single_machine_link(),
+            self.app.arcade_link(),
+            self.app.core() == slot_store::Core::Mgba,
+        )
     }
 
     /// The game this side is in right now, as the other end has to see it.
