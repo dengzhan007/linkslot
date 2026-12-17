@@ -172,6 +172,21 @@ pub fn partition_room_wires<T>(
     }
     (ready, keep)
 }
+/// A joiner may start its room runtime once the host announced the same cart
+/// as `own` (`agrees`), sent `ROOM_START` (`remote_start`) and a wire exists.
+/// On success the first `(seat, wire)` is taken out of `wires` and returned.
+pub fn joiner_start_seat<T>(
+    wires: &mut Vec<(u8, T)>,
+    own: &GameStart,
+    host_game: Option<&GameStart>,
+    remote_start: bool,
+) -> Option<(u8, T)> {
+    let host_game = host_game?;
+    if !own.agrees(host_game) || wires.is_empty() || !remote_start {
+        return None;
+    }
+    Some(wires.remove(0))
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -389,5 +404,29 @@ mod tests {
         let (ready, keep) = partition_room_wires(vec![(2, 'b')], |_| true);
         assert_eq!(ready, vec![(2, 'b')]);
         assert!(keep.is_empty());
+    }
+
+    #[test]
+    fn joiner_starts_only_on_same_cart_remote_start_and_a_wire() {
+        let own = game();
+        let mut other = game();
+        other.rom = [9; 32];
+        let mut wires = vec![(2u8, 'w'), (3, 'x')];
+        // Not started by the host yet.
+        assert!(joiner_start_seat(&mut wires, &own, Some(&own), false).is_none());
+        // Host on another cart.
+        assert!(joiner_start_seat(&mut wires, &own, Some(&other), true).is_none());
+        // Host game unknown.
+        assert!(joiner_start_seat(&mut wires, &own, None, true).is_none());
+        assert_eq!(wires.len(), 2, "a refused start must not consume wires");
+        // Ready: the first wire is handed over and the rest stay queued.
+        assert_eq!(
+            joiner_start_seat(&mut wires, &own, Some(&own), true),
+            Some((2, 'w'))
+        );
+        assert_eq!(wires, vec![(3, 'x')]);
+        // No wire left.
+        let mut none: Vec<(u8, char)> = Vec::new();
+        assert!(joiner_start_seat(&mut none, &own, Some(&own), true).is_none());
     }
 }

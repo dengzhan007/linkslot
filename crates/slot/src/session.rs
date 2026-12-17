@@ -3141,16 +3141,14 @@ impl Session {
                 .app
                 .room_peers()
                 .iter()
-                .map(|peer| crate::cable::RoomRosterEntry {
-                    seat: peer.seat,
-                    ready: peer.ready,
-                    name: peer.name.clone().unwrap_or_default(),
-                    game: peer
-                        .game
-                        .as_ref()
-                        .map(|game| game.name.clone())
-                        .or_else(|| peer.game_name.clone())
-                        .unwrap_or_default(),
+                .map(|peer| {
+                    linkplay::session::roster::peer_roster_entry(
+                        peer.seat,
+                        peer.ready,
+                        peer.name.as_deref(),
+                        peer.game.as_ref().map(|game| game.name.as_str()),
+                        peer.game_name.as_deref(),
+                    )
                 })
                 .collect();
             let entries = roster.len();
@@ -3319,13 +3317,14 @@ impl Session {
             let Some(host_game) = self.app.peer_game().cloned() else {
                 return;
             };
-            if !own.agrees(&host_game) || self.room_wires.is_empty() {
+            let Some((seat, wire)) = linkplay::session::room_wire::joiner_start_seat(
+                &mut self.room_wires,
+                &own,
+                Some(&host_game),
+                self.room_remote_start,
+            ) else {
                 return;
-            }
-            if !self.room_remote_start {
-                return;
-            }
-            let (seat, wire) = self.room_wires.remove(0);
+            };
             let wire = self.take_room_replay(seat, wire);
             self.room_cable_buffer.clear();
             crate::link_log::debug(format!(
@@ -3369,16 +3368,14 @@ impl Session {
             .app
             .room_peers()
             .iter()
-            .map(|peer| crate::cable::RoomRosterEntry {
-                seat: peer.seat,
-                ready: peer.ready,
-                name: peer.name.clone().unwrap_or_default(),
-                game: peer
-                    .game
-                    .as_ref()
-                    .map(|game| game.name.clone())
-                    .or_else(|| peer.game_name.clone())
-                    .unwrap_or_default(),
+            .map(|peer| {
+                linkplay::session::roster::peer_roster_entry(
+                    peer.seat,
+                    peer.ready,
+                    peer.name.as_deref(),
+                    peer.game.as_ref().map(|game| game.name.as_str()),
+                    peer.game_name.as_deref(),
+                )
             })
             .collect();
         let entries = roster.len();

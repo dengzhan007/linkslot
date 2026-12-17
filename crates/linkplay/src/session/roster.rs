@@ -57,6 +57,22 @@ impl RoomBroadcasts {
     }
 }
 
+/// Build one roster entry from the app's view of a peer seat: display name,
+/// the loaded game's name when present, else the loading game name, else empty.
+pub fn peer_roster_entry(
+    seat: u8,
+    ready: bool,
+    name: Option<&str>,
+    game: Option<&str>,
+    loading_game: Option<&str>,
+) -> RoomRosterEntry {
+    RoomRosterEntry {
+        seat,
+        ready,
+        name: name.unwrap_or_default().to_string(),
+        game: game.or(loading_game).unwrap_or_default().to_string(),
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,5 +167,36 @@ mod tests {
                 .is_none(),
             "resetting the name must not resend the roster"
         );
+    }
+
+    #[test]
+    fn peer_roster_entries_fall_back_from_loaded_game_to_loading_name() {
+        let loaded = peer_roster_entry(2, true, Some("Bob"), Some("Contra"), Some("Old"));
+        assert_eq!(
+            loaded,
+            RoomRosterEntry {
+                seat: 2,
+                ready: true,
+                name: "Bob".into(),
+                game: "Contra".into(),
+            }
+        );
+        let loading = peer_roster_entry(3, false, None, None, Some("Sapphire"));
+        assert_eq!(
+            loading,
+            RoomRosterEntry {
+                seat: 3,
+                ready: false,
+                name: String::new(),
+                game: "Sapphire".into(),
+            }
+        );
+        let empty = peer_roster_entry(1, false, Some(""), None, None);
+        assert_eq!(empty.name, "");
+        assert_eq!(empty.game, "");
+        // A loaded game with an empty name still wins over the loading name,
+        // matching the frontend's Option::or_else behaviour.
+        let blank = peer_roster_entry(1, true, Some("P1"), Some(""), Some("Loading"));
+        assert_eq!(blank.game, "");
     }
 }
