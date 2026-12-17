@@ -1,0 +1,15 @@
+[package]
+name = "linkplay-bridge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "JSON-lines bridge exposing LinkPlay V1 lockstep to non-Rust frontends"
+
+[[bin]]
+name = "linkplay-bridge"
+path = "src/main.rs"
+
+[dependencies]
+linkplay = { path = "../linkplay" }
+serde_json = { workspace = true }

@@ -69,4 +69,6 @@ cargo test -p slot --test link_session # etc.
   stepping) plus a `Host` trait boundary. This is the largest, riskiest step and has not started.
 - P5 — deterministic fuzz + in-memory 600-frame loopback done; session-level fault injection depends on P4,
   and the two/four handheld device matrix needs real hardware.
-- P6 `linkplay-bridge`, P7 `RetroArchEngine`, P8 separate repository — optional/conditional, not started.
+- P6 `linkplay-bridge` — started as a separate crate (`crates/linkplay-bridge`): JSON-lines bridge over `LockstepEngine` for a V1 pair (host+joiner over TCP), with a stdio binary and in-memory duplex tests; room mode is not bridged yet.
+- P7 `RetroArchEngine` — explicitly abandoned for now. RetroArch netplay (UDP lobby/relay/rollback) has no protocol specification in this repository and cannot be validated offline here; the `Engine` boundary stays open so a future backend can be added without touching the host vocabulary.
+- P8 separate repository — not started (needs P4/P5 complete and a trigger condition).

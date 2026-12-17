@@ -1223,6 +1223,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "linkplay-bridge"
+version = "1.4.0"
+dependencies = [
+ "linkplay",
+ "serde_json",
+]
+
+[[package]]
 name = "linksave-ext"
 version = "0.1.0"
 dependencies = [
