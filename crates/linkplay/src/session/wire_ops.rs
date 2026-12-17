@@ -770,6 +770,53 @@ impl Session {
         self.cross.as_mut()?.evidence.observe(now, rx, tx)
     }
 
+    /// A playing cart cannot link and runs solo: returns `true` the first time
+    /// this cart is noted (the player is told once), recording `solo_noted`.
+    /// A `None` stem never notes anything; the same cart repeatedly returns
+    /// `false`; a different cart is noted again.
+    pub fn note_solo_game(&mut self, stem: Option<&str>) -> bool {
+        let Some(stem) = stem else {
+            return false;
+        };
+        if self.solo_noted.as_deref() == Some(stem) {
+            return false;
+        }
+        self.solo_noted = Some(stem.to_string());
+        true
+    }
+
+    /// The player accepted following the host into its cart: record the
+    /// peer's announced cart as the one being followed (`None` when no peer
+    /// game is known).
+    pub fn accept_follow(&mut self) {
+        self.following = self.peer_game.as_ref().map(|peer| peer.rom);
+    }
+
+    /// The player refused to follow the host: remember the peer's cart (when
+    /// one is known) as refused. Returns that cart; the caller sends the
+    /// refusal reason on the wire.
+    pub fn refuse_follow_peer(&mut self) -> Option<[u8; 32]> {
+        let rom = self.peer_game.as_ref().map(|peer| peer.rom);
+        if rom.is_some() {
+            self.refused_rom = rom;
+        }
+        rom
+    }
+
+    /// Whether the peer's announced cart forms a currently open cross-version
+    /// flow with `own` (a cross-version candidate that was not refused).
+    pub fn has_open_cross(
+        &self,
+        own: &GameStart,
+        platform_is_gba: bool,
+        core_is_gpsp: bool,
+        kind: LinkKind,
+    ) -> bool {
+        self.peer_game.as_ref().is_some_and(|peer| {
+            self.cross_flow_open(own, peer, platform_is_gba, core_is_gpsp, kind)
+        })
+    }
+
     /// Whether the cross-version flow may still act for `peer`: the peer's cart
     /// was not already refused and `own`/`peer` are a valid cross-version
     /// candidate on this platform/core/link kind (see `cross_candidate`).
@@ -2171,6 +2218,51 @@ mod tests {
         let cross = session.cross.as_ref().unwrap();
         assert_eq!(cross.evidence.last_bytes(), (30, 40));
         assert!(cross.evidence.flowing());
+    }
+
+    #[test]
+    fn solo_note_follow_answers_and_open_cross_candidate_read_session_state() {
+        let now = Instant::now();
+        let mut session = Session::new(now);
+        // Solo hint: None never notes, a cart is noted once, a new cart again.
+        assert!(!session.note_solo_game(None));
+        assert!(session.solo_noted.is_none());
+        assert!(session.note_solo_game(Some("Contra")));
+        assert!(!session.note_solo_game(Some("Contra")));
+        assert_eq!(session.solo_noted.as_deref(), Some("Contra"));
+        assert!(session.note_solo_game(Some("Mario")));
+        assert_eq!(session.solo_noted.as_deref(), Some("Mario"));
+        assert!(!session.note_solo_game(None));
+        assert_eq!(session.solo_noted.as_deref(), Some("Mario"));
+
+        // Follow answers with no peer game known: nothing followed/refused.
+        session.accept_follow();
+        assert!(session.following.is_none());
+        assert_eq!(session.refuse_follow_peer(), None);
+        assert!(session.refused_rom.is_none());
+
+        // With a peer cart: accept records following; refuse records refused.
+        let mut peer = game();
+        peer.platform = 4;
+        peer.rom = [9; 32];
+        session.peer_game = Some(peer.clone());
+        session.accept_follow();
+        assert_eq!(session.following, Some([9; 32]));
+        assert_eq!(session.refuse_follow_peer(), Some([9; 32]));
+        assert_eq!(session.refused_rom, Some([9; 32]));
+
+        // Open cross candidate: needs a known peer cart, candidate pair and no
+        // prior refusal of the peer cart.
+        let mut own = game();
+        own.platform = 4;
+        own.rom = [1; 32];
+        let mut fresh = Session::new(now);
+        assert!(!fresh.has_open_cross(&own, true, true, LinkKind::Cable));
+        fresh.peer_game = Some(peer.clone());
+        assert!(fresh.has_open_cross(&own, true, true, LinkKind::Cable));
+        assert!(!fresh.has_open_cross(&own, true, true, LinkKind::Wireless));
+        fresh.decline_cross(peer.rom);
+        assert!(!fresh.has_open_cross(&own, true, true, LinkKind::Cable));
     }
 
     #[test]

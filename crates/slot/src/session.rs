@@ -2300,8 +2300,7 @@ impl Session {
         // A cart that cannot link runs solo, and the player is told once.
         if matches!(self.app.phase(), Phase::Playing { .. }) && !self.app.game_can_link() {
             let stem = self.app.seated_cart().map(|cart| cart.stem.clone());
-            if stem.is_some() && self.link_session.solo_noted != stem {
-                self.link_session.solo_noted = stem;
+            if self.link_session.note_solo_game(stem.as_deref()) {
                 self.app.note_solo_game();
             }
         }
@@ -2319,12 +2318,10 @@ impl Session {
             match answer {
                 FollowAnswer::Accept => {
                     crate::link_log::debug("link: following the host into its game");
-                    self.link_session.following = self.link_session.peer_game.as_ref().map(|peer| peer.rom);
+                    self.link_session.accept_follow();
                 }
                 FollowAnswer::Refuse(reason) => {
-                    if let Some(peer) = self.link_session.peer_game.clone() {
-                        self.link_session.refused_rom = Some(peer.rom);
-                    }
+                    self.link_session.refuse_follow_peer();
                     self.refuse_follow(reason);
                 }
             }
@@ -2367,11 +2364,12 @@ impl Session {
                     // `sync_cross` only speaks when this side has something to
                     // do (ask, attach, or a blocked pair); otherwise the old
                     // same-cart fallbacks still run.
-                    let candidate = self
-                        .link_session
-                        .peer_game
-                        .clone()
-                        .is_some_and(|peer| self.cross_candidate(&game, &peer));
+                    let candidate = self.link_session.has_open_cross(
+                        &game,
+                        self.app.platform() == Platform::Gba,
+                        self.app.core() == Core::Gpsp,
+                        self.app.link_kind(),
+                    );
                     if candidate && self.sync_cross(&game) {
                         return;
                     }
