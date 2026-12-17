@@ -607,6 +607,17 @@ impl Session {
         }
     }
 
+    /// The frontend ended the link session through one of its own exits
+    /// (menu, peer timeout, BIOS mismatch, cancel, shutdown): say `GAME_END`
+    /// on the pair wire (when one exists) and reset the whole session window,
+    /// including room assembly wires, replay buffer, peer game and markers.
+    /// A started room runtime is stopped separately by the caller first; the
+    /// caller also notifies its app (`link_closed`).
+    pub fn close_inactive_session(&mut self) {
+        self.send_end();
+        self.reset_session();
+    }
+
     /// The app ended the session (or no session remains): forget everything
     /// the session window was holding — wire, room assembly wires, replay
     /// buffer, peer game, announcement, core note, attached flags and the
@@ -1980,6 +1991,52 @@ mod tests {
         session.decline_cross(peer.rom);
         assert_eq!(session.refused_rom, Some([2; 32]));
         assert_eq!(session.cross_refused, Some([2; 32]));
+    }
+
+    #[test]
+    fn closing_an_inactive_session_says_goodbye_on_the_wire_and_resets_the_window() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        struct EndRec(Arc<AtomicBool>);
+        impl Channel for EndRec {
+            fn send(&mut self, _flags: i32, _buf: &[u8]) {}
+            fn try_recv(&mut self) -> Option<Vec<u8>> {
+                None
+            }
+            fn send_end(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        let now = Instant::now();
+        let ended = Arc::new(AtomicBool::new(false));
+        let mut session = Session::new(now);
+        session.link_wire = Some(Box::new(EndRec(ended.clone())));
+        session.link_attached = true;
+        session.link_handshake = Some(now);
+        session.peer_game = Some(game());
+        session.announcer.packet_for(&game());
+        let mut peer = game();
+        peer.rom = [9; 32];
+        session.peer_announced_game(&peer, None);
+        session.room_wires = vec![(1, Box::new(LoopbackLink::default()))];
+        session.room.join_pending = true;
+        session.room.remote_start = true;
+        session.room.join_frame = Some(120);
+        let _ = session.spool_cable_frame(b"early");
+        session.close_inactive_session();
+        assert!(
+            ended.load(Ordering::Relaxed),
+            "GAME_END was said on the wire"
+        );
+        assert!(session.link_wire.is_none());
+        assert!(!session.link_attached);
+        assert!(session.link_handshake.is_none());
+        assert!(session.peer_game.is_none());
+        assert!(!session.announcer.is_announced(&game()));
+        assert!(session.room_wires.is_empty());
+        assert!(!session.room.join_pending && !session.room.remote_start);
+        assert!(session.room.join_frame.is_none());
+        assert!(session.replay.is_empty());
     }
 
     #[test]

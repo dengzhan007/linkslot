@@ -2270,8 +2270,7 @@ impl Session {
             }
             // Tell a pair peer the link is over before the socket (and the
             // radio under it) goes: a close can be lost with the access point.
-            self.link_session.send_end();
-            self.link_session.reset_session();
+            self.link_session.close_inactive_session();
             // The goodbye is on the wires now; the radio may go down.
             self.app.link_closed();
             return;
