@@ -54,6 +54,61 @@ impl PairWatchdog {
     }
 }
 
+/// How long a room runtime may wait (for every seat to arm on the host, or for
+/// the host's prime on a joiner) before the wait is declared lost.
+pub const ROOM_WAIT_LIMIT: Duration = Duration::from_secs(30);
+
+/// What the room-wait watchdog says at this tick.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum RoomWaitPoll {
+    /// The room is waiting; the limit has not elapsed yet.
+    Waiting,
+    /// The wait has lasted at least `ROOM_WAIT_LIMIT`; the clock was cleared so
+    /// the next wait starts fresh.
+    TimedOut,
+}
+
+/// Watches a room runtime's stall (not the seat-loss wait): first waiting tick
+/// starts the clock, any frame or handled seat loss clears it, and a stall
+/// reaching `ROOM_WAIT_LIMIT` reports timeout once and restarts the next time.
+#[derive(Clone, Debug, Default)]
+pub struct RoomWaitWatchdog {
+    began: Option<Instant>,
+}
+
+impl RoomWaitWatchdog {
+    pub fn new() -> Self {
+        RoomWaitWatchdog::default()
+    }
+
+    /// The room made progress or the wait ended (frame ran, seat handled,
+    /// runtime restarted): forget the wait start.
+    pub fn clear(&mut self) {
+        self.began = None;
+    }
+
+    /// Whether a wait is currently being timed.
+    pub fn is_waiting(&self) -> bool {
+        self.began.is_some()
+    }
+
+    /// Advance the wait clock at `now`.
+    pub fn poll(&mut self, now: Instant) -> RoomWaitPoll {
+        match self.began {
+            Some(began) if now.saturating_duration_since(began) < ROOM_WAIT_LIMIT => {
+                RoomWaitPoll::Waiting
+            }
+            Some(_) => {
+                self.began = None;
+                RoomWaitPoll::TimedOut
+            }
+            None => {
+                self.began = Some(now);
+                RoomWaitPoll::Waiting
+            }
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,5 +163,45 @@ mod tests {
             Duration::from_millis(100)
         );
         assert!(!watch.lost(t3 + Duration::from_millis(500), true, false, BUDGET));
+    }
+
+    #[test]
+    fn room_stall_clock_starts_on_first_wait_and_reports_timeout_once() {
+        let t0 = Instant::now();
+        let mut watch = RoomWaitWatchdog::new();
+        assert!(!watch.is_waiting());
+        assert_eq!(watch.poll(t0), RoomWaitPoll::Waiting);
+        assert!(watch.is_waiting());
+        assert_eq!(
+            watch.poll(t0 + ROOM_WAIT_LIMIT - Duration::from_millis(1)),
+            RoomWaitPoll::Waiting
+        );
+        assert_eq!(watch.poll(t0 + ROOM_WAIT_LIMIT), RoomWaitPoll::TimedOut);
+        assert!(!watch.is_waiting(), "timeout clears the clock");
+        // The next waiting tick starts a fresh wait.
+        let next = t0 + Duration::from_secs(100);
+        assert_eq!(watch.poll(next), RoomWaitPoll::Waiting);
+        assert_eq!(
+            watch.poll(next + Duration::from_secs(1)),
+            RoomWaitPoll::Waiting
+        );
+    }
+
+    #[test]
+    fn progress_or_a_handled_seat_restarts_the_room_wait_clock() {
+        let t0 = Instant::now();
+        let mut watch = RoomWaitWatchdog::new();
+        assert_eq!(watch.poll(t0), RoomWaitPoll::Waiting);
+        // A frame ran twenty seconds in: wait cleared.
+        watch.clear();
+        assert!(!watch.is_waiting());
+        let t1 = t0 + Duration::from_secs(20);
+        assert_eq!(watch.poll(t1), RoomWaitPoll::Waiting);
+        // Ten seconds later still waiting (limit is measured from t1, not t0).
+        assert_eq!(
+            watch.poll(t1 + Duration::from_secs(10)),
+            RoomWaitPoll::Waiting
+        );
+        assert_eq!(watch.poll(t1 + ROOM_WAIT_LIMIT), RoomWaitPoll::TimedOut);
     }
 }

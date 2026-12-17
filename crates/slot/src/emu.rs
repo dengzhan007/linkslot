@@ -91,8 +91,6 @@ const STOP_WAIT: Duration = Duration::from_secs(10);
 /// How long a four-pad room may stay un-armed (a seat not primed or not
 /// ready) before both ends treat the shared cable as lost.  Generous: a joiner
 /// loading a fresh cart legitimately sits in `Waiting` for seconds.
-const ROOM_WAIT_LIMIT: Duration = Duration::from_secs(30);
-
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Speed {
     Paused,
@@ -1497,7 +1495,7 @@ impl Worker {
         // to step until every seat is primed and ready; if that never
         // happens (a frame lost during assembly, a peer stuck on its menu)
         // the old code waited forever with both screens frozen.
-        let mut room_wait = None::<Instant>;
+        let mut room_watch = linkplay::session::watchdog::RoomWaitWatchdog::new();
         let mut cable_presents = 0u32;
         let mut cable_stalls = 0u32;
         let mut cable_waits = 0u32;
@@ -1556,7 +1554,7 @@ impl Worker {
             // very iteration; a stale wait timer must not make the next
             // `Waiting` look overdue.
             if room.is_none() {
-                room_wait = None;
+                room_watch.clear();
             }
             if self.shared.cheevos_reset.swap(false, Ordering::Relaxed) {
                 if let Some(cheevos) = cheevos.as_mut() {
@@ -1741,7 +1739,7 @@ impl Worker {
             // A paused or rewinding pass never consults the room runtime;
             // the watchdog must not age while nobody is waiting on a step.
             if rewinding || ceiling == 0 {
-                room_wait = None;
+                room_watch.clear();
             }
             if rewinding {
                 if let Some(state) = rewind.pop() {
@@ -1813,7 +1811,7 @@ impl Worker {
                         match step {
                             Step::RunFrame(frame_input) => {
                                 core.run_frame_pads(frame_input.pads);
-                                room_wait = None;
+                                room_watch.clear();
                                 let linked = self.shared.linked.fetch_add(1, Ordering::Relaxed) + 1;
                                 if linked % 60 == 0 {
                                     match runtime {
@@ -1834,7 +1832,7 @@ impl Worker {
                                 }
                             }
                             Step::Waiting(WaitReason::Seat) => {
-                                room_wait = None;
+                                room_watch.clear();
                                 if let Some(seat) = lost_seat {
                                     crate::link_log::warn(format!(
                                         "room: host seat {seat} was lost"
@@ -1851,9 +1849,9 @@ impl Worker {
                                 // A room that cannot arm in time is lost, not
                                 // merely slow: without this the screens stayed
                                 // frozen forever when a prime frame went missing.
-                                match room_wait {
-                                    Some(began) if began.elapsed() < ROOM_WAIT_LIMIT => {}
-                                    Some(_) => {
+                                match room_watch.poll(Instant::now()) {
+                                    linkplay::session::watchdog::RoomWaitPoll::Waiting => {}
+                                    linkplay::session::watchdog::RoomWaitPoll::TimedOut => {
                                         crate::link_log::warn(match runtime {
                                             RoomEngine::Host(_) => {
                                                 "room: the host never saw every seat arm; ending the wait"
@@ -1863,9 +1861,7 @@ impl Worker {
                                             }
                                         });
                                         self.shared.link_lost.store(true, Ordering::Relaxed);
-                                        room_wait = None;
                                     }
-                                    None => room_wait = Some(Instant::now()),
                                 }
                                 break;
                             }
