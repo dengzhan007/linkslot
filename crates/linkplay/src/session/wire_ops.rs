@@ -234,6 +234,23 @@ impl Session {
         Some(entries)
     }
 
+    /// An existing room runtime accepted a late seat: the roster broadcast
+    /// throttle is reset so the next roster pass goes out.
+    pub fn note_late_seat_added(&mut self) {
+        self.broadcasts.reset_roster();
+    }
+
+    /// A host-only late seat started a fresh room from the host's solo game
+    /// (`begin_room_host` was just issued with this seat): the room is attached
+    /// and both sides are stepping together, and the roster throttle is reset.
+    /// Unlike `room_runtime_started` this is a solo-to-room hand-off and does
+    /// not touch any 2P handshake wait; the caller notifies the app.
+    pub fn late_seat_started_room(&mut self) {
+        self.room_attached = true;
+        self.link_attached = true;
+        self.broadcasts.reset_roster();
+    }
+
     /// Tell the ready seats the room is starting (`ROOM_START`) and tell every
     /// leftover assembly wire (a joiner that never agreed on the cart) that
     /// the room started without it: `ROOM_END` plus `send_end`, then drop
@@ -1475,6 +1492,36 @@ mod tests {
         session.room_runtime_started();
         assert!(session.room_attached && session.link_attached);
         assert!(session.link_handshake.is_none());
+    }
+
+    #[test]
+    fn late_room_seat_results_update_attach_flags_and_the_roster_throttle() {
+        let now = Instant::now();
+        let mut session = Session::new(now);
+        let entry = RoomRosterEntry {
+            seat: 1,
+            ready: true,
+            name: "Alice".into(),
+            game: "Contra".into(),
+        };
+        // Existing room: only the roster throttle is reset, attach flags stay.
+        assert!(session
+            .broadcasts
+            .roster_packet(vec![entry.clone()])
+            .is_some());
+        session.note_late_seat_added();
+        assert!(session
+            .broadcasts
+            .roster_packet(vec![entry.clone()])
+            .is_some());
+        assert!(!session.room_attached && !session.link_attached);
+        // Solo host handing off to a fresh room with the late seat: both
+        // attach flags set, roster throttle reset, handshake wait untouched.
+        session.link_handshake = Some(now);
+        session.late_seat_started_room();
+        assert!(session.room_attached && session.link_attached);
+        assert_eq!(session.link_handshake, Some(now));
+        assert!(session.broadcasts.roster_packet(vec![entry]).is_some());
     }
 
     #[test]

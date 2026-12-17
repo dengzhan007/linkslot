@@ -1265,12 +1265,10 @@ impl Session {
             // fresh room runtime from the current game and put this joiner
             // straight into it instead of sending the host back to the lobby.
             emu.begin_room_host(vec![(seat, wire)], self.link_pairing());
-            self.link_session.room_attached = true;
-            self.link_session.link_attached = true;
+            self.link_session.late_seat_started_room();
             self.app.room_peer_joined(seat, None);
             self.app.mark_room_started_from_join();
             self.app.link_paired_now(true);
-            self.link_session.broadcasts.reset_roster();
             self.app.room_late_joined(seat);
             crate::link_log::debug(format!(
                 "room: late seat {seat} started a room from the host's solo game"
@@ -1281,7 +1279,7 @@ impl Session {
             Some(Ok(frame)) => {
                 crate::link_log::debug(format!("room: late seat {seat} added at frame {frame}"));
                 self.app.room_peer_joined(seat, None);
-                self.link_session.broadcasts.reset_roster();
+                self.link_session.note_late_seat_added();
                 self.app.close_room_panel();
                 self.app.room_late_joined(seat);
             }
