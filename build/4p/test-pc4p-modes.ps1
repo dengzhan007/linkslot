@@ -157,10 +157,8 @@ foreach ($mode in $selected) {
         for ($i = 1; $i -le 2; $i++) {
             $t = $traces[$i]
             $who = "PC$i"
-            if ($t -notmatch 'publish(?:ed)?=(\d+)') {
-                $m = [regex]::Match($t, 'published=(\d+)')
-                if (-not $m.Success -or [int]$m.Groups[1].Value -lt 250) { $errors.Add("$who trace published frames too low or missing: $t") }
-            }
+            $pub = [regex]::Match($t, 'published=(\d+)')
+            if (-not $pub.Success -or [int]$pub.Groups[1].Value -lt 250) { $errors.Add("$who trace published frames too low or missing: $t") }
             if ($t -notmatch 'paired=true') { $errors.Add("$who not paired=true: $t") }
             if ($t -notmatch 'room=false') { $errors.Add("$who not room=false: $t") }
             if ($t -notmatch 'pause=None') { $errors.Add("$who is paused: $t") }
