@@ -7762,6 +7762,35 @@ impl App {
         }
     }
 
+    /// A row that exists in the table but is not shown on this machine right
+    /// now: 竖屏方向 only matters once an arcade pack is installed.
+    fn quick_hidden_row(&self) -> Option<QuickRow> {
+        if self.hosted.contains(&Platform::Arcade) {
+            None
+        } else {
+            Some(QuickRow::TateFlip)
+        }
+    }
+
+    /// Step `row` up or down inside its page, skipping rows hidden on this
+    /// machine.  Returns `row` unchanged when nothing else is visible.
+    fn quick_step(&self, row: QuickRow, down: bool) -> QuickRow {
+        let hidden = self.quick_hidden_row();
+        let page = row.page();
+        let len = page.len();
+        let Some(mut at) = page.iter().position(|r| *r == row) else {
+            return row;
+        };
+        for _ in 0..len {
+            at = if down { (at + 1) % len } else { (at + len - 1) % len };
+            let next = page[at];
+            if Some(next) != hidden {
+                return next;
+            }
+        }
+        row
+    }
+
     /// The 机种 chip on the mapping page: which platform's map is on screen.
     fn quick_platform_chip(&self) -> Option<(TexId, u32, u32)> {
         let Phase::QuickMenu { row } = self.phase else {
@@ -7920,7 +7949,13 @@ impl App {
             | QuickRow::LoadGb
             | QuickRow::SaveGb
             | QuickRow::LoadGbc
-            | QuickRow::SaveGbc => row.resume().map(|(platform, kind)| {
+            | QuickRow::SaveGbc
+            | QuickRow::LoadFc
+            | QuickRow::SaveFc
+            | QuickRow::LoadSfc
+            | QuickRow::SaveSfc
+            | QuickRow::LoadMd
+            | QuickRow::SaveMd => row.resume().map(|(platform, kind)| {
                 match self.state.resume_override(platform, kind) {
                     Some(on) => QuickValue::flag(on),
                     None => QuickValue::Follow,
@@ -7974,7 +8009,19 @@ impl App {
             | QuickRow::ShelfLook | QuickRow::DisplayPanel | QuickRow::DisplayEffects
             | QuickRow::Masks
             | QuickRow::ImportPacks
-            | QuickRow::LibraryRescan => None,
+            | QuickRow::LibraryRescan
+            | QuickRow::ControlMap
+            | QuickRow::ShelfSound
+            | QuickRow::SavePlatforms
+            | QuickRow::SavePlatformGba
+            | QuickRow::SavePlatformGb
+            | QuickRow::SavePlatformGbc
+            | QuickRow::SavePlatformFc
+            | QuickRow::SavePlatformSfc
+            | QuickRow::SavePlatformMd
+            | QuickRow::LinkTransfer
+            | QuickRow::PowerManage
+            | QuickRow::Maintenance => None,
         }
     }
 
@@ -14827,8 +14874,8 @@ impl App {
 
     fn quick_menu_input(&mut self, row: QuickRow, action: Action) {
         let row = match action {
-            Action::GbaDown(Btn::Up) => row.up(),
-            Action::GbaDown(Btn::Down) => row.down(),
+            Action::GbaDown(Btn::Up) => self.quick_step(row, false),
+            Action::GbaDown(Btn::Down) => self.quick_step(row, true),
             Action::GbaDown(Btn::Left) => return self.change_setting(row, false),
             Action::GbaDown(Btn::Right) => return self.change_setting(row, true),
             Action::GbaDown(Btn::A) => return self.open_quick_row(row),
@@ -16329,6 +16376,10 @@ impl App {
         }
         match row {
             QuickRow::Controllers => self.open_controllers(),
+            // 内置手柄按键映射：A 直接进入内置手柄的机种选择页。
+            QuickRow::ControlMap => {
+                self.begin_controller_mapping(ControllerId::builtin(), ControlOrigin::Settings)
+            }
             // Handled above: they open the mapping page for their platform.
             QuickRow::ControlPlatformDefault
             | QuickRow::ControlPlatformGba
@@ -16423,7 +16474,18 @@ impl App {
             | QuickRow::ButtonSettings
             | QuickRow::Turbo
             | QuickRow::SystemSettings
-            | QuickRow::SaveSettings => {
+            | QuickRow::SaveSettings
+            | QuickRow::ShelfSound
+            | QuickRow::SavePlatforms
+            | QuickRow::SavePlatformGba
+            | QuickRow::SavePlatformGb
+            | QuickRow::SavePlatformGbc
+            | QuickRow::SavePlatformFc
+            | QuickRow::SavePlatformSfc
+            | QuickRow::SavePlatformMd
+            | QuickRow::LinkTransfer
+            | QuickRow::PowerManage
+            | QuickRow::Maintenance => {
                 if let Some(row) = row.child() {
                     self.phase = Phase::QuickMenu { row };
                 }
@@ -16483,7 +16545,13 @@ impl App {
             | QuickRow::LoadGb
             | QuickRow::SaveGb
             | QuickRow::LoadGbc
-            | QuickRow::SaveGbc => {}
+            | QuickRow::SaveGbc
+            | QuickRow::LoadFc
+            | QuickRow::SaveFc
+            | QuickRow::LoadSfc
+            | QuickRow::SaveSfc
+            | QuickRow::LoadMd
+            | QuickRow::SaveMd => {}
             QuickRow::ThemeDefault | QuickRow::ThemeWeb | QuickRow::ThemeWarm => {
                 if let Some(preset) = Self::theme_choice(row) {
                     self.apply_theme(preset);
@@ -19101,6 +19169,12 @@ impl App {
             QuickRow::SaveGb => s.toggle_resume(Platform::Gb, ResumeKind::Save),
             QuickRow::LoadGbc => s.toggle_resume(Platform::Gbc, ResumeKind::Load),
             QuickRow::SaveGbc => s.toggle_resume(Platform::Gbc, ResumeKind::Save),
+            QuickRow::LoadFc => s.toggle_resume(Platform::Fc, ResumeKind::Load),
+            QuickRow::SaveFc => s.toggle_resume(Platform::Fc, ResumeKind::Save),
+            QuickRow::LoadSfc => s.toggle_resume(Platform::Sfc, ResumeKind::Load),
+            QuickRow::SaveSfc => s.toggle_resume(Platform::Sfc, ResumeKind::Save),
+            QuickRow::LoadMd => s.toggle_resume(Platform::Md, ResumeKind::Load),
+            QuickRow::SaveMd => s.toggle_resume(Platform::Md, ResumeKind::Save),
             QuickRow::Recents => {
                 s.show_recents = !s.show_recents;
                 self.restock_recents();
@@ -19199,7 +19273,20 @@ impl App {
             // Handled above: it writes `linkSlot/Config/language.txt`, not `slot.state`.
             | QuickRow::Language
             // 手柄 opens its own overlay; left/right has nothing to change.
-            | QuickRow::Controllers => return,
+            | QuickRow::Controllers
+            // Sub-page / group headers: A opens them, left/right does nothing.
+            | QuickRow::ControlMap
+            | QuickRow::ShelfSound
+            | QuickRow::SavePlatforms
+            | QuickRow::SavePlatformGba
+            | QuickRow::SavePlatformGb
+            | QuickRow::SavePlatformGbc
+            | QuickRow::SavePlatformFc
+            | QuickRow::SavePlatformSfc
+            | QuickRow::SavePlatformMd
+            | QuickRow::LinkTransfer
+            | QuickRow::PowerManage
+            | QuickRow::Maintenance => return,
         }
         self.persist();
     }
@@ -20768,6 +20855,7 @@ impl App {
                     chord_values: self.quick_chord_values.clone(),
                     platform_chip: self.quick_platform_chip(),
                     unavailable: self.quick_unavailable_row(),
+                    hidden_row: self.quick_hidden_row(),
                     faces: self.quick_menu_faces.as_ref(),
                 }
                 .draw(out);
@@ -36578,6 +36666,8 @@ mod controller_page_tests {
             press(&mut app, Btn::Down);
         }
         press(&mut app, Btn::A);
+        assert_eq!(app.quick_menu(), Some(QuickRow::ControlMap));
+        press(&mut app, Btn::Down);
         assert_eq!(app.quick_menu(), Some(QuickRow::Controllers));
         press(&mut app, Btn::A);
         assert!(app.controllers_ui.is_some(), "A did not open 手柄");

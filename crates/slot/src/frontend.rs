@@ -3481,7 +3481,7 @@ impl Frontend {
                 .session
                 .app()
                 .quick_menu()
-                .is_some_and(|r| slot_ui::QuickRow::SHELF_BGM.contains(&r));
+                .is_some_and(|r| slot_ui::QuickRow::SHELF_SOUND.contains(&r));
             let label = self
                 .session
                 .app()
@@ -3524,7 +3524,7 @@ impl Frontend {
             }
             if matches!(
                 self.session.app().phase(),
-                crate::app::Phase::QuickMenu { row } if row.page() == &slot_ui::QuickRow::SHELF
+                crate::app::Phase::QuickMenu { row } if row.page() == &slot_ui::QuickRow::SHELF_SOUND
             ) {
                 let sfx_label = self.session.app().switch_sfx_display_label();
                 if self.switch_sfx_value_shown.as_deref() != Some(sfx_label.as_str()) {
