@@ -283,14 +283,23 @@ impl LockstepEngine {
                     // the host's fresh state at frame 0. Frames after RESYNC on
                     // the stream belong to the new generation (processed below).
                     self.rearm();
-                    self.ignore_masks = self.player == 0;
+                    // Old-generation masks may arrive after RESYNC on a
+                    // reordering wire. Both ends drop masks until the new
+                    // generation is ready: the host until the joiner's READY,
+                    // the joiner until it has restored the fresh state.
+                    self.ignore_masks = true;
                 } else {
                     // Legacy flow: let the session layer detach and re-attach.
                     self.session_frames.push(buf);
                 }
                 continue;
             }
-            if self.ignore_masks && !self.cable.peer_ready() && decode_mask(&buf).is_some() {
+            let stale_generation = if self.player == 0 {
+                !self.cable.peer_ready()
+            } else {
+                !self.cable.primed()
+            };
+            if self.ignore_masks && stale_generation && decode_mask(&buf).is_some() {
                 // A mask from the previous generation (sent before its sender
                 // saw RESYNC) must not leak into the new one.
                 continue;
@@ -360,7 +369,15 @@ impl Engine for LockstepEngine {
             }
             self.hello_sent = true;
         } else if let Some(hello) = self.hello {
-            if self.cable.peer_hello().is_none() {
+            // Repeat our HELLO until we have proof the peer heard it: on a
+            // lossy wire our own HELLO (or the peer's) may be the one lost,
+            // and the peer cannot step until it hears ours. Hearing the peer
+            // or being armed is not proof of that; the first real input mask
+            // is — the seeded idle window is all a peer may run without our
+            // HELLO, so having advanced past the seeded frames (frame > DELAY)
+            // means the peer is really running with us. Then repetition stops.
+            let peer_is_running = self.cable.frame() > DELAY;
+            if self.cable.peer_hello().is_none() || !self.cable.armed() || !peer_is_running {
                 self.hello_wait_ticks = self.hello_wait_ticks.saturating_add(1);
                 if self.hello_wait_ticks.is_multiple_of(HELLO_RESEND_TICKS) {
                     self.send(&hello_packet(hello));

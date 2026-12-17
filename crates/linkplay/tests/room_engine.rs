@@ -460,3 +460,185 @@ fn a_late_seat_joins_the_running_room_at_the_host_frame() {
     );
     assert_eq!(expected_with_late(11, 8, late_mask)[2], ButtonMask(0x0444));
 }
+
+/// P5 matrix #2: in a running four-seat room one joiner leaves mid-match; the
+/// host reports `SeatLeft` to its frontend, stops waiting for that seat and
+/// the remaining seats keep stepping the same frames with the dropped pad 0.
+#[test]
+fn a_mid_match_seat_drop_lets_remaining_seats_keep_running() {
+    let pairing = Pairing::SingleMachine(hello());
+    let host_state = b"host-state".to_vec();
+    let host_ram = b"host-sram".to_vec();
+    let payload = single_payload(&host_state, Some(&host_ram));
+
+    let mut host_wires: Vec<(u8, Box<dyn Channel>)> = Vec::new();
+    let mut client_wires: Vec<Box<dyn Channel>> = Vec::new();
+    for seat in 1..=3u8 {
+        let (host_side, client_side) = duplex();
+        host_wires.push((seat, Box::new(host_side)));
+        client_wires.push(Box::new(client_side));
+    }
+    let mut host_engine = RoomEngine::host(pairing, host_wires, &payload).expect("host room");
+    let masks = [0x0222u16, 0x0444, 0x0888];
+    let mut seats: Vec<(u8, RoomEngine, MockHost, u64)> = client_wires
+        .into_iter()
+        .enumerate()
+        .map(|(index, wire)| {
+            (
+                (index + 1) as u8,
+                RoomEngine::client_at((index + 1) as u8, 4, pairing, wire, 0).expect("joiner room"),
+                MockHost::new(masks[index], b"joiner-state", None),
+                index as u64,
+            )
+        })
+        .collect();
+    let mut host = MockHost::new(0x0111, &host_state, Some(&host_ram));
+    let mut host_runs = 0u64;
+    let mut host_frames: Vec<FrameInput> = Vec::new();
+    let mut joiner_frames: Vec<Vec<FrameInput>> = vec![Vec::new(); 3];
+
+    // First play 20 frames with all four seats present.
+    for _ in 0..500 {
+        for (seat, engine, core, index) in seats.iter_mut() {
+            match tick(engine, core) {
+                Step::RunFrame(input) => {
+                    assert_eq!(
+                        input.frame,
+                        joiner_frames[*index as usize].len() as u64,
+                        "seat {seat}"
+                    );
+                    assert_eq!(input.pads, expected_four(input.frame), "seat {seat}");
+                    joiner_frames[*index as usize].push(input);
+                }
+                Step::Waiting(WaitReason::PeerInput) => {}
+                other => panic!("seat {seat} unexpected step {other:?}"),
+            }
+        }
+        match tick(&mut host_engine, &mut host) {
+            Step::RunFrame(input) => {
+                assert_eq!(input.frame, host_runs, "host frame");
+                assert_eq!(input.pads, expected_four(input.frame), "host pads");
+                host_runs += 1;
+                host_frames.push(input);
+            }
+            Step::Waiting(WaitReason::PeerInput) => {}
+            other => panic!("host unexpected step {other:?}"),
+        }
+        if host_runs >= 20 && joiner_frames.iter().all(|frames| frames.len() >= 19) {
+            break;
+        }
+    }
+    assert!(host_runs >= 20, "host only ran {host_runs} frames");
+    assert!(
+        joiner_frames.iter().all(|frames| frames.len() >= 19),
+        "not every joiner reached 19 frames"
+    );
+    assert!(host.events.is_empty(), "phantom seat loss before the drop");
+
+    // Seat 2 (the middle entry) leaves cleanly mid-match.
+    let (seat, mut engine, _core, index) = seats.remove(1);
+    assert_eq!(seat, 2);
+    engine.goodbye();
+    drop(engine);
+    let _ = index;
+    let dropped_before = host_runs;
+
+    // The host notices the leave on its next tick: one SeatLeft event to the
+    // frontend and a Waiting(Seat) tick, not a frozen room.
+    assert_eq!(
+        tick(&mut host_engine, &mut host),
+        Step::Waiting(WaitReason::Seat),
+        "the tick that observes the leave waits for the seat transition"
+    );
+    let seat_left: Vec<(u8, LeaveReason)> = host
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            Event::SeatLeft { seat, reason } => Some((*seat, *reason)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        seat_left,
+        vec![(2, LeaveReason::SeatLost)],
+        "the frontend must receive SeatLeft for the dropped seat"
+    );
+    let remaining: Vec<u8> = status(&host_engine).seats.iter().map(|s| s.seat).collect();
+    assert_eq!(remaining, vec![1, 3], "remaining seats after the drop");
+
+    // The remaining seats keep running the same frames; the dropped seat's pad
+    // is zero from then on and every remaining player sees the same pads.
+    let expected_after = |frame: u64| -> [ButtonMask; 4] {
+        if frame < DELAY {
+            return [ButtonMask::default(); 4];
+        }
+        [
+            ButtonMask(0x0111),
+            ButtonMask(0x0222),
+            ButtonMask::default(),
+            ButtonMask(0x0888),
+        ]
+    };
+    let mut runs_after = [0u64; 2];
+    let mut host_runs_after = 0u64;
+    for _ in 0..600 {
+        for (i, (seat, engine, core, index)) in seats.iter_mut().enumerate() {
+            match tick(engine, core) {
+                Step::RunFrame(input) => {
+                    let base = joiner_frames[*index as usize].len() as u64;
+                    assert_eq!(
+                        input.frame,
+                        base + runs_after[i],
+                        "seat {seat} frame continuity after the drop"
+                    );
+                    // The PADS already in flight when the leave was reported
+                    // still carries the leaving seat's last pad; every frame
+                    // broadcast after the seat is removed carries zero.
+                    let expected = if runs_after[i] == 0 {
+                        expected_four(input.frame)
+                    } else {
+                        expected_after(input.frame)
+                    };
+                    assert_eq!(input.pads, expected, "seat {seat} pads after the drop");
+                    runs_after[i] += 1;
+                }
+                Step::Waiting(WaitReason::PeerInput) => {}
+                other => panic!("seat {seat} unexpected step after drop: {other:?}"),
+            }
+        }
+        match tick(&mut host_engine, &mut host) {
+            Step::RunFrame(input) => {
+                assert_eq!(input.frame, dropped_before + host_runs_after);
+                assert_eq!(input.pads, expected_after(input.frame));
+                host_runs_after += 1;
+            }
+            Step::Waiting(WaitReason::PeerInput) => {}
+            other => panic!("host unexpected step after drop: {other:?}"),
+        }
+        if host_runs_after >= 20 && runs_after.iter().all(|runs| *runs >= 19) {
+            break;
+        }
+    }
+    assert!(
+        host_runs_after >= 20,
+        "host stopped after the drop at {host_runs_after}"
+    );
+    assert!(
+        runs_after.iter().all(|runs| *runs >= 19),
+        "a remaining joiner stopped after the drop: {runs_after:?}"
+    );
+    assert_eq!(
+        host.events.len(),
+        1,
+        "exactly one SeatLeft event for the single drop: {:?}",
+        host.events
+    );
+    assert_eq!(
+        status(&host_engine)
+            .seats
+            .iter()
+            .map(|s| s.seat)
+            .collect::<Vec<_>>(),
+        vec![1, 3]
+    );
+}
