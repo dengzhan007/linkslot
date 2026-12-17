@@ -27,21 +27,9 @@ use crate::link_kind::LinkKind;
 use crate::persist;
 use crate::prefetch::Prefetch;
 
-/// A re-attach of the same cart within this window is a host restart.
-/// A new peer must announce pair/room mode before any cable decision.  No
+/// A new peer must announce pair/room mode before any cable decision. No
 /// silent pair fallback: an old peer gets an explicit "update" notice.
 const LINK_MODE_WAIT: Duration = linkplay::session::timing::LINK_MODE_WAIT;
-
-/// Whether a pair that has not armed yet should be given up: three seconds with
-/// no state moving at all, or the absolute cap.  A slow 60 KB/s link moving a
-/// 1 MB GBA pair state stays alive here (~17 s); the old fixed 3 s clock killed
-/// it mid-transfer.
-fn pair_arm_expired(total: Duration, stalled: Duration) -> bool {
-    linkplay::session::timing::pair_arm_expired(total, stalled)
-}
-
-
-
 /// Everything a single controller keeps between events.
 ///
 /// The remap, gesture timer and held-button bookkeeping are per source, so a
@@ -3728,56 +3716,48 @@ impl Session {
     }
 
     fn poll_handshake(&mut self) {
-        let Some(since) = self.link_session.link_handshake else {
-            return;
-        };
         let Some(emu) = &self.emu else {
             self.link_session.link_handshake = None;
             return;
         };
-        if emu.link_armed() {
-            self.link_session.link_handshake = None;
-            crate::link_log::debug(format!(
-                "link: pair armed after {} ms",
-                since.elapsed().as_millis()
-            ));
-            return;
-        }
-        if self.link_session.room_attached {
-            // A room joiner has to wait for the host to start the room, which
-            // cannot happen until every seat has readied up; three seconds is a
-            // pair-shaped expectation and made joiners drop back to solo while
-            // the host was still collecting seats.
-            let wait = linkplay::session::timing::room_arm_wait(self.app.four_pad_capable());
-            if since.elapsed() >= wait {
+        let now = Instant::now();
+        let progress = emu.link_state_progress();
+        use linkplay::session::wire_ops::HandshakeOutcome;
+        match self.link_session.poll_handshake(
+            now,
+            emu.link_armed(),
+            self.app.four_pad_capable(),
+            progress,
+        ) {
+            HandshakeOutcome::Idle
+            | HandshakeOutcome::Waiting { .. }
+            | HandshakeOutcome::RoomWaiting { .. } => {}
+            HandshakeOutcome::Armed { elapsed } => {
+                crate::link_log::debug(format!(
+                    "link: pair armed after {} ms",
+                    elapsed.as_millis()
+                ));
+            }
+            HandshakeOutcome::RoomExpired { elapsed } => {
                 crate::link_log::warn(format!(
                     "link: the room never armed after {} ms, back to solo",
-                    since.elapsed().as_millis()
+                    elapsed.as_millis()
                 ));
                 self.end_room();
             }
-            return;
+            HandshakeOutcome::PairExpired { total, stalled } => {
+                crate::link_log::warn(format!(
+                    "link: the pair never armed after {} ms ({} ms without state progress, {} bytes / {} frames moved), back to solo",
+                    total.as_millis(),
+                    stalled.as_millis(),
+                    progress,
+                    emu.link_frames_in()
+                ));
+                self.detach_link(true);
+                self.app.link_sync_failed();
+            }
         }
-        // A pair's hand-over is not fixed-size in time: the GBA pair state is
-        // ~1 MB and a 60 KB/s hotspot needs ~17 s for it.  The clock that
-        // matters is "state is no longer moving", with a hard cap so a corrupt
-        // transfer that keeps being resent cannot loop forever.
-        let progress = emu.link_state_progress();
-        let stalled = self.link_session.arm.stalled_for(Instant::now(), progress);
-        if !pair_arm_expired(since.elapsed(), stalled) {
-            return;
-        }
-        crate::link_log::warn(format!(
-            "link: the pair never armed after {} ms ({} ms without state progress, {} bytes / {} frames moved), back to solo",
-            since.elapsed().as_millis(),
-            stalled.as_millis(),
-            progress,
-            emu.link_frames_in()
-        ));
-        self.detach_link(true);
-        self.app.link_sync_failed();
     }
-
     fn reload_for_link(&mut self, stem: &str, serial: &'static str) {
         eprintln!(
             "slot: link: loading {stem} again with serial={serial} armgba={:?}",
@@ -3972,17 +3952,17 @@ mod tests {
     #[test]
     fn a_slow_hand_over_stays_alive_until_it_stops_moving() {
         // 60 KB/s, 1 MB: ~17 s of transfer, still moving.
-        assert!(!pair_arm_expired(
+        assert!(!linkplay::session::timing::pair_arm_expired(
             Duration::from_secs(17),
             Duration::from_millis(80)
         ));
         // The peer stopped moving state three seconds ago.
-        assert!(pair_arm_expired(
+        assert!(linkplay::session::timing::pair_arm_expired(
             Duration::from_secs(4),
             Duration::from_secs(3)
         ));
         // A corrupt transfer that keeps being resent forever still has a cap.
-        assert!(pair_arm_expired(linkplay::session::timing::PAIR_ARM_CAP, Duration::from_millis(50)));
+        assert!(linkplay::session::timing::pair_arm_expired(linkplay::session::timing::PAIR_ARM_CAP, Duration::from_millis(50)));
     }
 
     #[test]

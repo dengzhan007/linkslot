@@ -6,12 +6,12 @@
 //! current game, sharing the host clock, refusing a follow invitation, and
 //! advancing the keepalive (send PING, or drop a silent peer's wire).
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::proto::v1::*;
 use crate::session::keepalive::Keepalive;
 use crate::session::state::Session;
-use crate::session::timing::RESTART_NOTE;
+use crate::session::timing::{pair_arm_expired, room_arm_wait, RESTART_NOTE};
 use crate::transport::channel::NETPACKET_RELIABLE;
 
 /// What one inbound frame read off the session wire while no game is attached
@@ -40,6 +40,23 @@ pub fn classify_inbound(frame: &[u8]) -> SessionInbound {
     } else {
         SessionInbound::Cable
     }
+}
+
+/// Outcome of advancing the pair/room handshake wait at a poll tick.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HandshakeOutcome {
+    /// No handshake wait is active.
+    Idle,
+    /// The pair hand-over is still in progress (or still within its cap).
+    Waiting { elapsed: Duration },
+    /// Both ends are restored: the wait was cleared; the caller logs the time.
+    Armed { elapsed: Duration },
+    /// A room attach is waiting for the host to start the room, still in time.
+    RoomWaiting { elapsed: Duration, wait: Duration },
+    /// The room attach did not arm within `room_arm_wait(four_pad_capable)`.
+    RoomExpired { elapsed: Duration },
+    /// The pair did not arm: stalled state progress or the absolute cap.
+    PairExpired { total: Duration, stalled: Duration },
 }
 
 /// Frames drained from `link_wire` in one pump and whether the wire closed.
@@ -150,6 +167,49 @@ impl Session {
         self.ended_at = None;
         self.waiting_noted = None;
         restarted
+    }
+
+    /// Advance the handshake wait at `now`: `armed` is the emulator's
+    /// `link_armed`, `four_pad_capable` selects the room wait width, and
+    /// `progress` is the emulator's state-hand-over progress counter. Returns
+    /// what the caller should do; on `Armed` the handshake wait is cleared.
+    ///
+    /// A pair's hand-over is not fixed-size in time: the GBA pair state is
+    /// ~1 MB and a 60 KB/s hotspot needs ~17 s for it. The clock that matters
+    /// is "state is no longer moving" (`arm.stalled_for`), with a hard cap
+    /// (`pair_arm_expired`). A room joiner instead waits for the host to start
+    /// the room, which cannot happen until every seat has readied up.
+    pub fn poll_handshake(
+        &mut self,
+        now: Instant,
+        armed: bool,
+        four_pad_capable: bool,
+        progress: u64,
+    ) -> HandshakeOutcome {
+        let Some(since) = self.link_handshake else {
+            return HandshakeOutcome::Idle;
+        };
+        let elapsed = now.saturating_duration_since(since);
+        if armed {
+            self.link_handshake = None;
+            return HandshakeOutcome::Armed { elapsed };
+        }
+        if self.room_attached {
+            let wait = room_arm_wait(four_pad_capable);
+            if elapsed >= wait {
+                return HandshakeOutcome::RoomExpired { elapsed };
+            }
+            return HandshakeOutcome::RoomWaiting { elapsed, wait };
+        }
+        let stalled = self.arm.stalled_for(now, progress);
+        if pair_arm_expired(elapsed, stalled) {
+            HandshakeOutcome::PairExpired {
+                total: elapsed,
+                stalled,
+            }
+        } else {
+            HandshakeOutcome::Waiting { elapsed }
+        }
     }
 
     /// Send `GAME_END` on the session wire when `tell_peer` is set and a wire
@@ -510,6 +570,109 @@ mod tests {
         let late = t0 + Duration::from_secs(21);
         assert!(!session.begin_attach(late, true, 55, 1, [7; 32]));
         assert!(session.link_handshake.is_some());
+    }
+
+    #[test]
+    fn handshake_poll_is_idle_without_a_wait_and_armed_clears_it() {
+        let t0 = Instant::now();
+        let mut session = Session::new(t0);
+        assert_eq!(
+            session.poll_handshake(t0 + Duration::from_secs(1), true, false, 0),
+            HandshakeOutcome::Idle
+        );
+        session.link_handshake = Some(t0);
+        // Armed wins even while a room is attached; the wait is cleared.
+        session.room_attached = true;
+        assert_eq!(
+            session.poll_handshake(t0 + Duration::from_secs(5), true, false, 0),
+            HandshakeOutcome::Armed {
+                elapsed: Duration::from_secs(5)
+            }
+        );
+        assert!(session.link_handshake.is_none());
+    }
+
+    #[test]
+    fn room_handshake_uses_the_capability_width_and_reports_expiry_without_clearing() {
+        let t0 = Instant::now();
+        let mut session = Session::new(t0);
+        session.room_attached = true;
+        session.link_handshake = Some(t0);
+        // Standard width: 3 s.
+        assert_eq!(
+            session.poll_handshake(t0 + Duration::from_millis(2999), false, false, 0),
+            HandshakeOutcome::RoomWaiting {
+                elapsed: Duration::from_millis(2999),
+                wait: Duration::from_secs(3),
+            }
+        );
+        assert_eq!(
+            session.poll_handshake(t0 + Duration::from_secs(3), false, false, 0),
+            HandshakeOutcome::RoomExpired {
+                elapsed: Duration::from_secs(3)
+            }
+        );
+        // Four-pad capable: 20 s.
+        assert_eq!(
+            session.poll_handshake(t0 + Duration::from_secs(19), false, true, 0),
+            HandshakeOutcome::RoomWaiting {
+                elapsed: Duration::from_secs(19),
+                wait: Duration::from_secs(20),
+            }
+        );
+        assert_eq!(
+            session.poll_handshake(t0 + Duration::from_secs(20), false, true, 0),
+            HandshakeOutcome::RoomExpired {
+                elapsed: Duration::from_secs(20)
+            }
+        );
+        assert!(session.link_handshake.is_some(), "the caller ends the room");
+    }
+
+    #[test]
+    fn pair_handshake_stays_alive_while_state_progress_moves_and_expires_on_stall() {
+        let t0 = Instant::now();
+        let mut session = Session::new(t0);
+        session.link_handshake = Some(t0);
+        // 1 s in with no progress: stalled 1 s, still within the 3 s grace.
+        assert_eq!(
+            session.poll_handshake(t0 + Duration::from_secs(1), false, false, 0),
+            HandshakeOutcome::Waiting {
+                elapsed: Duration::from_secs(1)
+            }
+        );
+        // Progress moves at 2 s: the stall clock restarts.
+        assert_eq!(
+            session.poll_handshake(t0 + Duration::from_secs(2), false, false, 100),
+            HandshakeOutcome::Waiting {
+                elapsed: Duration::from_secs(2)
+            }
+        );
+        // Moving every second keeps a slow transfer alive well past 3 s total.
+        assert_eq!(
+            session.poll_handshake(t0 + Duration::from_secs(5), false, false, 200),
+            HandshakeOutcome::Waiting {
+                elapsed: Duration::from_secs(5)
+            }
+        );
+        // No progress from 5 s to 8 s: stalled 3 s -> expired.
+        assert_eq!(
+            session.poll_handshake(t0 + Duration::from_secs(8), false, false, 200),
+            HandshakeOutcome::PairExpired {
+                total: Duration::from_secs(8),
+                stalled: Duration::from_secs(3),
+            }
+        );
+        // Frozen at the start: expires at the same 3 s stall boundary.
+        let mut frozen = Session::new(t0);
+        frozen.link_handshake = Some(t0);
+        assert_eq!(
+            frozen.poll_handshake(t0 + Duration::from_secs(3), false, false, 0),
+            HandshakeOutcome::PairExpired {
+                total: Duration::from_secs(3),
+                stalled: Duration::from_secs(3),
+            }
+        );
     }
 
     #[test]
