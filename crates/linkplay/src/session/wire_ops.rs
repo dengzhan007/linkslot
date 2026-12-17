@@ -223,12 +223,29 @@ impl Session {
         true
     }
 
+    /// The room roster packet to broadcast through a running room runtime:
+    /// returns `(entries, packet)` when the roster changed since the last
+    /// packet, or `None` when it was unchanged. The caller sends the packet on
+    /// the runtime's wires and logs.
+    pub fn roster_packet_for(&mut self, roster: Vec<RoomRosterEntry>) -> Option<(usize, Vec<u8>)> {
+        let entries = roster.len();
+        let packet = self.broadcasts.roster_packet(roster)?;
+        Some((entries, packet))
+    }
+
+    /// A fresh `SEAT` was assigned on a new room wire: NAME and READY are
+    /// one-shot on the session, so forget that they were sent. Otherwise the
+    /// fresh host looks at a seat with no name or that is never ready.
+    pub fn note_fresh_room_seat(&mut self) {
+        self.broadcasts.reset_name();
+        self.room.ready_sent = false;
+    }
+
     /// Send the room roster to every assembly wire when it changed since the
     /// last send (the per-room ROSTER throttle). Returns the number of entries
     /// sent, or `None` when the roster was unchanged (the caller logs).
     pub fn send_room_roster_to_wires(&mut self, roster: Vec<RoomRosterEntry>) -> Option<usize> {
-        let entries = roster.len();
-        let packet = self.broadcasts.roster_packet(roster)?;
+        let (entries, packet) = self.roster_packet_for(roster)?;
         for (_, wire) in &mut self.room_wires {
             wire.send(NETPACKET_RELIABLE, &packet);
         }
@@ -1582,6 +1599,42 @@ mod tests {
         session.room_runtime_started();
         assert!(session.room_attached && session.link_attached);
         assert!(session.link_handshake.is_none());
+    }
+
+    #[test]
+    fn a_fresh_room_seat_forgets_one_shot_name_and_ready_and_roster_packets_throttle() {
+        let now = Instant::now();
+        let mut session = Session::new(now);
+        session.room_wires = vec![(2, Box::new(LoopbackLink::default()))];
+        assert!(session.send_room_ready());
+        assert!(session.broadcasts.name_packet("LivingRoom").is_some());
+        // Same name / READY are throttled away until a fresh SEAT arrives.
+        assert!(session.broadcasts.name_packet("LivingRoom").is_none());
+        assert!(!session.send_room_ready());
+        session.note_fresh_room_seat();
+        assert!(session.broadcasts.name_packet("LivingRoom").is_some());
+        assert!(session.send_room_ready());
+
+        // The runtime broadcast packet: Some(entries, packet) only on change.
+        let entry = RoomRosterEntry {
+            seat: 1,
+            ready: true,
+            name: "Alice".into(),
+            game: "Contra".into(),
+        };
+        let (entries, packet) = session
+            .roster_packet_for(vec![entry.clone()])
+            .expect("first roster packet");
+        assert_eq!(entries, 1);
+        assert_eq!(decode_roster(&packet), Some(vec![entry.clone()]));
+        assert!(session.roster_packet_for(vec![entry.clone()]).is_none());
+        let mut renamed = entry;
+        renamed.name = "Alicia".into();
+        let (entries, packet) = session
+            .roster_packet_for(vec![renamed.clone()])
+            .expect("changed roster packet");
+        assert_eq!(entries, 1);
+        assert_eq!(decode_roster(&packet), Some(vec![renamed]));
     }
 
     #[test]

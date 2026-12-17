@@ -1502,8 +1502,7 @@ impl Session {
                 // Name and READY are one-shot on the session, so forgetting to
                 // reset these flags leaves the fresh host looking at a seat
                 // with `name=None` / not ready forever.
-                self.link_session.broadcasts.reset_name();
-                self.link_session.room.ready_sent = false;
+                self.link_session.note_fresh_room_seat();
                 self.app.set_room_seat(assigned, capacity);
                 if self.app.platform() == Platform::Fc {
                     // fceumm needs the Four Score device on its extra ports;
@@ -3034,8 +3033,7 @@ impl Session {
                 )
             })
             .collect();
-        let entries = roster.len();
-        let Some(packet) = self.link_session.broadcasts.roster_packet(roster) else {
+        let Some((entries, packet)) = self.link_session.roster_packet_for(roster) else {
             return;
         };
         emu.broadcast_room(&packet);
