@@ -754,6 +754,44 @@ impl Session {
         }
     }
 
+    /// Take the session wire to hand it over to the emulator runtime at attach.
+    pub fn take_link_wire(&mut self) -> Option<Box<dyn Channel>> {
+        self.link_wire.take()
+    }
+
+    /// There is no emulator to hand the wire to: put the session wire back
+    /// unchanged.
+    pub fn restore_link_wire(&mut self, wire: Box<dyn Channel>) {
+        self.link_wire = Some(wire);
+    }
+
+    /// The game detached from its shared transport: the session is no longer
+    /// attached to a running game.
+    pub fn mark_detached(&mut self) {
+        self.link_attached = false;
+    }
+
+    /// The wires (with their replay bytes now wrapped into the runtime) were
+    /// handed over: clear the window's replay buffer.
+    pub fn clear_replay(&mut self) {
+        self.replay.clear();
+    }
+
+    /// Take the host frame a late joiner starts at (`0` when none was reported).
+    pub fn take_room_join_frame(&mut self) -> u64 {
+        self.room.join_frame.take().unwrap_or(0)
+    }
+
+    /// The core-mismatch key already noted to the player, if any.
+    pub fn core_noted_key(&self) -> Option<([u8; 32], u8, u8)> {
+        self.core_noted
+    }
+
+    /// Remember the core-mismatch key just noted to the player.
+    pub fn remember_core_noted(&mut self, key: ([u8; 32], u8, u8)) {
+        self.core_noted = Some(key);
+    }
+
     /// Take the joiner's pending-mode socket for a handshake scan pass.
     pub fn take_pending_mode(&mut self) -> Option<PendingMode> {
         self.pending_mode.take()
@@ -1839,6 +1877,41 @@ mod tests {
         assert!(session.pending_joins[0].first.is_empty());
         assert_eq!(session.pending_joins[1].seat, None);
         assert_eq!(session.pending_joins[1].client_id, 9);
+    }
+
+    #[test]
+    fn attach_detach_and_room_start_window_accessors_maintain_their_state() {
+        let now = Instant::now();
+        let mut session = Session::new(now);
+        // Wire hand-over: take leaves none, restore puts it back; no emulator
+        // means the same wire returns to the session.
+        session.link_wire = Some(Box::new(LoopbackLink::default()));
+        let wire = session.take_link_wire().expect("wire taken");
+        assert!(session.link_wire.is_none());
+        session.restore_link_wire(wire);
+        assert!(session.link_wire.is_some());
+
+        // Detached mark clears the attached flag.
+        session.link_attached = true;
+        session.mark_detached();
+        assert!(!session.link_attached);
+
+        // Replay buffer cleared after handing wires to the runtime.
+        assert!(session.spool_room_frame(1, b"room-frame".to_vec()));
+        assert!(!session.replay.is_empty());
+        session.clear_replay();
+        assert!(session.replay.is_empty());
+
+        // Late joiner start frame is taken once, 0 when none was reported.
+        assert_eq!(session.take_room_join_frame(), 0);
+        session.note_room_join_frame(120);
+        assert_eq!(session.take_room_join_frame(), 120);
+        assert_eq!(session.take_room_join_frame(), 0);
+
+        // Core-mismatch note key: read back after remembering.
+        assert!(session.core_noted_key().is_none());
+        session.remember_core_noted(([5; 32], 3, 2));
+        assert_eq!(session.core_noted_key(), Some(([5; 32], 3, 2)));
     }
 
     #[test]

@@ -2907,7 +2907,7 @@ impl Session {
                 .into_iter()
                 .map(|(seat, wire)| (seat, self.take_room_replay(seat, wire)))
                 .collect();
-            self.link_session.replay.clear();
+            self.link_session.clear_replay();
             if let Some(emu) = &self.emu {
                 // The host has to run the same hardware as the joiners, or the
                 // two sides diverge on the very first frame: the joiners poll
@@ -2943,7 +2943,7 @@ impl Session {
                 return;
             };
             let wire = self.take_room_replay(seat, wire);
-            self.link_session.replay.clear();
+            self.link_session.clear_replay();
             crate::link_log::debug(format!(
                 "room: joiner start seat={seat} capacity={} host_game={:?} own={}",
                 self.app.link_capacity().count(),
@@ -2962,7 +2962,7 @@ impl Session {
                     self.app.link_capacity().count(),
                     self.link_pairing(),
                     wire,
-                    self.link_session.room.join_frame.take().unwrap_or(0),
+                    self.link_session.take_room_join_frame(),
                 );
                 self.link_session.room_runtime_started();
                 // See the host branch: the room locks its frames, so the
@@ -3118,12 +3118,12 @@ impl Session {
         let Some(registered) = linkplay::session::follow::register_core_mismatch(
             Some(&own),
             peer,
-            self.link_session.core_noted,
+            self.link_session.core_noted_key(),
         ) else {
             return false;
         };
         let first = registered.first;
-        self.link_session.core_noted = Some(registered.key);
+        self.link_session.remember_core_noted(registered.key);
         let Some(own_core) = core_from_index(own.core) else {
             return true;
         };
@@ -3259,11 +3259,11 @@ impl Session {
         // The joiner may have started its clock from a sleep since the session
         // opened; re-share it with every attach while the socket is still here.
         self.send_time_sync();
-        let Some(wire) = self.link_session.link_wire.take() else {
+        let Some(wire) = self.link_session.take_link_wire() else {
             return;
         };
         let Some(emu) = &self.emu else {
-            self.link_session.link_wire = Some(wire);
+            self.link_session.restore_link_wire(wire);
             return;
         };
         // Frames the peer sent while we were still in the session window (its
@@ -3338,7 +3338,7 @@ impl Session {
                     }
                 }
             }
-            self.link_session.link_attached = false;
+            self.link_session.mark_detached();
             crate::link_log::debug("link: detached from the game, session kept");
         }
         self.link_session.reset_after_detach(Instant::now());
