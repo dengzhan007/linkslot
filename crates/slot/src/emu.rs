@@ -203,9 +203,9 @@ struct Shared {
     room_roster: Mutex<Option<Vec<u8>>>,
     /// Device names joiners sent to a room host, waiting for the session.
     room_names: Mutex<Vec<(u8, String)>>,
-    /// The two ends say they are different machines, cores or games. Simpler
-    /// than `bios_mismatch` for a machine that has no BIOS to disagree about.
-    peer_mismatch: AtomicBool,
+    /// HELLO observation of the active pair: local identity, peer identity and
+    /// mismatch flag (LinkPlay `HelloWatch`).
+    hello_watch: linkplay::transport::hello_watch::HelloWatch,
     driven: AtomicBool,
     /// Log a video/state signature every two seconds: set when a two-machine
     /// link wants the lockstep watchdog on (arcade), never for solo play.
@@ -240,12 +240,7 @@ struct Shared {
     /// Bumped whenever a fresh pair engine is attached, so the worker's
     /// unarmed-pair watchdog starts its clock over.
     cable_epoch: AtomicU64,
-    /// The local identity of the active single-machine pair, for the wire
-    /// watcher that notices a different peer game before the engine hands its
-    /// state to the core.
-    local_hello: Mutex<Option<cable::Hello>>,
-    /// What the other end said it was, for the link page to show.
-    peer: Mutex<Option<cable::Hello>>,
+
     clock: Mutex<Clock>,
     clocked: Condvar,
     /// Achievements triggered by the emu thread, drained by the session.
@@ -302,7 +297,7 @@ impl Shared {
             bios_mismatch: AtomicBool::new(false),
             room_roster: Mutex::new(None),
             room_names: Mutex::new(Vec::new()),
-            peer_mismatch: AtomicBool::new(false),
+            hello_watch: linkplay::transport::hello_watch::HelloWatch::new(),
             driven: AtomicBool::new(false),
             link_probe: AtomicBool::new(false),
             sig_frame: AtomicU64::new(0),
@@ -317,8 +312,7 @@ impl Shared {
             link_state_progress: AtomicU64::new(0),
             link_frames_in: AtomicU64::new(0),
             cable_epoch: AtomicU64::new(0),
-            local_hello: Mutex::new(None),
-            peer: Mutex::new(None),
+
             clock: Mutex::new(Clock::default()),
             clocked: Condvar::new(),
             pending_cheevos: Mutex::new(Vec::new()),
@@ -480,12 +474,12 @@ impl EmuHandle {
 
     /// The two ends are not the same machine, core or game.
     pub fn peer_mismatch(&self) -> bool {
-        self.shared.peer_mismatch.load(Ordering::Relaxed)
+        self.shared.hello_watch.mismatch()
     }
 
     /// What the other end said it was, once its hello has landed.
     pub fn peer_hello(&self) -> Option<cable::Hello> {
-        *self.shared.peer.lock().unwrap_or_else(|error| error.into_inner())
+        self.shared.hello_watch.peer_hello()
     }
 
     /// Take the socket back out of the worker.
@@ -1017,81 +1011,6 @@ struct Worker {
     player: Option<u8>,
 }
 
-/// Wraps the pair wire so a single-machine peer's HELLO is identified as soon
-/// as it arrives, before the engine can hand the matching save state to the
-/// core.  A mismatched game must not overwrite the local console's state.
-struct HelloWatchWire {
-    inner: Box<dyn LinkChannel>,
-    shared: Arc<Shared>,
-}
-
-impl HelloWatchWire {
-    fn observe(&self, buf: &[u8]) {
-        if buf.first() != Some(&cable::KIND_HELLO) {
-            return;
-        }
-        let Some(peer) = cable::decode_hello(buf) else {
-            return;
-        };
-        let mine = *self
-            .shared
-            .local_hello
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let Some(mine) = mine else {
-            return;
-        };
-        let mut known = self
-            .shared
-            .peer
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if *known != Some(peer) {
-            *known = Some(peer);
-        }
-        drop(known);
-        if !mine.agrees(&peer) {
-            self.shared.peer_mismatch.store(true, Ordering::Relaxed);
-        }
-    }
-}
-
-impl LinkChannel for HelloWatchWire {
-    fn send(&mut self, flags: i32, buf: &[u8]) {
-        self.inner.send(flags, buf);
-    }
-
-    fn try_recv(&mut self) -> Option<Vec<u8>> {
-        let buf = self.inner.try_recv()?;
-        self.observe(&buf);
-        Some(buf)
-    }
-
-    fn send_sync(&mut self, flags: i32, buf: &[u8]) -> bool {
-        self.inner.send_sync(flags, buf)
-    }
-
-    fn peer_tag(&self) -> Option<u32> {
-        self.inner.peer_tag()
-    }
-
-    fn state_bytes_out(&self) -> u64 {
-        self.inner.state_bytes_out()
-    }
-
-    fn is_closed(&self) -> bool {
-        self.inner.is_closed()
-    }
-
-    fn send_end(&mut self) {
-        self.inner.send_end();
-    }
-
-    fn peer_ended(&self) -> bool {
-        self.inner.peer_ended()
-    }
-}
-
 /// The libretro core + worker state seen through LinkPlay's [`Host`] boundary
 /// while a pair [`LockstepEngine`] drives the cable.
 struct WorkerHost<'a> {
@@ -1159,7 +1078,7 @@ impl Host for WorkerHost<'_> {
                 }
             }
             cable::Pairing::SingleMachine(_) => {
-                if self.shared.peer_mismatch.load(Ordering::Relaxed) {
+                if self.shared.hello_watch.mismatch() {
                     // Do not touch the core with another game's state.  The
                     // engine still finishes its handshake tick (so our HELLO
                     // reaches the peer) and the worker drops the wire on the
@@ -1191,7 +1110,7 @@ impl Host for WorkerHost<'_> {
     }
 
     fn load_save_ram(&mut self, save: &[u8]) -> Result<(), HostError> {
-        if self.shared.peer_mismatch.load(Ordering::Relaxed) {
+        if self.shared.hello_watch.mismatch() {
             return Ok(());
         }
         // The old cable handed the RAM to the core and kept going even when the
@@ -1343,16 +1262,7 @@ impl Worker {
         let mut mismatch = false;
         if let cable::Pairing::SingleMachine(mine) = pairing {
             if let Some(peer) = engine.peer_hello() {
-                let mut known = self
-                    .shared
-                    .peer
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner());
-                if *known != Some(peer) {
-                    *known = Some(peer);
-                }
-                drop(known);
-                if !mine.agrees(&peer) {
+                if self.shared.hello_watch.observe_peer(&mine, &peer) {
                     eprintln!(
                         "slot: cable: the peer is another game \
                          (platform {} core {} rom {})",
@@ -1360,7 +1270,6 @@ impl Worker {
                         peer.core,
                         crate::rom_id::digest_hex(&peer.rom)
                     );
-                    self.shared.peer_mismatch.store(true, Ordering::Relaxed);
                     mismatch = true;
                 }
             }
@@ -1385,7 +1294,7 @@ impl Worker {
                 }
                 EndReason::Error | EndReason::RoomClosed => {
                     if !self.shared.bios_mismatch.load(Ordering::Relaxed)
-                        && !self.shared.peer_mismatch.load(Ordering::Relaxed)
+                        && !self.shared.hello_watch.mismatch()
                     {
                         self.shared.link_lost.store(true, Ordering::Relaxed);
                     }
@@ -2314,25 +2223,19 @@ impl Worker {
                 self.shared.room_seat_lost.store(0, Ordering::Relaxed);
                 self.shared.peer_ended.store(false, Ordering::Relaxed);
                 self.shared.bios_mismatch.store(false, Ordering::Relaxed);
-                self.shared.peer_mismatch.store(false, Ordering::Relaxed);
+                self.shared.hello_watch.clear_mismatch();
                 self.shared.link_armed.store(false, Ordering::Relaxed);
                 // The engine sends HELLO / serialises / streams the state on
                 // its first tick, and owns the wire from here on.
                 let mut engine = LockstepEngine::pair(player, pairing);
                 engine.set_auto_rearm(false);
             engine.set_progress_aware_state_resend(true);
-                *self
-                    .shared
-                    .local_hello
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner()) = match pairing {
+                self.shared.hello_watch.set_local(match pairing {
                     cable::Pairing::SingleMachine(hello) => Some(hello),
                     cable::Pairing::PairedGba => None,
-                };
-                engine.attach(Box::new(HelloWatchWire {
-                    inner: t,
-                    shared: self.shared.clone(),
-                }));
+                });
+                let watch = self.shared.hello_watch.clone();
+                engine.attach(Box::new(watch.wrap(t)));
                 *cable = Some(engine);
                 *transport = None;
                 self.shared.cable_epoch.fetch_add(1, Ordering::Relaxed);
@@ -2343,7 +2246,7 @@ impl Worker {
                 self.shared.room_seat_lost.store(0, Ordering::Relaxed);
                 self.shared.peer_ended.store(false, Ordering::Relaxed);
                 self.shared.bios_mismatch.store(false, Ordering::Relaxed);
-                self.shared.peer_mismatch.store(false, Ordering::Relaxed);
+                self.shared.hello_watch.clear_mismatch();
                 self.shared.link_armed.store(false, Ordering::Relaxed);
                 *cable = None;
                 *transport = None;
@@ -2403,7 +2306,7 @@ impl Worker {
                 self.shared.room_seat_lost.store(0, Ordering::Relaxed);
                 self.shared.peer_ended.store(false, Ordering::Relaxed);
                 self.shared.bios_mismatch.store(false, Ordering::Relaxed);
-                self.shared.peer_mismatch.store(false, Ordering::Relaxed);
+                self.shared.hello_watch.clear_mismatch();
                 self.shared.link_armed.store(false, Ordering::Relaxed);
                 *cable = None;
                 *transport = None;
@@ -2463,7 +2366,7 @@ impl Worker {
                 self.shared.room_seat_lost.store(0, Ordering::Relaxed);
                 self.shared.peer_ended.store(false, Ordering::Relaxed);
                 self.shared.bios_mismatch.store(false, Ordering::Relaxed);
-                self.shared.peer_mismatch.store(false, Ordering::Relaxed);
+                self.shared.hello_watch.clear_mismatch();
                 self.shared.link_armed.store(false, Ordering::Relaxed);
                 // The room is about to be dropped.  `ROOM_END`/`ROOM_LEAVE`
                 // has to be on the wire first, or the joiners sit frozen until

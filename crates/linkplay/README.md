@@ -16,6 +16,7 @@ No UI, no frontend crate dependencies (only `serde` + `toml`, and `libc` on Linu
 | `transport::hotspot` | Radio helper (`LinkRole`, `RadioJob(s)`, `up/down`, `set_hotspot_freq`); behind the `device` feature | `slot/src/link_radio.rs` (P1) |
 | `transport::loopback` | In-memory `LoopbackLink` channel | `slot-retro/src/link.rs` (P4 slice) |
 | `transport::replay` | `ReplayLink` — wraps a live wire with frames to deliver first (pre-attach cable frames / room replay); re-exported as `transport::ReplayLink` | `slot/src/session.rs` (P4) |
+| `transport::hello_watch` | `HelloWatch` (shared HELLO observation for a single-machine pair: local identity, peer identity, mismatch flag; `observe_frame`/`observe_peer`/`wrap`/`clear_mismatch`) + `HelloWatchWire` (channel wrapper that records peer HELLO before the engine reads it); re-exported as `transport::{HelloWatch, HelloWatchWire}` | `slot/src/emu.rs` (P4) |
 | `diag` | Host-installed log sink + debug-trace-path hook | new (P1) |
 | `input` | `ButtonMask` (frontend re-exports as `slot_retro::ButtonMask`) + mask-typed codec helpers | `slot-retro/src/core.rs` (P2) |
 | `sync::lockstep` | `Cable`/`Pairing` lockstep state machine + unit tests | `slot/src/cable.rs` (P2) |
