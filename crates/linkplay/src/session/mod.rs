@@ -20,6 +20,7 @@ pub mod pairing;
 pub mod pause;
 pub mod preview;
 pub mod room_buffer;
+pub mod room_state;
 pub mod room_wire;
 pub mod roster;
 pub mod starter;

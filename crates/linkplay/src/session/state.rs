@@ -22,6 +22,7 @@ use crate::session::grace::OldPeerGrace;
 use crate::session::link_control::LinkControl;
 use crate::session::preview::PreviewSeats;
 use crate::session::room_buffer::RoomReplayBuffer;
+use crate::session::room_state::RoomBook;
 use crate::session::roster::RoomBroadcasts;
 use crate::session::timing::ArmClock;
 
@@ -44,6 +45,10 @@ pub struct Session {
     pub preview: PreviewSeats,
     /// Pair hand-over stall clock (progress-reset) feeding `pair_arm_expired`.
     pub arm: ArmClock,
+    /// Room-assembly bookkeeping: host game announcement, joiner READY sent,
+    /// ROOM_START / late-join frame / pending confirmation, first-peer time
+    /// for the start grace, status-log time, per-seat seen name and ready.
+    pub room: RoomBook,
     /// The game the peer announced (`GAME_START`).
     pub peer_game: Option<GameStart>,
     /// Last same-cart/different-core key already warned/offered.
@@ -77,6 +82,7 @@ impl Session {
             replay: RoomReplayBuffer::new(),
             preview: PreviewSeats::new(),
             arm: ArmClock::new(now),
+            room: RoomBook::new(),
             peer_game: None,
             core_noted: None,
             refused_rom: None,
@@ -127,6 +133,13 @@ mod tests {
             session.grace.poll(now, false, true, Some([7; 32]), false),
             crate::session::grace::GraceStep::WaitingForAnnounce
         );
+        // Room bookkeeping starts empty with fresh per-seat slots.
+        assert!(session.room.announced.is_none());
+        assert!(!session.room.ready_sent && !session.room.remote_start);
+        assert!(session.room.join_frame.is_none() && !session.room.join_pending);
+        assert!(session.room.join_at.is_none() && session.room.status_at.is_none());
+        assert!(session.room.seen_name.iter().all(Option::is_none));
+        assert!(session.room.seen_ready.iter().all(|ready| !*ready));
         // No peer game, cross-version attempt, refusal or follow bookkeeping yet.
         assert!(session.peer_game.is_none());
         assert!(session.cross.is_none());

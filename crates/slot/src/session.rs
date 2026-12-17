@@ -147,36 +147,15 @@ pub struct Session {
     room_wires: Vec<(u8, Box<dyn LinkChannel>)>,
     /// The room runtime owns the wires and both sides are stepping together.
     room_attached: bool,
-    /// The last game this side announced into a room.
-    room_announced: Option<(Digest, u8)>,
-    /// The host said every seat is ready; only then may a joiner hand its wire
-    /// to `RoomClient`.
-    room_remote_start: bool,
-    /// The frame announced by a late-join host before the SEAT.
-    room_join_frame: Option<u64>,
-    /// The host is holding the join request for its A/B confirmation.  Keep
-    /// waiting past the normal 3 s SEAT handshake.
-    room_join_pending: bool,
     /// Host-side request for a still picture to show joiners while they sit in
     /// the room page, before the live room runtime starts.
     room_preview_rx: Option<Receiver<Vec<u8>>>,
-    /// When the host first had a peer to collect, so three joiners can say
-    /// which game they are on before the room hands the wires over.
-    room_join_at: Option<Instant>,
 
-    /// Whether this joiner has already told the host it is ready.
-    room_ready_sent: bool,
     /// A just-connected joiner's socket waiting for the host's LINK_MODE.
     pending_mode: Option<PendingMode>,
     /// Host-side wires waiting for the joiner's LINK_JOIN before they enter a
     /// pair cable or a room seat.
     pending_joins: Vec<PendingJoin>,
-    /// Last name and ready flag seen per seat, to ignore the repeats.
-    room_seen_name: Vec<Option<String>>,
-    room_seen_ready: Vec<bool>,
-    /// Last time the 4-player room summary was written, so debug logs show the
-    /// seats/ready/armed state without one line per frame.
-    room_status_at: Option<Instant>,
     /// A Famicom joiner's socket waiting for the host's SEAT packet.
     pending_seat: Option<PendingSeat>,
     /// A cable is attached to the game that is running.
@@ -274,18 +253,9 @@ impl Session {
             link_wire: None,
             room_wires: Vec::new(),
             room_attached: false,
-            room_announced: None,
-            room_remote_start: false,
-            room_join_frame: None,
-            room_join_pending: false,
             room_preview_rx: None,
-            room_join_at: None,
-            room_ready_sent: false,
             pending_mode: None,
             pending_joins: Vec::new(),
-            room_seen_name: vec![None; crate::room::MAX_SEATS as usize],
-            room_seen_ready: vec![false; crate::room::MAX_SEATS as usize],
-            room_status_at: None,
             pending_seat: None,
             link_attached: false,
             link_handshake: None,
@@ -1599,16 +1569,16 @@ impl Session {
                 match event {
                     SeatEvent::GameStart(start) => self.app.set_peer_game(Some(start)),
                     SeatEvent::RemoteStart => {
-                        self.room_remote_start = true;
+                        self.link_session.room.remote_start = true;
                         self.app.room_remote_start();
                     }
                     SeatEvent::Pending => {
-                        self.room_join_pending = true;
+                        self.link_session.room.join_pending = true;
                         self.app.set_room_join_pending(true);
                         crate::link_log::debug("room: host is holding the join for confirmation");
                     }
                     SeatEvent::JoinFrame(frame) => {
-                        self.room_join_frame = Some(frame);
+                        self.link_session.room.join_frame = Some(frame);
                         crate::link_log::debug(format!(
                             "room: late join frame={frame}; waiting for SEAT"
                         ));
@@ -1638,7 +1608,7 @@ impl Session {
                 // reset these flags leaves the fresh host looking at a seat
                 // with `name=None` / not ready forever.
                 self.link_session.broadcasts.reset_name();
-                self.room_ready_sent = false;
+                self.link_session.room.ready_sent = false;
                 self.app.set_room_seat(assigned, capacity);
                 if self.app.platform() == Platform::Fc {
                     // fceumm needs the Four Score device on its extra ports;
@@ -1655,7 +1625,7 @@ impl Session {
                     "room: joined seat {assigned} capacity {capacity} after waiting for SEAT"
                 ));
             } else {
-                let wait = linkplay::session::timing::seat_wait(self.room_join_pending);
+                let wait = linkplay::session::timing::seat_wait(self.link_session.room.join_pending);
                 if pending.since.elapsed() < wait {
                     self.pending_seat = Some(pending);
                     return;
@@ -2433,9 +2403,9 @@ impl Session {
             self.link_wire = None;
             self.room_wires.clear();
             self.link_session.replay.clear();
-            self.room_remote_start = false;
-            self.room_join_frame = None;
-            self.room_join_pending = false;
+            self.link_session.room.remote_start = false;
+            self.link_session.room.join_frame = None;
+            self.link_session.room.join_pending = false;
             // The goodbye is on the wires now; the radio may go down.
             self.app.link_closed();
             return;
@@ -2754,10 +2724,10 @@ impl Session {
         debug_assert!(self.app.link_active());
 
         if self
-            .room_status_at
+            .link_session.room.status_at
             .map_or(true, |at| at.elapsed() >= Duration::from_secs(1))
         {
-            self.room_status_at = Some(Instant::now());
+            self.link_session.room.status_at = Some(Instant::now());
             let peers: Vec<String> = self
                 .app
                 .room_peers()
@@ -2778,7 +2748,7 @@ impl Session {
                 self.room_attached,
                 self.room_wires.len(),
                 self.app.room_started(),
-                self.room_remote_start,
+                self.link_session.room.remote_start,
                 self.app.room_ready_count(),
                 peers.join(",")
             ));
@@ -2807,10 +2777,10 @@ impl Session {
                         self.app.room_peer_lost(seat);
                         self.app.release_room_seat(seat);
                         self.link_session.broadcasts.reset_roster();
-                        self.room_join_at = if self.room_wires.is_empty() {
+                        self.link_session.room.join_at = if self.room_wires.is_empty() {
                             None
                         } else {
-                            self.room_join_at
+                            self.link_session.room.join_at
                         };
                         crate::link_log::warn(format!(
                             "room: seat {seat} left before the room started; removed"
@@ -2894,7 +2864,7 @@ impl Session {
                 RoomWireFrame::Seat { assigned, capacity } => {
                     // Once the room has started the seat is settled: a late SEAT
                     // must not knock the joiner back to the room page.
-                    if self.room_remote_start || self.app.room_started() {
+                    if self.link_session.room.remote_start || self.app.room_started() {
                         crate::link_log::debug(format!(
                             "room: ignoring seat packet assigned={assigned} after start"
                         ));
@@ -2908,13 +2878,8 @@ impl Session {
                 RoomWireFrame::Name(name) => {
                     // The name packet repeats until the room arms; only a change
                     // is worth a log line, a roster update or a peer rename.
-                    let slot = seat as usize;
-                    let seen = self.room_seen_name.get(slot).and_then(|v| v.as_deref());
-                    if seen != Some(name.as_str()) {
+                    if self.link_session.room.note_name(seat, &name) {
                         crate::link_log::debug(format!("room: seat {seat} name={name:?}"));
-                        if let Some(entry) = self.room_seen_name.get_mut(slot) {
-                            *entry = Some(name.clone());
-                        }
                         if self.app.link_client_id() == Some(0) {
                             self.app.room_peer_joined(seat, Some(&name));
                             // A joiner that just arrived still needs the roster
@@ -2926,19 +2891,14 @@ impl Session {
                     }
                 }
                 RoomWireFrame::Ready(ready) => {
-                    let slot = seat as usize;
-                    if self.room_seen_ready.get(slot).copied() != Some(ready) {
+                    if self.link_session.room.note_ready(seat, ready) {
                         crate::link_log::debug(format!("room: seat {seat} ready packet={ready}"));
-                        if let Some(entry) = self.room_seen_ready.get_mut(slot) {
-                            *entry = ready;
-                        }
                         if ready && self.app.link_client_id() == Some(0) {
                             self.app.room_peer_ready(seat);
                             self.link_session.broadcasts.reset_roster();
                         }
                     }
-                }
-                RoomWireFrame::Preview(state) => {
+                }                RoomWireFrame::Preview(state) => {
                     if self.app.link_client_id() != Some(0) {
                         if let Some(emu) = &self.emu {
                             crate::link_log::debug(format!(
@@ -2962,16 +2922,16 @@ impl Session {
                         self.app.room_peer_lost(seat);
                         self.app.release_room_seat(seat);
                         self.link_session.broadcasts.reset_roster();
-                        self.room_join_at = if self.room_wires.is_empty() {
+                        self.link_session.room.join_at = if self.room_wires.is_empty() {
                             None
                         } else {
-                            self.room_join_at
+                            self.link_session.room.join_at
                         };
                     }
                 }
                 RoomWireFrame::Start => {
                     crate::link_log::debug(format!("room: start packet from seat {seat}"));
-                    self.room_remote_start = true;
+                    self.link_session.room.remote_start = true;
                     self.app.room_remote_start();
                 }
                 RoomWireFrame::GameStart(start) => {
@@ -3012,10 +2972,10 @@ impl Session {
                     self.app.room_peer_lost(seat);
                     self.app.release_room_seat(seat);
                     self.link_session.broadcasts.reset_roster();
-                    self.room_join_at = if self.room_wires.is_empty() {
+                    self.link_session.room.join_at = if self.room_wires.is_empty() {
                         None
                     } else {
-                        self.room_join_at
+                        self.link_session.room.join_at
                     };
                     crate::link_log::debug(format!("room: host removed seat {seat}"));
                 }
@@ -3023,7 +2983,7 @@ impl Session {
         }
 
         let Some(own) = self.current_game() else {
-            self.room_announced = None;
+            self.link_session.room.announced = None;
             return;
         };
         // Announce every pass, not only on change: a joiner that joins after
@@ -3032,7 +2992,7 @@ impl Session {
         for (_, wire) in &mut self.room_wires {
             wire.send(NETPACKET_RELIABLE, &packet);
         }
-        self.room_announced = Some((own.rom, own.core));
+        self.link_session.room.announced = Some((own.rom, own.core));
         if self.app.link_client_id() == Some(0)
             && !self.room_wires.is_empty()
             && !self.app.room_started()
@@ -3058,12 +3018,12 @@ impl Session {
         // handed to the session, and marking it "sent" there lost the packet
         // for good (the host then waited for that seat forever).
         if self.app.link_client_id() != Some(0) && self.app.room_ready() {
-            if !self.room_ready_sent && !self.room_wires.is_empty() {
+            if !self.link_session.room.ready_sent && !self.room_wires.is_empty() {
                 let ready = crate::cable::room_ready_packet(true);
                 for (_, wire) in &mut self.room_wires {
                     wire.send(NETPACKET_RELIABLE, &ready);
                 }
-                self.room_ready_sent = true;
+                self.link_session.room.ready_sent = true;
             }
         }
 
@@ -3138,9 +3098,9 @@ impl Session {
                 return;
             }
             if self.room_wires.is_empty() {
-                self.room_join_at = None;
-            } else if self.room_join_at.is_none() {
-                self.room_join_at = Some(Instant::now());
+                self.link_session.room.join_at = None;
+            } else if self.link_session.room.join_at.is_none() {
+                self.link_session.room.join_at = Some(Instant::now());
             }
             let peers = self.app.room_peers().to_vec();
             let wires = std::mem::take(&mut self.room_wires);
@@ -3159,7 +3119,7 @@ impl Session {
             match linkplay::session::room_wire::room_start_gate(
                 ready.len(),
                 keep.len(),
-                self.room_join_at.map(|at| at.elapsed()),
+                self.link_session.room.join_at.map(|at| at.elapsed()),
             ) {
                 RoomStartGate::WaitForReady => {
                     self.room_wires = keep;
@@ -3173,7 +3133,7 @@ impl Session {
                 RoomStartGate::Start => {}
             }
             self.room_wires = keep;
-            self.room_join_at = None;
+            self.link_session.room.join_at = None;
             let peers: Vec<String> = self
                 .app
                 .room_peers()
@@ -3252,7 +3212,7 @@ impl Session {
                 &mut self.room_wires,
                 &own,
                 Some(&host_game),
-                self.room_remote_start,
+                self.link_session.room.remote_start,
             ) else {
                 return;
             };
@@ -3276,7 +3236,7 @@ impl Session {
                     self.app.link_capacity().count(),
                     self.link_pairing(),
                     wire,
-                    self.room_join_frame.take().unwrap_or(0),
+                    self.link_session.room.join_frame.take().unwrap_or(0),
                 );
                 self.room_attached = true;
                 self.link_attached = true;
@@ -3346,21 +3306,16 @@ impl Session {
         self.room_wires.clear();
         self.link_session.replay.clear();
         self.app.link_paired_now(false);
-        self.room_announced = None;
-        self.room_join_at = None;
+        self.link_session.room.announced = None;
+        self.link_session.room.join_at = None;
         self.link_session.broadcasts.reset_roster();
         self.link_session.broadcasts.reset_name();
-        self.room_ready_sent = false;
-        for name in self.room_seen_name.iter_mut() {
-            *name = None;
-        }
-        for ready in self.room_seen_ready.iter_mut() {
-            *ready = false;
-        }
-        self.room_status_at = None;
-        self.room_remote_start = false;
-        self.room_join_frame = None;
-        self.room_join_pending = false;
+        self.link_session.room.ready_sent = false;
+        self.link_session.room.reset_seen();
+        self.link_session.room.status_at = None;
+        self.link_session.room.remote_start = false;
+        self.link_session.room.join_frame = None;
+        self.link_session.room.join_pending = false;
         self.room_preview_rx = None;
         self.link_session.preview.reset();
         crate::link_log::debug("room: runtime stopped");
