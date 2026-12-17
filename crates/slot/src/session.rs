@@ -1246,8 +1246,6 @@ impl Session {
             self.app.release_room_seat(seat);
             return;
         };
-        wire.send(NETPACKET_RELIABLE, &crate::cable::game_start_packet(&game));
-        wire.send(NETPACKET_RELIABLE, &crate::cable::room_start_packet());
         // The host's own name, so a late joiner's page names the host instead of
         // falling back to "对方": the normal name packet only goes out while the
         // room is still assembling, and this wire skipped that window.
@@ -1256,7 +1254,7 @@ impl Session {
             .root()
             .map(crate::linkcfg::read_device_name)
             .unwrap_or_else(crate::linkcfg::default_device_name);
-        wire.send(NETPACKET_RELIABLE, &crate::cable::name_packet(&device));
+        linkplay::session::wire_ops::greet_late_room_joiner(wire.as_mut(), &game, &device);
         let Some(emu) = &self.emu else {
             crate::link_log::warn("room: late joiner without an emulator");
             wire.send_end();
@@ -2935,39 +2933,30 @@ impl Session {
             // host's current picture.  The 2P cable does this at attach; the
             // 4P room otherwise left joiners looking at their own game until
             // the host pressed start.
-            if self.link_session.room_preview_rx.is_none()
-                && self
-                    .link_session
-                    .preview
-                    .any_unsent(self.link_session.room_wires.iter().map(|(seat, _)| *seat))
-            {
+            if self.link_session.wants_room_preview(
+                self.link_session
+                    .room_wires
+                    .iter()
+                    .map(|(seat, _)| *seat),
+            ) {
                 if let Some(emu) = &self.emu {
-                    self.link_session.room_preview_rx = Some(emu.request_state());
+                    self.link_session.set_preview_request(emu.request_state());
                 }
             }
-            if let Some(rx) = self.link_session.room_preview_rx.take() {
-                match rx.try_recv() {
-                    Ok(state) => {
-                        let packet = crate::cable::room_preview_packet(&state);
-                        for (seat, wire) in &mut self.link_session.room_wires {
-                            if !self.link_session.preview.contains(*seat) {
-                                wire.send(NETPACKET_RELIABLE, &packet);
-                                self.link_session.preview.mark_sent(*seat);
-                            }
-                        }
-                        crate::link_log::debug(format!(
-                            "room: sent preview state bytes={} seats={}",
-                            state.len(),
-                            self.link_session.preview.sent_count()
-                        ));
+            if let Some(state) = self.link_session.poll_preview_state() {
+                let packet = crate::cable::room_preview_packet(&state);
+                for (seat, wire) in &mut self.link_session.room_wires {
+                    if !self.link_session.preview.contains(*seat) {
+                        wire.send(NETPACKET_RELIABLE, &packet);
+                        self.link_session.preview.mark_sent(*seat);
                     }
-                    Err(std::sync::mpsc::TryRecvError::Empty) => {
-                        self.link_session.room_preview_rx = Some(rx);
-                    }
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
                 }
-            }
-        }
+                crate::link_log::debug(format!(
+                    "room: sent preview state bytes={} seats={}",
+                    state.len(),
+                    self.link_session.preview.sent_count()
+                ));
+            }        }
 
         if self.app.link_client_id() == Some(0) {
             if !self.app.room_started() {

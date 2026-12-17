@@ -6,6 +6,7 @@
 //! current game, sharing the host clock, refusing a follow invitation, and
 //! advancing the keepalive (send PING, or drop a silent peer's wire).
 
+use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
 use crate::proto::v1::*;
@@ -57,6 +58,17 @@ pub enum HandshakeOutcome {
     RoomExpired { elapsed: Duration },
     /// The pair did not arm: stalled state progress or the absolute cap.
     PairExpired { total: Duration, stalled: Duration },
+}
+
+/// Greet a late-joining room seat on its wire: the host's current game
+/// (`GAME_START`), `ROOM_START`, and the host device name (`NAME`) so the late
+/// joiner's page names the host instead of falling back to a generic label
+/// (the normal NAME packet only goes out while the room is still assembling,
+/// and this wire skipped that window).
+pub fn greet_late_room_joiner(wire: &mut dyn Channel, game: &GameStart, device: &str) {
+    wire.send(NETPACKET_RELIABLE, &game_start_packet(game));
+    wire.send(NETPACKET_RELIABLE, &room_start_packet());
+    wire.send(NETPACKET_RELIABLE, &name_packet(device));
 }
 
 /// Frames drained from `link_wire` in one pump and whether the wire closed.
@@ -214,6 +226,34 @@ impl Session {
             self.room.join_at = None;
         }
         removed
+    }
+
+    /// Whether the host should ask the emulator for a preview still picture:
+    /// no request is in flight and at least one connected seat has not received
+    /// the preview yet.
+    pub fn wants_room_preview(&self, seats: impl Iterator<Item = u8>) -> bool {
+        self.room_preview_rx.is_none() && self.preview.any_unsent(seats)
+    }
+
+    /// Store the receiver of a preview-state request started with the emulator
+    /// (`emu.request_state()`).
+    pub fn set_preview_request(&mut self, rx: std::sync::mpsc::Receiver<Vec<u8>>) {
+        self.room_preview_rx = Some(rx);
+    }
+
+    /// Poll the pending preview request: `Some(state)` when the emulator
+    /// answered (the request is consumed), keeping the receiver while the
+    /// answer is not ready yet, and dropping it when the worker disconnected.
+    pub fn poll_preview_state(&mut self) -> Option<Vec<u8>> {
+        let rx = self.room_preview_rx.take()?;
+        match rx.try_recv() {
+            Ok(state) => Some(state),
+            Err(TryRecvError::Empty) => {
+                self.room_preview_rx = Some(rx);
+                None
+            }
+            Err(TryRecvError::Disconnected) => None,
+        }
     }
 
     /// Hold a cable-level frame read off a room wire during assembly so the
@@ -1003,6 +1043,48 @@ mod tests {
             &[room_start_packet().to_vec()]
         );
         assert_eq!(ends.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_late_room_joiner_is_greeted_with_game_start_room_start_and_name() {
+        let mut wire = LoopbackLink::default();
+        greet_late_room_joiner(&mut wire, &game(), "LivingRoom");
+        let first = wire.try_recv().unwrap();
+        assert_eq!(decode_game_start(&first), Some(game()));
+        let second = wire.try_recv().unwrap();
+        assert!(is_room_start(&second));
+        let third = wire.try_recv().unwrap();
+        assert_eq!(decode_name(&third).as_deref(), Some("LivingRoom"));
+        assert!(wire.try_recv().is_none());
+    }
+
+    #[test]
+    fn preview_requests_are_asked_once_per_connected_seat_and_polled() {
+        let now = Instant::now();
+        let mut session = Session::new(now);
+        // No request in flight; seats 1 and 2 still need the preview.
+        assert!(session.wants_room_preview([1, 2].into_iter()));
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        session.set_preview_request(rx);
+        // While a request is in flight nothing new is asked, even if seats remain.
+        assert!(!session.wants_room_preview([1, 2].into_iter()));
+        // No answer yet: None, and the receiver is kept for the next poll.
+        assert_eq!(session.poll_preview_state(), None);
+        assert!(session.room_preview_rx.is_some());
+        tx.send(vec![9, 8, 7]).unwrap();
+        assert_eq!(session.poll_preview_state(), Some(vec![9, 8, 7]));
+        assert!(session.room_preview_rx.is_none(), "the request is consumed");
+        // Marking seats as sent makes the preview unnecessary once all are sent.
+        session.preview.mark_sent(1);
+        assert!(session.wants_room_preview([1, 2].into_iter()));
+        session.preview.mark_sent(2);
+        assert!(!session.wants_room_preview([1, 2].into_iter()));
+        // A disconnected emulator worker drops the request and reports nothing.
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        session.set_preview_request(rx);
+        drop(tx);
+        assert_eq!(session.poll_preview_state(), None);
+        assert!(session.room_preview_rx.is_none());
     }
 
     #[test]
