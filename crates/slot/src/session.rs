@@ -26,6 +26,7 @@ use crate::input::{Pad, PadLayout, PlayerRouter};
 use crate::link_kind::LinkKind;
 use crate::persist;
 use crate::prefetch::Prefetch;
+use linkplay::transport::replay::ReplayLink;
 
 /// A new peer must announce pair/room mode before any cable decision. No
 /// silent pair fallback: an old peer gets an explicit "update" notice.
@@ -3156,15 +3157,13 @@ impl Session {
     /// Put the frames a seat sent before its attach back in front of the wire,
     /// mirroring the `ReplayLink` the 2P attach uses.
     fn take_room_replay(&mut self, seat: u8, wire: Box<dyn LinkChannel>) -> Box<dyn LinkChannel> {
-        let frames = self.link_session.replay.take(seat);
-        if frames.is_empty() {
-            return wire;
+        let (wire, frames) = self.link_session.take_room_replay_wire(seat, wire);
+        if frames > 0 {
+            crate::link_log::debug(format!(
+                "room: replaying {frames} cable frames that arrived before the attach"
+            ));
         }
-        crate::link_log::debug(format!(
-            "room: replaying {} cable frames that arrived before the attach",
-            frames.len()
-        ));
-        Box::new(ReplayLink::new(frames, wire))
+        wire
     }
 
     fn end_room(&mut self) {
@@ -3406,16 +3405,12 @@ impl Session {
         };
         // Frames the peer sent while we were still in the session window (its
         // hello, its ready, the first masks) go in front of the live socket.
-        let pending = self.link_session.take_pending_wire();
-        let wire: Box<dyn LinkChannel> = if pending.is_empty() {
-            wire
-        } else {
+        let (wire, replayed) = self.link_session.take_replay_wire(wire);
+        if replayed > 0 {
             crate::link_log::debug(format!(
-                "link: replaying {} cable frames that arrived before the attach",
-                pending.len()
+                "link: replaying {replayed} cable frames that arrived before the attach"
             ));
-            Box::new(ReplayLink::new(pending, wire))
-        };
+        }
         let client_id = self.app.link_client_id().unwrap_or(0);
         let cable = self.cable_link();
         let progress = if cable {
@@ -3943,77 +3938,6 @@ mod tests {
     }
 }
 
-/// A socket whose first frames come from a queue: used when the peer sent
-/// cable traffic before this side attached to the game.
-struct ReplayLink {
-    first: std::collections::VecDeque<Vec<u8>>,
-    inner: Box<dyn LinkChannel>,
-}
-
-impl ReplayLink {
-    fn new(first: Vec<Vec<u8>>, inner: Box<dyn LinkChannel>) -> Self {
-        Self {
-            first: first.into(),
-            inner,
-        }
-    }
-}
-
-impl LinkChannel for ReplayLink {
-    fn send(&mut self, flags: i32, buf: &[u8]) {
-        self.inner.send(flags, buf);
-    }
-
-    fn send_sync(&mut self, flags: i32, buf: &[u8]) -> bool {
-        self.inner.send_sync(flags, buf)
-    }
-
-    fn peer_tag(&self) -> Option<u32> {
-        self.inner.peer_tag()
-    }
-
-    fn state_bytes_out(&self) -> u64 {
-        self.inner.state_bytes_out()
-    }
-
-    fn try_recv(&mut self) -> Option<Vec<u8>> {
-        self.first.pop_front().or_else(|| self.inner.try_recv())
-    }
-
-    fn is_closed(&self) -> bool {
-        self.inner.is_closed()
-    }
-
-    fn send_end(&mut self) {
-        self.inner.send_end();
-    }
-
-    fn peer_ended(&self) -> bool {
-        self.inner.peer_ended()
-    }
-}
-
-#[cfg(test)]
-mod replay_tests {
-    use super::*;
-    use slot_retro::LoopbackLink;
-
-    #[test]
-    fn cable_frames_buffered_before_the_attach_are_replayed_first() {
-        let mut inner = LoopbackLink::default();
-        inner.send(NETPACKET_RELIABLE, b"live-1");
-        inner.send(NETPACKET_RELIABLE, b"live-2");
-        let mut link = ReplayLink::new(vec![b"hello".to_vec(), b"ready".to_vec()], Box::new(inner));
-        assert_eq!(link.try_recv().as_deref(), Some(&b"hello"[..]));
-        assert_eq!(link.try_recv().as_deref(), Some(&b"ready"[..]));
-        assert_eq!(link.try_recv().as_deref(), Some(&b"live-1"[..]));
-        assert_eq!(link.try_recv().as_deref(), Some(&b"live-2"[..]));
-        assert_eq!(link.try_recv(), None);
-        // Sending still reaches the live peer.
-        link.send(NETPACKET_RELIABLE, b"out");
-        assert!(!link.is_closed());
-    }
-}
 #[cfg(test)]
 mod run_marker_tests {
     use super::Session;

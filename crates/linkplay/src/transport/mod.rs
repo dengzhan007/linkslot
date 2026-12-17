@@ -9,7 +9,9 @@ pub mod channel;
 pub mod discovery;
 pub mod hotspot;
 pub mod loopback;
+pub mod replay;
 pub mod tcp;
 
 pub use channel::{Channel, NETPACKET_RELIABLE};
+pub use replay::ReplayLink;
 pub use tcp::Cancel;

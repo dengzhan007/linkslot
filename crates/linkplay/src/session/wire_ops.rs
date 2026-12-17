@@ -118,6 +118,42 @@ impl Session {
         std::mem::take(&mut self.pending_wire)
     }
 
+    /// Put the frames that arrived before the attach back in front of the live
+    /// session wire (via `ReplayLink`), returning the (possibly wrapped) wire
+    /// and how many frames were replayed (0 = returned unchanged).
+    pub fn take_replay_wire(&mut self, wire: Box<dyn Channel>) -> (Box<dyn Channel>, usize) {
+        let pending = self.take_pending_wire();
+        let frames = pending.len();
+        if pending.is_empty() {
+            (wire, 0)
+        } else {
+            (
+                Box::new(crate::transport::replay::ReplayLink::new(pending, wire)),
+                frames,
+            )
+        }
+    }
+
+    /// Put the frames a seat sent before its attach back in front of the room
+    /// wire (mirroring `take_replay_wire` for the pair path), returning the
+    /// wire and the number of frames replayed (0 = returned unchanged).
+    pub fn take_room_replay_wire(
+        &mut self,
+        seat: u8,
+        wire: Box<dyn Channel>,
+    ) -> (Box<dyn Channel>, usize) {
+        let frames = self.replay.take(seat);
+        let count = frames.len();
+        if frames.is_empty() {
+            (wire, 0)
+        } else {
+            (
+                Box::new(crate::transport::replay::ReplayLink::new(frames, wire)),
+                count,
+            )
+        }
+    }
+
     /// The cable detached from the game, session kept: forget handshake/attach
     /// times and pre-attach frames, restart the old-peer grace, clear the peer
     /// game and the last announcement. Returns nothing; the caller handles the
@@ -576,6 +612,36 @@ mod tests {
         // The next game announces again.
         session.link_wire = Some(Box::new(LoopbackLink::default()));
         assert!(session.announce_game(&game()));
+    }
+
+    #[test]
+    fn replay_wrappers_put_buffered_frames_before_the_live_wire() {
+        let now = Instant::now();
+        let mut session = Session::new(now);
+        // Pair path: buffered frames are replayed first, then the live frame.
+        assert!(session.spool_cable_frame(b"early"));
+        let mut live = LoopbackLink::default();
+        live.send(0, b"live");
+        let (mut wire, frames) = session.take_replay_wire(Box::new(live));
+        assert_eq!(frames, 1);
+        assert_eq!(wire.try_recv().as_deref(), Some(&b"early"[..]));
+        assert_eq!(wire.try_recv().as_deref(), Some(&b"live"[..]));
+        assert_eq!(wire.try_recv(), None);
+        // With nothing buffered the wire comes back unchanged (frames == 0).
+        let live = LoopbackLink::default();
+        let (_wire, frames) = session.take_replay_wire(Box::new(live));
+        assert_eq!(frames, 0);
+        // Room path: per-seat frames come before the seat's live frame.
+        assert!(session.spool_room_frame(2, b"room-early".to_vec()));
+        let mut live = LoopbackLink::default();
+        live.send(0, b"room-live");
+        let (mut wire, frames) = session.take_room_replay_wire(2, Box::new(live));
+        assert_eq!(frames, 1);
+        assert_eq!(wire.try_recv().as_deref(), Some(&b"room-early"[..]));
+        assert_eq!(wire.try_recv().as_deref(), Some(&b"room-live"[..]));
+        let live = LoopbackLink::default();
+        let (_wire, frames) = session.take_room_replay_wire(2, Box::new(live));
+        assert_eq!(frames, 0);
     }
 
     #[test]
