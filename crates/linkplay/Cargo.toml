@@ -1,0 +1,9 @@
+[package]
+name = "linkplay"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "LinkPlay: console link-session protocol and runtime (no UI, no I/O in proto)"
+
+[dependencies]

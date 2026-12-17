@@ -1213,6 +1213,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "linkplay"
+version = "1.4.0"
+
+[[package]]
 name = "linksave-ext"
 version = "0.1.0"
 dependencies = [
@@ -2472,6 +2476,7 @@ dependencies = [
  "jpeg-decoder",
  "libc",
  "libloading",
+ "linkplay",
  "lz4_flex",
  "mp4",
  "openh264",
