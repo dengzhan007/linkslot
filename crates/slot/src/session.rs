@@ -3579,21 +3579,20 @@ impl Session {
         self.drop_core();
         self.spawn_core(stem, serial);
         self.emu_stem = Some(stem.to_string());
-        self.link_session.reloading = true;
+        self.link_session.begin_reload();
     }
 
     fn sync_reload(&mut self) {
-        if !self.link_session.reloading {
-            return;
-        }
-        match self.emu.as_ref().map(EmuHandle::state) {
-            Some(CoreState::Loading) => {}
-            Some(CoreState::Ready) => {
-                self.link_session.reloading = false;
-                self.app.link_reload_done();
-            }
-            Some(CoreState::Failed) | None => {
-                self.link_session.reloading = false;
+        use linkplay::session::reload::{ReloadProbe, ReloadStep};
+        let probe = match self.emu.as_ref().map(EmuHandle::state) {
+            Some(CoreState::Loading) => ReloadProbe::Loading,
+            Some(CoreState::Ready) => ReloadProbe::Ready,
+            Some(CoreState::Failed) | None => ReloadProbe::Failed,
+        };
+        match self.link_session.poll_reload(probe) {
+            ReloadStep::Idle | ReloadStep::Loading => {}
+            ReloadStep::Done => self.app.link_reload_done(),
+            ReloadStep::Failed => {
                 self.drop_core();
                 self.app.link_reload_failed();
                 if let Some((stem, serial)) = self.app.take_link_reload() {
