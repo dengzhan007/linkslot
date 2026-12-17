@@ -169,15 +169,28 @@ pub fn write_link_band(root: &Path, band: LinkBand) -> Result<(), String> {
         .map_err(|error| format!("无法写入热点频段 {}：{error}", path.display()))
 }
 
-/// Clock/timezone ownership flags.  `timezone_explicit` means the player
-/// changed the timezone themselves, so an IP-based lookup must not overwrite
-/// it unless `force_network_time` is enabled.
+/// Clock/timezone ownership flags. `auto_sync_time` (on when absent from an
+/// older file) allows automatic SNTP correction whenever the network comes up.
+/// `timezone_explicit` means the player changed the timezone themselves, so an
+/// IP-based lookup must not overwrite it unless `force_network_time` is enabled
+/// while automatic time sync is on.
 pub const CLOCK_CFG_REL: &str = "linkSlot/Config/clock.toml";
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClockSettings {
+    pub auto_sync_time: bool,
     pub timezone_explicit: bool,
     pub force_network_time: bool,
+}
+
+impl Default for ClockSettings {
+    fn default() -> Self {
+        Self {
+            auto_sync_time: true,
+            timezone_explicit: false,
+            force_network_time: false,
+        }
+    }
 }
 
 pub fn read_clock_settings(root: &Path) -> ClockSettings {
@@ -191,10 +204,15 @@ pub fn read_clock_settings(root: &Path) -> ClockSettings {
         };
         let on = matches!(value.trim(), "1" | "true" | "yes");
         match key.trim() {
+            "auto_sync_time" => settings.auto_sync_time = on,
             "timezone_explicit" => settings.timezone_explicit = on,
             "force_network_time" => settings.force_network_time = on,
             _ => {}
         }
+    }
+    // Forced synchronization only exists as a mode of an automatic sync.
+    if !settings.auto_sync_time {
+        settings.force_network_time = false;
     }
     settings
 }
@@ -206,8 +224,10 @@ pub fn write_clock_settings(root: &Path, settings: &ClockSettings) -> Result<(),
             .map_err(|error| format!("无法创建配置目录 {}：{error}", parent.display()))?;
     }
     let body = format!(
-        "# linkSlot clock settings\n# timezone_explicit: the player chose the timezone\n# force_network_time: overwrite time and timezone on every network sync\ntimezone_explicit = {}\nforce_network_time = {}\n",
-        settings.timezone_explicit as u8, settings.force_network_time as u8
+        "# linkSlot clock settings\n# auto_sync_time: automatically sync time when connected (default on)\n# timezone_explicit: the player chose the timezone\n# force_network_time: overwrite time and timezone on every network sync (requires auto_sync_time)\nauto_sync_time = {}\ntimezone_explicit = {}\nforce_network_time = {}\n",
+        settings.auto_sync_time as u8,
+        settings.timezone_explicit as u8,
+        (settings.auto_sync_time && settings.force_network_time) as u8
     );
     atomic_write(&path, body.as_bytes())
         .map_err(|error| format!("无法写入时钟设置：{error}"))
@@ -2174,19 +2194,63 @@ mod tests {
     fn clock_settings_round_trip_and_default_to_automatic() {
         let dir = temp_root();
         let defaults = read_clock_settings(dir.path());
+        assert!(defaults.auto_sync_time, "联网自动校时默认开启");
         assert!(!defaults.timezone_explicit);
         assert!(!defaults.force_network_time);
         write_clock_settings(
             dir.path(),
             &ClockSettings {
+                auto_sync_time: true,
                 timezone_explicit: true,
                 force_network_time: true,
             },
         )
         .unwrap();
         let saved = read_clock_settings(dir.path());
+        assert!(saved.auto_sync_time);
         assert!(saved.timezone_explicit);
         assert!(saved.force_network_time);
+
+        write_clock_settings(
+            dir.path(),
+            &ClockSettings {
+                auto_sync_time: false,
+                timezone_explicit: true,
+                force_network_time: true,
+            },
+        )
+        .unwrap();
+        let saved = read_clock_settings(dir.path());
+        assert!(!saved.auto_sync_time);
+        assert!(saved.timezone_explicit);
+        assert!(
+            !saved.force_network_time,
+            "自动校时关闭时不能保留矛盾的强制同步有效值"
+        );
+    }
+
+    #[test]
+    fn legacy_clock_settings_without_the_new_key_keep_auto_sync_on() {
+        let dir = temp_root();
+        let path = dir.path().join(CLOCK_CFG_REL);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            "timezone_explicit = 1\nforce_network_time = 1\n",
+        )
+        .unwrap();
+        let migrated = read_clock_settings(dir.path());
+        assert!(migrated.auto_sync_time, "旧配置缺省必须继承原来的自动校时");
+        assert!(migrated.timezone_explicit);
+        assert!(migrated.force_network_time);
+
+        std::fs::write(&path, "auto_sync_time = 0\nforce_network_time = 1\n").unwrap();
+        let normalized = read_clock_settings(dir.path());
+        assert!(!normalized.auto_sync_time);
+        assert!(
+            !normalized.force_network_time,
+            "手工写成矛盾组合时以自动校时总开关为准"
+        );
     }
 
     #[test]

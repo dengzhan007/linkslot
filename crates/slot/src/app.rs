@@ -239,6 +239,8 @@ const CLOCK_SYNC_RETRY_MS: Millis = 10 * 60 * 1000;
 const CLOCK_FLOOR: i64 = 1_577_836_800;
 /// Re-sync a healthy clock this often.
 const CLOCK_SYNC_REFRESH_MS: Millis = 6 * 60 * 60 * 1000;
+/// How often the handheld notices a changed Web clock setting while running.
+const CLOCK_SETTINGS_POLL_MS: Millis = 1_000;
 /// Used when the player never picked a timezone and IP geolocation is
 /// unavailable.  The target device is a China-market handheld.
 const DEFAULT_UTC_OFFSET_MIN: i16 = 480;
@@ -2907,9 +2909,11 @@ pub struct App {
     charge_at: Millis,
     wifi_connected: bool,
     clock_sync_job: Option<Receiver<Result<crate::network_time::ClockSync, String>>>,
+    auto_sync_time: bool,
     timezone_explicit: bool,
     force_network_time: bool,
     clock_sync_retry_at: Millis,
+    clock_settings_at: Millis,
     wifi_at: Millis,
     wifi_face: Option<(TexId, u32, u32)>,
     /// Bluetooth rune for the header.  Unlike Wi-Fi it is only drawn while
@@ -3994,9 +3998,11 @@ impl App {
             charge_at: CHARGE_POLL_MS,
             wifi_connected: false,
             clock_sync_job: None,
+            auto_sync_time: true,
             timezone_explicit: false,
             force_network_time: false,
             clock_sync_retry_at: 0,
+            clock_settings_at: 0,
             wifi_at: 0,
             wifi_face: None,
             bt_face: None,
@@ -4243,6 +4249,7 @@ impl App {
         let library: Vec<Cart> = app.carts().cloned().collect();
         app.folder_catalog = FolderCatalog::build(root, &library);
         let clock_settings = linkcfg::read_clock_settings(root);
+        app.auto_sync_time = clock_settings.auto_sync_time;
         app.timezone_explicit = clock_settings.timezone_explicit;
         app.force_network_time = clock_settings.force_network_time;
         app.link_band = linkcfg::read_link_band(root);
@@ -18723,9 +18730,35 @@ impl App {
         }
     }
 
+    /// Refresh the Web-owned clock switches. Turning automatic sync back on
+    /// clears the old backoff so an online device calibrates immediately;
+    /// turning it off stops new jobs and makes any in-flight result a no-op.
+    fn reload_clock_settings(&mut self) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let settings = linkcfg::read_clock_settings(&root);
+        let was_auto = self.auto_sync_time;
+        self.auto_sync_time = settings.auto_sync_time;
+        self.timezone_explicit = settings.timezone_explicit;
+        self.force_network_time = settings.force_network_time;
+        if !was_auto && self.auto_sync_time {
+            self.clock_sync_retry_at = 0;
+        }
+    }
+
     fn begin_clock_sync(&mut self) {
+        if !self.auto_sync_time {
+            return;
+        }
         let now = self.now();
         if self.clock_sync_job.is_some() || now < self.clock_sync_retry_at {
+            return;
+        }
+        // Re-read only when a lookup is actually due: a Web save may have
+        // turned the switch off since the last one-second refresh.
+        self.reload_clock_settings();
+        if !self.auto_sync_time {
             return;
         }
         // Avoid spawning a second lookup while this one is in flight.
@@ -18735,7 +18768,14 @@ impl App {
 
     fn poll_clock_sync(&mut self) {
         let lang = self.language;
-        if self.clock_sync_job.is_none() && self.wifi_connected {
+        let now = self.now();
+        if (self.wifi_connected || self.clock_sync_job.is_some())
+            && now >= self.clock_settings_at
+        {
+            self.clock_settings_at = now.saturating_add(CLOCK_SETTINGS_POLL_MS);
+            self.reload_clock_settings();
+        }
+        if self.clock_sync_job.is_none() && self.wifi_connected && self.auto_sync_time {
             self.begin_clock_sync();
         }
         let Some(receiver) = &self.clock_sync_job else {
@@ -18749,10 +18789,13 @@ impl App {
         self.clock_sync_job = None;
         match result {
             Ok(clock) => {
-                if let Some(root) = self.root.as_deref() {
-                    let settings = linkcfg::read_clock_settings(root);
-                    self.timezone_explicit = settings.timezone_explicit;
-                    self.force_network_time = settings.force_network_time;
+                self.reload_clock_settings();
+                if !self.auto_sync_time {
+                    // The player turned automatic sync off while this lookup
+                    // was in flight. Do not touch clock or timezone, and make
+                    // a later re-enable eligible to start immediately.
+                    self.clock_sync_retry_at = 0;
+                    return;
                 }
                 if let Some(power) = &mut self.power {
                     power.set_clock(clock.utc);
@@ -18773,7 +18816,12 @@ impl App {
             }
             Err(error) => {
                 eprintln!("slot: network time sync: {error}");
-                self.clock_sync_retry_at = self.now().saturating_add(CLOCK_SYNC_RETRY_MS);
+                self.reload_clock_settings();
+                self.clock_sync_retry_at = if self.auto_sync_time {
+                    self.now().saturating_add(CLOCK_SYNC_RETRY_MS)
+                } else {
+                    0
+                };
             }
         }
     }
@@ -34310,6 +34358,98 @@ mod clock_sync_tests {
             network_clock_offset(false, false, None, 0),
             DEFAULT_UTC_OFFSET_MIN
         );
+    }
+
+    #[test]
+    fn automatic_network_time_is_on_by_default_and_off_never_starts_a_lookup() {
+        let mut app = App::new(Vec::new());
+        assert!(app.auto_sync_time, "默认开启联网自动校时");
+        app.wifi_connected = true;
+        app.auto_sync_time = false;
+        app.clock_sync_retry_at = 0;
+        app.begin_clock_sync();
+        assert!(
+            app.clock_sync_job.is_none(),
+            "关闭自动校时后联网也不能发起校时"
+        );
+    }
+
+    #[test]
+    fn a_lookup_already_in_flight_is_discarded_when_auto_time_is_turned_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new(Vec::new());
+        app.root = Some(dir.path().to_path_buf());
+        app.auto_sync_time = true;
+        app.wifi_connected = true;
+        app.state.utc_offset_min = 480;
+        app.state.clock_set = false;
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.clock_sync_job = Some(rx);
+
+        // The Web page turns auto sync off while SNTP/IP lookup is running.
+        crate::linkcfg::write_clock_settings(
+            dir.path(),
+            &crate::linkcfg::ClockSettings {
+                auto_sync_time: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        tx.send(Ok(crate::network_time::ClockSync {
+            utc: 1_800_000_000,
+            offset_min: Some(-300),
+            timezone: Some("America/New_York".into()),
+        }))
+        .unwrap();
+        app.poll_clock_sync();
+        assert!(!app.auto_sync_time);
+        assert!(app.clock_sync_job.is_none());
+        assert_eq!(app.state.utc_offset_min, 480, "时区不能被迟到的结果改写");
+        assert!(!app.state.clock_set, "设备时间不能被迟到的结果改写");
+        assert_eq!(
+            app.clock_sync_retry_at, 0,
+            "重新开启后应能立即校时，不被旧冷却时间挡住"
+        );
+    }
+
+    #[test]
+    fn reenabling_online_auto_time_clears_the_old_backoff_and_normalizes_force() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new(Vec::new());
+        app.root = Some(dir.path().to_path_buf());
+        app.auto_sync_time = false;
+        app.wifi_connected = true;
+        app.clock_sync_retry_at = CLOCK_SYNC_REFRESH_MS;
+        crate::linkcfg::write_clock_settings(
+            dir.path(),
+            &crate::linkcfg::ClockSettings {
+                auto_sync_time: true,
+                timezone_explicit: true,
+                force_network_time: true,
+            },
+        )
+        .unwrap();
+        app.reload_clock_settings();
+        assert!(app.auto_sync_time);
+        assert!(app.timezone_explicit);
+        assert!(app.force_network_time);
+        assert_eq!(
+            app.clock_sync_retry_at, 0,
+            "运行中重新开启后下一次计时检查即可发起校时"
+        );
+
+        crate::linkcfg::write_clock_settings(
+            dir.path(),
+            &crate::linkcfg::ClockSettings {
+                auto_sync_time: false,
+                timezone_explicit: true,
+                force_network_time: true,
+            },
+        )
+        .unwrap();
+        app.reload_clock_settings();
+        assert!(!app.auto_sync_time);
+        assert!(!app.force_network_time, "关闭自动校时后强制覆盖不再生效");
     }
 }
 

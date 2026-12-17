@@ -2024,6 +2024,7 @@ fn the_forced_network_time_switch_is_saved_and_read_back() {
     let dir = rom_fixture();
     let shared = test_support::test_shared(dir.path().to_path_buf());
     let value = body_json(&get(&shared, "/api/settings", ""));
+    assert_eq!(value["auto_sync_time"], true, "自动校时默认开启");
     assert_eq!(value["force_network_time"], false);
     assert_eq!(value["timezone_explicit"], false);
 
@@ -2047,6 +2048,80 @@ fn the_forced_network_time_switch_is_saved_and_read_back() {
         true,
     );
     assert_eq!(bad.status, 400);
+}
+
+#[test]
+fn automatic_network_time_switch_is_saved_and_controls_forced_sync() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let value = body_json(&get(&shared, "/api/settings", ""));
+    assert_eq!(value["auto_sync_time"], true, "默认开启");
+    assert_eq!(value["force_network_time"], false);
+    assert_eq!(
+        body_json(&get(&shared, "/api/clock", ""))["auto_sync_time"],
+        true
+    );
+
+    // Turning automatic time sync off is persisted and clears the dependent
+    // force-timezone option.
+    let saved = post(
+        &shared,
+        "/api/settings",
+        serde_json::json!({"auto_sync_time": false, "force_network_time": true}),
+        true,
+    );
+    assert_eq!(saved.status, 200, "{}", body_text(&saved));
+    let after = body_json(&get(&shared, "/api/settings", ""));
+    assert_eq!(after["auto_sync_time"], false);
+    assert_eq!(after["force_network_time"], false);
+    let on_disk = crate::linkcfg::read_clock_settings(dir.path());
+    assert!(!on_disk.auto_sync_time);
+    assert!(!on_disk.force_network_time);
+    assert_eq!(
+        body_json(&get(&shared, "/api/clock", ""))["auto_sync_time"],
+        false
+    );
+
+    // An older client may send only force=true: asking for forced sync means
+    // automatic sync must be enabled too.
+    let saved = post(
+        &shared,
+        "/api/settings",
+        serde_json::json!({"force_network_time": true}),
+        true,
+    );
+    assert_eq!(saved.status, 200, "{}", body_text(&saved));
+    let after = body_json(&get(&shared, "/api/settings", ""));
+    assert_eq!(after["auto_sync_time"], true);
+    assert_eq!(after["force_network_time"], true);
+
+    // Switching automatic sync off again clears the override, and merely
+    // switching it back on does not resurrect the previous override.
+    for (auto, force, want_force) in [(false, false, false), (true, false, false)] {
+        let saved = post(
+            &shared,
+            "/api/settings",
+            serde_json::json!({"auto_sync_time": auto, "force_network_time": force}),
+            true,
+        );
+        assert_eq!(saved.status, 200, "{}", body_text(&saved));
+        let after = body_json(&get(&shared, "/api/settings", ""));
+        assert_eq!(after["auto_sync_time"], auto);
+        assert_eq!(after["force_network_time"], want_force);
+    }
+
+    let bad = post(
+        &shared,
+        "/api/settings",
+        serde_json::json!({"auto_sync_time": "yes"}),
+        true,
+    );
+    assert_eq!(bad.status, 400);
+    assert_eq!(
+        body_json(&get(&shared, "/api/settings", ""))["auto_sync_time"],
+        true,
+        "非法值不改变已保存设置"
+    );
 }
 
 #[test]

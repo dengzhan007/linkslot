@@ -13457,7 +13457,9 @@
         useUploadLimit(Number(data.max_upload_mb), Number(data.max_body_mb));
         applyHostedPlatforms(data.hosted_platforms);
         if ($('webUploadMb')) $('webUploadMb').value = String(data.max_upload_mb);
+        if ($('webAutoTime')) $('webAutoTime').checked = data.auto_sync_time !== false;
         if ($('webForceTime')) $('webForceTime').checked = !!data.force_network_time;
+        updateClockControls();
         if ($('webFcNoSpriteLimit')) $('webFcNoSpriteLimit').checked = !!data.fc_no_sprite_limit;
         if ($('webAutoWifi')) $('webAutoWifi').checked = !!data.auto_connect_on_boot;
         if ($('webWallpaperParallax')) $('webWallpaperParallax').checked = data.wallpaper_parallax !== false;
@@ -13677,6 +13679,17 @@
       });
   }
 
+  /// Forced timezone overwrite is a mode of automatic network time sync.
+  /// Turning automatic sync off clears and hides that subordinate option.
+  function updateClockControls() {
+    var auto = !!($('webAutoTime') && $('webAutoTime').checked);
+    var force = $('webForceTime');
+    if (!auto && force) force.checked = false;
+    if (force) force.disabled = !auto;
+    var field = $('webForceTimeField');
+    if (field) field.hidden = !auto;
+  }
+
   function saveWebClock() {
     var status = $('webClockStatus');
     if (!isWritable()) {
@@ -13684,10 +13697,19 @@
       return Promise.resolve();
     }
     if (status) status.textContent = t('web.settings.saving');
+    var auto = !!($('webAutoTime') && $('webAutoTime').checked);
     return apiWrite('/api/settings', {
-      force_network_time: !!($('webForceTime') && $('webForceTime').checked)
+      auto_sync_time: auto,
+      force_network_time: auto && !!($('webForceTime') && $('webForceTime').checked)
     })
-      .then(function () {
+      .then(function (data) {
+        if (data && $('webAutoTime')) {
+          $('webAutoTime').checked = data.auto_sync_time !== false;
+        }
+        if (data && $('webForceTime')) {
+          $('webForceTime').checked = !!data.force_network_time;
+        }
+        updateClockControls();
         if (status) status.textContent = t('web.settings.forceTimeSaved');
         toast(t('web.settings.forceTimeSaved'), 'ok');
       })
@@ -13737,6 +13759,8 @@
         saveWebClock();
       });
     }
+    var autoTime = $('webAutoTime');
+    if (autoTime) autoTime.addEventListener('change', updateClockControls);
     var syncClock = $('syncWebClock');
     if (syncClock) syncClock.addEventListener('click', syncWebClock);
     var cryptoForm = $('webCryptoForm');
