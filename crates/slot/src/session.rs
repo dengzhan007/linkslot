@@ -149,7 +149,8 @@ pub struct Session {
     /// read off a room wire.  The room runtime must see them once the wire is
     /// handed over: START and the host's hello/state routinely arrive in the
     /// same batch, and dropping them used to wedge both ends in `Waiting`.
-    room_cable_buffer: Vec<(u8, Vec<Vec<u8>>)>,
+    /// Cable frames that arrived on room wires before attach (LinkPlay).
+    room_replay: linkplay::session::room_buffer::RoomReplayBuffer,
     /// The room runtime owns the wires and both sides are stepping together.
     room_attached: bool,
     /// The last game this side announced into a room.
@@ -324,7 +325,7 @@ impl Session {
             cheevos: None,
             link_wire: None,
             room_wires: Vec::new(),
-            room_cable_buffer: Vec::new(),
+            room_replay: linkplay::session::room_buffer::RoomReplayBuffer::new(),
             room_attached: false,
             room_announced: None,
             room_remote_start: false,
@@ -2503,7 +2504,7 @@ impl Session {
             self.core_noted = None;
             self.link_wire = None;
             self.room_wires.clear();
-            self.room_cable_buffer.clear();
+            self.room_replay.clear();
             self.room_remote_start = false;
             self.room_join_frame = None;
             self.room_join_pending = false;
@@ -3288,7 +3289,7 @@ impl Session {
                 .into_iter()
                 .map(|(seat, wire)| (seat, self.take_room_replay(seat, wire)))
                 .collect();
-            self.room_cable_buffer.clear();
+            self.room_replay.clear();
             if let Some(emu) = &self.emu {
                 // The host has to run the same hardware as the joiners, or the
                 // two sides diverge on the very first frame: the joiners poll
@@ -3326,7 +3327,7 @@ impl Session {
                 return;
             };
             let wire = self.take_room_replay(seat, wire);
-            self.room_cable_buffer.clear();
+            self.room_replay.clear();
             crate::link_log::debug(format!(
                 "room: joiner start seat={seat} capacity={} host_game={:?} own={}",
                 self.app.link_capacity().count(),
@@ -3413,7 +3414,7 @@ impl Session {
         self.link_attached = false;
         self.link_handshake = None;
         self.room_wires.clear();
-        self.room_cable_buffer.clear();
+        self.room_replay.clear();
         self.app.link_paired_now(false);
         self.room_announced = None;
         self.room_join_at = None;
@@ -3438,29 +3439,14 @@ impl Session {
     /// Hold a cable-level frame read off a room wire during assembly so the
     /// room runtime can still read it after the handover.
     fn buffer_room_frame(&mut self, seat: u8, frame: Vec<u8>) {
-        // A pre-attach window is normally a handful of frames; only a wire
-        // left unread for a long time reaches this cap. Replaying a long
-        // stale window would only deliver out-of-date pads, so drop it and
-        // let the room's wait watchdog handle the failed prime.
-        const ROOM_BUFFER_FRAMES: usize = 1024;
-        let total: usize = self.room_cable_buffer.iter().map(|(_, f)| f.len()).sum();
-        if total >= ROOM_BUFFER_FRAMES {
+        if !self.room_replay.push(seat, frame) {
             crate::link_log::warn("room: pre-attach frame buffer overflow; dropping it");
-            self.room_cable_buffer.clear();
-            return;
-        }
-        if let Some((_, frames)) = self.room_cable_buffer.iter_mut().find(|(s, _)| *s == seat) {
-            frames.push(frame);
-        } else {
-            self.room_cable_buffer.push((seat, vec![frame]));
         }
     }
-
     /// Put the frames a seat sent before its attach back in front of the wire,
     /// mirroring the `ReplayLink` the 2P attach uses.
     fn take_room_replay(&mut self, seat: u8, wire: Box<dyn LinkChannel>) -> Box<dyn LinkChannel> {
-        let at = self.room_cable_buffer.iter().position(|(s, _)| *s == seat);
-        let frames = at.map_or_else(Vec::new, |at| self.room_cable_buffer.remove(at).1);
+        let frames = self.room_replay.take(seat);
         if frames.is_empty() {
             return wire;
         }
