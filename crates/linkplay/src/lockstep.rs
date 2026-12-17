@@ -40,6 +40,9 @@ pub struct LockstepEngine {
     ended: Option<EndReason>,
     resyncs: u32,
     playing_announced: bool,
+    /// Session/control frames received from the peer for the frontend's
+    /// session layer (never lockstep traffic).
+    session_frames: Vec<Vec<u8>>,
 }
 
 impl LockstepEngine {
@@ -62,6 +65,7 @@ impl LockstepEngine {
             ended: None,
             resyncs: 0,
             playing_announced: false,
+            session_frames: Vec::new(),
         }
     }
 
@@ -71,7 +75,28 @@ impl LockstepEngine {
         self.wire = Some(wire);
     }
 
-    /// Shared frame number currently being exchanged.
+    /// Session/control frames the peer sent that are not lockstep traffic:
+    /// `LINK_MODE`, `LINK_JOIN`, `SEAT`, `SEAT_LOST`, `GAME_START`,
+    /// `GAME_REFUSE`, `TIME_SYNC`, `ROSTER`, `NAME`, room controls, `RESYNC`,
+    /// `SIG` and received `PONG`s. `PING` and `GAME_END` are handled by the
+    /// engine itself. Draining this queue hands the frames to the session
+    /// layer; it does not affect lockstep.
+    pub fn take_session_frames(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.session_frames)
+    }
+
+    /// Send one raw session/control frame over the attached wire. Returns
+    /// `false` when there is no open wire to send it on.
+    pub fn send_control(&mut self, buf: &[u8]) -> bool {
+        match self.wire.as_mut() {
+            Some(wire) if !wire.is_closed() => {
+                wire.send(NETPACKET_RELIABLE, buf);
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn frame(&self) -> u64 {
         self.cable.frame()
     }
@@ -111,6 +136,12 @@ impl LockstepEngine {
             if buf.first() == Some(&KIND_GAME_END) {
                 let step = self.finish(host, EndReason::PeerLeft);
                 return Some(step);
+            }
+            if is_resync(&buf) || is_sig(&buf) || is_control(&buf) {
+                // Session-layer traffic: surface it to the frontend instead
+                // of letting the cable decoder drop it.
+                self.session_frames.push(buf);
+                continue;
             }
             self.cable.accept(&buf);
             if self.player != 0 {

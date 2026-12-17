@@ -278,3 +278,92 @@ fn paired_600_frames_single_machine_hello_gate_sram_and_farewell() {
         Some(Event::Phase(Phase::Ended))
     ));
 }
+
+#[test]
+fn session_frames_pass_through_while_lockstep_keeps_running() {
+    let (wire_a, wire_b) = duplex();
+    let mut host_engine = LockstepEngine::pair(0, Pairing::SingleMachine(hello()));
+    let mut join_engine = LockstepEngine::pair(1, Pairing::SingleMachine(hello()));
+    assert!(!host_engine.send_control(&sig_packet(0, 1)), "no wire yet");
+    host_engine.attach(Box::new(wire_a));
+    join_engine.attach(Box::new(wire_b));
+    let mut host = SimHost::new(0x1234, None, None);
+    let mut joiner = SimHost::new(0, None, None);
+
+    let tick_pair = |host_engine: &mut LockstepEngine,
+                     join_engine: &mut LockstepEngine,
+                     host: &mut SimHost,
+                     joiner: &mut SimHost,
+                     target: u64| {
+        for _ in 0..4000 {
+            if host.frame < target {
+                if let Step::RunFrame(input) = host_engine.tick(host) {
+                    host.run(&input);
+                }
+            }
+            if joiner.frame < target {
+                if let Step::RunFrame(input) = join_engine.tick(joiner) {
+                    joiner.run(&input);
+                }
+            }
+            if host.frame >= target && joiner.frame >= target {
+                return;
+            }
+        }
+        panic!("pair stalled at {} / {}", host.frame, joiner.frame);
+    };
+    tick_pair(
+        &mut host_engine,
+        &mut join_engine,
+        &mut host,
+        &mut joiner,
+        10,
+    );
+    assert!(host_engine.take_session_frames().is_empty());
+    assert!(join_engine.take_session_frames().is_empty());
+
+    let sig = sig_packet(7, 0x1122_3344_5566_7788);
+    let mode = link_mode_packet(LinkMode::Pair, 2).to_vec();
+    let time = time_sync_packet(1_700_000_000, 480).to_vec();
+    let pending = room_pending_packet().to_vec();
+    let resync = resync_packet().to_vec();
+    assert!(host_engine.send_control(&sig));
+    assert!(host_engine.send_control(&time));
+    assert!(join_engine.send_control(&mode));
+    assert!(join_engine.send_control(&pending));
+    assert!(join_engine.send_control(&resync));
+    assert!(join_engine.send_control(&ping_packet()));
+
+    tick_pair(
+        &mut host_engine,
+        &mut join_engine,
+        &mut host,
+        &mut joiner,
+        20,
+    );
+    assert_eq!(host.hashes, joiner.hashes);
+
+    let host_seen = host_engine.take_session_frames();
+    assert!(
+        host_seen.contains(&mode),
+        "host must see the joiner's LINK_MODE"
+    );
+    assert!(
+        host_seen.contains(&pending),
+        "room pending is session traffic"
+    );
+    assert!(host_seen.contains(&resync), "RESYNC is passed through");
+    assert!(
+        !host_seen.contains(&ping_packet().to_vec()),
+        "PING is answered internally"
+    );
+
+    let join_seen = join_engine.take_session_frames();
+    assert!(join_seen.contains(&sig.to_vec()));
+    assert!(join_seen.contains(&time));
+    assert!(
+        join_seen.contains(&pong_packet().to_vec()),
+        "PONG is surfaced for RTT bookkeeping"
+    );
+    assert!(host_engine.take_session_frames().is_empty());
+}
