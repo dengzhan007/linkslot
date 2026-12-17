@@ -8,7 +8,9 @@
 
 pub mod control;
 pub mod keepalive;
+pub mod link_control;
 pub mod starter;
 pub mod timing;
 
 pub use control::{classify as classify_control, pong_reply, ControlFrame};
+pub use link_control::LinkControl;

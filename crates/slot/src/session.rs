@@ -207,8 +207,9 @@ pub struct Session {
     /// The last game identity this side sent.  The core is part of it: a
     /// joiner that switches cores for the same cart must re-announce.
     announced: Option<(Digest, u8)>,
-    /// Keepalive clock of the session window (LinkPlay timing policy).
-    keepalive: linkplay::session::keepalive::KeepaliveClock,
+    /// Session-window control state: incoming control-frame classification and
+    /// the keepalive clock (LinkPlay `LinkControl`).
+    link_control: linkplay::session::LinkControl,
     /// When the session took the socket back, so an older peer that never
     /// announces still gets the old "attach and let the hello decide" path.
     wire_since: Option<Instant>,
@@ -356,7 +357,7 @@ impl Session {
             peer_game: None,
             core_noted: None,
             announced: None,
-            keepalive: linkplay::session::keepalive::KeepaliveClock::new(Instant::now()),
+            link_control: linkplay::session::LinkControl::new(Instant::now()),
             wire_since: None,
             refused_rom: None,
             cross: None,
@@ -1619,7 +1620,7 @@ impl Session {
         // The keepalive clock starts when there is a socket to keep alive, not
         // when the app booted: a device that has been on the shelf for a minute
         // must not call a fresh peer silent.
-        self.keepalive.restart(Instant::now());
+        self.link_control.restart(Instant::now());
         self.refused_rom = None;
         crate::link_log::debug(format!(
             "link: session socket open ({} client_id {client_id} platform={:?} core={:?} seated={:?} phase={:?})",
@@ -3572,7 +3573,7 @@ impl Session {
         crate::link_log::warn(format!(
             "link: the peer never announced, attaching anyway (grace {} ms, last frame {} ms ago, wire {} ms, phase {:?}, client {})",
             since.elapsed().as_millis(),
-            self.keepalive.quiet_for(Instant::now()).as_millis(),
+            self.link_control.quiet_for(Instant::now()).as_millis(),
             self.wire_since.map(|at| at.elapsed().as_millis()).unwrap_or(0),
             self.app.phase(),
             self.app.link_client_id().unwrap_or(0),
@@ -3735,13 +3736,13 @@ impl Session {
         use linkplay::session::keepalive::Keepalive;
         let now = Instant::now();
         match self
-            .keepalive
-            .tick(now, self.link_attached, self.link_wire.is_some())
+            .link_control
+            .keepalive(now, self.link_attached, self.link_wire.is_some())
         {
             Keepalive::Quiet => {
                 crate::link_log::warn(format!(
                     "link: the peer went quiet after {} ms",
-                    self.keepalive.quiet_for(now).as_millis()
+                    self.link_control.quiet_for(now).as_millis()
                 ));
                 self.link_wire = None;
                 self.peer_game = None;
@@ -3751,7 +3752,7 @@ impl Session {
             Keepalive::Ping => {
                 if let Some(wire) = self.link_wire.as_mut() {
                     wire.send(NETPACKET_RELIABLE, &crate::cable::ping_packet());
-                    self.keepalive.ping_sent(now);
+                    self.link_control.ping_sent(now);
                 }
             }
             Keepalive::Idle | Keepalive::Wait => {}
@@ -3902,7 +3903,7 @@ impl Session {
             closed = wire.is_closed();
         }
         if !frames.is_empty() {
-            self.keepalive.heard(Instant::now());
+            self.link_control.heard(Instant::now());
         }
         for frame in &frames {
             if crate::cable::is_control(frame) {
@@ -3947,7 +3948,7 @@ impl Session {
     }
 
     fn link_control(&mut self, frame: &[u8]) {
-        self.keepalive.heard(Instant::now());
+        let classified = self.link_control.on_frame(frame, Instant::now());
         if !self.peer_alive {
             self.peer_alive = true;
             crate::link_log::debug(format!(
@@ -3958,7 +3959,7 @@ impl Session {
         // Session-layer control frames are classified by LinkPlay
         // (`linkplay::session::control`); the UI/policy reactions stay here.
         use linkplay::session::ControlFrame;
-        match linkplay::session::classify_control(frame) {
+        match classified {
             Some(ControlFrame::GameStart(start)) => {
                 // A refusal sticks to that cart only: a new game reopens the
                 // question, the same one does not nag on every announce.
