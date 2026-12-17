@@ -132,6 +132,30 @@ impl Session {
         self.announcer.reset();
     }
 
+    /// Remove `seat` from the room assembly wires and tell the remaining seats
+    /// with `SEAT_LOST`: drop the seat's wire when present, send
+    /// `seat_lost_packet(seat)` on every remaining room wire, reset the roster
+    /// throttle and clear `room.join_at` when no wires remain.
+    ///
+    /// Returns whether the seat's wire was found and removed. The caller tells
+    /// the app (peer lost / release seat) and logs.
+    pub fn drop_room_seat(&mut self, seat: u8) -> bool {
+        let at = self.room_wires.iter().position(|(s, _)| *s == seat);
+        let removed = at.is_some();
+        if let Some(at) = at {
+            self.room_wires.remove(at);
+        }
+        let lost = seat_lost_packet(seat);
+        for (_, wire) in &mut self.room_wires {
+            wire.send(NETPACKET_RELIABLE, &lost);
+        }
+        self.broadcasts.reset_roster();
+        if self.room_wires.is_empty() {
+            self.room.join_at = None;
+        }
+        removed
+    }
+
     /// Hold a cable-level frame read off a room wire during assembly so the
     /// room runtime can still read it after the handover. Returns `false` when
     /// the replay buffer overflowed and dropped the stale window.
@@ -796,6 +820,66 @@ mod tests {
         assert!(!session.room.join_pending);
         // With no wire, saying end is a no-op.
         session.send_end();
+    }
+
+    #[test]
+    fn dropping_a_room_seat_tells_the_others_and_tracks_join_time() {
+        use std::sync::{Arc, Mutex};
+        struct Recorder(Arc<Mutex<Vec<Vec<u8>>>>);
+        impl Channel for Recorder {
+            fn send(&mut self, _flags: i32, buf: &[u8]) {
+                self.0.lock().unwrap().push(buf.to_vec());
+            }
+            fn try_recv(&mut self) -> Option<Vec<u8>> {
+                None
+            }
+        }
+        let now = Instant::now();
+        let mut session = Session::new(now);
+        let sent1 = Arc::new(Mutex::new(Vec::new()));
+        let sent2 = Arc::new(Mutex::new(Vec::new()));
+        let sent3 = Arc::new(Mutex::new(Vec::new()));
+        session.room_wires = vec![
+            (1, Box::new(Recorder(sent1.clone()))),
+            (2, Box::new(Recorder(sent2.clone()))),
+            (3, Box::new(Recorder(sent3.clone()))),
+        ];
+        session.room.join_at = Some(now);
+        // The roster throttle has something recorded, so resetting is visible.
+        assert!(session.broadcasts.roster_packet(Vec::new()).is_some());
+
+        // Seat 2 leaves: only the remaining wires hear SEAT_LOST(2).
+        assert!(session.drop_room_seat(2));
+        let lost2 = seat_lost_packet(2).to_vec();
+        assert_eq!(
+            sent1.lock().unwrap().as_slice(),
+            std::slice::from_ref(&lost2)
+        );
+        assert!(
+            sent2.lock().unwrap().is_empty(),
+            "the dropped wire gets nothing"
+        );
+        assert_eq!(
+            sent3.lock().unwrap().as_slice(),
+            std::slice::from_ref(&lost2)
+        );
+        assert_eq!(session.room_wires.len(), 2);
+        assert!(session.room.join_at.is_some(), "wires remain");
+        // Roster throttle was reset by the drop.
+        assert!(session.broadcasts.roster_packet(Vec::new()).is_some());
+
+        // Dropping a seat that is not connected still tells the others and
+        // reports false; join time stays while wires remain.
+        assert!(!session.drop_room_seat(9));
+        assert_eq!(session.room_wires.len(), 2);
+        assert!(session.room.join_at.is_some());
+
+        // Dropping the last two seats clears join_at once no wire remains.
+        assert!(session.drop_room_seat(1));
+        assert!(session.room.join_at.is_some());
+        assert!(session.drop_room_seat(3));
+        assert!(session.room_wires.is_empty());
+        assert!(session.room.join_at.is_none());
     }
 
     #[test]

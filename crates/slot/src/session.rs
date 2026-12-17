@@ -2674,21 +2674,9 @@ impl Session {
             if !closed.is_empty() {
                 if self.app.link_client_id() == Some(0) {
                     for seat in closed {
-                        if let Some(at) = self.link_session.room_wires.iter().position(|(s, _)| *s == seat) {
-                            self.link_session.room_wires.remove(at);
-                        }
-                        let lost = crate::cable::seat_lost_packet(seat);
-                        for (_, wire) in &mut self.link_session.room_wires {
-                            wire.send(NETPACKET_RELIABLE, &lost);
-                        }
+                        self.link_session.drop_room_seat(seat);
                         self.app.room_peer_lost(seat);
                         self.app.release_room_seat(seat);
-                        self.link_session.broadcasts.reset_roster();
-                        self.link_session.room.join_at = if self.link_session.room_wires.is_empty() {
-                            None
-                        } else {
-                            self.link_session.room.join_at
-                        };
                         crate::link_log::warn(format!(
                             "room: seat {seat} left before the room started; removed"
                         ));
@@ -2819,21 +2807,9 @@ impl Session {
                 RoomWireFrame::Leave => {
                     if self.app.link_client_id() == Some(0) {
                         crate::link_log::debug(format!("room: seat {seat} left cleanly"));
-                        if let Some(at) = self.link_session.room_wires.iter().position(|(s, _)| *s == seat) {
-                            self.link_session.room_wires.remove(at);
-                        }
-                        let lost = crate::cable::seat_lost_packet(seat);
-                        for (_, wire) in &mut self.link_session.room_wires {
-                            wire.send(NETPACKET_RELIABLE, &lost);
-                        }
+                        self.link_session.drop_room_seat(seat);
                         self.app.room_peer_lost(seat);
                         self.app.release_room_seat(seat);
-                        self.link_session.broadcasts.reset_roster();
-                        self.link_session.room.join_at = if self.link_session.room_wires.is_empty() {
-                            None
-                        } else {
-                            self.link_session.room.join_at
-                        };
                     }
                 }
                 RoomWireFrame::Start => {
@@ -2872,20 +2848,10 @@ impl Session {
         }
         if self.app.link_client_id() == Some(0) {
             if let Some(seat) = self.app.take_room_kick() {
-                if let Some(at) = self.link_session.room_wires.iter().position(|(s, _)| *s == seat) {
-                    self.link_session.room_wires.remove(at);
-                    let lost = crate::cable::seat_lost_packet(seat);
-                    for (_, wire) in &mut self.link_session.room_wires {
-                        wire.send(NETPACKET_RELIABLE, &lost);
-                    }
+                if self.link_session.room_wires.iter().any(|(s, _)| *s == seat) {
+                    self.link_session.drop_room_seat(seat);
                     self.app.room_peer_lost(seat);
                     self.app.release_room_seat(seat);
-                    self.link_session.broadcasts.reset_roster();
-                    self.link_session.room.join_at = if self.link_session.room_wires.is_empty() {
-                        None
-                    } else {
-                        self.link_session.room.join_at
-                    };
                     crate::link_log::debug(format!("room: host removed seat {seat}"));
                 }
             }
