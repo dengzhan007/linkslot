@@ -9,6 +9,7 @@
 pub mod announce;
 pub mod control;
 pub mod cross;
+pub mod follow;
 pub mod handshake;
 pub mod keepalive;
 pub mod link_control;

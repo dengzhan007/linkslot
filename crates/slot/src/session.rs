@@ -3590,12 +3590,15 @@ impl Session {
         let Some(own) = self.current_game() else {
             return false;
         };
-        if own.platform != peer.platform || own.rom != peer.rom || own.core == peer.core {
+        let Some(registered) = linkplay::session::follow::register_core_mismatch(
+            Some(&own),
+            peer,
+            self.core_noted,
+        ) else {
             return false;
-        }
-        let key = (peer.rom, own.core, peer.core);
-        let first = self.core_noted != Some(key);
-        self.core_noted = Some(key);
+        };
+        let first = registered.first;
+        self.core_noted = Some(registered.key);
         let Some(own_core) = core_from_index(own.core) else {
             return true;
         };
@@ -3651,21 +3654,19 @@ impl Session {
         let Some(peer) = self.peer_game.clone() else {
             return;
         };
-        if self.app.follow_pending() {
-            return;
-        }
-        // A switch already agreed to is in flight: asking again would flash a
-        // second question under the insert.
-        if self.following == Some(peer.rom) {
-            return;
-        }
-        if self.app.link_client_id() == Some(0) {
-            // The host owns the core choice.  A joiner that arrives on another
-            // core is offered the switch on its side; the host keeps playing
-            // and attaches once that side re-announces with the host's core.
-            return;
-        }
-        if self.current_game().is_some_and(|own| own.agrees(&peer)) {
+        // The host owns the core choice.  A joiner that arrives on another
+        // core is offered the switch on its side; the host keeps playing and
+        // attaches once that side re-announces with the host's core.  An open
+        // question or a switch already in flight for this ROM is not repeated.
+        let own = self.current_game();
+        if linkplay::session::follow::follow_gate(
+            own.as_ref(),
+            &peer,
+            self.app.link_client_id() == Some(0),
+            self.app.follow_pending(),
+            self.following,
+        ) == linkplay::session::follow::FollowGate::Skip
+        {
             return;
         }
         if self.note_core_mismatch(&peer) {
