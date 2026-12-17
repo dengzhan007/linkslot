@@ -3333,25 +3333,21 @@ impl Session {
     }
     /// The host shares its clock; the joiner takes it.
     fn send_time_sync(&mut self) {
-        if !self.link_session.clock.due(self.app.link_client_id() == Some(0)) {
+        let is_host = self.app.link_client_id() == Some(0);
+        if !self.link_session.clock.due(is_host) {
             return;
         }
         let (utc, offset_min) = self.app.clock_sync_payload();
-        let Some(wire) = self.link_session.link_wire.as_mut() else {
-            return;
-        };
-        let packet = self.link_session.clock.packet(utc, offset_min);
-        wire.send(NETPACKET_RELIABLE, &packet);
-        crate::link_log::debug(format!(
-            "link: shared the clock utc={utc} offset={offset_min}"
-        ));
+        if self.link_session.share_clock(is_host, utc, offset_min) {
+            crate::link_log::debug(format!(
+                "link: shared the clock utc={utc} offset={offset_min}"
+            ));
+        }
     }
     /// Answer the peer's invitation with one of the refusals.
     fn refuse_follow(&mut self, reason: crate::cable::FollowRefusal) {
         self.app.clear_follow();
-        if let Some(wire) = self.link_session.link_wire.as_mut() {
-            wire.send(NETPACKET_RELIABLE, &crate::cable::refuse_packet(reason));
-        }
+        self.link_session.refuse_follow(reason);
         crate::link_log::debug(format!("link: refused to follow ({reason:?})"));
     }
 
@@ -3479,48 +3475,28 @@ impl Session {
     fn keepalive(&mut self) {
         use linkplay::session::keepalive::Keepalive;
         let now = Instant::now();
-        match self
-            .link_session
-            .control
-            .keepalive(now, self.link_session.link_attached, self.link_session.link_wire.is_some())
-        {
+        match self.link_session.tick_keepalive(now) {
             Keepalive::Quiet => {
                 crate::link_log::warn(format!(
                     "link: the peer went quiet after {} ms",
                     self.link_session.control.quiet_for(now).as_millis()
                 ));
-                self.link_session.link_wire = None;
-                self.link_session.peer_game = None;
-                self.link_session.announcer.reset();
                 self.app.peer_lost();
             }
-            Keepalive::Ping => {
-                if let Some(wire) = self.link_session.link_wire.as_mut() {
-                    wire.send(NETPACKET_RELIABLE, &crate::cable::ping_packet());
-                    self.link_session.control.ping_sent(now);
-                }
-            }
-            Keepalive::Idle | Keepalive::Wait => {}
+            Keepalive::Ping | Keepalive::Idle | Keepalive::Wait => {}
         }
     }
     /// Tell the peer which cart this side is running.
     fn announce(&mut self, game: &crate::cable::GameStart) {
-        if self.link_session.link_wire.is_none() {
-            return;
+        if self.link_session.announce_game(game) {
+            crate::link_log::debug(format!(
+                "link: announced game {:?} platform={} core={} rom={}",
+                game.name,
+                game.platform,
+                game.core,
+                crate::rom_id::digest_hex(&game.rom)
+            ));
         }
-        let Some(packet) = self.link_session.announcer.packet_for(game) else {
-            return;
-        };
-        if let Some(wire) = self.link_session.link_wire.as_mut() {
-            wire.send(NETPACKET_RELIABLE, &packet);
-        }
-        crate::link_log::debug(format!(
-            "link: announced game {:?} platform={} core={} rom={}",
-            game.name,
-            game.platform,
-            game.core,
-            crate::rom_id::digest_hex(&game.rom)
-        ));
     }
     /// Both ends are on the same cart: open the cable across the session's
     /// socket and hold both sides still until the pair is armed.

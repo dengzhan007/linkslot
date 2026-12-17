@@ -27,6 +27,7 @@ pub mod starter;
 pub mod state;
 pub mod timing;
 pub mod watchdog;
+mod wire_ops;
 
 pub use announce::Announcer;
 pub use control::{classify as classify_control, pong_reply, ControlFrame};
