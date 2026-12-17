@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use crate::proto::v1::*;
 use crate::session::cross::cross_candidate;
 use crate::session::grace::GraceStep;
+use crate::session::handshake::{PendingJoin, PendingMode, PendingSeat};
 use crate::session::keepalive::Keepalive;
 use crate::session::state::Session;
 use crate::session::timing::{hello_overdue, pair_arm_expired, room_arm_wait, RESTART_NOTE};
@@ -751,6 +752,62 @@ impl Session {
         } else {
             HandshakeOutcome::Waiting { elapsed }
         }
+    }
+
+    /// Take the joiner's pending-mode socket for a handshake scan pass.
+    pub fn take_pending_mode(&mut self) -> Option<PendingMode> {
+        self.pending_mode.take()
+    }
+
+    /// Put the joiner's pending-mode socket back after a pass that did not
+    /// decide its mode yet.
+    pub fn restore_pending_mode(&mut self, pending: PendingMode) {
+        self.pending_mode = Some(pending);
+    }
+
+    /// Take all accepted joiner transports for validation this pass.
+    pub fn take_pending_joins(&mut self) -> Vec<PendingJoin> {
+        std::mem::take(&mut self.pending_joins)
+    }
+
+    /// Put the still-waiting joiner transports back.
+    pub fn restore_pending_joins(&mut self, joins: Vec<PendingJoin>) {
+        self.pending_joins = joins;
+    }
+
+    /// Take the room-mode socket waiting for the host's SEAT assignment.
+    pub fn take_pending_seat(&mut self) -> Option<PendingSeat> {
+        self.pending_seat.take()
+    }
+
+    /// Put the room-mode socket back while waiting for SEAT.
+    pub fn restore_pending_seat(&mut self, pending: PendingSeat) {
+        self.pending_seat = Some(pending);
+    }
+
+    /// The app's link is no longer active: forget every held handshake socket
+    /// (pending mode, pending joins and the socket waiting for SEAT).
+    pub fn clear_pending_handshakes(&mut self) {
+        self.pending_mode = None;
+        self.pending_joins.clear();
+        self.pending_seat = None;
+    }
+
+    /// The host is holding the join for confirmation: mark the room join
+    /// pending (`room.join_pending`).
+    pub fn note_room_join_pending(&mut self) {
+        self.room.join_pending = true;
+    }
+
+    /// The host reported the frame a late joiner starts at: remember it in
+    /// `room.join_frame`.
+    pub fn note_room_join_frame(&mut self, frame: u64) {
+        self.room.join_frame = Some(frame);
+    }
+
+    /// Remember a peer cart as refused for the follow / cross-version question.
+    pub fn note_refused_cart(&mut self, rom: [u8; 32]) {
+        self.refused_rom = Some(rom);
     }
 
     /// Hold a freshly accepted joiner transport while waiting for its
@@ -1782,6 +1839,67 @@ mod tests {
         assert!(session.pending_joins[0].first.is_empty());
         assert_eq!(session.pending_joins[1].seat, None);
         assert_eq!(session.pending_joins[1].client_id, 9);
+    }
+
+    #[test]
+    fn pending_handshake_sockets_can_be_taken_restored_and_cleared() {
+        let now = Instant::now();
+        let mut session = Session::new(now);
+        // Pending mode round-trip.
+        session.restore_pending_mode(PendingMode::new(5, Box::new(LoopbackLink::default()), now));
+        let mode = session.take_pending_mode().expect("mode taken");
+        assert_eq!(mode.client_id, 5);
+        assert!(session.take_pending_mode().is_none());
+
+        // Pending joins round-trip (empty take stays empty).
+        assert!(session.take_pending_joins().is_empty());
+        session.restore_pending_joins(vec![PendingJoin::new(
+            Some(2),
+            0,
+            Box::new(LoopbackLink::default()),
+            now,
+        )]);
+        let joins = session.take_pending_joins();
+        assert_eq!(joins.len(), 1);
+        assert_eq!(joins[0].seat, Some(2));
+        assert!(session.take_pending_joins().is_empty());
+
+        // Pending seat round-trip.
+        session.restore_pending_seat(PendingSeat::new(
+            Box::new(LoopbackLink::default()),
+            vec![b"early".to_vec()],
+            now,
+        ));
+        let seat = session.take_pending_seat().expect("seat taken");
+        assert_eq!(seat.first, vec![b"early".to_vec()]);
+        assert!(session.take_pending_seat().is_none());
+
+        // Room join notes and refused cart.
+        assert!(!session.room.join_pending && session.room.join_frame.is_none());
+        session.note_room_join_pending();
+        session.note_room_join_frame(120);
+        assert!(session.room.join_pending);
+        assert_eq!(session.room.join_frame, Some(120));
+        session.note_refused_cart([3; 32]);
+        assert_eq!(session.refused_rom, Some([3; 32]));
+
+        // Inactive app: every held handshake socket is forgotten.
+        session.restore_pending_mode(PendingMode::new(1, Box::new(LoopbackLink::default()), now));
+        session.restore_pending_joins(vec![PendingJoin::new(
+            None,
+            2,
+            Box::new(LoopbackLink::default()),
+            now,
+        )]);
+        session.restore_pending_seat(PendingSeat::new(
+            Box::new(LoopbackLink::default()),
+            Vec::new(),
+            now,
+        ));
+        session.clear_pending_handshakes();
+        assert!(session.pending_mode.is_none());
+        assert!(session.pending_joins.is_empty());
+        assert!(session.pending_seat.is_none());
     }
 
     #[test]

@@ -1159,7 +1159,7 @@ impl Session {
     /// Read the host's first mode announcement.  Pair/room is a property of the
     /// socket, not something the joiner may infer from a SEAT timeout.
     fn poll_pending_mode(&mut self) -> bool {
-        let Some(mut pending) = self.link_session.pending_mode.take() else {
+        let Some(mut pending) = self.link_session.take_pending_mode() else {
             return false;
         };
         let mut budget = linkplay::session::handshake::HANDSHAKE_SCAN_BUDGET;
@@ -1228,7 +1228,7 @@ impl Session {
             self.app.link_incompatible(true);
             return true;
         }
-        self.link_session.pending_mode = Some(pending);
+        self.link_session.restore_pending_mode(pending);
         false
     }
 
@@ -1301,10 +1301,10 @@ impl Session {
     /// a room seat.  This is what lets a new host reject an old client too,
     /// instead of only the other way around.
     fn poll_pending_joins(&mut self) {
-        if self.link_session.pending_joins.is_empty() {
+        let mut pending = self.link_session.take_pending_joins();
+        if pending.is_empty() {
             return;
         }
-        let mut pending = std::mem::take(&mut self.link_session.pending_joins);
         let mut keep = Vec::new();
         for mut join in pending.drain(..) {
             let mut budget = linkplay::session::handshake::HANDSHAKE_SCAN_BUDGET;
@@ -1377,7 +1377,7 @@ impl Session {
                 }
             }
         }
-        self.link_session.pending_joins = keep;
+        self.link_session.restore_pending_joins(keep);
     }
 
     /// Start the ordinary pair-wise session on a socket that did not announce
@@ -1436,9 +1436,7 @@ impl Session {
             .unwrap_or_default();
         self.app.set_achievement_progress(progress);
         if !self.app.link_active() {
-            self.link_session.pending_mode = None;
-            self.link_session.pending_joins.clear();
-            self.link_session.pending_seat = None;
+            self.link_session.clear_pending_handshakes();
         }
         self.poll_pending_joins();
         if self.poll_pending_mode() {
@@ -1448,7 +1446,7 @@ impl Session {
         {
             self.poll_late_room_joiner();
         }
-        if let Some(pending) = self.link_session.pending_seat.take() {
+        if let Some(pending) = self.link_session.take_pending_seat() {
             let mut pending = pending;
             let mut seat = None;
             // Read up to eight frames per pass, but keep reading on later
@@ -1464,16 +1462,16 @@ impl Session {
                 match event {
                     SeatEvent::GameStart(start) => self.app.set_peer_game(Some(start)),
                     SeatEvent::RemoteStart => {
-                        self.link_session.room.remote_start = true;
+                        self.link_session.note_remote_start();
                         self.app.room_remote_start();
                     }
                     SeatEvent::Pending => {
-                        self.link_session.room.join_pending = true;
+                        self.link_session.note_room_join_pending();
                         self.app.set_room_join_pending(true);
                         crate::link_log::debug("room: host is holding the join for confirmation");
                     }
                     SeatEvent::JoinFrame(frame) => {
-                        self.link_session.room.join_frame = Some(frame);
+                        self.link_session.note_room_join_frame(frame);
                         crate::link_log::debug(format!(
                             "room: late join frame={frame}; waiting for SEAT"
                         ));
@@ -1518,7 +1516,7 @@ impl Session {
             } else {
                 let wait = linkplay::session::timing::seat_wait(self.link_session.room.join_pending);
                 if pending.since.elapsed() < wait {
-                    self.link_session.pending_seat = Some(pending);
+                    self.link_session.restore_pending_seat(pending);
                     return;
                 }
                 crate::link_log::warn("link: host said room mode but never sent a SEAT");
@@ -3171,7 +3169,7 @@ impl Session {
             own_core.id(),
             peer_core.id()
         ));
-        self.link_session.refused_rom = Some(peer.rom);
+        self.link_session.note_refused_cart(peer.rom);
         self.refuse_follow(crate::cable::FollowRefusal::Busy);
         self.bridge_link(|app| app.core_mismatch(own_core, peer_core));
         true
@@ -3221,7 +3219,7 @@ impl Session {
                     peer.name,
                     crate::rom_id::digest_hex(&peer.rom)
                 ));
-                self.link_session.refused_rom = Some(peer.rom);
+                self.link_session.note_refused_cart(peer.rom);
                 self.refuse_follow(crate::cable::FollowRefusal::MissingRom);
             }
         }
