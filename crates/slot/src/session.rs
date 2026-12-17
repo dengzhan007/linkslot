@@ -1658,56 +1658,49 @@ impl Session {
             // passes: capping on the collected total stopped looking once
             // eight unrelated frames had piled up, and a SEAT trailing them
             // was never seen before the fallback fired.
-            let mut budget = 8usize;
-            while budget > 0 {
-                match pending.transport.try_recv() {
-                    Some(frame) => {
-                        budget -= 1;
-                        if let Some(start) = crate::cable::decode_game_start(&frame) {
-                            self.app.set_peer_game(Some(start));
-                            continue;
-                        }
-                        if crate::cable::is_room_start(&frame) {
-                            self.room_remote_start = true;
-                            self.app.room_remote_start();
-                            continue;
-                        }
-                        if crate::cable::is_room_pending(&frame) {
-                            self.room_join_pending = true;
-                            self.app.set_room_join_pending(true);
-                            crate::link_log::debug(
-                                "room: host is holding the join for confirmation",
-                            );
-                            continue;
-                        }
-                        if let Some(frame) = crate::cable::decode_room_frame(&frame) {
-                            self.room_join_frame = Some(frame);
-                            crate::link_log::debug(format!(
-                                "room: late join frame={frame}; waiting for SEAT"
-                            ));
-                            continue;
-                        }
-                        if let Some(reason) = crate::cable::decode_room_reject(&frame) {
-                            self.app.room_join_rejected(reason);
-                            return;
-                        }
-                        if crate::cable::is_room_end(&frame) {
-                            crate::link_log::debug(
-                                "room: host ended the room before a SEAT arrived",
-                            );
-                            self.app.end_link();
-                            return;
-                        }
-                        if let Some((assigned, capacity)) = crate::cable::decode_seat(&frame) {
-                            seat = Some((assigned, capacity));
-                            break;
-                        }
-                        pending.first.push(frame);
+            let mut budget = linkplay::session::handshake::HANDSHAKE_SCAN_BUDGET;
+            use linkplay::session::room_wire::SeatEvent;
+            for event in linkplay::session::room_wire::scan_seat(
+                pending.transport.as_mut(),
+                &mut budget,
+            ) {
+                match event {
+                    SeatEvent::GameStart(start) => self.app.set_peer_game(Some(start)),
+                    SeatEvent::RemoteStart => {
+                        self.room_remote_start = true;
+                        self.app.room_remote_start();
                     }
-                    None => break,
+                    SeatEvent::Pending => {
+                        self.room_join_pending = true;
+                        self.app.set_room_join_pending(true);
+                        crate::link_log::debug("room: host is holding the join for confirmation");
+                    }
+                    SeatEvent::JoinFrame(frame) => {
+                        self.room_join_frame = Some(frame);
+                        crate::link_log::debug(format!(
+                            "room: late join frame={frame}; waiting for SEAT"
+                        ));
+                    }
+                    SeatEvent::Rejected(reason) => {
+                        self.app.room_join_rejected(reason);
+                        return;
+                    }
+                    SeatEvent::Ended => {
+                        crate::link_log::debug(
+                            "room: host ended the room before a SEAT arrived",
+                        );
+                        self.app.end_link();
+                        return;
+                    }
+                    SeatEvent::Seat {
+                        assigned,
+                        capacity,
+                    } => {
+                        seat = Some((assigned, capacity));
+                    }
+                    SeatEvent::Buffered(frame) => pending.first.push(frame),
                 }
-            }
-            if let Some((assigned, capacity)) = seat {
+            }            if let Some((assigned, capacity)) = seat {
                 // The wire is new even when this joiner was in a room before.
                 // Name and READY are one-shot on the session, so forgetting to
                 // reset these flags leaves the fresh host looking at a seat
