@@ -212,6 +212,34 @@ impl Session {
         }
     }
 
+    /// Tell the peer on the session wire the link is over (`send_end`), before
+    /// the socket and the radio under it go: a close can be lost with the
+    /// access point, so this is sent explicitly.
+    pub fn send_end(&mut self) {
+        if let Some(wire) = self.link_wire.as_mut() {
+            wire.send_end();
+        }
+    }
+
+    /// The app ended the session (or no session remains): forget everything
+    /// the session window was holding — wire, room assembly wires, replay
+    /// buffer, peer game, announcement, core note, attached flags and the
+    /// room's start/join markers. The caller has already stopped the room
+    /// runtime, returned the emulator transport and said goodbye on the wires.
+    pub fn reset_session(&mut self) {
+        self.link_attached = false;
+        self.link_handshake = None;
+        self.peer_game = None;
+        self.announcer.reset();
+        self.core_noted = None;
+        self.link_wire = None;
+        self.room_wires.clear();
+        self.replay.clear();
+        self.room.remote_start = false;
+        self.room.join_frame = None;
+        self.room.join_pending = false;
+    }
+
     /// Send `GAME_END` on the session wire when `tell_peer` is set and a wire
     /// exists. Returns `true` when the packet went out.
     pub fn say_goodbye(&mut self, tell_peer: bool) -> bool {
@@ -673,6 +701,57 @@ mod tests {
                 stalled: Duration::from_secs(3),
             }
         );
+    }
+
+    #[test]
+    fn the_session_end_sends_end_on_the_wire_and_resets_the_window() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        struct EndFlag(Arc<AtomicBool>);
+        impl Channel for EndFlag {
+            fn send(&mut self, _flags: i32, _buf: &[u8]) {}
+            fn try_recv(&mut self) -> Option<Vec<u8>> {
+                None
+            }
+            fn send_end(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let now = Instant::now();
+        let mut session = Session::new(now);
+        let ended = Arc::new(AtomicBool::new(false));
+        session.link_wire = Some(Box::new(EndFlag(ended.clone())));
+        // Saying end touches only the wire's end flag.
+        session.send_end();
+        assert!(ended.load(Ordering::SeqCst));
+
+        // Populate everything the session window can hold.
+        session.link_attached = true;
+        session.link_handshake = Some(now);
+        session.peer_game = Some(game());
+        assert!(session.announcer.packet_for(&game()).is_some());
+        session.core_noted = Some(([7; 32], 2, 3));
+        session
+            .room_wires
+            .push((2, Box::new(LoopbackLink::default())));
+        assert!(session.replay.push(2, b"frame".to_vec()));
+        session.room.remote_start = true;
+        session.room.join_frame = Some(5);
+        session.room.join_pending = true;
+
+        session.reset_session();
+        assert!(session.link_wire.is_none());
+        assert!(!session.link_attached && session.link_handshake.is_none());
+        assert!(session.peer_game.is_none());
+        assert!(!session.announcer.is_announced(&game()));
+        assert!(session.core_noted.is_none());
+        assert!(session.room_wires.is_empty());
+        assert!(session.replay.is_empty());
+        assert!(!session.room.remote_start);
+        assert!(session.room.join_frame.is_none());
+        assert!(!session.room.join_pending);
+        // With no wire, saying end is a no-op.
+        session.send_end();
     }
 
     #[test]

@@ -2311,20 +2311,8 @@ impl Session {
             }
             // Tell a pair peer the link is over before the socket (and the
             // radio under it) goes: a close can be lost with the access point.
-            if let Some(wire) = self.link_session.link_wire.as_mut() {
-                wire.send_end();
-            }
-            self.link_session.link_attached = false;
-            self.link_session.link_handshake = None;
-            self.link_session.peer_game = None;
-            self.link_session.announcer.reset();
-            self.link_session.core_noted = None;
-            self.link_session.link_wire = None;
-            self.link_session.room_wires.clear();
-            self.link_session.replay.clear();
-            self.link_session.room.remote_start = false;
-            self.link_session.room.join_frame = None;
-            self.link_session.room.join_pending = false;
+            self.link_session.send_end();
+            self.link_session.reset_session();
             // The goodbye is on the wires now; the radio may go down.
             self.app.link_closed();
             return;
