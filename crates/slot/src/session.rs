@@ -2883,15 +2883,9 @@ impl Session {
             if !self.app.room_started() {
                 return;
             }
-            if self.link_session.room_wires.is_empty() {
-                self.link_session.room.join_at = None;
-            } else if self.link_session.room.join_at.is_none() {
-                self.link_session.room.join_at = Some(Instant::now());
-            }
             let peers = self.app.room_peers().to_vec();
-            let wires = std::mem::take(&mut self.link_session.room_wires);
-            let (mut ready, keep) = linkplay::session::room_wire::partition_room_wires(
-                wires,
+            let Some(mut ready) = self.link_session.take_ready_room_wires(
+                Instant::now(),
                 |seat| {
                     peers
                         .iter()
@@ -2900,27 +2894,9 @@ impl Session {
                             peer.ready && peer.game.as_ref().is_some_and(|game| own.agrees(game))
                         })
                 },
-            );
-            use linkplay::session::room_wire::RoomStartGate;
-            match linkplay::session::room_wire::room_start_gate(
-                ready.len(),
-                keep.len(),
-                self.link_session.room.join_at.map(|at| at.elapsed()),
-            ) {
-                RoomStartGate::WaitForReady => {
-                    self.link_session.room_wires = keep;
-                    return;
-                }
-                RoomStartGate::WaitForSeats => {
-                    self.link_session.room_wires = keep;
-                    self.link_session.room_wires.extend(ready);
-                    return;
-                }
-                RoomStartGate::Start => {}
-            }
-            self.link_session.room_wires = keep;
-            self.link_session.room.join_at = None;
-            let peers: Vec<String> = self
+            ) else {
+                return;
+            };            let peers: Vec<String> = self
                 .app
                 .room_peers()
                 .iter()

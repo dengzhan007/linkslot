@@ -225,6 +225,56 @@ impl Session {
         true
     }
 
+    /// Decide whether the host room can start at `now`:
+    ///
+    /// - stamp `room.join_at` on the first pass with assembly wires (cleared
+    ///   while there are none) so the start grace is measured from the first
+    ///   connected peer;
+    /// - split `room_wires` by `agrees` (`partition_room_wires`): ready seats
+    ///   are those whose peer is ready on the host's cart;
+    /// - consult `room_start_gate(ready, waiting, waited)`.
+    ///
+    /// Before `Start` the wires are put back and `None` is returned
+    /// (`WaitForReady` keeps only the non-ready wires; `WaitForSeats` keeps all
+    /// of them until the grace runs out). On `Start` the kept wires stay in
+    /// `room_wires`, `room.join_at` is cleared and the ready wires are returned
+    /// for hand-over to the runtime. With no wires the gate waits and the wait
+    /// marker stays cleared.
+    pub fn take_ready_room_wires(
+        &mut self,
+        now: Instant,
+        agrees: impl FnMut(u8) -> bool,
+    ) -> Option<Vec<(u8, Box<dyn Channel>)>> {
+        use crate::session::room_wire::{partition_room_wires, room_start_gate, RoomStartGate};
+        if self.room_wires.is_empty() {
+            self.room.join_at = None;
+        } else if self.room.join_at.is_none() {
+            self.room.join_at = Some(now);
+        }
+        let wires = std::mem::take(&mut self.room_wires);
+        let (ready, keep) = partition_room_wires(wires, agrees);
+        let waited = self
+            .room
+            .join_at
+            .map(|at| now.saturating_duration_since(at));
+        match room_start_gate(ready.len(), keep.len(), waited) {
+            RoomStartGate::WaitForReady => {
+                self.room_wires = keep;
+                None
+            }
+            RoomStartGate::WaitForSeats => {
+                self.room_wires = keep;
+                self.room_wires.extend(ready);
+                None
+            }
+            RoomStartGate::Start => {
+                self.room_wires = keep;
+                self.room.join_at = None;
+                Some(ready)
+            }
+        }
+    }
+
     /// A peer's `ROOM_START` frame was classified on an assembly wire: the
     /// room has been remotely started (the frontend then closes the room page
     /// and follows the host's start).
@@ -1724,6 +1774,53 @@ mod tests {
         session.room_runtime_started();
         assert!(session.room_attached && session.link_attached);
         assert!(session.link_handshake.is_none());
+    }
+
+    #[test]
+    fn ready_room_wires_wait_with_the_room_state_then_hand_over_only_ready_seats() {
+        let t0 = Instant::now();
+        let mut session = Session::new(t0);
+        // No wires: the gate waits immediately and nothing is stamped.
+        assert!(session.take_ready_room_wires(t0, |_| true).is_none());
+        assert!(session.room_wires.is_empty() && session.room.join_at.is_none());
+
+        // Two connected seats, none ready yet: collect, stamp the wait start.
+        for seat in [1u8, 2] {
+            session.push_room_wire_replay(seat, Vec::new(), Box::new(LoopbackLink::default()));
+        }
+        assert!(session.take_ready_room_wires(t0, |_| false).is_none());
+        assert_eq!(session.room.join_at, Some(t0));
+        assert_eq!(session.room_wires.len(), 2);
+
+        // Seat 1 ready, seat 2 still announcing: within the grace wait with
+        // both wires still held (kept + ready restored).
+        assert!(session
+            .take_ready_room_wires(t0 + Duration::from_millis(100), |seat| seat == 1)
+            .is_none());
+        assert_eq!(session.room.join_at, Some(t0));
+        let seats: Vec<u8> = session.room_wires.iter().map(|(s, _)| *s).collect();
+        assert_eq!(seats.len(), 2);
+        assert!(seats.contains(&1) && seats.contains(&2));
+
+        // Past the grace only seat 1 starts; seat 2 remains assembled.
+        let ready = session
+            .take_ready_room_wires(t0 + crate::session::room_wire::ROOM_START_GRACE, |seat| {
+                seat == 1
+            })
+            .expect("room starts with the ready seat");
+        assert_eq!(ready.len(), 1);
+        assert_eq!(ready[0].0, 1);
+        let kept: Vec<u8> = session.room_wires.iter().map(|(s, _)| *s).collect();
+        assert_eq!(kept, vec![2]);
+        assert!(session.room.join_at.is_none());
+
+        // All ready: starts at once and clears the wait marker.
+        session.push_room_wire_replay(3, Vec::new(), Box::new(LoopbackLink::default()));
+        let all = session
+            .take_ready_room_wires(t0 + Duration::from_secs(2), |_| true)
+            .expect("all remaining seats start");
+        assert_eq!(all.len(), 2);
+        assert!(session.room_wires.is_empty() && session.room.join_at.is_none());
     }
 
     #[test]
