@@ -1547,7 +1547,7 @@ impl Session {
                     );
                 }
             }
-        } else if let Some((client_id, mut transport)) = self.app.take_link_transport() {
+        } else if let Some((client_id, transport)) = self.app.take_link_transport() {
             if client_id == 0 {
                 // The host has already sent LINK_MODE; wait for the joiner's
                 // LINK_JOIN before starting the pair cable, so an old client is
@@ -1564,21 +1564,14 @@ impl Session {
                 // Announce our protocol/capability first.  The host validates
                 // it before assigning a room seat.  Our game rides along so the
                 // pair host can refuse a different cart before its cable opens.
-                let join = match self.current_game() {
-                    Some(game) => {
-                        crate::cable::link_join_packet_with_game(self.app.four_pad_capable(), &game)
-                    }
-                    None => crate::cable::link_join_packet(self.app.four_pad_capable()).to_vec(),
-                };
-                transport.send(NETPACKET_RELIABLE, &join);
-                // Never guess pair vs room from a timeout.  The host sends
-                // LINK_MODE as the first frame on every accepted socket.
-                self.link_session.pending_mode =
-                    Some(linkplay::session::handshake::PendingMode::new(
-                        client_id,
-                        transport,
-                        Instant::now(),
-                    ));
+                let game = self.current_game();
+                self.link_session.begin_joiner_handshake(
+                    client_id,
+                    transport,
+                    self.app.four_pad_capable(),
+                    game.as_ref(),
+                    Instant::now(),
+                );
                 crate::link_log::debug("link: waiting for the host's LINK_MODE");
             }
         }

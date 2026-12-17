@@ -461,6 +461,31 @@ impl Session {
         }
     }
 
+    /// Begin this joiner's handshake on a freshly accepted transport for
+    /// `client_id`: announce our wire version and capability (`LINK_JOIN`), with
+    /// our current cart as the optional tail so a pair host can refuse a
+    /// different game before its cable opens. Then hold the wire in
+    /// `pending_mode` waiting for the host's `LINK_MODE` — never guess pair vs
+    /// room from a timeout: the host sends `LINK_MODE` as the first frame on
+    /// every accepted socket.
+    pub fn begin_joiner_handshake(
+        &mut self,
+        client_id: u16,
+        mut transport: Box<dyn Channel>,
+        four_pad_capable: bool,
+        game: Option<&GameStart>,
+        now: Instant,
+    ) {
+        let join = match game {
+            Some(game) => link_join_packet_with_game(four_pad_capable, game),
+            None => link_join_packet(four_pad_capable).to_vec(),
+        };
+        transport.send(NETPACKET_RELIABLE, &join);
+        self.pending_mode = Some(crate::session::handshake::PendingMode::new(
+            client_id, transport, now,
+        ));
+    }
+
     /// Start the ordinary pair session on a freshly accepted socket at `now`:
     /// wrap the frames that came before the mode decision in a `ReplayLink`,
     /// install it as `link_wire`, and reset every per-socket session state:
@@ -1235,6 +1260,39 @@ mod tests {
             &[room_start_packet().to_vec()]
         );
         assert_eq!(ends.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_joiner_announces_link_join_and_waits_for_link_mode() {
+        let now = Instant::now();
+        let mut session = Session::new(now);
+        session.begin_joiner_handshake(
+            7,
+            Box::new(LoopbackLink::default()),
+            true,
+            Some(&game()),
+            now,
+        );
+        let pending = session.pending_mode.as_mut().expect("pending mode");
+        assert_eq!(pending.client_id, 7);
+        assert_eq!(pending.since, now);
+        let frame = pending.transport.try_recv().expect("LINK_JOIN sent");
+        let (version, flags, peer_game) = decode_link_join_game(&frame).expect("join tail");
+        assert_eq!(version, LINK_PROTOCOL_VERSION);
+        assert_eq!(flags & LINK_JOIN_FOUR_PAD, LINK_JOIN_FOUR_PAD);
+        assert_eq!(peer_game, Some(game()));
+        assert!(pending.transport.try_recv().is_none());
+
+        // No local game yet: the capability flags still go out, without a tail.
+        let mut session = Session::new(now);
+        session.begin_joiner_handshake(9, Box::new(LoopbackLink::default()), false, None, now);
+        let pending = session.pending_mode.as_mut().unwrap();
+        let frame = pending.transport.try_recv().unwrap();
+        let (version, flags, peer_game) = decode_link_join_game(&frame).unwrap();
+        assert_eq!(version, LINK_PROTOCOL_VERSION);
+        assert_eq!(flags & LINK_JOIN_FOUR_PAD, 0);
+        assert_eq!(peer_game, None);
+        assert_eq!(pending.client_id, 9);
     }
 
     #[test]
