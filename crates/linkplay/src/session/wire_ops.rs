@@ -12,7 +12,7 @@ use crate::proto::v1::*;
 use crate::session::keepalive::Keepalive;
 use crate::session::state::Session;
 use crate::session::timing::{pair_arm_expired, room_arm_wait, RESTART_NOTE};
-use crate::transport::channel::NETPACKET_RELIABLE;
+use crate::transport::channel::{Channel, NETPACKET_RELIABLE};
 
 /// What one inbound frame read off the session wire while no game is attached
 /// means to the session pump.
@@ -130,6 +130,30 @@ impl Session {
         self.grace.wire_returned(now);
         self.peer_game = None;
         self.announcer.reset();
+    }
+
+    /// Tell the ready seats the room is starting (`ROOM_START`) and tell every
+    /// leftover assembly wire (a joiner that never agreed on the cart) that
+    /// the room started without it: `ROOM_END` plus `send_end`, then drop
+    /// those kept wires. Wires that never agreed must not get START — the
+    /// joiner would close its room page for a room it cannot enter and then
+    /// hang, because after the attach nobody reads that socket again.
+    ///
+    /// `ready` are the wires that will be handed to the room runtime; they are
+    /// only sent to and kept in the caller's list.
+    pub fn start_room_host(&mut self, ready: &mut [(u8, Box<dyn Channel>)]) {
+        let start_packet = room_start_packet();
+        for (_, wire) in ready.iter_mut() {
+            wire.send(NETPACKET_RELIABLE, &start_packet);
+        }
+        if !self.room_wires.is_empty() {
+            let end_packet = room_end_packet();
+            for (_, wire) in &mut self.room_wires {
+                wire.send(NETPACKET_RELIABLE, &end_packet);
+                wire.send_end();
+            }
+            self.room_wires.clear();
+        }
     }
 
     /// Remove `seat` from the room assembly wires and tell the remaining seats
@@ -820,6 +844,99 @@ mod tests {
         assert!(!session.room.join_pending);
         // With no wire, saying end is a no-op.
         session.send_end();
+    }
+
+    #[test]
+    fn host_room_start_tells_ready_wires_start_and_ends_the_leftovers() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+        struct Recorder {
+            sent: Arc<Mutex<Vec<Vec<u8>>>>,
+            ends: Arc<AtomicUsize>,
+        }
+        impl Channel for Recorder {
+            fn send(&mut self, _flags: i32, buf: &[u8]) {
+                self.sent.lock().unwrap().push(buf.to_vec());
+            }
+            fn try_recv(&mut self) -> Option<Vec<u8>> {
+                None
+            }
+            fn send_end(&mut self) {
+                self.ends.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let now = Instant::now();
+        let mut session = Session::new(now);
+        let ready_sent = Arc::new(Mutex::new(Vec::new()));
+        let ready_ends = Arc::new(AtomicUsize::new(0));
+        let kept_sent = Arc::new(Mutex::new(Vec::new()));
+        let kept_ends = Arc::new(AtomicUsize::new(0));
+        let mut ready: Vec<(u8, Box<dyn Channel>)> = vec![
+            (
+                1,
+                Box::new(Recorder {
+                    sent: ready_sent.clone(),
+                    ends: ready_ends.clone(),
+                }),
+            ),
+            (
+                2,
+                Box::new(Recorder {
+                    sent: ready_sent.clone(),
+                    ends: ready_ends.clone(),
+                }),
+            ),
+        ];
+        session.room_wires = vec![
+            (
+                3,
+                Box::new(Recorder {
+                    sent: kept_sent.clone(),
+                    ends: kept_ends.clone(),
+                }),
+            ),
+            (
+                4,
+                Box::new(Recorder {
+                    sent: kept_sent.clone(),
+                    ends: kept_ends.clone(),
+                }),
+            ),
+        ];
+        session.start_room_host(&mut ready);
+        // Both ready wires got ROOM_START and were not ended.
+        let expected_start = room_start_packet().to_vec();
+        assert_eq!(
+            ready_sent.lock().unwrap().as_slice(),
+            &[expected_start.clone(), expected_start]
+        );
+        assert_eq!(ready_ends.load(Ordering::SeqCst), 0);
+        assert_eq!(ready.len(), 2, "ready wires stay for the caller");
+        // Both leftovers got ROOM_END followed by send_end, then were dropped.
+        let expected_end = room_end_packet().to_vec();
+        assert_eq!(
+            kept_sent.lock().unwrap().as_slice(),
+            &[expected_end.clone(), expected_end]
+        );
+        assert_eq!(kept_ends.load(Ordering::SeqCst), 2);
+        assert!(session.room_wires.is_empty());
+
+        // With no leftover wires only the ready seats are told to start.
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let ends = Arc::new(AtomicUsize::new(0));
+        let mut only: Vec<(u8, Box<dyn Channel>)> = vec![(
+            1,
+            Box::new(Recorder {
+                sent: sent.clone(),
+                ends: ends.clone(),
+            }),
+        )];
+        session.start_room_host(&mut only);
+        assert_eq!(
+            sent.lock().unwrap().as_slice(),
+            &[room_start_packet().to_vec()]
+        );
+        assert_eq!(ends.load(Ordering::SeqCst), 0);
     }
 
     #[test]

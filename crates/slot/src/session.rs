@@ -3029,25 +3029,7 @@ impl Session {
                 self.app.link_capacity().count(),
                 peers.join(",")
             ));
-            let start_packet = crate::cable::room_start_packet();
-            for (_, wire) in &mut ready {
-                wire.send(NETPACKET_RELIABLE, &start_packet);
-            }
-            // Wires that never agreed on the cart must not get START: the
-            // joiner would close its room page for a room it cannot enter,
-            // and after the attach nobody reads that socket again, so the
-            // frame inbox just piles up and the peer hangs.  Tell them the
-            // room started without them and drop the sockets instead; the
-            // joiner sees an honest "late" and can wait for the next room.
-            if !self.link_session.room_wires.is_empty() {
-                let end_packet = crate::cable::room_end_packet();
-                for (_, wire) in &mut self.link_session.room_wires {
-                    wire.send(NETPACKET_RELIABLE, &end_packet);
-                    wire.send_end();
-                }
-                self.link_session.room_wires.clear();
-            }
-            // Wrap the ready wires with any pre-attach cable frames *before*
+            self.link_session.start_room_host(&mut ready);            // Wrap the ready wires with any pre-attach cable frames *before*
             // borrowing `self.emu`, so the replay builder's `&mut self` does
             // not collide with the emulator borrow.
             let ready: Vec<(u8, Box<dyn LinkChannel>)> = ready
