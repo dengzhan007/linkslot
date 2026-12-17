@@ -3513,7 +3513,7 @@ impl Session {
         };
         // Frames the peer sent while we were still in the session window (its
         // hello, its ready, the first masks) go in front of the live socket.
-        let pending = std::mem::take(&mut self.link_session.pending_wire);
+        let pending = self.link_session.take_pending_wire();
         let wire: Box<dyn LinkChannel> = if pending.is_empty() {
             wire
         } else {
@@ -3596,77 +3596,43 @@ impl Session {
             self.link_session.link_attached = false;
             crate::link_log::debug("link: detached from the game, session kept");
         }
-        self.link_session.link_handshake = None;
-        self.link_session.attached_at = None;
-        self.link_session.pending_wire.clear();
-        self.link_session.grace.wire_returned(Instant::now());
-        self.link_session.peer_game = None;
-        self.link_session.announcer.reset();
+        self.link_session.reset_after_detach(Instant::now());
         self.app.set_link_game(None);
         self.app.set_peer_game(None);
         self.app.link_paired_now(false);
-        if tell_peer {
-            if let Some(wire) = self.link_session.link_wire.as_mut() {
-                wire.send(NETPACKET_RELIABLE, &crate::cable::game_end_packet());
-            }
-        }
+        self.link_session.say_goodbye(tell_peer);
     }
 
     /// Read whatever the peer sent while no game held the socket.
     fn pump_link(&mut self) {
-        let mut frames = Vec::new();
-        let mut closed = false;
-        if let Some(wire) = self.link_session.link_wire.as_mut() {
-            while let Some(frame) = wire.try_recv() {
-                frames.push(frame);
-            }
-            closed = wire.is_closed();
-        }
-        if !frames.is_empty() {
-            self.link_session.control.heard(Instant::now());
-        }
-        for frame in &frames {
-            if crate::cable::is_control(frame) {
-                self.link_control(frame);
-            } else if crate::cable::is_resync(frame) {
-                // A re-arm request from the cable we just dropped: the attach
-                // that follows already starts from a fresh state, so replaying
-                // it would only make the new cable detach again.
-                crate::link_log::debug("link: dropped a stale re-arm request");
-            } else if crate::cable::is_sig(frame) {
-                // A live cable compares signatures itself; one that arrives
-                // between games describes a cable that no longer exists.
-                crate::link_log::debug("link: dropped a stale state signature");
-            } else {
-                // A cable frame that beat the attach: keep it so the hand-over
-                // can replay it. Losing a one-shot hello used to freeze a
-                // Famicom/SFC/MD pair until the stall made it disconnect.
-                self.keep_cable_frame(frame);
+        use linkplay::session::wire_ops::SessionInbound;
+        let batch = self.link_session.drain_link_wire(Instant::now());
+        for frame in &batch.frames {
+            match linkplay::session::wire_ops::classify_inbound(frame) {
+                SessionInbound::Control => self.link_control(frame),
+                SessionInbound::StaleResync => {
+                    // A re-arm request from the cable we just dropped: the attach
+                    // that follows already starts from a fresh state, so replaying
+                    // it would only make the new cable detach again.
+                    crate::link_log::debug("link: dropped a stale re-arm request");
+                }
+                SessionInbound::StaleSignature => {
+                    // A live cable compares signatures itself; one that arrives
+                    // between games describes a cable that no longer exists.
+                    crate::link_log::debug("link: dropped a stale state signature");
+                }
+                SessionInbound::Cable => {
+                    // A cable frame that beat the attach: keep it so the hand-over
+                    // can replay it. Losing a one-shot hello used to freeze a
+                    // Famicom/SFC/MD pair until the stall made it disconnect.
+                    self.link_session.spool_cable_frame(frame);
+                }
             }
         }
-        if closed {
-            self.link_session.link_wire = None;
-            self.link_session.announcer.reset();
+        if batch.closed && self.link_session.drop_closed_wire() {
             self.app.peer_lost();
         }
     }
-
-    /// Buffer a cable frame from the session window, with a bound so a peer
-    /// that screams masks cannot grow the session without limit.
-    fn keep_cable_frame(&mut self, frame: &[u8]) {
-        // A single-machine hand-over carries the host's whole save state, and an
-        // arcade/NeoGeo state runs to several hundred KiB.  The old 256 KiB
-        // ceiling truncated exactly that transfer, so the joiner could never
-        // prime (and the retry then glued two partial states together).
-        const MAX_FRAMES: usize = 512;
-        const MAX_BYTES: usize = 4 * 1024 * 1024;
-        let bytes: usize = self.link_session.pending_wire.iter().map(Vec::len).sum();
-        if self.link_session.pending_wire.len() >= MAX_FRAMES || bytes + frame.len() > MAX_BYTES {
-            return;
-        }
-        self.link_session.pending_wire.push(frame.to_vec());
-    }
-
     fn link_control(&mut self, frame: &[u8]) {
         let classified = self.link_session.control.on_frame(frame, Instant::now());
         if self.link_session.grace.peer_spoke() {

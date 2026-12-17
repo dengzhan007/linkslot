@@ -13,6 +13,121 @@ use crate::session::keepalive::Keepalive;
 use crate::session::state::Session;
 use crate::transport::channel::NETPACKET_RELIABLE;
 
+/// What one inbound frame read off the session wire while no game is attached
+/// means to the session pump.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum SessionInbound {
+    /// Session-window control traffic (`GAME_START`, `PING`, `PONG`, refusals,
+    /// clock sync, `GAME_END`): classify it for the UI/policy layer.
+    Control,
+    /// A stale re-arm request from a cable that was just dropped: ignore it.
+    StaleResync,
+    /// A stale state signature from a cable that no longer exists: ignore it.
+    StaleSignature,
+    /// Cable traffic that beat the attach: spool it for the hand-over.
+    Cable,
+}
+
+/// Classify one inbound session-wire frame in the pump's dispatch order.
+pub fn classify_inbound(frame: &[u8]) -> SessionInbound {
+    if is_control(frame) {
+        SessionInbound::Control
+    } else if is_resync(frame) {
+        SessionInbound::StaleResync
+    } else if is_sig(frame) {
+        SessionInbound::StaleSignature
+    } else {
+        SessionInbound::Cable
+    }
+}
+
+/// Frames drained from `link_wire` in one pump and whether the wire closed.
+pub struct WireBatch {
+    pub frames: Vec<Vec<u8>>,
+    pub closed: bool,
+}
+
+impl Session {
+    /// Drain every frame currently readable from `link_wire`; any frame
+    /// refreshes the keepalive clock's "peer heard" time. `closed` reports the
+    /// wire's closed flag after draining.
+    pub fn drain_link_wire(&mut self, now: Instant) -> WireBatch {
+        let mut frames = Vec::new();
+        let mut closed = false;
+        if let Some(wire) = self.link_wire.as_mut() {
+            while let Some(frame) = wire.try_recv() {
+                frames.push(frame);
+            }
+            closed = wire.is_closed();
+        }
+        if !frames.is_empty() {
+            self.control.heard(now);
+        }
+        WireBatch { frames, closed }
+    }
+
+    /// The session wire closed: forget the wire and the last announcement.
+    /// Returns `true` when a wire was present (the caller notifies the app).
+    pub fn drop_closed_wire(&mut self) -> bool {
+        if self.link_wire.take().is_some() {
+            self.announcer.reset();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Hold a cable frame that arrived before the attach, within the pre-attach
+    /// caps (512 frames / 4 MiB total). Returns `true` when the frame was stored.
+    pub fn spool_cable_frame(&mut self, frame: &[u8]) -> bool {
+        // A single-machine hand-over carries the host's whole save state, and an
+        // arcade/NeoGeo state runs to several hundred KiB. The old 256 KiB
+        // ceiling truncated exactly that transfer, so the joiner could never
+        // prime (and the retry then glued two partial states together).
+        const MAX_FRAMES: usize = 512;
+        const MAX_BYTES: usize = 4 * 1024 * 1024;
+        let bytes: usize = self.pending_wire.iter().map(Vec::len).sum();
+        if self.pending_wire.len() >= MAX_FRAMES || bytes + frame.len() > MAX_BYTES {
+            return false;
+        }
+        self.pending_wire.push(frame.to_vec());
+        true
+    }
+
+    /// Take all frames spooled before the attach, in arrival order, clearing the
+    /// spool (the hand-over puts them back in front of the live socket).
+    pub fn take_pending_wire(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.pending_wire)
+    }
+
+    /// The cable detached from the game, session kept: forget handshake/attach
+    /// times and pre-attach frames, restart the old-peer grace, clear the peer
+    /// game and the last announcement. Returns nothing; the caller handles the
+    /// emulator hand-back, `link_attached`, App notifications and goodbye packet.
+    pub fn reset_after_detach(&mut self, now: Instant) {
+        self.link_attached = false;
+        self.link_handshake = None;
+        self.attached_at = None;
+        self.pending_wire.clear();
+        self.grace.wire_returned(now);
+        self.peer_game = None;
+        self.announcer.reset();
+    }
+
+    /// Send `GAME_END` on the session wire when `tell_peer` is set and a wire
+    /// exists. Returns `true` when the packet went out.
+    pub fn say_goodbye(&mut self, tell_peer: bool) -> bool {
+        if !tell_peer {
+            return false;
+        }
+        let Some(wire) = self.link_wire.as_mut() else {
+            return false;
+        };
+        wire.send(NETPACKET_RELIABLE, &game_end_packet());
+        true
+    }
+}
+
 impl Session {
     /// Tell the peer which cart this side is running: sends `GAME_START` on
     /// `link_wire` once per `(rom, core)` and only while a wire exists.
@@ -88,6 +203,7 @@ impl Session {
 mod tests {
     use super::*;
     use crate::session::state::Session;
+    use crate::transport::channel::Channel;
     use crate::transport::loopback::LoopbackLink;
     use std::time::{Duration, Instant};
 
@@ -171,6 +287,137 @@ mod tests {
         assert!(session.link_wire.is_none());
         assert!(session.peer_game.is_none());
         assert!(!session.announcer.is_announced(&game()));
+    }
+
+    #[test]
+    fn inbound_frames_are_classified_for_the_session_pump() {
+        // Control frames, stale cable requests and plain cable traffic.
+        assert_eq!(
+            classify_inbound(&game_start_packet(&game())),
+            SessionInbound::Control
+        );
+        assert_eq!(classify_inbound(&ping_packet()), SessionInbound::Control);
+        assert_eq!(
+            classify_inbound(&resync_packet()),
+            SessionInbound::StaleResync
+        );
+        assert_eq!(
+            classify_inbound(&sig_packet(5, 77)),
+            SessionInbound::StaleSignature
+        );
+        let hello = Hello {
+            version: HELLO_VERSION,
+            platform: 3,
+            core: 2,
+            rom: [7; 32],
+            device: [0; HELLO_DEVICE],
+        };
+        assert_eq!(
+            classify_inbound(&hello_packet(hello)),
+            SessionInbound::Cable
+        );
+        assert_eq!(classify_inbound(&encode(1, 2)), SessionInbound::Cable);
+    }
+
+    #[test]
+    fn draining_the_wire_returns_frames_in_order_and_refreshes_the_keepalive() {
+        let t0 = Instant::now();
+        let mut session = Session::new(t0);
+        // No wire: an empty batch, nothing heard.
+        let empty = session.drain_link_wire(t0);
+        assert!(empty.frames.is_empty() && !empty.closed);
+        assert_eq!(session.control.quiet_for(t0), Duration::ZERO);
+
+        let mut wire = LoopbackLink::default();
+        wire.send(0, b"one");
+        wire.send(0, b"two");
+        session.link_wire = Some(Box::new(wire));
+        let later = t0 + Duration::from_secs(4);
+        assert_eq!(session.control.quiet_for(later), Duration::from_secs(4));
+        let batch = session.drain_link_wire(later);
+        assert_eq!(batch.frames, vec![b"one".to_vec(), b"two".to_vec()]);
+        assert!(!batch.closed);
+        // Any drained frame refreshed the keepalive clock.
+        assert_eq!(session.control.quiet_for(later), Duration::ZERO);
+        assert!(session.drain_link_wire(later).frames.is_empty());
+    }
+
+    #[test]
+    fn a_closed_wire_is_dropped_with_its_announcement() {
+        let now = Instant::now();
+        let mut session = Session::new(now);
+        assert!(
+            !session.drop_closed_wire(),
+            "nothing to drop without a wire"
+        );
+        session.link_wire = Some(Box::new(LoopbackLink::default()));
+        assert!(session.announce_game(&game()));
+        assert!(session.drop_closed_wire());
+        assert!(session.link_wire.is_none());
+        assert!(!session.announcer.is_announced(&game()));
+        // The next game announces again.
+        session.link_wire = Some(Box::new(LoopbackLink::default()));
+        assert!(session.announce_game(&game()));
+    }
+
+    #[test]
+    fn pre_attach_frames_are_spooled_under_the_caps_and_taken_in_order() {
+        let now = Instant::now();
+        let mut session = Session::new(now);
+        assert!(session.spool_cable_frame(b"a"));
+        assert!(session.spool_cable_frame(b"bc"));
+        assert_eq!(
+            session.take_pending_wire(),
+            vec![b"a".to_vec(), b"bc".to_vec()]
+        );
+        assert!(session.pending_wire.is_empty(), "take clears the spool");
+        // Frame-count cap: 512 stored, the 513th is refused.
+        for _ in 0..512 {
+            assert!(session.spool_cable_frame(b"x"));
+        }
+        assert!(!session.spool_cable_frame(b"overflow"));
+        assert_eq!(session.pending_wire.len(), 512);
+        session.pending_wire.clear();
+        // Byte cap: a 4 MiB frame fits exactly, the next byte is refused.
+        let big = vec![0u8; 4 * 1024 * 1024];
+        assert!(session.spool_cable_frame(&big));
+        assert!(!session.spool_cable_frame(b"z"));
+        assert_eq!(session.pending_wire.len(), 1);
+    }
+
+    #[test]
+    fn detach_resets_the_session_bookkeeping_and_can_say_goodbye() {
+        let old = Instant::now();
+        let now = old + Duration::from_secs(10);
+        let mut session = Session::new(old);
+        session.grace = crate::session::grace::OldPeerGrace::socket_opened(old);
+        session.link_attached = true;
+        session.link_handshake = Some(old);
+        session.attached_at = Some(old);
+        assert!(session.spool_cable_frame(b"early"));
+        session.peer_game = Some(game());
+        assert!(session.announcer.packet_for(&game()).is_some());
+        session.link_wire = Some(Box::new(LoopbackLink::default()));
+
+        session.reset_after_detach(now);
+        assert!(!session.link_attached, "the detach clears link_attached");
+        assert!(session.link_handshake.is_none() && session.attached_at.is_none());
+        assert!(session.pending_wire.is_empty());
+        assert!(session.peer_game.is_none());
+        assert!(!session.announcer.is_announced(&game()));
+        assert_eq!(session.grace.since_elapsed(now), Some(Duration::ZERO));
+        // The socket itself survives the detach.
+        assert!(session.link_wire.is_some());
+
+        // GAME_END only goes out when asked and when a wire exists.
+        assert!(!session.say_goodbye(false));
+        assert!(session.link_wire.as_mut().unwrap().try_recv().is_none());
+        assert!(session.say_goodbye(true));
+        let sent = session.link_wire.as_mut().unwrap().try_recv().unwrap();
+        assert_eq!(sent, game_end_packet());
+        assert!(session.link_wire.as_mut().unwrap().try_recv().is_none());
+        session.link_wire = None;
+        assert!(!session.say_goodbye(true));
     }
 
     #[test]
