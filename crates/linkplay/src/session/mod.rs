@@ -6,12 +6,15 @@
 //! and `FrameGate` (per-frame stepping) boundaries. `control` holds the
 //! control-frame classification and `timing` the arming policy.
 
+pub mod announce;
 pub mod control;
 pub mod handshake;
 pub mod keepalive;
 pub mod link_control;
+pub mod pairing;
 pub mod starter;
 pub mod timing;
 
+pub use announce::Announcer;
 pub use control::{classify as classify_control, pong_reply, ControlFrame};
 pub use link_control::LinkControl;

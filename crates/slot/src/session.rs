@@ -19,7 +19,7 @@ pub const RUMBLE_MAX_MS: Millis = 150;
 
 use crate::app::{App, FollowAnswer, LinkCapacity, Phase};
 use crate::audio::{opened_sink, AudioSink, BgmDesired, BgmPlayer, Ring, Sfx};
-use crate::cable::{Hello, Pairing, HELLO_VERSION};
+use crate::cable::Pairing;
 use crate::core::{open_core_with_system_dir, LinkSetup};
 use crate::emu::{CoreState, EmuHandle, Speed};
 use crate::frames::FrameRef;
@@ -204,9 +204,8 @@ pub struct Session {
     peer_game: Option<crate::cable::GameStart>,
     /// The last same-cart/different-core pair already warned about.
     core_noted: Option<(Digest, u8, u8)>,
-    /// The last game identity this side sent.  The core is part of it: a
-    /// joiner that switches cores for the same cart must re-announce.
-    announced: Option<(Digest, u8)>,
+    /// Tracks the last game identity announced on the session wire (LinkPlay).
+    announcer: linkplay::session::Announcer,
     /// Session-window control state: incoming control-frame classification and
     /// the keepalive clock (LinkPlay `LinkControl`).
     link_control: linkplay::session::LinkControl,
@@ -356,7 +355,7 @@ impl Session {
             run_marker: None,
             peer_game: None,
             core_noted: None,
-            announced: None,
+            announcer: linkplay::session::Announcer::new(),
             link_control: linkplay::session::LinkControl::new(Instant::now()),
             wire_since: None,
             refused_rom: None,
@@ -1589,7 +1588,7 @@ impl Session {
         self.link_handshake = None;
         self.peer_game = None;
         self.app.set_peer_game(None);
-        self.announced = None;
+        self.announcer.reset();
         self.peer_alive = false;
         self.game_seen = None;
         self.time_sent = false;
@@ -2436,20 +2435,18 @@ impl Session {
             .root()
             .map(crate::linkcfg::read_device_name)
             .unwrap_or_else(crate::linkcfg::default_device_name);
-        let hello = Hello {
-            version: HELLO_VERSION,
-            platform: self.app.platform().index() as u8,
-            core: self.app.core().index() as u8,
-            // Same cached hash `current_game` uses: the background index or
-            // the per-stem cache answers instantly, and only a cold cart pays
-            // for the full read.
-            rom: cart.map_or([0u8; 32], |cart| self.app.cart_hash(&cart.stem, &cart.rom)),
-            device: [0; crate::cable::HELLO_DEVICE],
-        }
-        .named(&device);
-        Pairing::SingleMachine(hello)
+        // Same cached hash `current_game` uses: the background index or
+        // the per-stem cache answers instantly, and only a cold cart pays
+        // for the full read.
+        let rom = cart.map_or([0u8; 32], |cart| self.app.cart_hash(&cart.stem, &cart.rom));
+        linkplay::session::pairing::cable_pairing(
+            true,
+            self.app.platform().index() as u8,
+            self.app.core().index() as u8,
+            rom,
+            &device,
+        )
     }
-
     /// Whether the open link is a session: one socket that outlives the game,
     /// rather than a connection opened per cart.
     ///
@@ -2518,7 +2515,7 @@ impl Session {
             self.link_attached = false;
             self.link_handshake = None;
             self.peer_game = None;
-            self.announced = None;
+            self.announcer.reset();
             self.core_noted = None;
             self.link_wire = None;
             self.room_wires.clear();
@@ -2642,7 +2639,7 @@ impl Session {
                     }
                 }
             }
-            None => self.announced = None,
+            None => self.announcer.reset(),
         }
         self.consider_follow();
         self.attach_without_announce();
@@ -3728,7 +3725,7 @@ impl Session {
                 ));
                 self.link_wire = None;
                 self.peer_game = None;
-                self.announced = None;
+                self.announcer.reset();
                 self.app.peer_lost();
             }
             Keepalive::Ping => {
@@ -3742,14 +3739,15 @@ impl Session {
     }
     /// Tell the peer which cart this side is running.
     fn announce(&mut self, game: &crate::cable::GameStart) {
-        let Some(wire) = self.link_wire.as_mut() else {
-            return;
-        };
-        if self.announced == Some((game.rom, game.core)) {
+        if self.link_wire.is_none() {
             return;
         }
-        wire.send(NETPACKET_RELIABLE, &crate::cable::game_start_packet(game));
-        self.announced = Some((game.rom, game.core));
+        let Some(packet) = self.announcer.packet_for(game) else {
+            return;
+        };
+        if let Some(wire) = self.link_wire.as_mut() {
+            wire.send(NETPACKET_RELIABLE, &packet);
+        }
         crate::link_log::debug(format!(
             "link: announced game {:?} platform={} core={} rom={}",
             game.name,
@@ -3758,7 +3756,6 @@ impl Session {
             crate::rom_id::digest_hex(&game.rom)
         ));
     }
-
     /// Both ends are on the same cart: open the cable across the session's
     /// socket and hold both sides still until the pair is armed.
     fn attach_link(&mut self, game: &crate::cable::GameStart) {
@@ -3863,7 +3860,7 @@ impl Session {
         self.pending_wire.clear();
         self.wire_since = Some(Instant::now());
         self.peer_game = None;
-        self.announced = None;
+        self.announcer.reset();
         self.app.set_link_game(None);
         self.app.set_peer_game(None);
         self.app.link_paired_now(false);
@@ -3908,7 +3905,7 @@ impl Session {
         }
         if closed {
             self.link_wire = None;
-            self.announced = None;
+            self.announcer.reset();
             self.app.peer_lost();
         }
     }
