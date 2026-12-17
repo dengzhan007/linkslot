@@ -225,6 +225,43 @@ impl Session {
         true
     }
 
+    /// Whether the periodic room status log is due at `now`: true when no
+    /// status was noted yet or the last one is at least `every` old. Marks
+    /// `now` as the status time when it returns true.
+    pub fn room_status_due(&mut self, now: Instant, every: Duration) -> bool {
+        if self
+            .room
+            .status_at
+            .is_some_and(|at| now.saturating_duration_since(at) < every)
+        {
+            return false;
+        }
+        self.room.status_at = Some(now);
+        true
+    }
+
+    /// Seats whose room assembly wire has already been closed by the peer
+    /// (only meaningful before the room runtime started). The caller drops
+    /// each seat (host) or reconnects the joiner.
+    pub fn closed_room_seats(&self) -> Vec<u8> {
+        self.room_wires
+            .iter()
+            .filter_map(|(seat, wire)| wire.is_closed().then_some(*seat))
+            .collect()
+    }
+
+    /// Drain every queued frame from all room assembly wires as `(seat, frame)`
+    /// pairs for the caller's `classify_room_frame` loop.
+    pub fn drain_room_frames(&mut self) -> Vec<(u8, Vec<u8>)> {
+        let mut frames = Vec::new();
+        for (seat, wire) in &mut self.room_wires {
+            while let Some(frame) = wire.try_recv() {
+                frames.push((*seat, frame));
+            }
+        }
+        frames
+    }
+
     /// The room roster packet to broadcast through a running room runtime:
     /// returns `(entries, packet)` when the roster changed since the last
     /// packet, or `None` when it was unchanged. The caller sends the packet on
@@ -1669,6 +1706,63 @@ mod tests {
         session.room_runtime_started();
         assert!(session.room_attached && session.link_attached);
         assert!(session.link_handshake.is_none());
+    }
+
+    #[test]
+    fn room_status_throttle_closed_seats_and_assembly_frame_drain() {
+        use std::collections::VecDeque;
+        struct TestWire {
+            frames: VecDeque<Vec<u8>>,
+            closed: bool,
+        }
+        impl Channel for TestWire {
+            fn send(&mut self, _flags: i32, _buf: &[u8]) {}
+            fn try_recv(&mut self) -> Option<Vec<u8>> {
+                self.frames.pop_front()
+            }
+            fn is_closed(&self) -> bool {
+                self.closed
+            }
+        }
+        let t0 = Instant::now();
+        let mut session = Session::new(t0);
+        // Status log: due immediately, then once per second, stamping each time.
+        assert!(session.room_status_due(t0, Duration::from_secs(1)));
+        assert_eq!(session.room.status_at, Some(t0));
+        assert!(!session.room_status_due(t0 + Duration::from_millis(999), Duration::from_secs(1)));
+        assert_eq!(session.room.status_at, Some(t0));
+        assert!(session.room_status_due(t0 + Duration::from_secs(1), Duration::from_secs(1)));
+        assert_eq!(session.room.status_at, Some(t0 + Duration::from_secs(1)));
+
+        // Assembly wires: seat 1 open with two frames, seat 2 already closed.
+        session.room_wires = vec![
+            (
+                1,
+                Box::new(TestWire {
+                    frames: VecDeque::from([b"one".to_vec(), b"two".to_vec()]),
+                    closed: false,
+                }),
+            ),
+            (
+                2,
+                Box::new(TestWire {
+                    frames: VecDeque::from([b"three".to_vec()]),
+                    closed: true,
+                }),
+            ),
+        ];
+        assert_eq!(session.closed_room_seats(), vec![2]);
+        assert_eq!(
+            session.drain_room_frames(),
+            vec![
+                (1, b"one".to_vec()),
+                (1, b"two".to_vec()),
+                (2, b"three".to_vec()),
+            ]
+        );
+        assert!(session.drain_room_frames().is_empty());
+        // Closed seats are still reported after their frames were drained.
+        assert_eq!(session.closed_room_seats(), vec![2]);
     }
 
     #[test]

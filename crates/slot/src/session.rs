@@ -2584,10 +2584,9 @@ impl Session {
         debug_assert!(self.app.link_active());
 
         if self
-            .link_session.room.status_at
-            .map_or(true, |at| at.elapsed() >= Duration::from_secs(1))
+            .link_session
+            .room_status_due(Instant::now(), Duration::from_secs(1))
         {
-            self.link_session.room.status_at = Some(Instant::now());
             let peers: Vec<String> = self
                 .app
                 .room_peers()
@@ -2619,11 +2618,7 @@ impl Session {
         // closes the wire while the other side is still sitting on the room
         // page; detect it here instead of leaving the page frozen forever.
         if !self.link_session.room_attached {
-            let closed: Vec<u8> = self
-                .link_session.room_wires
-                .iter()
-                .filter_map(|(seat, wire)| wire.is_closed().then_some(*seat))
-                .collect();
+            let closed = self.link_session.closed_room_seats();
             if !closed.is_empty() {
                 if self.app.link_client_id() == Some(0) {
                     for seat in closed {
@@ -2700,12 +2695,7 @@ impl Session {
             return;
         }
 
-        let mut frames = Vec::new();
-        for (seat, wire) in &mut self.link_session.room_wires {
-            while let Some(frame) = wire.try_recv() {
-                frames.push((*seat, frame));
-            }
-        }
+        let frames = self.link_session.drain_room_frames();
         for (seat, frame) in frames {
             use linkplay::session::room_wire::RoomWireFrame;
             match linkplay::session::room_wire::classify_room_frame(&frame) {
