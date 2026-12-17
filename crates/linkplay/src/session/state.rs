@@ -47,6 +47,22 @@ pub struct Session {
     pub preview: PreviewSeats,
     /// Pair hand-over stall clock (progress-reset) feeding `pair_arm_expired`.
     pub arm: ArmClock,
+    /// A cable is attached to the game that is running.
+    pub link_attached: bool,
+    /// The room runtime owns the wires and both sides are stepping together.
+    pub room_attached: bool,
+    /// Waiting for both ends to be restored before the first locked frame: when
+    /// the pair handshake started.
+    pub link_handshake: Option<Instant>,
+    /// When the cable was handed the socket (a hello that never arrives can
+    /// time out and retry instead of freezing both ends).
+    pub attached_at: Option<Instant>,
+    /// The last game that could not link (the hint is said once per cart).
+    pub solo_noted: Option<String>,
+    /// The game this host is waiting for a peer to join (hint said once).
+    pub waiting_noted: Option<[u8; 32]>,
+    /// The pause reason last logged, so pacing logs only on change.
+    pub speed_note: Option<&'static str>,
     /// A just-connected joiner's socket waiting for the host's LINK_MODE.
     pub pending_mode: Option<PendingMode>,
     /// Host-side accepted sockets waiting for the joiner's LINK_JOIN before
@@ -91,6 +107,13 @@ impl Session {
             replay: RoomReplayBuffer::new(),
             preview: PreviewSeats::new(),
             arm: ArmClock::new(now),
+            link_attached: false,
+            room_attached: false,
+            link_handshake: None,
+            attached_at: None,
+            solo_noted: None,
+            waiting_noted: None,
+            speed_note: None,
             pending_mode: None,
             pending_joins: Vec::new(),
             pending_seat: None,
@@ -145,6 +168,11 @@ mod tests {
             session.grace.poll(now, false, true, Some([7; 32]), false),
             crate::session::grace::GraceStep::WaitingForAnnounce
         );
+        // No runtime attached, no handshake pending, no hint logged yet.
+        assert!(!session.link_attached && !session.room_attached);
+        assert!(session.link_handshake.is_none() && session.attached_at.is_none());
+        assert!(session.solo_noted.is_none() && session.waiting_noted.is_none());
+        assert!(session.speed_note.is_none());
         // No socket is waiting for a handshake announcement yet.
         assert!(session.pending_mode.is_none());
         assert!(session.pending_joins.is_empty());

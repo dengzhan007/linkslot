@@ -27,7 +27,6 @@ use crate::input::{Pad, PadLayout, PlayerRouter};
 use crate::link_kind::LinkKind;
 use crate::persist;
 use crate::prefetch::Prefetch;
-use crate::rom_id::Digest;
 
 /// A re-attach of the same cart within this window is a host restart.
 const RESTART_NOTE: Duration = linkplay::session::timing::RESTART_NOTE;
@@ -126,40 +125,24 @@ pub struct Session {
     /// Room wires while a four-pad room is being assembled.  The pair-wise
     /// `link_wire` above stays untouched, so the 2P path cannot see them.
     room_wires: Vec<(u8, Box<dyn LinkChannel>)>,
-    /// The room runtime owns the wires and both sides are stepping together.
-    room_attached: bool,
     /// Host-side request for a still picture to show joiners while they sit in
     /// the room page, before the live room runtime starts.
     room_preview_rx: Option<Receiver<Vec<u8>>>,
 
 
 
-    /// A cable is attached to the game that is running.
-    link_attached: bool,
     /// The last last-run.txt body written, so it is only touched on change.
     run_marker: Option<String>,
-    /// Waiting for both ends to be restored before the first locked frame.
-    link_handshake: Option<Instant>,
     /// LinkPlay-owned session-window state: control channel/keepalive, game
     /// announcer, old-peer grace, host clock sharing, room broadcast throttles,
     /// replay buffer, preview seats and the pair hand-over stall clock.
     /// The App/UI orchestration, wires and emulator stay in this slot `Session`.
     link_session: linkplay::session::Session,
 
-    /// The last game that could not link, so the hint is said once per cart.
-    solo_noted: Option<String>,
-    /// The game this host is waiting for a peer to join, so the hint is said
-    /// once rather than every frame.
-    waiting_noted: Option<Digest>,
-    /// The pause reason last logged, so sync_speed only speaks on change.
-    speed_note: Option<&'static str>,
     /// Cable frames that arrived before the game attached: the hand-over to
     /// the cable must replay them, or a hello sent a moment early is lost and
     /// a Famicom/SFC/MD pair never starts.
     pending_wire: Vec<Vec<u8>>,
-    /// When the cable was handed the socket, so a hello that never arrives can
-    /// time out and retry instead of freezing both ends.
-    attached_at: Option<Instant>,
     sink: Box<dyn AudioSink>,
     bgm: BgmPlayer,
     bgm_hold_until: Option<Instant>,
@@ -228,18 +211,11 @@ impl Session {
             cheevos: None,
             link_wire: None,
             room_wires: Vec::new(),
-            room_attached: false,
             room_preview_rx: None,
-            link_attached: false,
-            link_handshake: None,
             link_session: linkplay::session::Session::new(Instant::now()),
             run_marker: None,
-            solo_noted: None,
-            waiting_noted: None,
-            speed_note: None,
 
             pending_wire: Vec::new(),
-            attached_at: None,
             bgm,
             bgm_hold_until: None,
             switch_sfx_cfg,
@@ -477,7 +453,7 @@ impl Session {
 
     /// Why the core is currently paused, for the host trace log.
     pub fn pause_reason(&self) -> Option<&'static str> {
-        self.speed_note
+        self.link_session.speed_note
     }
 
     /// Whether the hold-to-rewind key is down.  The emu thread is told this
@@ -1319,13 +1295,13 @@ impl Session {
             self.app.release_room_seat(seat);
             return;
         };
-        if !self.room_attached {
+        if !self.link_session.room_attached {
             // The room was empty and the host kept playing solo.  Start a
             // fresh room runtime from the current game and put this joiner
             // straight into it instead of sending the host back to the lobby.
             emu.begin_room_host(vec![(seat, wire)], self.link_pairing());
-            self.room_attached = true;
-            self.link_attached = true;
+            self.link_session.room_attached = true;
+            self.link_session.link_attached = true;
             self.app.room_peer_joined(seat, None);
             self.app.mark_room_started_from_join();
             self.app.link_paired_now(true);
@@ -1455,8 +1431,8 @@ impl Session {
         // starts life here rather than inside a worker; `sync_link` hands it to
         // whichever game is running.
         self.link_wire = Some(Box::new(ReplayLink::new(first, transport)));
-        self.link_attached = false;
-        self.link_handshake = None;
+        self.link_session.link_attached = false;
+        self.link_session.link_handshake = None;
         self.link_session.peer_game = None;
         self.app.set_peer_game(None);
         self.link_session.announcer.reset();
@@ -1466,7 +1442,7 @@ impl Session {
         self.link_session.ended_rom = None;
         self.link_session.ended_at = None;
         self.pending_wire.clear();
-        self.attached_at = None;
+        self.link_session.attached_at = None;
         self.link_session.grace = linkplay::session::grace::OldPeerGrace::socket_opened(Instant::now());
         // The keepalive clock starts when there is a socket to keep alive, not
         // when the app booted: a device that has been on the shelf for a minute
@@ -1523,7 +1499,7 @@ impl Session {
         if self.poll_pending_mode() {
             return;
         }
-        if self.app.link_client_id() == Some(0) && (self.room_attached || self.app.room_solo_open())
+        if self.app.link_client_id() == Some(0) && (self.link_session.room_attached || self.app.room_solo_open())
         {
             self.poll_late_room_joiner();
         }
@@ -1714,7 +1690,7 @@ impl Session {
                 }
                 self.bridge_link(|app| app.peer_ended());
             } else if resync {
-                if self.session_link() && self.link_attached {
+                if self.session_link() && self.link_session.link_attached {
                     // Frame lockstep was lost (one end restarted its cable).
                     // Drop this cable; the session re-announces and the next
                     // attach re-sends a fresh state, so both ends start at
@@ -1725,7 +1701,7 @@ impl Session {
                     self.detach_link(true);
                 }
             } else if self.emu.as_ref().is_some_and(EmuHandle::link_lost) {
-                if self.session_link() && self.link_attached {
+                if self.session_link() && self.link_session.link_attached {
                     // A cable that stalls is not necessarily a dead peer: the
                     // other end may be loading, paused or between carts. Drop
                     // the cable and keep the session; keepalive (five seconds
@@ -1930,7 +1906,7 @@ impl Session {
                 ejecting: self.ejecting(),
                 polaroids: self.showing_polaroids(),
                 dozing: self.dozing(),
-                handshake: self.link_handshake.is_some(),
+                handshake: self.link_session.link_handshake.is_some(),
                 held: self.held(),
                 link_paired: self.app.link_paired(),
                 room_started: self.app.room_started(),
@@ -1940,22 +1916,22 @@ impl Session {
                 CoreSpeed::Paused(reason) => Some(reason.as_str()),
                 CoreSpeed::Fast | CoreSpeed::Normal => None,
             };
-            if pause != self.speed_note {
+            if pause != self.link_session.speed_note {
                 match pause {
                     Some(reason) => crate::link_log::debug(format!(
                         "link: pausing the core ({reason}) attached={} paired={} phase={:?}",
-                        self.link_attached,
+                        self.link_session.link_attached,
                         self.app.link_paired(),
                         self.app.phase()
                     )),
                     None => crate::link_log::debug(format!(
                         "link: core running attached={} paired={} handshake={}",
-                        self.link_attached,
+                        self.link_session.link_attached,
                         self.app.link_paired(),
-                        self.link_handshake.is_some()
+                        self.link_session.link_handshake.is_some()
                     )),
                 }
-                self.speed_note = pause;
+                self.link_session.speed_note = pause;
             }
             emu.set_speed(match speed {
                 CoreSpeed::Paused(_) => Speed::Paused,
@@ -2032,7 +2008,7 @@ impl Session {
             Phase::Playing { .. } | Phase::Inserting { .. }
         ) && self.app.take_restart_pending()
         {
-            if self.link_attached {
+            if self.link_session.link_attached {
                 self.detach_link(true);
             }
             // The replacement core starts without the codes of the old one;
@@ -2356,12 +2332,12 @@ impl Session {
             // the link is active, so its own cleanup branch can no longer run,
             // and a stale `room_attached` used to wedge every later room
             // assembly (and make a fresh 2P handshake kill the whole session).
-            if self.room_attached || !self.room_wires.is_empty() {
+            if self.link_session.room_attached || !self.room_wires.is_empty() {
                 self.stop_room_runtime();
             }
             // No session: whatever socket is still around is stale.
             self.finish_cross();
-            if self.link_attached {
+            if self.link_session.link_attached {
                 if let Some(emu) = &self.emu {
                     let _ = emu.release_transport();
                 }
@@ -2371,8 +2347,8 @@ impl Session {
             if let Some(wire) = self.link_wire.as_mut() {
                 wire.send_end();
             }
-            self.link_attached = false;
-            self.link_handshake = None;
+            self.link_session.link_attached = false;
+            self.link_session.link_handshake = None;
             self.link_session.peer_game = None;
             self.link_session.announcer.reset();
             self.link_session.core_noted = None;
@@ -2401,19 +2377,19 @@ impl Session {
         // connected peer (the pair then never exchanges cable hello).
         if self.app.link_client_id() == Some(0)
             && self.link_wire.is_none()
-            && !self.link_attached
+            && !self.link_session.link_attached
             && self.link_session.pending_seat.is_none()
         {
             self.app.ensure_host_waiting();
         }
-        if self.link_attached && !matches!(self.app.phase(), Phase::Playing { .. }) {
+        if self.link_session.link_attached && !matches!(self.app.phase(), Phase::Playing { .. }) {
             self.detach_link(true);
         }
         // A cart that cannot link runs solo, and the player is told once.
         if matches!(self.app.phase(), Phase::Playing { .. }) && !self.app.game_can_link() {
             let stem = self.app.seated_cart().map(|cart| cart.stem.clone());
-            if stem.is_some() && self.solo_noted != stem {
-                self.solo_noted = stem;
+            if stem.is_some() && self.link_session.solo_noted != stem {
+                self.link_session.solo_noted = stem;
                 self.app.note_solo_game();
             }
         }
@@ -2449,7 +2425,7 @@ impl Session {
         // silent one has to be asked. Both directions only happen while this
         // side is the one holding the socket.
         self.keepalive();
-        if self.link_attached {
+        if self.link_session.link_attached {
             // The status page's "waiting for game data" / "connected" line,
             // and the cross-version record's evidence.
             self.poll_cross_probe();
@@ -2491,11 +2467,11 @@ impl Session {
                     if candidate && self.sync_cross(&game) {
                         return;
                     }
-                    if self.app.link_client_id() == Some(0) && self.waiting_noted != Some(game.rom)
+                    if self.app.link_client_id() == Some(0) && self.link_session.waiting_noted != Some(game.rom)
                     {
                         // The host started a game; say once that it is waiting
                         // rather than looking stuck.
-                        self.waiting_noted = Some(game.rom);
+                        self.link_session.waiting_noted = Some(game.rom);
                         self.app.link_waiting_peer();
                     }
                 }
@@ -2613,7 +2589,7 @@ impl Session {
     fn attach_cross(&mut self, own: &crate::cable::GameStart, peer: &crate::cable::GameStart) {
         let pair = Self::cross_pair(own, peer);
         self.attach_link(own);
-        if !self.link_attached {
+        if !self.link_session.link_attached {
             return;
         }
         let verified = self.app.cross_verdict(&pair) == Some(crate::link_trust::Verdict::Allowed);
@@ -2721,7 +2697,7 @@ impl Session {
                 "room: status client={:?} capacity={} attached={} wires={} started={} remote_start={} ready={} peers=[{}]",
                 self.app.link_client_id(),
                 self.app.link_capacity().count(),
-                self.room_attached,
+                self.link_session.room_attached,
                 self.room_wires.len(),
                 self.app.room_started(),
                 self.link_session.room.remote_start,
@@ -2734,7 +2710,7 @@ impl Session {
         // lost peer.  A host that restarts its cart (or a joiner that drops)
         // closes the wire while the other side is still sitting on the room
         // page; detect it here instead of leaving the page frozen forever.
-        if !self.room_attached {
+        if !self.link_session.room_attached {
             let closed: Vec<u8> = self
                 .room_wires
                 .iter()
@@ -2773,7 +2749,7 @@ impl Session {
             }
         }
 
-        if self.room_attached {
+        if self.link_session.room_attached {
             if let Some(emu) = &self.emu {
                 if let Some(seat) = emu.take_room_seat_lost() {
                     crate::link_log::warn(format!("room: seat {seat} left after the grace"));
@@ -3167,8 +3143,8 @@ impl Session {
                     emu.enable_four_player(true);
                 }
                 emu.begin_room_host(ready, self.link_pairing());
-                self.room_attached = true;
-                self.link_attached = true;
+                self.link_session.room_attached = true;
+                self.link_session.link_attached = true;
                 // A room is a paired run just like the 2P cable: rewind, load
                 // state and fast-forward must stay locked while seats share it,
                 // or this side desynchronises from the locked frame stream.
@@ -3176,7 +3152,7 @@ impl Session {
                 // The room runtime itself refuses to step until every cable is
                 // armed, so it does not need the 2P handshake pause: that pause
                 // would also stop the state/READY exchange it is waiting for.
-                self.link_handshake = None;
+                self.link_session.link_handshake = None;
             } else {
                 crate::link_log::warn("room: host start had no emulator");
             }
@@ -3214,12 +3190,12 @@ impl Session {
                     wire,
                     self.link_session.room.join_frame.take().unwrap_or(0),
                 );
-                self.room_attached = true;
-                self.link_attached = true;
+                self.link_session.room_attached = true;
+                self.link_session.link_attached = true;
                 // See the host branch: the room locks its frames, so the
                 // solo-only time machines must stay off.
                 self.app.link_paired_now(true);
-                self.link_handshake = None;
+                self.link_session.link_handshake = None;
             }
         }
     }
@@ -3276,9 +3252,9 @@ impl Session {
         for (_, wire) in &mut self.room_wires {
             wire.send_sync(NETPACKET_RELIABLE, &goodbye);
         }
-        self.room_attached = false;
-        self.link_attached = false;
-        self.link_handshake = None;
+        self.link_session.room_attached = false;
+        self.link_session.link_attached = false;
+        self.link_session.link_handshake = None;
         self.room_wires.clear();
         self.link_session.replay.clear();
         self.app.link_paired_now(false);
@@ -3334,7 +3310,7 @@ impl Session {
         let game = self.current_game();
         let step = self.link_session.grace.poll(
             now,
-            self.link_attached,
+            self.link_session.link_attached,
             self.link_wire.is_some(),
             game.as_ref().map(|game| game.rom),
             self.link_session.peer_game.is_some(),
@@ -3526,7 +3502,7 @@ impl Session {
         match self
             .link_session
             .control
-            .keepalive(now, self.link_attached, self.link_wire.is_some())
+            .keepalive(now, self.link_session.link_attached, self.link_wire.is_some())
         {
             Keepalive::Quiet => {
                 crate::link_log::warn(format!(
@@ -3601,15 +3577,15 @@ impl Session {
             self.link_session.arm.restart(Instant::now(), emu.link_state_progress());
             // Both ends hold still until the pair is armed; running earlier
             // would leave the joiner a few frames behind.
-            self.link_handshake = Some(Instant::now());
+            self.link_session.link_handshake = Some(Instant::now());
         } else {
             // netpacket: gpSP's own handshake owns the timing, and each side
             // keeps its own save — the session only keeps the socket.
             emu.begin_link(client_id, wire);
-            self.link_handshake = None;
+            self.link_session.link_handshake = None;
         }
-        self.link_attached = true;
-        self.attached_at = Some(Instant::now());
+        self.link_session.link_attached = true;
+        self.link_session.attached_at = Some(Instant::now());
         self.link_session.following = None;
         self.app.clear_follow();
         self.app.set_link_game(Some(game.name.clone()));
@@ -3626,7 +3602,7 @@ impl Session {
         }
         self.link_session.ended_rom = None;
         self.link_session.ended_at = None;
-        self.waiting_noted = None;
+        self.link_session.waiting_noted = None;
         crate::link_log::debug(format!(
             "link: attached to {:?} ({} player={client_id} rom={})",
             game.name,
@@ -3642,13 +3618,13 @@ impl Session {
     /// Close the cable, keep the session.
     fn detach_link(&mut self, tell_peer: bool) {
         self.finish_cross();
-        if self.link_attached {
+        if self.link_session.link_attached {
             if let Some(emu) = &self.emu {
                 match emu.release_transport() {
                     Some(wire) => self.link_wire = Some(wire),
                     // A room holds its wires inside the runtime, never in the
                     // transport slot: an empty answer there is normal.
-                    None if self.room_attached => {}
+                    None if self.link_session.room_attached => {}
                     None => {
                         // The worker never handed the socket back: it is gone
                         // with the transport, and a session whose persistent
@@ -3661,11 +3637,11 @@ impl Session {
                     }
                 }
             }
-            self.link_attached = false;
+            self.link_session.link_attached = false;
             crate::link_log::debug("link: detached from the game, session kept");
         }
-        self.link_handshake = None;
-        self.attached_at = None;
+        self.link_session.link_handshake = None;
+        self.link_session.attached_at = None;
         self.pending_wire.clear();
         self.link_session.grace.wire_returned(Instant::now());
         self.link_session.peer_game = None;
@@ -3805,7 +3781,7 @@ impl Session {
                 self.link_session.following = None;
                 self.link_session.peer_game = None;
                 self.app.set_peer_game(None);
-                if self.link_attached {
+                if self.link_session.link_attached {
                     self.detach_link(false);
                 }
             }
@@ -3828,29 +3804,29 @@ impl Session {
             .is_some_and(|emu| emu.peer_hello().is_none());
         linkplay::session::timing::hello_overdue(
             self.app.single_machine_link() || self.app.arcade_link(),
-            self.attached_at.map(|at| at.elapsed()),
+            self.link_session.attached_at.map(|at| at.elapsed()),
             missing,
             self.app.four_pad_capable(),
         )
     }
 
     fn poll_handshake(&mut self) {
-        let Some(since) = self.link_handshake else {
+        let Some(since) = self.link_session.link_handshake else {
             return;
         };
         let Some(emu) = &self.emu else {
-            self.link_handshake = None;
+            self.link_session.link_handshake = None;
             return;
         };
         if emu.link_armed() {
-            self.link_handshake = None;
+            self.link_session.link_handshake = None;
             crate::link_log::debug(format!(
                 "link: pair armed after {} ms",
                 since.elapsed().as_millis()
             ));
             return;
         }
-        if self.room_attached {
+        if self.link_session.room_attached {
             // A room joiner has to wait for the host to start the room, which
             // cannot happen until every seat has readied up; three seconds is a
             // pair-shaped expectation and made joiners drop back to solo while
