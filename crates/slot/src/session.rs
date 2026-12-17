@@ -26,7 +26,6 @@ use crate::input::{Pad, PadLayout, PlayerRouter};
 use crate::link_kind::LinkKind;
 use crate::persist;
 use crate::prefetch::Prefetch;
-use linkplay::transport::replay::ReplayLink;
 
 /// A new peer must announce pair/room mode before any cable decision. No
 /// silent pair fallback: an old peer gets an explicit "update" notice.
@@ -1360,8 +1359,7 @@ impl Session {
                             self.app.room_incompatible(seat, false);
                         }
                         JoinDecision::Seat { seat } => {
-                            self.link_session.room_wires
-                                .push((seat, Box::new(ReplayLink::new(join.first, join.transport))));
+                            self.link_session.push_room_wire_replay(seat, join.first, join.transport);
                             crate::link_log::debug(format!("room: seat {seat} protocol verified"));
                         }
                         JoinDecision::Pair => {
@@ -1396,25 +1394,9 @@ impl Session {
         // Every link is a session now: the socket is kept between games, so it
         // starts life here rather than inside a worker; `sync_link` hands it to
         // whichever game is running.
-        self.link_session.link_wire = Some(Box::new(ReplayLink::new(first, transport)));
-        self.link_session.link_attached = false;
-        self.link_session.link_handshake = None;
-        self.link_session.peer_game = None;
+        self.link_session
+            .install_pair_wire(first, transport, Instant::now());
         self.app.set_peer_game(None);
-        self.link_session.announcer.reset();
-
-        self.link_session.clock.reset();
-        self.link_session.following = None;
-        self.link_session.ended_rom = None;
-        self.link_session.ended_at = None;
-        self.link_session.pending_wire.clear();
-        self.link_session.attached_at = None;
-        self.link_session.grace = linkplay::session::grace::OldPeerGrace::socket_opened(Instant::now());
-        // The keepalive clock starts when there is a socket to keep alive, not
-        // when the app booted: a device that has been on the shelf for a minute
-        // must not call a fresh peer silent.
-        self.link_session.control.restart(Instant::now());
-        self.link_session.refused_rom = None;
         crate::link_log::debug(format!(
             "link: session socket open ({} client_id {client_id} platform={:?} core={:?} seated={:?} phase={:?})",
             if self.cable_link() { "cable" } else { "netpacket" },
@@ -1533,10 +1515,7 @@ impl Session {
                         emu.enable_four_player(true);
                     }
                 }
-                self.link_session.room_wires.push((
-                    assigned,
-                    Box::new(ReplayLink::new(pending.first, pending.transport)),
-                ));
+                self.link_session.push_room_wire_replay(assigned, pending.first, pending.transport);
                 crate::link_log::debug(format!(
                     "room: joined seat {assigned} capacity {capacity} after waiting for SEAT"
                 ));

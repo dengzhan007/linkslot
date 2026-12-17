@@ -461,6 +461,52 @@ impl Session {
         }
     }
 
+    /// Start the ordinary pair session on a freshly accepted socket at `now`:
+    /// wrap the frames that came before the mode decision in a `ReplayLink`,
+    /// install it as `link_wire`, and reset every per-socket session state:
+    /// not attached, no handshake wait, no peer game, no announcement, host
+    /// clock reset, follow/ended/refused cleared, pre-attach frames cleared,
+    /// old-peer grace restarted for a fresh socket and the keepalive control
+    /// clock restarted (it starts when there is a socket to keep alive, not
+    /// when the app booted).
+    pub fn install_pair_wire(
+        &mut self,
+        first: Vec<Vec<u8>>,
+        transport: Box<dyn Channel>,
+        now: Instant,
+    ) {
+        self.link_wire = Some(Box::new(crate::transport::replay::ReplayLink::new(
+            first, transport,
+        )));
+        self.link_attached = false;
+        self.link_handshake = None;
+        self.peer_game = None;
+        self.announcer.reset();
+        self.clock.reset();
+        self.following = None;
+        self.ended_rom = None;
+        self.ended_at = None;
+        self.pending_wire.clear();
+        self.attached_at = None;
+        self.grace = crate::session::grace::OldPeerGrace::socket_opened(now);
+        self.control.restart(now);
+        self.refused_rom = None;
+    }
+
+    /// Add a verified room seat wire to the assembly, putting the frames that
+    /// preceded its `LINK_JOIN`/`SEAT` back in front via `ReplayLink`.
+    pub fn push_room_wire_replay(
+        &mut self,
+        seat: u8,
+        first: Vec<Vec<u8>>,
+        transport: Box<dyn Channel>,
+    ) {
+        self.room_wires.push((
+            seat,
+            Box::new(crate::transport::replay::ReplayLink::new(first, transport)),
+        ));
+    }
+
     /// Tell the peer on the session wire the link is over (`send_end`), before
     /// the socket and the radio under it go: a close can be lost with the
     /// access point, so this is sent explicitly.
@@ -1189,6 +1235,62 @@ mod tests {
             &[room_start_packet().to_vec()]
         );
         assert_eq!(ends.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn installing_a_pair_wire_wraps_first_frames_and_resets_socket_state() {
+        let t0 = Instant::now();
+        let now = t0 + Duration::from_secs(10);
+        let mut session = Session::new(t0);
+        // Dirty everything the fresh socket must clear.
+        session.link_attached = true;
+        session.link_handshake = Some(t0);
+        session.peer_game = Some(game());
+        session.announcer.packet_for(&game());
+        session.clock.packet(1_700_000_000, 0);
+        session.following = Some([7; 32]);
+        session.ended_rom = Some([7; 32]);
+        session.ended_at = Some(t0);
+        assert!(session.spool_cable_frame(b"stale"));
+        session.attached_at = Some(t0);
+        session.refused_rom = Some([7; 32]);
+        assert!(!session.clock.due(true));
+        let mut live = LoopbackLink::default();
+        live.send(0, b"live");
+        session.install_pair_wire(vec![b"joined".to_vec()], Box::new(live), now);
+        // The replay wrapper delivers the buffered frames first, then live.
+        let wire = session.link_wire.as_mut().expect("wire installed");
+        assert_eq!(wire.try_recv().as_deref(), Some(&b"joined"[..]));
+        assert_eq!(wire.try_recv().as_deref(), Some(&b"live"[..]));
+        assert_eq!(wire.try_recv(), None);
+        // Every per-socket flag is reset.
+        assert!(!session.link_attached);
+        assert!(session.link_handshake.is_none());
+        assert!(session.peer_game.is_none());
+        assert!(!session.announcer.is_announced(&game()));
+        assert!(session.clock.due(true));
+        assert!(session.following.is_none());
+        assert!(session.ended_rom.is_none() && session.ended_at.is_none());
+        assert!(session.pending_wire.is_empty());
+        assert!(session.attached_at.is_none());
+        assert!(session.refused_rom.is_none());
+        assert_eq!(session.grace.since_elapsed(now), Some(Duration::ZERO));
+        assert_eq!(session.control.quiet_for(now), Duration::ZERO);
+    }
+
+    #[test]
+    fn a_verified_room_wire_carries_its_early_frames_first() {
+        let now = Instant::now();
+        let mut session = Session::new(now);
+        let mut live = LoopbackLink::default();
+        live.send(0, b"live-room");
+        session.push_room_wire_replay(2, vec![b"early-room".to_vec()], Box::new(live));
+        assert_eq!(session.room_wires.len(), 1);
+        assert_eq!(session.room_wires[0].0, 2);
+        let wire = &mut session.room_wires[0].1;
+        assert_eq!(wire.try_recv().as_deref(), Some(&b"early-room"[..]));
+        assert_eq!(wire.try_recv().as_deref(), Some(&b"live-room"[..]));
+        assert_eq!(wire.try_recv(), None);
     }
 
     #[test]
