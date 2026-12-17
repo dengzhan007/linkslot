@@ -62,11 +62,9 @@ cargo test -p slot --test link_session # etc.
 ## Migration status (see `doc/linkplay-design.md` for the full plan)
 
 - P0 protocol V1, P1 transport, P2 room/lockstep/input/SLK1, P3 trust — done.
-- P4 slice 2 — `linkplay::lockstep::LockstepEngine` implements the `Engine` boundary for a V1 pair (host or joiner) over any `Channel`; tested end to end in `tests/lockstep_engine.rs` (600 frames both ends hash-equal, SRAM hand-over, farewell). It is not yet wired into the frontend. **Remaining:** the frontend's `session.rs` glue (~3850-line
-  `impl Session`, of which ~1571 lines are link functions: `poll_pending_mode`, `poll_pending_joins`,
-  `sync_link`, `cross_pair`, `sync_room`, `attach_link`, `link_control`, …) and the `emu.rs` glue must be
-  refactored behind a `Session` facade with `LinkControl` (events/commands) and `FrameGate` (per-frame
-  stepping) plus a `Host` trait boundary. This is the largest, riskiest step and has not started.
+- P4 — `emulator worker` runtimes are wired to LinkPlay engines: the pair/cable runtime uses `lockplay::lockstep::LockstepEngine` (commit fb0faf6, with `set_auto_rearm(false)`, `WorkerHost`, `HelloWatchWire`, `take_wire`, progress-aware state resend 181f06c) and the four-pad room runtime uses `linkplay::room_engine::RoomEngine` (commit 9f075ec) inside `crates/slot/src/emu.rs`. Tests: `crates/linkplay/tests/room_engine.rs`, `crates/slot/tests/emu_engine_pair.rs`, plus all existing emu/room/link integration suites.
+  **Remaining:** `crates/slot/src/session.rs` still holds the session-layer glue (~25 link methods and ~60 link fields: handshake/dial decisions, trust/cross-version dialogs, keepalive/timeouts, follow/reload, roster assembly). The `Session` facade with `LinkControl` (events/commands) and `FrameGate` has not been extracted from `slot` yet; known behaviour note: the engine answers PING internally (PONG still surfaces as a session frame).
+
 - P5 — deterministic fuzz + in-memory 600-frame loopback done; session-level fault injection depends on P4,
   and the two/four handheld device matrix needs real hardware.
 - P6 `linkplay-bridge` — started as a separate crate (`crates/linkplay-bridge`): JSON-lines bridge over `LockstepEngine` for a V1 pair (host+joiner over TCP), with a stdio binary and in-memory duplex tests; room mode is not bridged yet.
