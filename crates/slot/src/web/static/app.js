@@ -15,7 +15,7 @@
   // Old bookmarks keep working after the menu merge: #achievements opens the
   // library's achievements view, #network and #about open a settings sub-tab.
   var TAB_ALIASES = { achievements: 'roms', network: 'settings', about: 'settings' };
-  var SETTINGS_TABS = ['general', 'backdrops', 'network', 'maintenance', 'about'];
+  var SETTINGS_TABS = ['general', 'sound', 'backdrops', 'network', 'maintenance', 'about'];
   var ROM_BATCH = 40;
   var SAVE_BATCH = 10;
   var EXPORT_PLAN_KEY = 'linkslot.exportPlan.v1';
@@ -754,6 +754,9 @@
     if (wanted === 'general') {
       loadWebSettings();
       loadClock();
+    } else if (wanted === 'sound') {
+      loadSwitchSfx();
+      loadBgm();
     } else if (wanted === 'backdrops') {
       loadBackdrops();
       loadMasks();
@@ -1541,6 +1544,8 @@
     if (connectButton) connectButton.disabled = !writable;
     var syncClock = $('syncWebClock');
     if (syncClock) syncClock.disabled = !writable;
+    var bgmInput = $('webBgmInput');
+    if (bgmInput) bgmInput.disabled = !writable || bgmState.uploading;
     var romCover = $('romReplaceCover');
     if (romCover) romCover.disabled = !writable;
     var boxFrontBusy = !!(
@@ -13447,10 +13452,302 @@
     }
   }
 
+  // --- Background-music settings and playlist ---
+  var bgmState = {
+    data: null,
+    uploading: false,
+    uploadingName: '',
+    previewPath: null
+  };
+
+  function bgmTracks() {
+    return bgmState.data && Array.isArray(bgmState.data.tracks)
+      ? bgmState.data.tracks
+      : [];
+  }
+
+  function bgmFormatBytes(bytes) {
+    var value = Number(bytes) || 0;
+    if (value < 1024) return value + ' B';
+    if (value < 1024 * 1024) return (value / 1024).toFixed(1) + ' KB';
+    return (value / (1024 * 1024)).toFixed(1) + ' MB';
+  }
+
+  function bgmSetStatus(message) {
+    if ($('webBgmStatus')) $('webBgmStatus').textContent = message || '';
+  }
+
+  function bgmStopPreview() {
+    var audio = $('webBgmPlayer');
+    bgmState.previewPath = null;
+    if (!audio) return;
+    audio.pause();
+    audio.removeAttribute('src');
+    try {
+      audio.load();
+    } catch (_) {}
+    audio.hidden = true;
+  }
+
+  function bgmTogglePreview(track) {
+    var audio = $('webBgmPlayer');
+    if (!audio || !track || !track.path) return;
+    if (bgmState.previewPath === track.path && !audio.paused) {
+      audio.pause();
+      bgmState.previewPath = null;
+      return;
+    }
+    bgmState.previewPath = track.path;
+    audio.hidden = false;
+    audio.src = '/api/bgm/file?path=' + encodeURIComponent(track.path) + '&t=' + Date.now();
+    audio.volume = 0.85;
+    var playing = audio.play();
+    if (playing && typeof playing.catch === 'function') {
+      playing.catch(function (error) {
+        bgmState.previewPath = null;
+        bgmSetStatus(t('web.bgm.previewFailed', { message: (error && error.message) || 'playback failed' }));
+      });
+    }
+  }
+
+  function bgmTrackRow(track) {
+    var row = document.createElement('div');
+    row.className = 'bgm-track';
+
+    var main = document.createElement('div');
+    main.className = 'bgm-track-main';
+    var name = document.createElement('span');
+    name.className = 'bgm-track-name';
+    name.textContent = track.name || track.path;
+    name.title = track.path || '';
+    var meta = document.createElement('span');
+    meta.className = 'bgm-track-meta';
+    var parts = [];
+    if (track.folder) parts.push(track.folder);
+    parts.push(String(track.format || '').toUpperCase());
+    parts.push(bgmFormatBytes(track.size));
+    meta.textContent = parts.join(' · ');
+    main.appendChild(name);
+    main.appendChild(meta);
+    row.appendChild(main);
+
+    var preview = document.createElement('button');
+    preview.type = 'button';
+    preview.className = 'btn';
+    preview.textContent = t('web.bgm.preview');
+    preview.addEventListener('click', function () { bgmTogglePreview(track); });
+    row.appendChild(preview);
+
+    var remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'btn danger';
+    remove.textContent = t('web.bgm.delete');
+    remove.disabled = !isWritable() || bgmState.uploading;
+    remove.addEventListener('click', function () { bgmDeleteTrack(track); });
+    row.appendChild(remove);
+    return row;
+  }
+
+  function bgmRender() {
+    var data = bgmState.data;
+    if (!data || !$('webBgmCard')) return;
+    var settings = data.state || {};
+    if ($('webBgmEnabled')) $('webBgmEnabled').checked = !!settings.enabled;
+    if ($('webBgmMode')) {
+      var mode = settings.mode || 'folder';
+      $('webBgmMode').value = mode;
+      if ($('webBgmMode').value !== mode) $('webBgmMode').value = 'folder';
+    }
+    if ($('webBgmVolume')) {
+      var volume = settings.volume === null || settings.volume === undefined
+        ? 'default'
+        : String(settings.volume);
+      $('webBgmVolume').value = volume;
+      if ($('webBgmVolume').value !== volume) $('webBgmVolume').value = 'default';
+    }
+    var maxMb = Number(data.max_mb) || 32;
+    if ($('webBgmUploadHint')) $('webBgmUploadHint').textContent = t('web.bgm.uploadHint', { mb: maxMb });
+    var tracks = bgmTracks();
+    if ($('webBgmSummary')) {
+      $('webBgmSummary').textContent = tracks.length
+        ? t('web.bgm.summary', { count: tracks.length, size: bgmFormatBytes(data.total_bytes || 0) })
+        : '';
+    }
+    if ($('webBgmEmpty')) $('webBgmEmpty').hidden = tracks.length > 0;
+    var list = $('webBgmTracks');
+    if (list) {
+      list.innerHTML = '';
+      tracks.forEach(function (track) { list.appendChild(bgmTrackRow(track)); });
+    }
+    if (bgmState.previewPath && !tracks.some(function (track) {
+      return track.path === bgmState.previewPath;
+    })) {
+      bgmStopPreview();
+    }
+  }
+
+  function loadBgm() {
+    if (!$('webBgmCard')) return Promise.resolve();
+    return api('/api/bgm')
+      .then(function (data) {
+        if (!data) return;
+        bgmState.data = data;
+        bgmRender();
+      })
+      .catch(function (error) {
+        bgmSetStatus(t('web.bgm.readFailed', { message: (error && error.message) || error }));
+      });
+  }
+
+  function bgmSetTracks(tracks, totalBytes) {
+    if (!bgmState.data || !Array.isArray(tracks)) return;
+    bgmState.data.tracks = tracks;
+    bgmState.data.track_count = tracks.length;
+    bgmState.data.total_bytes = Number.isFinite(Number(totalBytes))
+      ? Number(totalBytes)
+      : tracks.reduce(function (sum, track) { return sum + (Number(track.size) || 0); }, 0);
+  }
+
+  function saveBgmSettings(event) {
+    if (event) event.preventDefault();
+    if (!isWritable()) {
+      toast(t('web.settings.readonly'), 'warn');
+      return Promise.resolve();
+    }
+    if (!bgmState.data) return Promise.resolve();
+    var rawVolume = $('webBgmVolume') ? $('webBgmVolume').value : 'default';
+    var payload = {
+      enabled: !!($('webBgmEnabled') && $('webBgmEnabled').checked),
+      mode: $('webBgmMode') ? $('webBgmMode').value : 'folder',
+      volume: rawVolume === 'default' ? null : Number(rawVolume)
+    };
+    var status = $('webBgmSettingsStatus');
+    if (status) status.textContent = t('web.settings.saving');
+    return apiWrite('/api/bgm/settings', payload)
+      .then(function (result) {
+        if (result && result.state) bgmState.data.state = result.state;
+        bgmRender();
+        var message = t('web.bgm.saved');
+        if (status) status.textContent = message;
+        toast(message, 'ok');
+      })
+      .catch(function (error) {
+        var message = t('web.bgm.saveFailed', { message: (error && error.message) || error });
+        if (status) status.textContent = message;
+        showError(error, t('web.bgm.saveFailed', { message: '' }));
+      });
+  }
+
+  function bgmUploadAt(files, index, uploaded) {
+    if (index >= files.length) return Promise.resolve(uploaded);
+    var file = files[index];
+    var existing = bgmTracks().some(function (track) { return track.path === file.name; });
+    if (existing && !window.confirm(t('web.bgm.replaceConfirm', { name: file.name }))) {
+      return bgmUploadAt(files, index + 1, uploaded);
+    }
+    bgmState.uploadingName = file.name;
+    bgmSetStatus(t('web.bgm.uploading', {
+      current: index + 1,
+      total: files.length,
+      name: file.name
+    }));
+    return api('/api/bgm/upload?name=' + encodeURIComponent(file.name), {
+      method: 'PUT',
+      headers: {
+        'X-Slot-Web': '1',
+        'Content-Type': file.type || 'application/octet-stream'
+      },
+      body: file
+    }).then(function (result) {
+      if (result && result.tracks) bgmSetTracks(result.tracks);
+      return bgmUploadAt(files, index + 1, uploaded + 1);
+    });
+  }
+
+  function uploadBgmFiles(input) {
+    if (!input || !input.files || !input.files.length || bgmState.uploading) return;
+    var files = Array.prototype.slice.call(input.files);
+    input.value = '';
+    if (!isWritable()) {
+      toast(t('web.settings.readonly'), 'warn');
+      return;
+    }
+    var maxMb = Number(bgmState.data && bgmState.data.max_mb) || 32;
+    var maxBytes = (Number(bgmState.data && bgmState.data.max_bytes) || maxMb * 1024 * 1024);
+    for (var i = 0; i < files.length; i += 1) {
+      if (files[i].size > maxBytes) {
+        var tooLarge = t('web.bgm.tooLarge', { name: files[i].name, mb: maxMb });
+        bgmSetStatus(tooLarge);
+        toast(tooLarge, 'warn', 5000);
+        return;
+      }
+    }
+    bgmState.uploading = true;
+    bgmState.uploadingName = '';
+    bgmRender();
+    applyWritable();
+    bgmUploadAt(files, 0, 0)
+      .then(function (uploaded) {
+        bgmState.uploading = false;
+        return loadBgm().then(function () {
+          applyWritable();
+          if (uploaded > 0) {
+            var message = t('web.bgm.uploaded', { count: uploaded });
+            bgmSetStatus(message);
+            toast(message, 'ok');
+          }
+        });
+      })
+      .catch(function (error) {
+        var failedName = bgmState.uploadingName || '';
+        bgmState.uploading = false;
+        return loadBgm().then(function () {
+          applyWritable();
+          var message = t('web.bgm.uploadFailed', {
+            name: failedName,
+            message: (error && error.message) || error
+          });
+          bgmSetStatus(message);
+          showError(error, message);
+        });
+      });
+  }
+
+  function bgmDeleteTrack(track) {
+    if (!isWritable() || bgmState.uploading || !track || !track.path) return;
+    if (!window.confirm(t('web.bgm.deleteConfirm', { name: track.path }))) return;
+    bgmSetStatus(t('web.settings.saving'));
+    apiWrite('/api/bgm/delete', { path: track.path })
+      .then(function (result) {
+        if (bgmState.previewPath === track.path) bgmStopPreview();
+        if (result && result.tracks) bgmSetTracks(result.tracks);
+        bgmRender();
+        var message = t('web.bgm.deleted', { name: track.name || track.path });
+        bgmSetStatus(message);
+        toast(message, 'ok');
+      })
+      .catch(function (error) {
+        var message = t('web.bgm.deleteFailed', { message: (error && error.message) || error });
+        bgmSetStatus(message);
+        showError(error, message);
+      });
+  }
+
+  function bindBgmEvents() {
+    if (!$('webBgmCard')) return;
+    var form = $('webBgmSettingsForm');
+    if (form) form.addEventListener('submit', saveBgmSettings);
+    if ($('webBgmInput')) {
+      $('webBgmInput').addEventListener('change', function () { uploadBgmFiles(this); });
+    }
+    if ($('webBgmPlayer')) {
+      $('webBgmPlayer').addEventListener('ended', function () { bgmState.previewPath = null; });
+    }
+  }
+
   function loadWebSettings() {
     loadBootIntro();
     loadLedConfig();
-    loadSwitchSfx();
     return api('/api/settings')
       .then(function (data) {
         if (!data) return;
@@ -13892,6 +14189,7 @@
     }
     bindLedEvents();
     bindSwitchSfxEvents();
+    bindBgmEvents();
     var bootIntroForm = $('webBootIntroForm');
     if (bootIntroForm) {
       bootIntroForm.addEventListener('submit', function (event) {

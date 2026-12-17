@@ -569,6 +569,7 @@
   <section class="page" data-page="settings" hidden>
     <div class="page-switch" role="tablist" aria-label="设置分类" data-i18n-aria="web.settings.tabsAria">
       <button class="chip active" type="button" role="tab" aria-selected="true" data-settings-tab="general" aria-controls="settingsGeneral" data-i18n="web.settings.tabGeneral">通用</button>
+      <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="sound" aria-controls="settingsSound" data-i18n="web.settings.tabSound">声音设置</button>
       <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="backdrops" aria-controls="settingsBackdrops" data-i18n="web.settings.tabBackdrops">游戏平台设置</button>
       <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="network" aria-controls="settingsNetwork" data-i18n="web.nav.network">网络</button>
       <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="maintenance" aria-controls="settingsMaintenance" data-i18n="web.settings.tabMaintenance">维护</button>
@@ -884,6 +885,64 @@
           <button class="btn" type="button" id="webLedReset">恢复默认</button>
         </div>
         <p id="webLedStatus" class="hint" role="status"></p>
+      </section>
+      </div>
+    </div>
+
+    <div id="settingsSound" data-settings-panel="sound" role="tabpanel" hidden>
+      <div class="grid cols-2">
+      <section class="card" id="webBgmCard">
+        <h2 data-i18n="web.bgm.title">背景音乐</h2>
+        <p class="hint" data-i18n="web.bgm.hint">在掌机货架或主界面播放，进入游戏后自动停止。上传曲目后，开启背景音乐并保存，掌机即时生效。</p>
+        <form id="webBgmSettingsForm">
+          <div class="field">
+            <label class="check">
+              <input id="webBgmEnabled" type="checkbox">
+              <span data-i18n="web.bgm.enabledLabel">开启背景音乐</span>
+            </label>
+          </div>
+          <div class="field">
+            <label for="webBgmMode" data-i18n="web.bgm.modeLabel">播放模式</label>
+            <select id="webBgmMode">
+              <option value="folder" data-i18n="web.bgm.modeFolder">文件夹循环</option>
+              <option value="single" data-i18n="web.bgm.modeSingle">单曲循环</option>
+              <option value="shuffle" data-i18n="web.bgm.modeShuffle">随机播放</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="webBgmVolume" data-i18n="web.bgm.volumeLabel">背景音量</label>
+            <select id="webBgmVolume">
+              <option value="default" data-i18n="web.bgm.volumeSystem">跟随系统音量（默认）</option>
+              <option value="1">10%</option>
+              <option value="2">20%</option>
+              <option value="3">30%</option>
+              <option value="4">40%</option>
+              <option value="5">50%</option>
+              <option value="6">60%</option>
+              <option value="7">70%</option>
+              <option value="8">80%</option>
+              <option value="9">90%</option>
+              <option value="10">100%</option>
+            </select>
+          </div>
+          <div class="actions">
+            <button class="btn primary" type="submit" id="webBgmSave" data-i18n="web.bgm.save">保存背景音乐设置</button>
+          </div>
+          <p id="webBgmSettingsStatus" class="hint" role="status"></p>
+        </form>
+        <div class="bgm-library">
+          <h3 data-i18n="web.bgm.libraryTitle">背景音乐曲库</h3>
+          <p class="hint" id="webBgmUploadHint">支持 WAV、OGG、MP3，可一次选择多首上传；同名文件会替换。</p>
+          <div class="field">
+            <label for="webBgmInput" data-i18n="web.bgm.uploadLabel">上传背景音乐文件</label>
+            <input id="webBgmInput" type="file" multiple accept=".wav,.ogg,.mp3,audio/wav,audio/ogg,audio/mpeg">
+          </div>
+          <p id="webBgmSummary" class="hint"></p>
+          <div id="webBgmTracks" class="bgm-tracks"></div>
+          <p id="webBgmEmpty" class="hint bgm-empty" data-i18n="web.bgm.empty">BGM 文件夹里还没有音乐，先上传一首吧。</p>
+          <audio id="webBgmPlayer" class="bgm-player" controls hidden></audio>
+          <p id="webBgmStatus" class="hint" role="status"></p>
+        </div>
       </section>
       <section class="card" id="webSwitchSfxCard">
         <h2>平台切换音效</h2>

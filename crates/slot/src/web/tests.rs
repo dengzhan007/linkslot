@@ -5927,3 +5927,250 @@ fn one_bad_path_does_not_stop_the_other_deletes() {
     assert_eq!(failed[0]["path"], "Screenshots/GBA/Emerald/nope.png");
     assert!(!dir.path().join(&rel).exists());
 }
+
+fn bgm_test_wav(sample: i16) -> Vec<u8> {
+    let samples = vec![sample; 2_400];
+    crate::audio::switch_sfx::encode_wav_mono_48k(&samples)
+}
+
+#[test]
+fn bgm_upload_lists_previews_replaces_and_deletes_real_audio() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let wav = bgm_test_wav(1_000);
+
+    let initial = body_json(&get(&shared, "/api/bgm", ""));
+    assert_eq!(initial["tracks"].as_array().unwrap().len(), 0);
+    assert_eq!(initial["max_mb"], 32);
+    assert_eq!(initial["state"]["enabled"], false);
+    assert_eq!(initial["state"]["mode"], "folder");
+    assert!(initial["state"]["volume"].is_null());
+
+    let uploaded = put(
+        &shared,
+        "/api/bgm/upload",
+        "name=Theme%20One.WAV",
+        &wav,
+        true,
+    );
+    assert_eq!(uploaded.status, 200, "{}", body_text(&uploaded));
+    let saved = body_json(&uploaded);
+    assert_eq!(saved["replaced"], false);
+    assert_eq!(saved["track"]["path"], "Theme One.wav");
+    assert_eq!(saved["track"]["format"], "wav");
+    assert_eq!(saved["track"]["size"], wav.len());
+    assert!(dir.path().join("BGM/Theme One.wav").is_file());
+
+    // Re-uploading the same name replaces in place rather than duplicating.
+    let replaced = put(
+        &shared,
+        "/api/bgm/upload",
+        "name=Theme%20One.WAV",
+        &bgm_test_wav(-1_000),
+        true,
+    );
+    assert_eq!(replaced.status, 200, "{}", body_text(&replaced));
+    assert_eq!(body_json(&replaced)["replaced"], true);
+    assert_eq!(
+        std::fs::read(dir.path().join("BGM/Theme One.wav")).unwrap(),
+        bgm_test_wav(-1_000)
+    );
+
+    // Existing per-platform tracks are listed with their relative path too.
+    std::fs::create_dir_all(dir.path().join("BGM/GBA")).unwrap();
+    std::fs::write(dir.path().join("BGM/GBA/theme.ogg"), b"existing").unwrap();
+    let listed = body_json(&get(&shared, "/api/bgm", ""));
+    let tracks = listed["tracks"].as_array().unwrap();
+    assert_eq!(tracks.len(), 2, "{listed}");
+    assert!(tracks.iter().any(|row| row["path"] == "Theme One.wav"));
+    let nested = tracks
+        .iter()
+        .find(|row| row["path"] == "GBA/theme.ogg")
+        .unwrap();
+    assert_eq!(nested["folder"], "GBA");
+    assert_eq!(nested["format"], "ogg");
+
+    let preview = get(&shared, "/api/bgm/file", "path=Theme%20One.wav");
+    assert_eq!(preview.status, 200, "{}", body_text(&preview));
+    assert_eq!(preview.content_type, "audio/wav");
+    assert_eq!(preview.body, bgm_test_wav(-1_000));
+    assert!(preview
+        .headers
+        .iter()
+        .any(|(name, value)| name.eq_ignore_ascii_case("Cache-Control") && value == "no-store"));
+
+    let removed = post(
+        &shared,
+        "/api/bgm/delete",
+        serde_json::json!({"path": "Theme One.wav"}),
+        true,
+    );
+    assert_eq!(removed.status, 200, "{}", body_text(&removed));
+    assert!(!dir.path().join("BGM/Theme One.wav").exists());
+    assert!(dir.path().join("BGM/GBA/theme.ogg").is_file());
+    assert_eq!(body_json(&removed)["tracks"].as_array().unwrap().len(), 1);
+
+    let traversal = post(
+        &shared,
+        "/api/bgm/delete",
+        serde_json::json!({"path": "../Games/GB/Tetris.gb"}),
+        true,
+    );
+    assert_eq!(traversal.status, 404);
+    assert!(dir.path().join("Games/GB/Tetris.gb").is_file());
+}
+
+#[test]
+fn bgm_upload_rejects_guards_bad_audio_foreign_types_and_limits() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let wav = bgm_test_wav(500);
+
+    let guarded = put(&shared, "/api/bgm/upload", "name=guarded.wav", &wav, false);
+    assert_ne!(guarded.status, 200, "write guard must apply");
+    assert!(!dir.path().join("BGM/guarded.wav").exists());
+
+    let empty = put(&shared, "/api/bgm/upload", "name=empty.wav", b"", true);
+    assert_eq!(empty.status, 400);
+    let junk = put(
+        &shared,
+        "/api/bgm/upload",
+        "name=junk.mp3",
+        b"not really an audio file",
+        true,
+    );
+    assert_eq!(junk.status, 400, "{}", body_text(&junk));
+    let foreign = put(&shared, "/api/bgm/upload", "name=song.flac", &wav, true);
+    assert_eq!(foreign.status, 400);
+    assert_eq!(
+        body_json(&foreign)["error"],
+        "背景音乐仅支持 WAV、OGG、MP3"
+    );
+
+    // Browser paths are reduced to a safe basename inside BGM/.
+    let traversal_name = put(
+        &shared,
+        "/api/bgm/upload",
+        "name=..%2F..%2Fescape.wav",
+        &wav,
+        true,
+    );
+    assert_eq!(traversal_name.status, 200, "{}", body_text(&traversal_name));
+    assert_eq!(body_json(&traversal_name)["track"]["path"], "escape.wav");
+    assert!(dir.path().join("BGM/escape.wav").is_file());
+    assert!(!dir.path().join("escape.wav").exists());
+
+    // The effective ceiling is min(32 MB, configured general upload limit).
+    shared.set_upload_limit(1024 * 1024);
+    let oversized = vec![0u8; 1024 * 1024 + 1];
+    let too_big = put(
+        &shared,
+        "/api/bgm/upload",
+        "name=too-big.wav",
+        &oversized,
+        true,
+    );
+    assert_eq!(too_big.status, 413, "{}", body_text(&too_big));
+    assert!(!dir.path().join("BGM/too-big.wav").exists());
+    let info = body_json(&get(&shared, "/api/bgm", ""));
+    assert_eq!(info["max_mb"], 1);
+    assert_eq!(info["tracks"].as_array().unwrap().len(), 1);
+
+    // No temporary uploads survive rejected/failed writes.
+    let leftovers: Vec<String> = std::fs::read_dir(dir.path().join("BGM"))
+        .unwrap()
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
+        .filter(|name| name.starts_with(".bgm-upload"))
+        .collect();
+    assert!(leftovers.is_empty(), "temporary files left: {leftovers:?}");
+}
+
+#[test]
+fn bgm_upload_requires_an_authenticated_write_and_preview_checks_paths() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    assert_eq!(
+        get(&shared, "/api/bgm/file", "path=../secret.mp3").status,
+        404
+    );
+    let missing_delete = post(
+        &shared,
+        "/api/bgm/delete",
+        serde_json::json!({"path": "nope.wav"}),
+        false,
+    );
+    assert_ne!(missing_delete.status, 200);
+}
+
+#[test]
+fn bgm_settings_validate_and_queue_a_merged_live_request() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+
+    let saved = post(
+        &shared,
+        "/api/bgm/settings",
+        serde_json::json!({"enabled": true, "mode": "shuffle", "volume": 7}),
+        true,
+    );
+    assert_eq!(saved.status, 200, "{}", body_text(&saved));
+    let body = body_json(&saved);
+    assert_eq!(body["state"]["enabled"], true);
+    assert_eq!(body["state"]["mode"], "shuffle");
+    assert_eq!(body["state"]["volume"], 7);
+    let request = shared.take_bgm_request().expect("queued for App");
+    assert_eq!(request.enabled, Some(true));
+    assert_eq!(request.mode, Some(slot_store::BgmPlayMode::Shuffle));
+    assert_eq!(request.volume, Some(Some(7)));
+    assert!(shared.take_bgm_request().is_none(), "take consumes it");
+
+    // Multiple updates before the App consumes them are merged, including an
+    // explicit null meaning "follow system volume".
+    assert_eq!(
+        post(
+            &shared,
+            "/api/bgm/settings",
+            serde_json::json!({"mode": "single"}),
+            true,
+        )
+        .status,
+        200
+    );
+    assert_eq!(
+        post(
+            &shared,
+            "/api/bgm/settings",
+            serde_json::json!({"volume": null}),
+            true,
+        )
+        .status,
+        200
+    );
+    let merged = shared.take_bgm_request().unwrap();
+    assert_eq!(merged.enabled, None);
+    assert_eq!(merged.mode, Some(slot_store::BgmPlayMode::SingleLoop));
+    assert_eq!(merged.volume, Some(None));
+
+    for bad in [
+        serde_json::json!({}),
+        serde_json::json!({"enabled": "yes"}),
+        serde_json::json!({"mode": "backwards"}),
+        serde_json::json!({"volume": 0}),
+        serde_json::json!({"volume": 11}),
+        serde_json::json!({"volume": "default"}),
+    ] {
+        let response = post(&shared, "/api/bgm/settings", bad.clone(), true);
+        assert_eq!(response.status, 400, "{bad} -> {}", body_text(&response));
+    }
+    assert!(shared.take_bgm_request().is_none());
+
+    let guarded = post(
+        &shared,
+        "/api/bgm/settings",
+        serde_json::json!({"enabled": false}),
+        false,
+    );
+    assert_ne!(guarded.status, 200);
+    assert!(shared.take_bgm_request().is_none());
+}

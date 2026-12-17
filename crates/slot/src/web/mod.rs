@@ -31,6 +31,7 @@ mod logs;
 mod masks;
 mod backdrops;
 mod bezels;
+mod bgm;
 mod boot_intro;
 mod sfx;
 mod mod_docs;
@@ -61,6 +62,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use http::{Method, Request, Response};
+pub(crate) use bgm::BgmRequest;
 
 /// First port tried by [`WebServer::start`].
 pub const PORT_START: u16 = 8080;
@@ -127,6 +129,9 @@ pub(crate) struct Shared {
     /// frame so the live `Power`/`SlotState` stay authoritative instead of two
     /// writers racing over `slot.state`.
     pub(crate) clock_request: Mutex<Option<(i64, i16)>>,
+    /// Live background-music switches from `POST /api/bgm/settings`; the app
+    /// applies them to its authoritative `SlotState` on the next frame.
+    pub(crate) bgm_request: Mutex<Option<bgm::BgmRequest>>,
     /// The canvas the frontend draws on (720×480 / 640×480 / 720×720).  A mask
     /// is authored at exactly this size, so the editor and the upload check
     /// both need it.
@@ -168,6 +173,7 @@ impl Shared {
             network_cache: Mutex::new(None),
             storage_cache: Mutex::new(None),
             clock_request: Mutex::new(None),
+            bgm_request: Mutex::new(None),
             canvas,
         })
     }
@@ -200,6 +206,13 @@ impl Shared {
 
     pub(crate) fn set_upload_limit(&self, bytes: usize) {
         self.upload_limit.store(bytes, Ordering::Relaxed);
+    }
+
+    pub(crate) fn take_bgm_request(&self) -> Option<BgmRequest> {
+        self.bgm_request
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take()
     }
 
     pub(crate) fn wallpaper_effects(&self) -> settings::WallpaperEffects {
@@ -374,6 +387,10 @@ impl WebServer {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .take()
+    }
+
+    pub(crate) fn take_bgm_request(&self) -> Option<BgmRequest> {
+        self.shared.take_bgm_request()
     }
 
     /// Stop accepting connections and join the accept thread.  Idempotent.

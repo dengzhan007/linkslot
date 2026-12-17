@@ -736,6 +736,15 @@ mod tests {
             "webAutoTime",
             "webForceTimeField",
             "webForceTime",
+            "settingsSound",
+            "webBgmCard",
+            "webBgmEnabled",
+            "webBgmMode",
+            "webBgmVolume",
+            "webBgmSave",
+            "webBgmInput",
+            "webBgmTracks",
+            "webBgmPlayer",
         ] {
             assert!(
                 INDEX_HTML.contains(&format!("id=\"{id}\"")),
@@ -748,6 +757,10 @@ mod tests {
         assert!(APP_JS.contains("function syncWebClock"));
         assert!(APP_JS.contains("function updateClockControls"));
         assert!(APP_JS.contains("auto_sync_time"));
+        assert!(APP_JS.contains("function loadBgm"));
+        assert!(APP_JS.contains("function uploadBgmFiles"));
+        assert!(APP_JS.contains("/api/bgm/upload"));
+        assert!(APP_JS.contains("'sound'"));
         assert!(APP_JS.contains("function refreshClockIfVisible"));
         assert!(APP_JS.contains("loadWebSettings"));
         assert!(APP_JS.contains("bindSettings"));

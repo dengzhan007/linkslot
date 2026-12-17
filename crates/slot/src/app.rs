@@ -18537,6 +18537,20 @@ impl App {
         self.hud.toast(Toast::ClockSynced, self.now());
     }
 
+    /// Apply a Web background-music settings request to the live SlotState.
+    /// The next sync tick updates the BGM worker and persists the new values.
+    fn apply_web_bgm_request(&mut self, request: crate::web::BgmRequest) {
+        if request.apply(&mut self.state) {
+            self.persist();
+        }
+    }
+
+    fn poll_web_bgm(&mut self) {
+        if let Some(request) = self.web.as_ref().and_then(|web| web.take_bgm_request()) {
+            self.apply_web_bgm_request(request);
+        }
+    }
+
     fn web_popup_input(&mut self, action: Action) {
         if matches!(&self.web_popup, Some(WebPopup::Starting)) {
             if matches!(
@@ -18559,6 +18573,7 @@ impl App {
     pub(crate) fn stop_web(&mut self) {
         // Do not lose a clock request queued in the last frame before closing.
         self.poll_web_clock();
+        self.poll_web_bgm();
         self.poll_web_wallpaper_effects();
         let library_changed = self
             .web
@@ -20098,6 +20113,7 @@ impl App {
         self.poll_web_start();
         if self.web.is_some() {
             self.poll_web_clock();
+            self.poll_web_bgm();
             self.poll_web_wallpaper_effects();
         }
         self.poll_led_controller();
@@ -34450,6 +34466,42 @@ mod clock_sync_tests {
         app.reload_clock_settings();
         assert!(!app.auto_sync_time);
         assert!(!app.force_network_time, "关闭自动校时后强制覆盖不再生效");
+    }
+}
+
+#[cfg(test)]
+mod web_bgm_tests {
+    use super::*;
+
+    #[test]
+    fn web_bgm_settings_change_the_live_state_and_survive_a_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new(Vec::new());
+        app.root = Some(dir.path().to_path_buf());
+        assert!(!app.state.bgm_enabled);
+
+        app.apply_web_bgm_request(crate::web::BgmRequest {
+            enabled: Some(true),
+            mode: Some(slot_store::BgmPlayMode::Shuffle),
+            volume: Some(Some(7)),
+        });
+        assert!(app.state.bgm_enabled);
+        assert_eq!(app.state.bgm_mode, slot_store::BgmPlayMode::Shuffle);
+        assert_eq!(app.state.bgm_volume, Some(7));
+        let saved = slot_store::read_slot_state(dir.path());
+        assert!(saved.bgm_enabled, "the change must be persisted for the next boot");
+        assert_eq!(saved.bgm_mode, slot_store::BgmPlayMode::Shuffle);
+        assert_eq!(saved.bgm_volume, Some(7));
+
+        // A partial request only changes volume; null means follow system.
+        app.apply_web_bgm_request(crate::web::BgmRequest {
+            volume: Some(None),
+            ..Default::default()
+        });
+        assert!(app.state.bgm_enabled);
+        assert_eq!(app.state.bgm_mode, slot_store::BgmPlayMode::Shuffle);
+        assert_eq!(app.state.bgm_volume, None);
+        assert_eq!(slot_store::read_slot_state(dir.path()).bgm_volume, None);
     }
 }
 

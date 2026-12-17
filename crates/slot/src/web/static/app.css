@@ -3397,3 +3397,70 @@ body.shot-open { overflow: hidden; }
     grid-template-columns: 78px minmax(0, 1fr) auto auto;
   }
 }
+
+/* Background-music settings card */
+.bgm-library {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(127, 127, 127, 0.18);
+}
+.bgm-library h3 {
+  margin: 0 0 6px;
+  font-size: 15px;
+  font-weight: 650;
+}
+.bgm-tracks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 380px;
+  overflow-y: auto;
+  margin-top: 8px;
+  padding-right: 2px;
+}
+.bgm-track {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 6px;
+  align-items: center;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: rgba(127, 127, 127, 0.06);
+}
+.bgm-track-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.bgm-track-name {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bgm-track-meta {
+  font-size: 12px;
+  opacity: 0.78;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bgm-track .btn {
+  padding: 4px 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.bgm-empty {
+  margin-top: 8px;
+}
+.bgm-player {
+  width: 100%;
+  margin-top: 10px;
+}
+@media (max-width: 540px) {
+  .bgm-track {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+  }
+}
