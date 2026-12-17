@@ -16,6 +16,7 @@ pub mod handshake;
 pub mod keepalive;
 pub mod link_control;
 pub mod pairing;
+pub mod pause;
 pub mod roster;
 pub mod starter;
 pub mod timing;

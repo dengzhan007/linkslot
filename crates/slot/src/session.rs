@@ -2054,23 +2054,24 @@ impl Session {
         if let Some(emu) = &self.emu {
             emu.set_fast_steps(u32::from(self.app.ff_speed()));
             emu.set_ff_sound(self.app.ff_sound());
-            // One pause reason wins, and it is logged when it changes: "why is
-            // the linked game not stepping" is the first question a link bug
-            // asks.
-            let pause = if self.inserting() {
-                Some("inserting")
-            } else if self.ejecting() {
-                Some("ejecting")
-            } else if self.showing_polaroids() {
-                Some("polaroids")
-            } else if self.dozing() {
-                Some("doze")
-            } else if self.link_handshake.is_some() {
-                Some("handshake")
-            } else if self.held() && !self.app.link_paired() && !self.app.room_started() {
-                Some("menu")
-            } else {
-                None
+            // One pause reason wins, in the priority order owned by LinkPlay
+            // (`linkplay::session::pause`); it is logged when it changes: "why
+            // is the linked game not stepping" is the first question a link bug asks.
+            use linkplay::session::pause::{CoreSpeed, PaceInputs};
+            let speed = linkplay::session::pause::core_speed(PaceInputs {
+                inserting: self.inserting(),
+                ejecting: self.ejecting(),
+                polaroids: self.showing_polaroids(),
+                dozing: self.dozing(),
+                handshake: self.link_handshake.is_some(),
+                held: self.held(),
+                link_paired: self.app.link_paired(),
+                room_started: self.app.room_started(),
+                fast_forwarding: self.actually_fast_forwarding(),
+            });
+            let pause: Option<&'static str> = match speed {
+                CoreSpeed::Paused(reason) => Some(reason.as_str()),
+                CoreSpeed::Fast | CoreSpeed::Normal => None,
             };
             if pause != self.speed_note {
                 match pause {
@@ -2089,19 +2090,16 @@ impl Session {
                 }
                 self.speed_note = pause;
             }
-            emu.set_speed(if pause.is_some() {
-                Speed::Paused
-            } else if self.actually_fast_forwarding() {
-                Speed::Fast
-            } else {
-                Speed::Normal
+            emu.set_speed(match speed {
+                CoreSpeed::Paused(_) => Speed::Paused,
+                CoreSpeed::Fast => Speed::Fast,
+                CoreSpeed::Normal => Speed::Normal,
             });
             emu.set_rewinding(self.actually_rewinding());
             emu.set_turbo(self.app.turbo());
             emu.set_rewind_recording(self.app.records_rewind());
         }
     }
-
     fn no_core() -> bool {
         std::env::var_os("SLOT_NO_CORE").is_some_and(|v| v != "0")
     }
