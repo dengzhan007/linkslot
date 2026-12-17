@@ -2966,107 +2966,118 @@ impl Session {
             }
         }
         for (seat, frame) in frames {
-            if let Some((assigned, capacity)) = crate::cable::decode_seat(&frame) {
-                // Once the room has started the seat is settled: a late SEAT
-                // must not knock the joiner back to the room page.
-                if self.room_remote_start || self.app.room_started() {
-                    crate::link_log::debug(format!(
-                        "room: ignoring seat packet assigned={assigned} after start"
-                    ));
-                    continue;
-                }
-                crate::link_log::debug(format!(
-                    "room: seat packet assigned={assigned} capacity={capacity}"
-                ));
-                self.app.set_room_seat(assigned, capacity);
-            } else if let Some(name) = crate::cable::decode_name(&frame) {
-                // The name packet repeats until the room arms; only a change
-                // is worth a log line, a roster update or a peer rename.
-                let slot = seat as usize;
-                let seen = self.room_seen_name.get(slot).and_then(|v| v.as_deref());
-                if seen != Some(name.as_str()) {
-                    crate::link_log::debug(format!("room: seat {seat} name={name:?}"));
-                    if let Some(entry) = self.room_seen_name.get_mut(slot) {
-                        *entry = Some(name.clone());
-                    }
-                    if self.app.link_client_id() == Some(0) {
-                        self.app.room_peer_joined(seat, Some(&name));
-                        // A joiner that just arrived still needs the roster
-                        // even when nobody's name changed.
-                        self.room_broadcasts.reset_roster();
-                    } else {
-                        self.app.set_link_peer(&name);
-                    }
-                }
-            } else if let Some(ready) = crate::cable::decode_room_ready(&frame) {
-                let slot = seat as usize;
-                if self.room_seen_ready.get(slot).copied() != Some(ready) {
-                    crate::link_log::debug(format!("room: seat {seat} ready packet={ready}"));
-                    if let Some(entry) = self.room_seen_ready.get_mut(slot) {
-                        *entry = ready;
-                    }
-                    if ready && self.app.link_client_id() == Some(0) {
-                        self.app.room_peer_ready(seat);
-                        self.room_broadcasts.reset_roster();
-                    }
-                }
-            } else if let Some(state) = crate::cable::decode_room_preview(&frame) {
-                if self.app.link_client_id() != Some(0) {
-                    if let Some(emu) = &self.emu {
+            use linkplay::session::room_wire::RoomWireFrame;
+            match linkplay::session::room_wire::classify_room_frame(&frame) {
+                RoomWireFrame::Seat { assigned, capacity } => {
+                    // Once the room has started the seat is settled: a late SEAT
+                    // must not knock the joiner back to the room page.
+                    if self.room_remote_start || self.app.room_started() {
                         crate::link_log::debug(format!(
-                            "room: applying host preview bytes={}",
-                            state.len()
+                            "room: ignoring seat packet assigned={assigned} after start"
                         ));
-                        emu.request_load(state.to_vec());
+                        continue;
+                    }
+                    crate::link_log::debug(format!(
+                        "room: seat packet assigned={assigned} capacity={capacity}"
+                    ));
+                    self.app.set_room_seat(assigned, capacity);
+                }
+                RoomWireFrame::Name(name) => {
+                    // The name packet repeats until the room arms; only a change
+                    // is worth a log line, a roster update or a peer rename.
+                    let slot = seat as usize;
+                    let seen = self.room_seen_name.get(slot).and_then(|v| v.as_deref());
+                    if seen != Some(name.as_str()) {
+                        crate::link_log::debug(format!("room: seat {seat} name={name:?}"));
+                        if let Some(entry) = self.room_seen_name.get_mut(slot) {
+                            *entry = Some(name.clone());
+                        }
+                        if self.app.link_client_id() == Some(0) {
+                            self.app.room_peer_joined(seat, Some(&name));
+                            // A joiner that just arrived still needs the roster
+                            // even when nobody's name changed.
+                            self.room_broadcasts.reset_roster();
+                        } else {
+                            self.app.set_link_peer(&name);
+                        }
                     }
                 }
-            } else if crate::cable::is_room_leave(&frame) {
-                if self.app.link_client_id() == Some(0) {
-                    crate::link_log::debug(format!("room: seat {seat} left cleanly"));
-                    if let Some(at) = self.room_wires.iter().position(|(s, _)| *s == seat) {
-                        self.room_wires.remove(at);
+                RoomWireFrame::Ready(ready) => {
+                    let slot = seat as usize;
+                    if self.room_seen_ready.get(slot).copied() != Some(ready) {
+                        crate::link_log::debug(format!("room: seat {seat} ready packet={ready}"));
+                        if let Some(entry) = self.room_seen_ready.get_mut(slot) {
+                            *entry = ready;
+                        }
+                        if ready && self.app.link_client_id() == Some(0) {
+                            self.app.room_peer_ready(seat);
+                            self.room_broadcasts.reset_roster();
+                        }
                     }
-                    let lost = crate::cable::seat_lost_packet(seat);
-                    for (_, wire) in &mut self.room_wires {
-                        wire.send(NETPACKET_RELIABLE, &lost);
+                }
+                RoomWireFrame::Preview(state) => {
+                    if self.app.link_client_id() != Some(0) {
+                        if let Some(emu) = &self.emu {
+                            crate::link_log::debug(format!(
+                                "room: applying host preview bytes={}",
+                                state.len()
+                            ));
+                            emu.request_load(state);
+                        }
+                    }
+                }
+                RoomWireFrame::Leave => {
+                    if self.app.link_client_id() == Some(0) {
+                        crate::link_log::debug(format!("room: seat {seat} left cleanly"));
+                        if let Some(at) = self.room_wires.iter().position(|(s, _)| *s == seat) {
+                            self.room_wires.remove(at);
+                        }
+                        let lost = crate::cable::seat_lost_packet(seat);
+                        for (_, wire) in &mut self.room_wires {
+                            wire.send(NETPACKET_RELIABLE, &lost);
+                        }
+                        self.app.room_peer_lost(seat);
+                        self.app.release_room_seat(seat);
+                        self.room_broadcasts.reset_roster();
+                        self.room_join_at = if self.room_wires.is_empty() {
+                            None
+                        } else {
+                            self.room_join_at
+                        };
+                    }
+                }
+                RoomWireFrame::Start => {
+                    crate::link_log::debug(format!("room: start packet from seat {seat}"));
+                    self.room_remote_start = true;
+                    self.app.room_remote_start();
+                }
+                RoomWireFrame::GameStart(start) => {
+                    if self.app.link_client_id() == Some(0) {
+                        self.app.room_peer_game(seat, Some(start));
+                    } else {
+                        self.app.set_peer_game(Some(start));
+                    }
+                }
+                RoomWireFrame::Roster(entries) => {
+                    self.app.apply_room_roster(&entries);
+                }
+                RoomWireFrame::End => {
+                    crate::link_log::debug(format!("room: end packet from seat {seat}"));
+                    if self.app.link_client_id() != Some(0) {
+                        self.app.room_late_join();
+                        self.end_room();
+                        return;
                     }
                     self.app.room_peer_lost(seat);
-                    self.app.release_room_seat(seat);
-                    self.room_broadcasts.reset_roster();
-                    self.room_join_at = if self.room_wires.is_empty() {
-                        None
-                    } else {
-                        self.room_join_at
-                    };
                 }
-            } else if crate::cable::is_room_start(&frame) {
-                crate::link_log::debug(format!("room: start packet from seat {seat}"));
-                self.room_remote_start = true;
-                self.app.room_remote_start();
-            } else if let Some(start) = crate::cable::decode_game_start(&frame) {
-                if self.app.link_client_id() == Some(0) {
-                    self.app.room_peer_game(seat, Some(start));
-                } else {
-                    self.app.set_peer_game(Some(start));
+                RoomWireFrame::Cable => {
+                    // A cable frame (hello, state chunks, the first pads) landed on
+                    // a room wire before the attach.  Hold it for the runtime that
+                    // gets the socket; dropping it left both sides waiting forever.
+                    self.buffer_room_frame(seat, frame);
                 }
-            } else if let Some(entries) = crate::cable::decode_roster(&frame) {
-                self.app.apply_room_roster(&entries);
-            } else if crate::cable::is_room_end(&frame) {
-                crate::link_log::debug(format!("room: end packet from seat {seat}"));
-                if self.app.link_client_id() != Some(0) {
-                    self.app.room_late_join();
-                    self.end_room();
-                    return;
-                }
-                self.app.room_peer_lost(seat);
-            } else {
-                // A cable frame (hello, state chunks, the first pads) landed on
-                // a room wire before the attach.  Hold it for the runtime that
-                // gets the socket; dropping it left both sides waiting forever.
-                self.buffer_room_frame(seat, frame);
             }
         }
-
         if self.app.link_client_id() == Some(0) {
             if let Some(seat) = self.app.take_room_kick() {
                 if let Some(at) = self.room_wires.iter().position(|(s, _)| *s == seat) {
