@@ -182,6 +182,39 @@ impl CrossAttempt {
     }
 }
 
+/// A finished cross-version attempt: the pair identity, both game names and
+/// the final evidence record for the trust store.
+#[derive(Clone, Debug)]
+pub struct FinishedCross {
+    pub pair: PairId,
+    pub own: String,
+    pub peer: String,
+    pub result: CrossResult,
+}
+
+impl crate::session::state::Session {
+    /// End the current cross-version attempt at `now`. `counters` is the
+    /// newest `(rx, tx)` byte counters from the emulator (or `None` to use the
+    /// last observed ones). Takes `cross`, finishes its evidence clock and
+    /// returns the record for the trust store, or `None` when no cross-version
+    /// attempt is active.
+    pub fn finish_cross_attempt(
+        &mut self,
+        now: Instant,
+        counters: Option<(u64, u64)>,
+    ) -> Option<FinishedCross> {
+        let cross = self.cross.take()?;
+        let (rx, tx) = counters.unwrap_or_else(|| cross.evidence.last_bytes());
+        let result = cross.evidence.finish(now, rx, tx);
+        Some(FinishedCross {
+            pair: cross.pair,
+            own: cross.own,
+            peer: cross.peer,
+            result,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -325,6 +358,55 @@ mod tests {
         assert_eq!(result.bytes, 5020);
         assert_eq!(result.secs, 5);
         assert_eq!(result.outcome, Outcome::Data);
+    }
+
+    #[test]
+    fn finishing_a_cross_attempt_takes_it_and_reports_the_trust_evidence() {
+        use crate::session::state::Session;
+        let t0 = Instant::now();
+        let mut session = Session::new(t0);
+        // No attempt active: nothing to finish.
+        assert!(session.finish_cross_attempt(t0, None).is_none());
+        let mut own = game(0, 1, [1; 32]);
+        own.name = "Ruby".into();
+        let mut peer = game(0, 1, [2; 32]);
+        peer.name = "Sapphire".into();
+        let pair = session.begin_cross_attempt(&own, &peer, t0);
+        // First data at 100 ms, observed through the session's attempt.
+        assert_eq!(
+            session
+                .cross
+                .as_mut()
+                .unwrap()
+                .evidence
+                .observe(t0 + Duration::from_millis(100), 3, 4),
+            Some(100)
+        );
+        // Finishing without fresh counters uses the last observed ones.
+        let done = session
+            .finish_cross_attempt(t0 + Duration::from_secs(2), None)
+            .expect("attempt finished");
+        assert_eq!(done.pair, pair);
+        assert_eq!(done.own, "Ruby");
+        assert_eq!(done.peer, "Sapphire");
+        assert_eq!(done.result.outcome, Outcome::Data);
+        assert_eq!(done.result.bytes, 7);
+        assert_eq!(done.result.secs, 2);
+        assert_eq!(done.result.first_data_ms, 100);
+        assert!(session.cross.is_none(), "the attempt was taken");
+
+        // Explicit newest counters: silence for under two seconds is Network,
+        // and a byte count that only appears at the end is still Data.
+        assert_eq!(session.begin_cross_attempt(&own, &peer, t0), pair);
+        let silent = session.finish_cross_attempt(t0 + Duration::from_secs(1), Some((0, 0)));
+        assert_eq!(silent.unwrap().result.outcome, Outcome::Network);
+        session.begin_cross_attempt(&own, &peer, t0);
+        let late = session
+            .finish_cross_attempt(t0 + Duration::from_secs(1), Some((2, 5)))
+            .unwrap();
+        assert_eq!(late.result.outcome, Outcome::Data);
+        assert_eq!(late.result.bytes, 7);
+        assert_eq!(late.result.first_data_ms, 0);
     }
 
     #[test]

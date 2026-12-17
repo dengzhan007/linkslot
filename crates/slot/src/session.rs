@@ -2534,31 +2534,32 @@ impl Session {
 
     /// The pair is gone: record the evidence and let the app ask its verdict.
     fn finish_cross(&mut self) {
-        let Some(cross) = self.link_session.cross.take() else {
+        if self.link_session.cross.is_none() {
+            return;
+        }
+        let counters = self.emu.as_ref().map(EmuHandle::link_bytes);
+        let Some(done) = self
+            .link_session
+            .finish_cross_attempt(Instant::now(), counters)
+        else {
             return;
         };
-        let last = self
-            .emu
-            .as_ref()
-            .map(EmuHandle::link_bytes)
-            .unwrap_or(cross.evidence.last_bytes());
-        let result = cross.evidence.finish(Instant::now(), last.0, last.1);
         self.app.set_link_cross(false, false);
         self.app.set_link_data(crate::app::LinkDataState::Unknown);
         self.app.finish_cross(
-            &cross.pair,
-            &cross.own,
-            &cross.peer,
-            result.outcome,
-            result.bytes,
-            result.secs,
-            result.first_data_ms,
+            &done.pair,
+            &done.own,
+            &done.peer,
+            done.result.outcome,
+            done.result.bytes,
+            done.result.secs,
+            done.result.first_data_ms,
         );
         crate::link_log::debug(format!(
             "link: cross-version ended outcome={} bytes={} secs={}",
-            result.outcome.as_str(),
-            result.bytes,
-            result.secs
+            done.result.outcome.as_str(),
+            done.result.bytes,
+            done.result.secs
         ));
     }
     /// Assemble a four-pad room and, once everyone is on the same cart, hand
