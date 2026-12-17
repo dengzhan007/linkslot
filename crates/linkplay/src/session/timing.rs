@@ -89,6 +89,25 @@ impl ArmClock {
         self.progress_seen
     }
 }
+/// Whether a single-machine / arcade pair that is already attached should retry
+/// the attach: its peer HELLO never arrived within `hello_wait(four_pad_capable)`.
+/// `attached_for` is how long ago the attach happened (`None` if not attached),
+/// `peer_hello_missing` says the emulator still has no peer HELLO.
+pub fn hello_overdue(
+    single_machine_pair: bool,
+    attached_for: Option<Duration>,
+    peer_hello_missing: bool,
+    four_pad_capable: bool,
+) -> bool {
+    if !single_machine_pair {
+        return false;
+    }
+    let Some(elapsed) = attached_for else {
+        return false;
+    };
+    peer_hello_missing && elapsed >= hello_wait(four_pad_capable)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -186,5 +205,50 @@ mod tests {
             clock.stalled_for(attach + Duration::from_millis(400), 778),
             Duration::ZERO
         );
+    }
+
+    #[test]
+    fn hello_overdue_only_for_an_attached_single_machine_pair_missing_the_hello() {
+        // A paired GBA link never uses HELLO, so it is never overdue.
+        assert!(!hello_overdue(
+            false,
+            Some(Duration::from_secs(60)),
+            true,
+            true
+        ));
+        // No attach yet.
+        assert!(!hello_overdue(true, None, true, false));
+        // Peer HELLO already arrived.
+        assert!(!hello_overdue(
+            true,
+            Some(Duration::from_secs(60)),
+            false,
+            false
+        ));
+        // Standard pair waits 2 s; a four-pad-capable game waits 8 s.
+        assert!(!hello_overdue(
+            true,
+            Some(Duration::from_millis(1999)),
+            true,
+            false
+        ));
+        assert!(hello_overdue(
+            true,
+            Some(Duration::from_secs(2)),
+            true,
+            false
+        ));
+        assert!(!hello_overdue(
+            true,
+            Some(Duration::from_millis(7999)),
+            true,
+            true
+        ));
+        assert!(hello_overdue(
+            true,
+            Some(Duration::from_secs(8)),
+            true,
+            true
+        ));
     }
 }

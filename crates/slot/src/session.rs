@@ -3959,18 +3959,16 @@ impl Session {
     /// cable has been attached for a while and no hello arrived, hand it back
     /// and retry.
     fn hello_overdue(&self) -> bool {
-        let wait = linkplay::session::timing::hello_wait(self.app.four_pad_capable());
-        if !(self.app.single_machine_link() || self.app.arcade_link()) {
-            return false;
-        }
-        let Some(at) = self.attached_at else {
-            return false;
-        };
         let missing = self
             .emu
             .as_ref()
             .is_some_and(|emu| emu.peer_hello().is_none());
-        missing && at.elapsed() >= wait
+        linkplay::session::timing::hello_overdue(
+            self.app.single_machine_link() || self.app.arcade_link(),
+            self.attached_at.map(|at| at.elapsed()),
+            missing,
+            self.app.four_pad_capable(),
+        )
     }
 
     fn poll_handshake(&mut self) {
