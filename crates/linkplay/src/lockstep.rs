@@ -29,6 +29,11 @@ use crate::transport::{Channel, NETPACKET_RELIABLE};
 
 /// How many ticks the host waits for READY before repeating the state chunks.
 pub const STATE_RESEND_TICKS: u32 = 30;
+/// With progress-aware resend: how long the socket may stop writing before
+/// the host repeats the state chunks.
+pub const STATE_RESEND_AFTER: Duration = Duration::from_secs(3);
+/// With progress-aware resend: at most this many repeats per hand-over.
+pub const STATE_RESEND_MAX: u8 = 4;
 /// How many ticks without the peer's HELLO before repeating our own.
 pub const HELLO_RESEND_TICKS: u32 = 30;
 
@@ -41,6 +46,13 @@ pub struct LockstepEngine {
     hello_sent: bool,
     state_sent: bool,
     waiting_state_ticks: u32,
+    /// Frontend worker behaviour: repeat state chunks only when a fully
+    /// written hand-over stops making write progress.
+    progress_resend: bool,
+    state_resends: u8,
+    state_written_base: u64,
+    state_written_seen: u64,
+    state_progress_at: Instant,
     ended: Option<EndReason>,
     resyncs: u32,
     playing_announced: bool,
@@ -79,6 +91,11 @@ impl LockstepEngine {
             hello_sent: false,
             state_sent: false,
             waiting_state_ticks: 0,
+            progress_resend: false,
+            state_resends: 0,
+            state_written_base: 0,
+            state_written_seen: 0,
+            state_progress_at: Instant::now(),
             ended: None,
             resyncs: 0,
             playing_announced: false,
@@ -112,6 +129,14 @@ impl LockstepEngine {
     /// surfaces received RESYNC frames through `take_session_frames()`.
     pub fn set_auto_rearm(&mut self, enabled: bool) {
         self.auto_rearm = enabled;
+    }
+
+    /// Use the frontend worker's progress-aware state resend: the host only
+    /// repeats the chunks after all of them have been written and the socket
+    /// has then made no write progress for [`STATE_RESEND_AFTER`] (at most
+    /// [`STATE_RESEND_MAX`] repeats). Off by default (tick-based resend).
+    pub fn set_progress_aware_state_resend(&mut self, enabled: bool) {
+        self.progress_resend = enabled;
     }
 
     /// State bytes accepted by the cable so far (hand-over progress).
@@ -202,16 +227,12 @@ impl LockstepEngine {
 
     /// Whether the peer closed the attached wire.
     pub fn wire_is_closed(&self) -> bool {
-        self.wire
-            .as_ref()
-            .is_some_and(|wire| wire.is_closed())
+        self.wire.as_ref().is_some_and(|wire| wire.is_closed())
     }
 
     /// Whether the peer sent its end-of-session marker on the attached wire.
     pub fn wire_peer_ended(&self) -> bool {
-        self.wire
-            .as_ref()
-            .is_some_and(|wire| wire.peer_ended())
+        self.wire.as_ref().is_some_and(|wire| wire.peer_ended())
     }
 
     /// Throw away the current lockstep generation and wait for a fresh state
@@ -363,6 +384,10 @@ impl Engine for LockstepEngine {
                     single_payload(&cart, sav.as_deref())
                 }
             };
+            self.state_written_base = self.wire_state_bytes_out();
+            self.state_written_seen = self.state_written_base;
+            self.state_progress_at = Instant::now();
+            self.state_resends = 0;
             let packets = state_packets(&payload);
             self.cable.remember_state(packets.clone());
             for packet in &packets {
@@ -379,11 +404,39 @@ impl Engine for LockstepEngine {
         // the chunks periodically so a slow joiner is never left at chunk 0.
         if !self.cable.armed() {
             if self.player == 0 {
-                self.waiting_state_ticks = self.waiting_state_ticks.saturating_add(1);
-                if self.waiting_state_ticks.is_multiple_of(STATE_RESEND_TICKS) {
-                    let resend: Vec<Vec<u8>> = self.cable.state_packets_to_resend().to_vec();
-                    for packet in &resend {
-                        self.send(packet);
+                if self.progress_resend {
+                    let written = self.wire_state_bytes_out();
+                    if written != self.state_written_seen {
+                        self.state_written_seen = written;
+                        self.state_progress_at = Instant::now();
+                    }
+                    let total: u64 = self
+                        .cable
+                        .state_packets_to_resend()
+                        .iter()
+                        .map(|packet| packet.len() as u64)
+                        .sum();
+                    let first_send_done =
+                        total > 0 && written.saturating_sub(self.state_written_base) >= total;
+                    if first_send_done
+                        && !self.cable.peer_ready()
+                        && self.state_resends < STATE_RESEND_MAX
+                        && self.state_progress_at.elapsed() >= STATE_RESEND_AFTER
+                    {
+                        let resend: Vec<Vec<u8>> = self.cable.state_packets_to_resend().to_vec();
+                        for packet in &resend {
+                            self.send(packet);
+                        }
+                        self.state_resends = self.state_resends.saturating_add(1);
+                        self.state_progress_at = Instant::now();
+                    }
+                } else {
+                    self.waiting_state_ticks = self.waiting_state_ticks.saturating_add(1);
+                    if self.waiting_state_ticks.is_multiple_of(STATE_RESEND_TICKS) {
+                        let resend: Vec<Vec<u8>> = self.cable.state_packets_to_resend().to_vec();
+                        for packet in &resend {
+                            self.send(packet);
+                        }
                     }
                 }
             }

@@ -2303,6 +2303,7 @@ impl Worker {
                 // its first tick, and owns the wire from here on.
                 let mut engine = LockstepEngine::pair(player, pairing);
                 engine.set_auto_rearm(false);
+            engine.set_progress_aware_state_resend(true);
                 *self
                     .shared
                     .local_hello
