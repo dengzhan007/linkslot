@@ -12,5 +12,7 @@ pub mod diag;
 pub mod input;
 pub mod proto;
 pub mod room;
+pub mod session;
 pub mod sync;
 pub mod transport;
+pub mod types;
