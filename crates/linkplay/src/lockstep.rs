@@ -185,6 +185,35 @@ impl LockstepEngine {
         self.player
     }
 
+    /// Hand the transport back to the frontend (session detach / reconnect).
+    /// The engine no longer owns or closes the wire after this.
+    pub fn take_wire(&mut self) -> Option<Box<dyn Channel>> {
+        self.wire.take()
+    }
+
+    /// Bytes the attached transport reports it has written to the socket.
+    /// Zero when detached or when the channel cannot tell.
+    pub fn wire_state_bytes_out(&self) -> u64 {
+        self.wire
+            .as_ref()
+            .map(|wire| wire.state_bytes_out())
+            .unwrap_or(0)
+    }
+
+    /// Whether the peer closed the attached wire.
+    pub fn wire_is_closed(&self) -> bool {
+        self.wire
+            .as_ref()
+            .is_some_and(|wire| wire.is_closed())
+    }
+
+    /// Whether the peer sent its end-of-session marker on the attached wire.
+    pub fn wire_peer_ended(&self) -> bool {
+        self.wire
+            .as_ref()
+            .is_some_and(|wire| wire.peer_ended())
+    }
+
     /// Throw away the current lockstep generation and wait for a fresh state
     /// hand-over from frame 0. The host serialises again on its next tick.
     fn rearm(&mut self) {

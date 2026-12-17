@@ -8,8 +8,12 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::cable::{self, Cable};
+use crate::cable;
 use crate::room::{ClientStep, HostStep, RoomClient, RoomHost};
+use linkplay::engine::{
+    EndReason, Engine, FrameInput, Host, HostError, PauseReason, Phase, Step, WaitReason,
+};
+use linkplay::lockstep::LockstepEngine;
 use slot_cheevos::{Event, Runtime};
 use slot_retro::{
     ButtonMask, Link, LinkChannel, RetroCore, Rumble, Stick, MAX_FRAME_H, MAX_FRAME_W,
@@ -260,6 +264,13 @@ struct Shared {
     /// Frames the pair cable has accepted, for the hand-over timeout log: it
     /// separates "the state never arrived" from "nothing at all arrived".
     link_frames_in: AtomicU64,
+    /// Bumped whenever a fresh pair engine is attached, so the worker's
+    /// unarmed-pair watchdog starts its clock over.
+    cable_epoch: AtomicU64,
+    /// The local identity of the active single-machine pair, for the wire
+    /// watcher that notices a different peer game before the engine hands its
+    /// state to the core.
+    local_hello: Mutex<Option<cable::Hello>>,
     /// What the other end said it was, for the link page to show.
     peer: Mutex<Option<cable::Hello>>,
     clock: Mutex<Clock>,
@@ -332,6 +343,8 @@ impl Shared {
             link_armed: AtomicBool::new(false),
             link_state_progress: AtomicU64::new(0),
             link_frames_in: AtomicU64::new(0),
+            cable_epoch: AtomicU64::new(0),
+            local_hello: Mutex::new(None),
             peer: Mutex::new(None),
             clock: Mutex::new(Clock::default()),
             clocked: Condvar::new(),
@@ -1031,6 +1044,194 @@ struct Worker {
     player: Option<u8>,
 }
 
+/// Wraps the pair wire so a single-machine peer's HELLO is identified as soon
+/// as it arrives, before the engine can hand the matching save state to the
+/// core.  A mismatched game must not overwrite the local console's state.
+struct HelloWatchWire {
+    inner: Box<dyn LinkChannel>,
+    shared: Arc<Shared>,
+}
+
+impl HelloWatchWire {
+    fn observe(&self, buf: &[u8]) {
+        if buf.first() != Some(&cable::KIND_HELLO) {
+            return;
+        }
+        let Some(peer) = cable::decode_hello(buf) else {
+            return;
+        };
+        let mine = *self
+            .shared
+            .local_hello
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let Some(mine) = mine else {
+            return;
+        };
+        let mut known = self
+            .shared
+            .peer
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if *known != Some(peer) {
+            *known = Some(peer);
+        }
+        drop(known);
+        if !mine.agrees(&peer) {
+            self.shared.peer_mismatch.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+impl LinkChannel for HelloWatchWire {
+    fn send(&mut self, flags: i32, buf: &[u8]) {
+        self.inner.send(flags, buf);
+    }
+
+    fn try_recv(&mut self) -> Option<Vec<u8>> {
+        let buf = self.inner.try_recv()?;
+        self.observe(&buf);
+        Some(buf)
+    }
+
+    fn send_sync(&mut self, flags: i32, buf: &[u8]) -> bool {
+        self.inner.send_sync(flags, buf)
+    }
+
+    fn peer_tag(&self) -> Option<u32> {
+        self.inner.peer_tag()
+    }
+
+    fn state_bytes_out(&self) -> u64 {
+        self.inner.state_bytes_out()
+    }
+
+    fn is_closed(&self) -> bool {
+        self.inner.is_closed()
+    }
+
+    fn send_end(&mut self) {
+        self.inner.send_end();
+    }
+
+    fn peer_ended(&self) -> bool {
+        self.inner.peer_ended()
+    }
+}
+
+/// The libretro core + worker state seen through LinkPlay's [`Host`] boundary
+/// while a pair [`LockstepEngine`] drives the cable.
+struct WorkerHost<'a> {
+    core: &'a mut dyn RetroCore,
+    shared: &'a Shared,
+    input: ButtonMask,
+    player: u8,
+    pairing: cable::Pairing,
+    cheevos: Option<&'a mut CheevoRuntime>,
+}
+
+impl Host for WorkerHost<'_> {
+    fn frame(&self) -> u64 {
+        self.shared.linked.load(Ordering::Relaxed)
+    }
+
+    fn poll_input(&mut self) -> [ButtonMask; 4] {
+        let mut pads = [ButtonMask::default(); 4];
+        let local = usize::from(self.player);
+        if local < pads.len() {
+            pads[local] = self.input;
+        }
+        pads
+    }
+
+    fn save_state(&mut self) -> Result<Vec<u8>, HostError> {
+        match self.core.serialize() {
+            Ok(state) => {
+                eprintln!("slot: cable: sending {} bytes of state", state.len());
+                Ok(state)
+            }
+            Err(error) => {
+                eprintln!("slot: cable: the core would not serialize: {error}");
+                Err(HostError::SaveState(error.to_string()))
+            }
+        }
+    }
+
+    fn load_state(&mut self, state: &[u8]) -> Result<(), HostError> {
+        match self.pairing {
+            cable::Pairing::PairedGba => {
+                let own = self.core.serialize().unwrap_or_default();
+                if !link_state::same_bios(state, &own) {
+                    eprintln!("slot: cable: the host runs another GBA BIOS");
+                    self.shared.bios_mismatch.store(true, Ordering::Relaxed);
+                    return Err(HostError::LoadState(
+                        "the host runs another GBA BIOS".into(),
+                    ));
+                }
+                match self.core.unserialize(state) {
+                    Ok(()) => {
+                        if let Some(cheevos) = self.cheevos.as_deref_mut() {
+                            cheevos.reset();
+                        }
+                        eprintln!(
+                            "slot: cable: restored {} bytes, running the host's game",
+                            state.len()
+                        );
+                        Ok(())
+                    }
+                    Err(error) => {
+                        eprintln!("slot: cable: the state would not decode: {error}");
+                        Err(HostError::LoadState(error.to_string()))
+                    }
+                }
+            }
+            cable::Pairing::SingleMachine(_) => {
+                if self.shared.peer_mismatch.load(Ordering::Relaxed) {
+                    // Do not touch the core with another game's state.  The
+                    // engine still finishes its handshake tick (so our HELLO
+                    // reaches the peer) and the worker drops the wire on the
+                    // mismatch step right after this tick.
+                    return Ok(());
+                }
+                match self.core.unserialize(state) {
+                    Ok(()) => {
+                        if let Some(cheevos) = self.cheevos.as_deref_mut() {
+                            cheevos.reset();
+                        }
+                        eprintln!(
+                            "slot: cable: restored {} bytes, running the host's game",
+                            state.len()
+                        );
+                        Ok(())
+                    }
+                    Err(error) => {
+                        eprintln!("slot: cable: the state would not decode: {error}");
+                        Err(HostError::LoadState(error.to_string()))
+                    }
+                }
+            }
+        }
+    }
+
+    fn save_ram(&mut self) -> Option<Vec<u8>> {
+        self.core.save_ram()
+    }
+
+    fn load_save_ram(&mut self, save: &[u8]) -> Result<(), HostError> {
+        if self.shared.peer_mismatch.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        // The old cable handed the RAM to the core and kept going even when the
+        // core refused it; only the log records the refusal.
+        if let Err(error) = self.core.load_save_ram(save) {
+            eprintln!("slot: cable: the save was refused: {error}");
+        }
+        Ok(())
+    }
+
+    fn on_event(&mut self, _event: &linkplay::engine::Event) {}
+}
+
 impl Worker {
     /// Every controller port's mask for the frame about to run.
     fn pads(&self) -> [ButtonMask; INPUT_PORTS] {
@@ -1058,6 +1259,107 @@ impl Worker {
         self.player
             .and_then(|p| link_state::local(&state, p))
             .unwrap_or(state)
+    }
+
+    /// Tick the pair engine once and hand its non-lockstep traffic to the
+    /// session shared slots.  Returns the engine step and whether the peer
+    /// turned out to be a different single-machine game (the caller drops the
+    /// engine/wire like the old `drop_link` path).
+    fn tick_cable(
+        &self,
+        engine: &mut LockstepEngine,
+        core: &mut dyn RetroCore,
+        cheevos: &mut Option<CheevoRuntime>,
+        sig_history: &mut std::collections::VecDeque<(u64, u64)>,
+        input: ButtonMask,
+    ) -> (Step, bool) {
+        let player = engine.player();
+        let pairing = engine.pairing();
+        let step = {
+            let mut host = WorkerHost {
+                core,
+                shared: &self.shared,
+                input,
+                player,
+                pairing,
+                cheevos: cheevos.as_mut(),
+            };
+            engine.tick(&mut host)
+        };
+        for frame in engine.take_session_frames() {
+            if cable::is_resync(&frame) {
+                self.shared.link_resync.store(true, Ordering::Relaxed);
+            } else if cable::is_sig(&frame) {
+                if let Some((at, peer)) = cable::decode_sig(&frame) {
+                    if let Some(ours) = sig_conflict(sig_history, at, peer) {
+                        crate::link_log::warn(format!(
+                            "link: desync at frame {at}: ours={ours:016x} peer={peer:016x}"
+                        ));
+                        self.shared.link_resync.store(true, Ordering::Relaxed);
+                    }
+                }
+            } else if cable::is_control(&frame) {
+                self.shared
+                    .controls
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .push(frame);
+            }
+        }
+        let mut mismatch = false;
+        if let cable::Pairing::SingleMachine(mine) = pairing {
+            if let Some(peer) = engine.peer_hello() {
+                let mut known = self
+                    .shared
+                    .peer
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                if *known != Some(peer) {
+                    *known = Some(peer);
+                }
+                drop(known);
+                if !mine.agrees(&peer) {
+                    eprintln!(
+                        "slot: cable: the peer is another game \
+                         (platform {} core {} rom {})",
+                        peer.platform,
+                        peer.core,
+                        crate::rom_id::digest_hex(&peer.rom)
+                    );
+                    self.shared.peer_mismatch.store(true, Ordering::Relaxed);
+                    mismatch = true;
+                }
+            }
+        }
+        self.shared
+            .link_armed
+            .store(engine.armed(), Ordering::Relaxed);
+        if let Step::Ended(reason) = &step {
+            let closed = engine.wire_is_closed();
+            let peer_ended = engine.wire_peer_ended();
+            match *reason {
+                EndReason::PeerLeft => {
+                    if closed {
+                        self.shared.link_lost.store(true, Ordering::Relaxed);
+                    }
+                    if peer_ended || !closed {
+                        self.shared.peer_ended.store(true, Ordering::Relaxed);
+                    }
+                }
+                EndReason::Lost => {
+                    self.shared.link_lost.store(true, Ordering::Relaxed);
+                }
+                EndReason::Error | EndReason::RoomClosed => {
+                    if !self.shared.bios_mismatch.load(Ordering::Relaxed)
+                        && !self.shared.peer_mismatch.load(Ordering::Relaxed)
+                    {
+                        self.shared.link_lost.store(true, Ordering::Relaxed);
+                    }
+                }
+                EndReason::Left => {}
+            }
+        }
+        (step, mismatch)
     }
 
     fn run(
@@ -1152,7 +1454,7 @@ impl Worker {
         let mut stalled = false;
         let mut turbo_frame = 0u32;
         let mut transport: Option<Box<dyn LinkChannel>> = None;
-        let mut cable: Option<Cable> = None;
+        let mut cable: Option<LockstepEngine> = None;
         let mut room: Option<RoomRuntime> = None;
         let mut room_armed = false;
         // When the room last reported `Waiting` on a step. The room refuses
@@ -1162,18 +1464,20 @@ impl Worker {
         let mut room_wait = None::<Instant>;
         let mut cable_presents = 0u32;
         let mut cable_stalls = 0u32;
-        let mut cable_tx = 0u32;
-        let mut cable_rx = 0u32;
         let mut cable_waits = 0u32;
-        let mut hello_resent = Instant::now();
-        let mut state_resent = Instant::now();
-        let mut state_written_seen = 0u64;
-        let mut state_written_base = 0u64;
-        let mut cable_alive = false;
-        let mut state_resends = 0u8;
         let mut cable_said = Instant::now();
         let mut cable_core = Duration::ZERO;
         let mut cable_wait = Duration::ZERO;
+        // A frame the engine produced on a handshake tick before the current
+        // present could run it (paused handshake, speed pause): it is executed
+        // on the first frame slot instead of being dropped.
+        let mut pending_frame: Option<FrameInput> = None;
+        let mut pending_frame_epoch = 0u64;
+        // Watchdog for an unarmed pair whose engine is still waiting for the
+        // peer's state/ready (the engine only counts stalls after arming).
+        let mut cable_watch_epoch = 0u64;
+        let mut cable_watch_progress = u64::MAX;
+        let mut cable_idle_since = Instant::now();
         // The last few state signatures we sent, so a peer's signature for the
         // same frame can be compared after it arrives.
         const SIG_HISTORY: usize = 8;
@@ -1185,6 +1489,11 @@ impl Worker {
             for cmd in self.cmds.try_iter() {
                 self.apply(cmd, core.as_mut(), &mut transport, &mut cable, &mut room, &link);
             }
+            let cable_epoch_now = self.shared.cable_epoch.load(Ordering::Relaxed);
+            if cable.is_none() || cable_epoch_now != pending_frame_epoch {
+                pending_frame = None;
+                pending_frame_epoch = cable_epoch_now;
+            }
             // How far a save-state hand-over has got: bytes the host's socket
             // actually wrote, or chunks the joiner's cable accepted.  The
             // session samples this instead of a fixed clock, so a slow (but
@@ -1193,29 +1502,26 @@ impl Worker {
                 .as_ref()
                 .map(|wire| wire.state_bytes_out())
                 .unwrap_or(0)
-                .max(cable.as_ref().map(|c| c.state_bytes_in()).unwrap_or(0));
+                .max(
+                    cable
+                        .as_ref()
+                        .map(|engine| {
+                            engine
+                                .state_bytes_in()
+                                .max(engine.wire_state_bytes_out())
+                        })
+                        .unwrap_or(0),
+                );
             self.shared
                 .link_state_progress
                 .store(state_progress, Ordering::Relaxed);
             self.shared.link_frames_in.store(
                 cable
                     .as_ref()
-                    .map(|cable| cable.frames_in())
+                    .map(|engine| engine.frames_in())
                     .unwrap_or(0),
                 Ordering::Relaxed,
             );
-            // A fresh cable (or a re-attach) must not inherit the previous
-            // one's resend/pause timers.
-            let cable_now = cable.is_some();
-            if cable_now && !cable_alive {
-                state_resent = Instant::now();
-                state_written_seen = transport
-                    .as_ref()
-                    .map(|wire| wire.state_bytes_out())
-                    .unwrap_or(0);
-                state_written_base = state_written_seen;
-            }
-            cable_alive = cable_now;
             // A command may have started or stopped the room runtime on this
             // very iteration; a stale wait timer must not make the next
             // `Waiting` look overdue.
@@ -1260,178 +1566,97 @@ impl Worker {
                 self.shared
                     .link_armed
                     .store(room.armed(), Ordering::Relaxed);
-            } else if let Some(c) = cable.as_ref() {
+            } else if let Some(engine) = cable.as_ref() {
                 // The session holds its handshake pause until both ends say
                 // they have each other's state.
                 self.shared
                     .link_armed
-                    .store(c.armed(), Ordering::Relaxed);
+                    .store(engine.armed(), Ordering::Relaxed);
             }
-            if let Some(t) = transport.as_mut() {
-                match cable.as_mut() {
-                    Some(c) => {
-                        while let Some(buf) = t.try_recv() {
-                            // Session frames are not cable traffic: hand them
-                            // to the app instead of letting the pairing eat
-                            // them (an unknown kind would just be dropped).
-                            if cable::is_control(&buf) {
-                                self.shared
-                                    .controls
-                                    .lock()
-                                    .unwrap_or_else(|error| error.into_inner())
-                                    .push(buf);
-                                continue;
-                            }
-                            if cable::is_resync(&buf) {
+            if room.is_none() {
+                let mut cable_mismatch = false;
+                if let Some(engine) = cable.as_mut() {
+                    // Keep the old transport-close/peer-ended observation: the
+                    // engine sees the same wire flags on its next tick.
+                    if engine.wire_peer_ended() {
+                        self.shared.peer_ended.store(true, Ordering::Relaxed);
+                    }
+                    if engine.wire_is_closed() {
+                        self.shared.link_lost.store(true, Ordering::Relaxed);
+                    }
+                    let ended = engine.status().phase == Phase::Ended;
+                    // Advance the handshake before the frame section; once armed
+                    // the engine is only ticked in a frame slot so pauses do not
+                    // burn its stall budget.
+                    if !ended && !engine.armed() && pending_frame.is_none() {
+                        let input = ButtonMask(self.shared.input[0].load(Ordering::Relaxed));
+                        let (step, mismatch) = self.tick_cable(
+                            engine,
+                            core.as_mut(),
+                            &mut cheevos,
+                            &mut sig_history,
+                            input,
+                        );
+                        if mismatch {
+                            cable_mismatch = true;
+                        }
+                        match step {
+                            Step::RunFrame(input) => pending_frame = Some(input),
+                            Step::Paused(PauseReason::Resync { from_frame }) => {
                                 self.shared.link_resync.store(true, Ordering::Relaxed);
-                                continue;
+                                crate::link_log::warn(format!(
+                                    "cable: no peer masks for {} frames at frame {from_frame}; asking both ends to re-arm",
+                                    engine.stalled()
+                                ));
                             }
-                            c.accept(&buf);
+                            Step::Paused(_) | Step::Ended(_) | Step::Waiting(_) => {}
                         }
-                        // A single-machine pair (FC/SFC/MD) is gated on the
-                        // hello: the state is a shapeless blob, so it must not
-                        // be applied until the peer has said it is running the
-                        // same game.
-                        if let cable::Pairing::SingleMachine(mine) = c.pairing() {
-                            if let Some(peer) = c.peer_hello() {
-                                let mut known = self
-                                    .shared
-                                    .peer
-                                    .lock()
-                                    .unwrap_or_else(|error| error.into_inner());
-                                if *known != Some(peer) {
-                                    *known = Some(peer);
-                                }
-                                drop(known);
-                                if !mine.agrees(&peer) {
-                                    eprintln!(
-                                        "slot: cable: the peer is another game \
-                                         (platform {} core {} rom {})",
-                                        peer.platform,
-                                        peer.core,
-                                        crate::rom_id::digest_hex(&peer.rom)
-                                    );
-                                    self.shared.peer_mismatch.store(true, Ordering::Relaxed);
-                                    drop_link = true;
-                                }
-                            }
+                        self.shared
+                            .link_armed
+                            .store(engine.armed(), Ordering::Relaxed);
+                    }
+                    if !ended && !engine.armed() {
+                        let epoch = self.shared.cable_epoch.load(Ordering::Relaxed);
+                        let progress = engine
+                            .state_bytes_in()
+                            .wrapping_add(engine.wire_state_bytes_out())
+                            .wrapping_add(engine.frames_in())
+                            .wrapping_add(u64::from(engine.peer_hello().is_some()));
+                        if epoch != cable_watch_epoch || progress != cable_watch_progress {
+                            cable_watch_epoch = epoch;
+                            cable_watch_progress = progress;
+                            cable_idle_since = Instant::now();
                         }
-                        let waiting_for_hello =
-                            matches!(c.pairing(), cable::Pairing::SingleMachine(_))
-                                && c.peer_hello().is_none();
-                        // A hello is sent once when the cable opens; if it was
-                        // lost in the hand-over (it can arrive while the peer
-                        // is still in the session window) the pair would wait
-                        // forever. Say it again until the peer answers.
-                        if waiting_for_hello
-                            && hello_resent.elapsed() >= Duration::from_millis(500)
+                        let may_run = match engine.pairing() {
+                            cable::Pairing::PairedGba => true,
+                            cable::Pairing::SingleMachine(mine) => engine
+                                .peer_hello()
+                                .is_some_and(|peer| mine.agrees(&peer)),
+                        };
+                        if may_run
+                            && self.speed() != Speed::Paused
+                            && cable_idle_since.elapsed() >= PRESENT * cable::QUIET_FRAMES
                         {
-                            if let cable::Pairing::SingleMachine(mine) = c.pairing() {
-                                t.send(NETPACKET_RELIABLE, &cable::hello_packet(mine));
-                                hello_resent = Instant::now();
-                                crate::link_log::debug(
-                                    "cable: resending our hello (the peer has not answered yet)",
-                                );
+                            if !self.shared.link_lost.load(Ordering::Relaxed) {
+                                crate::link_log::warn(format!(
+                                    "cable: no peer progress for {} frames at frame {}; calling the pair lost",
+                                    cable::QUIET_FRAMES,
+                                    engine.frame()
+                                ));
                             }
-                        }
-                        // A state transfer is a handful of large packets; if the
-                        // peer never answers READY, repeat the same packets rather
-                        // than leaving the pair stuck at frame 0.  Only after the
-                        // first full state has been written: at 60 KB/s a 1 MB GBA
-                        // pair state takes ~17 s, and the old fixed 3 s repeat
-                        // restarted it from chunk 0 every time.
-                        let written = t.state_bytes_out();
-                        if written != state_written_seen {
-                            state_written_seen = written;
-                            state_resent = Instant::now();
-                        }
-                        let total: u64 = c
-                            .state_packets_to_resend()
-                            .iter()
-                            .map(|p| p.len() as u64)
-                            .sum();
-                        let first_send_done =
-                            total > 0 && written.saturating_sub(state_written_base) >= total;
-                        if c.player() == 0 && !c.peer_ready() && first_send_done {
-                            if state_resent.elapsed() >= Duration::from_millis(3000) {
-                                if state_resends < 4 && !c.state_packets_to_resend().is_empty() {
-                                    for p in c.state_packets_to_resend() {
-                                        t.send(NETPACKET_RELIABLE, p);
-                                    }
-                                    state_resends += 1;
-                                    state_resent = Instant::now();
-                                    crate::link_log::debug(format!(
-                                        "cable: resent the host state ({state_resends})"
-                                    ));
-                                }
-                            }
-                        }
-                        if !drop_link && !waiting_for_hello {
-                            if let Some(state) = c.take_state() {
-                                let restored = match c.pairing() {
-                                    cable::Pairing::PairedGba => {
-                                        let own = core.serialize().unwrap_or_default();
-                                        if !link_state::same_bios(&state, &own) {
-                                            eprintln!("slot: cable: the host runs another GBA BIOS");
-                                            self.shared
-                                                .bios_mismatch
-                                                .store(true, Ordering::Relaxed);
-                                            drop_link = true;
-                                            None
-                                        } else {
-                                            // P2: achievement runtime reset point (link restore).
-                                            core.unserialize(&state)
-                                                .map(|()| state.len())
-                                                .map_err(|e| format!("{e}"))
-                                                .ok()
-                                        }
-                                    }
-                                    cable::Pairing::SingleMachine(_) => {
-                                        match cable::decode_single_payload(&state) {
-                                            Some((cart_state, sav)) => {
-                                                let mut outcome = core
-                                                    .unserialize(&cart_state)
-                                                    .map(|()| cart_state.len())
-                                                    .map_err(|e| format!("{e}"));
-                                                if outcome.is_ok() {
-                                                    if let Some(sav) = sav {
-                                                        if let Err(e) = core.load_save_ram(&sav) {
-                                                            eprintln!(
-                                                                "slot: cable: the save was refused: {e}"
-                                                            );
-                                                        }
-                                                    }
-                                                } else {
-                                                    outcome = Err("the state would not decode"
-                                                        .to_string());
-                                                }
-                                                outcome.ok()
-                                            }
-                                            None => {
-                                                eprintln!("slot: cable: the state was not a single-machine pair");
-                                                drop_link = true;
-                                                None
-                                            }
-                                        }
-                                    }
-                                };
-                                if restored.is_some() {
-                                    if let Some(cheevos) = cheevos.as_mut() {
-                                        cheevos.reset();
-                                    }
-                                }
-                                if let Some(bytes) = restored {
-                                    eprintln!(
-                                        "slot: cable: restored {} bytes, running the host's game",
-                                        bytes
-                                    );
-                                    c.prime();
-                                    t.send(NETPACKET_RELIABLE, &cable::ready_packet());
-                                }
-                            }
+                            self.shared.link_lost.store(true, Ordering::Relaxed);
                         }
                     }
-                    None => drain_transport(t.as_mut(), &link, MAX_LINK_PACKETS_PER_PRESENT),
+                }
+                if cable_mismatch {
+                    drop_link = true;
+                }
+            }
+            if let Some(t) = transport.as_mut() {
+                // Engine traffic runs through the engine's wire; this slot is
+                // only the netpacket session or a wire handed back after detach.
+                if cable.is_none() {
+                    drain_transport(t.as_mut(), &link, MAX_LINK_PACKETS_PER_PRESENT);
                 }
                 if t.peer_ended() {
                     self.shared.peer_ended.store(true, Ordering::Relaxed);
@@ -1442,9 +1667,11 @@ impl Worker {
             }
             if drop_link {
                 // Hand the transport back rather than half-running a link: the
-                // app sees the flag and ends the session properly.
+                // app sees the flag and ends the session properly.  A peer
+                // mismatch dropped its wire too, like the old drop_link.
                 cable = None;
                 transport = None;
+                self.shared.link_armed.store(false, Ordering::Relaxed);
             }
             core.pump_link();
             flush_outbound(&mut transport, &link);
@@ -1470,7 +1697,8 @@ impl Worker {
             let lock = self.shared.driven.load(Ordering::Relaxed)
                 && speed == Speed::Normal
                 && !rewinding
-                && transport.is_none();
+                && transport.is_none()
+                && cable.is_none();
             if lock != self.shared.locked.load(Ordering::Relaxed) {
                 self.shared.locked.store(lock, Ordering::Release);
                 deadline = Instant::now();
@@ -1634,170 +1862,122 @@ impl Worker {
                                 }
                             },
                         }
-                    } else {
-                        match cable.as_mut() {
-                            Some(c) => {
-                                if let Some(t) = transport.as_deref_mut() {
-                                    let packet = c.sample(input);
-                                    // The first few packets of a pairing tell the
-                                    // whole story of a stall: who sent which frame.
-                                    if cable_rx + cable_tx < 40 {
-                                        cable_tx += 1;
-                                        crate::link_log::debug(format!(
-                                            "cable: tx mask frame={} len={}",
-                                            c.frame() + cable::DELAY,
-                                            packet.len()
-                                        ));
+                    } else if cable.is_some() {
+                        let mut stop = false;
+                        let mut drop_cable = false;
+                        if let Some(engine) = cable.as_mut() {
+                            let waited = Instant::now();
+                            let mut skipped_tick = false;
+                            let step = if let Some(frame_input) = pending_frame.take() {
+                                Step::RunFrame(frame_input)
+                            } else if engine.status().phase == Phase::Ended {
+                                skipped_tick = true;
+                                Step::Waiting(WaitReason::PeerInput)
+                            } else if !engine.armed() {
+                                skipped_tick = true;
+                                Step::Waiting(WaitReason::PeerState)
+                            } else {
+                                let (step, mismatch) = self.tick_cable(
+                                    engine,
+                                    core.as_mut(),
+                                    &mut cheevos,
+                                    &mut sig_history,
+                                    input,
+                                );
+                                drop_cable = mismatch;
+                                step
+                            };
+                            if skipped_tick {
+                                if engine.status().phase != Phase::Ended {
+                                    let may_run = match engine.pairing() {
+                                        cable::Pairing::PairedGba => true,
+                                        cable::Pairing::SingleMachine(mine) => engine
+                                            .peer_hello()
+                                            .is_some_and(|peer| mine.agrees(&peer)),
+                                    };
+                                    if may_run {
+                                        cable_stalls += 1;
+                                    } else {
+                                        cable_waits += 1;
                                     }
-                                    t.send(NETPACKET_RELIABLE, &packet);
                                 }
-                                let waited = Instant::now();
-                                let ready = loop {
-                                    if c.may_run() {
-                                        if let Some(pair) = c.ready() {
-                                            break Some(pair);
-                                        }
-                                    }
-                                    if began.elapsed() + cost.draw > budget {
-                                        break None;
-                                    }
-                                    if let Some(t) = transport.as_deref_mut() {
-                                        while let Some(buf) = t.try_recv() {
-                                            // A re-arm request may land while both
-                                            // ends are stalled in this wait loop; it
-                                            // must reach the session, not the cable.
-                                            if cable::is_resync(&buf) {
-                                                self.shared.link_resync.store(true, Ordering::Relaxed);
-                                                continue;
-                                            }
-                                            // The peer's save-state signature: compare it
-                                            // with ours at the same cable frame.  A
-                                            // mismatch means the two cores have silently
-                                            // diverged and only a fresh state can bring
-                                            // them back together.
-                                            if let Some((frame, peer)) = cable::decode_sig(&buf) {
-                                                if let Some(ours) = sig_conflict(&sig_history, frame, peer) {
-                                                    crate::link_log::warn(format!(
-                                                        "link: desync at frame {frame}: ours={ours:016x} peer={peer:016x}"
-                                                    ));
-                                                    self.shared
-                                                        .link_resync
-                                                        .store(true, Ordering::Relaxed);
-                                                }
-                                                continue;
-                                            }
-                                            let accepted = c.accept(&buf);
-                                            if cable_rx + cable_tx < 40 {
-                                                cable_rx += 1;
-                                                crate::link_log::debug(format!(
-                                                    "cable: rx frame={} kind={:#04x} len={} accepted={accepted}",
-                                                    c.frame(),
-                                                    buf.first().copied().unwrap_or(0),
-                                                    buf.len()
-                                                ));
-                                            }
-                                        }
-                                    }
-                                    std::thread::sleep(Duration::from_micros(250));
-                                };
+                                stalled = true;
+                                stop = true;
+                            } else {
                                 cable_wait += waited.elapsed();
-                                match ready {
-                                    Some((p0, p1)) => {
-                                        let waited_stalls = c.stalled();
-                                        if waited_stalls > 0 {
-                                            crate::link_log::debug(format!(
-                                                "cable: running again after {waited_stalls} waits at frame {}",
-                                                c.frame()
-                                            ));
-                                        }
-                                        core.run_frame_linked(p0, p1);
-                                        c.advance();
+                                match step {
+                                    Step::RunFrame(frame_input) => {
+                                        core.run_frame_linked(
+                                            frame_input.pads[0],
+                                            frame_input.pads[1],
+                                        );
                                         self.shared.linked.fetch_add(1, Ordering::Relaxed);
                                     }
-                                    None => {
-                                        // A session cable that has not met its
-                                        // peer's hello yet is *waiting*, not lost:
-                                        // the other end may still be on the shelf.
-                                        if !c.may_run() {
-                                            cable_waits += 1;
-                                            if cable_waits % 60 == 1 {
-                                                let (local, remote) = c.mask_frames();
-                                                crate::link_log::debug(format!(
-                                                    "cable: not ready to step at frame {} primed={} peer_ready={} peer_hello={} local={local:?} remote={remote:?}",
-                                                    c.frame(),
-                                                    c.primed(),
-                                                    c.peer_ready(),
-                                                    c.peer_hello().is_some()
-                                                ));
-                                            }
-                                        }
-                                        if c.may_run() {
-                                            cable_stalls += 1;
-                                            c.stall();
-                                            let stalls = c.stalled();
-                                            if stalls == 1 {
-                                                let (local, remote) = c.mask_frames();
-                                                crate::link_log::warn(format!(
-                                                    "cable: stall at frame {} primed={} peer_ready={} peer_hello={} may_run={} local={local:?} remote={remote:?}",
-                                                    c.frame(),
-                                                    c.primed(),
-                                                    c.peer_ready(),
-                                                    c.peer_hello().is_some(),
-                                                    c.may_run()
-                                                ));
-                                            }
-                                            // Hand the peer the masks it may have missed in
-                                            // the delay window: one lost frame would
-                                            // otherwise stall the pair forever.
-                                            if let Some(t) = transport.as_deref_mut() {
-                                                for offset in 0..=cable::DELAY {
-                                                    if let Some(packet) = c.peek_mask(c.frame() + offset) {
-                                                        t.send(NETPACKET_RELIABLE, &packet);
-                                                    }
+                                    Step::Waiting(reason) => {
+                                        match reason {
+                                            WaitReason::PeerInput => {
+                                                cable_stalls += 1;
+                                                let stalls = engine.stalled();
+                                                if stalls == 1 {
+                                                    crate::link_log::warn(format!(
+                                                        "cable: stall at frame {} primed={} peer_ready={} peer_hello={}",
+                                                        engine.frame(),
+                                                        engine.primed(),
+                                                        engine.peer_ready(),
+                                                        engine.peer_hello().is_some()
+                                                    ));
+                                                }
+                                                if stalls % 30 == 0 {
+                                                    crate::link_log::debug(format!(
+                                                        "cable: waiting for peer masks frame={} waits={stalls}",
+                                                        engine.frame()
+                                                    ));
                                                 }
                                             }
-                                            // A pair that lost frame lockstep cannot be
-                                            // rescued by resending masks: one end has
-                                            // run past the other's delay window. Only the
-                                            // host asks (both ends are stalled together);
-                                            // the session then drops this cable and
-                                            // re-attaches from a fresh state.
-                                            if c.player() == 0
-                                                && stalls == cable::RESYNC_AFTER
-                                                && c.request_resync()
-                                            {
-                                                if let Some(t) = transport.as_deref_mut() {
-                                                    t.send(NETPACKET_RELIABLE, &cable::resync_packet());
+                                            _ => {
+                                                cable_waits += 1;
+                                                if cable_waits % 60 == 1 {
+                                                    crate::link_log::debug(format!(
+                                                        "cable: not ready to step at frame {} primed={} peer_ready={} peer_hello={}",
+                                                        engine.frame(),
+                                                        engine.primed(),
+                                                        engine.peer_ready(),
+                                                        engine.peer_hello().is_some()
+                                                    ));
                                                 }
-                                                self.shared.link_resync.store(true, Ordering::Relaxed);
-                                                crate::link_log::warn(format!(
-                                                    "cable: no peer masks for {stalls} frames at frame {}; asking both ends to re-arm",
-                                                    c.frame()
-                                                ));
                                             }
-                                            if stalls % 30 == 0 {
-                                                crate::link_log::debug(format!(
-                                                    "cable: waiting for peer masks frame={} waits={stalls}",
-                                                    c.frame()
-                                                ));
-                                            }
-                                            if stalls == cable::QUIET_FRAMES {
-                                                crate::link_log::warn(format!(
-                                                    "cable: no peer masks for {stalls} frames at frame {}; calling the pair lost",
-                                                    c.frame()
-                                                ));
-                                            }
-                                            self.shared.link_lost.store(
-                                                stalls >= cable::QUIET_FRAMES,
-                                                Ordering::Relaxed,
-                                            );
                                         }
-                                        break;
+                                        stalled = true;
+                                        stop = true;
+                                    }
+                                    Step::Paused(PauseReason::Resync { from_frame }) => {
+                                        self.shared.link_resync.store(true, Ordering::Relaxed);
+                                        crate::link_log::warn(format!(
+                                            "cable: no peer masks for {} frames at frame {from_frame}; asking both ends to re-arm",
+                                            engine.stalled()
+                                        ));
+                                        stalled = true;
+                                        stop = true;
+                                    }
+                                    Step::Paused(_) => {
+                                        stalled = true;
+                                        stop = true;
+                                    }
+                                    Step::Ended(_) => {
+                                        stalled = true;
+                                        stop = true;
                                     }
                                 }
                             }
-                            None => core.run_frame_analog(pads, sticks),
                         }
+                        if drop_cable {
+                            cable = None;
+                        }
+                        if stop {
+                            break;
+                        }
+                    } else {
+                        core.run_frame_analog(pads, sticks);
                     }
                     if let Some(cheevos) = cheevos.as_mut() {
                         cheevos.frame(core.as_ref(), &self.shared);
@@ -1921,8 +2101,11 @@ impl Worker {
                             while sig_history.len() > SIG_HISTORY {
                                 sig_history.pop_front();
                             }
-                            if let Some(t) = transport.as_deref_mut() {
-                                t.send(NETPACKET_RELIABLE, &cable::sig_packet(linked_now, state));
+                            let packet = cable::sig_packet(linked_now, state);
+                            if let Some(engine) = cable.as_mut() {
+                                engine.send_control(&packet);
+                            } else if let Some(t) = transport.as_deref_mut() {
+                                t.send(NETPACKET_RELIABLE, &packet);
                             }
                         }
                     }
@@ -2059,7 +2242,7 @@ impl Worker {
         cmd: Cmd,
         core: &mut dyn RetroCore,
         transport: &mut Option<Box<dyn LinkChannel>>,
-        cable: &mut Option<Cable>,
+        cable: &mut Option<LockstepEngine>,
         room: &mut Option<RoomRuntime>,
         link: &Link,
     ) {
@@ -2116,43 +2299,25 @@ impl Worker {
                 self.shared.bios_mismatch.store(false, Ordering::Relaxed);
                 self.shared.peer_mismatch.store(false, Ordering::Relaxed);
                 self.shared.link_armed.store(false, Ordering::Relaxed);
-                let mut c = Cable::new(player, pairing);
-                let mut wire = t;
-                // A single-machine cable (FC/SFC/MD) says who it is before any
-                // state moves: its save state cannot be told apart by size, so
-                // the identity check is what stops two different games from
-                // overwriting each other.
-                if let cable::Pairing::SingleMachine(hello) = pairing {
-                    wire.send(NETPACKET_RELIABLE, &cable::hello_packet(hello));
-                }
-                if player == 0 {
-                    match core.serialize() {
-                        Ok(state) => {
-                            let payload = match pairing {
-                                cable::Pairing::PairedGba => state,
-                                cable::Pairing::SingleMachine(_) => {
-                                    cable::single_payload(&state, core.save_ram().as_deref())
-                                }
-                            };
-                            eprintln!(
-                                "slot: cable: sending {} bytes of state",
-                                payload.len()
-                            );
-                            let packets = cable::state_packets(&payload);
-                            for p in &packets {
-                                wire.send(NETPACKET_RELIABLE, p);
-                            }
-                            // Keep them: a chunk lost in the hand-over leaves the
-                            // peer stuck at frame 0, and only the same state can
-                            // bring it in at the host's cable frame 0.
-                            c.remember_state(packets);
-                        }
-                        Err(e) => eprintln!("slot: cable: the core would not serialize: {e}"),
-                    }
-                    c.prime();
-                }
-                *cable = Some(c);
-                *transport = Some(wire);
+                // The engine sends HELLO / serialises / streams the state on
+                // its first tick, and owns the wire from here on.
+                let mut engine = LockstepEngine::pair(player, pairing);
+                engine.set_auto_rearm(false);
+                *self
+                    .shared
+                    .local_hello
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = match pairing {
+                    cable::Pairing::SingleMachine(hello) => Some(hello),
+                    cable::Pairing::PairedGba => None,
+                };
+                engine.attach(Box::new(HelloWatchWire {
+                    inner: t,
+                    shared: self.shared.clone(),
+                }));
+                *cable = Some(engine);
+                *transport = None;
+                self.shared.cable_epoch.fetch_add(1, Ordering::Relaxed);
             }
             Cmd::BeginRoomHost(joiners, pairing) => {
                 self.clear_room_notes();
@@ -2289,7 +2454,11 @@ impl Worker {
                 if let Some(room) = room.as_mut() {
                     room.say_goodbye();
                 }
-                *cable = None;
+                if let Some(mut engine) = cable.take() {
+                    if let Some(wire) = engine.take_wire() {
+                        *transport = Some(wire);
+                    }
+                }
                 *room = None;
                 core.stop_link();
                 if let Some(t) = transport.as_mut() {
@@ -2305,7 +2474,11 @@ impl Worker {
             // The session wants the socket back: close the cable but leave the
             // connection open, so the next game can attach to the same peer.
             Cmd::ReleaseTransport(reply) => {
-                *cable = None;
+                if let Some(mut engine) = cable.take() {
+                    if let Some(wire) = engine.take_wire() {
+                        *transport = Some(wire);
+                    }
+                }
                 self.shared.link_armed.store(false, Ordering::Relaxed);
                 core.stop_link();
                 // netpacket (gpSP) keeps its own state machine; stopping the
