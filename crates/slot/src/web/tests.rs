@@ -1956,6 +1956,8 @@ fn web_upload_limit_defaults_to_512_and_is_saved_per_game_card() {
     assert_eq!(value["max_limit_mb"], 4096);
     // 单次请求的内存硬顶：分块上传（游戏包 / 整合包）不受它限制。
     assert_eq!(value["max_body_mb"], 256);
+    // 升级包走独立磁盘流式通道，上限 512 MiB，普通整包仍受 256 MiB 限制。
+    assert_eq!(value["upgrade_max_mb"], 512);
     assert_eq!(shared.upload_limit(), 512 * 1024 * 1024);
 
     let refused = post(
@@ -1972,6 +1974,7 @@ fn web_upload_limit_defaults_to_512_and_is_saved_per_game_card() {
         true,
     );
     assert_eq!(saved.status, 200, "{}", body_text(&saved));
+    assert_eq!(body_json(&saved)["upgrade_max_mb"], 512);
     assert!(dir.path().join("linkSlot/Config/web.toml").is_file());
     assert_eq!(shared.upload_limit(), 48 * 1024 * 1024);
     assert_eq!(
@@ -5448,6 +5451,49 @@ fn upgrade_upload_is_stage_only_and_requires_a_valid_zip() {
     let mut apply = with_slot_header(request(Method::Post, "/api/upgrade/apply", ""));
     apply.body = b"{}".to_vec();
     assert_eq!(route(&shared, &apply).status, 404);
+}
+
+#[test]
+fn upgrade_upload_over_tcp_is_spooled_staged_and_cleans_temporary_files() {
+    let dir = temp_root();
+    let mut server = start_server(dir.path());
+    let port = server.port();
+    let package = crate::upgrade::tests::valid_package("99.0.0");
+    let mut raw = format!(
+        "POST /api/upgrade HTTP/1.1\r\nHost: slot\r\nX-Slot-Web: 1\r\nContent-Type: application/zip\r\nContent-Length: {}\r\n\r\n",
+        package.len()
+    )
+    .into_bytes();
+    raw.extend_from_slice(&package);
+
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(15)))
+        .unwrap();
+    stream.write_all(&raw).unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).unwrap();
+    let (header, body) = split_response(&response);
+    assert!(header.starts_with("HTTP/1.1 200 OK"), "{header}");
+    let value: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(value["ok"], true, "{value}");
+    assert_eq!(value["target"], "99.0.0");
+    assert!(dir
+        .path()
+        .join("linkSlot/Config/upgrade/stage/System/linkSlot/bin/linkslot")
+        .is_file());
+    assert_eq!(
+        body_json(&get(&test_support::test_shared(dir.path().to_path_buf()), "/api/upgrade/status", ""))["state"],
+        "staged"
+    );
+    let leftovers: Vec<String> = std::fs::read_dir(dir.path().join("linkSlot/Config/upgrade"))
+        .unwrap()
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
+        .filter(|name| name.starts_with(".upgrade-upload") || name.starts_with(".stage-build"))
+        .collect();
+    assert!(leftovers.is_empty(), "temporary upload files left: {leftovers:?}");
+    server.stop();
 }
 
 #[test]

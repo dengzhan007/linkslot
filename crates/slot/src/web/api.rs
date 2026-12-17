@@ -624,6 +624,7 @@ fn settings_info(shared: &Shared) -> Response {
             "max_limit_mb": super::settings::MAX_UPLOAD_MB,
             // 单次请求（整包一次 POST）还有一道内存硬顶：分块上传不受它限制。
             "max_body_mb": super::http::MAX_BODY_BYTES / (1024 * 1024),
+            "upgrade_max_mb": crate::upgrade::MAX_ZIP_BYTES / (1024 * 1024),
             "upload_limit_bytes": shared.upload_limit(),
             "auto_sync_time": clock.auto_sync_time,
             "force_network_time": clock.force_network_time,
@@ -837,6 +838,7 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
                 "wallpaper_parallax": effects.parallax,
                 "wallpaper_vignette": effects.vignette,
                 "max_body_mb": super::http::MAX_BODY_BYTES / (1024 * 1024),
+                "upgrade_max_mb": crate::upgrade::MAX_ZIP_BYTES / (1024 * 1024),
                 "upload_limit_bytes": shared.upload_limit(),
                 "language": slot_store::read_language(&shared.root).code(),
                 "auto_sync_time": clock.auto_sync_time,

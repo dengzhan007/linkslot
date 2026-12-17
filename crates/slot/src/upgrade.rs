@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
-use std::io::Read;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -12,10 +13,11 @@ use flate2::read::DeflateDecoder;
 pub(crate) const UPGRADE_REL: &str = "linkSlot/Config/upgrade";
 pub(crate) const STAGE_DIR: &str = "stage";
 pub(crate) const STATUS_FILE: &str = "status.json";
-const MAX_ZIP_BYTES: usize = 128 * 1024 * 1024;
-const MAX_UNCOMPRESSED: usize = 128 * 1024 * 1024;
+pub(crate) const MAX_ZIP_BYTES: usize = 512 * 1024 * 1024;
+const MAX_UNCOMPRESSED: usize = 512 * 1024 * 1024;
 const MAX_ENTRIES: usize = 512;
 const MAX_ENTRY: usize = 64 * 1024 * 1024;
+const MAX_CENTRAL_DIRECTORY: u64 = 16 * 1024 * 1024;
 /// 开发/测试期允许重装同版本；v1.0.0 正式发布时改为 false，只接受更高版本。
 pub(crate) const ALLOW_SAME_VERSION_REINSTALL: bool = true;
 const REQUIRED_FILES: [&str; 5] = [
@@ -157,8 +159,476 @@ pub(crate) fn status_value(root: &Path) -> Value {
 }
 
 /// Validate a version zip and extract only System/** + linkSlot/version.json into the
-/// hidden staging directory.  Existing System/ is never touched here.
+/// hidden staging directory. Existing System/ is never touched here.
+///
+/// The Web upload path passes the already-spooled archive file directly to
+/// [`stage_file`], so a 512 MiB package never has to sit in RAM. This helper
+/// keeps the byte-slice API used by tests tiny and routes through the same
+/// streaming implementation.
 pub(crate) fn stage(root: &Path, bytes: &[u8]) -> Result<Status, String> {
+    check_zip_len(bytes.len() as u64)?;
+    let dir = upgrade_dir(root);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("创建升级目录失败：{e}"))?;
+    let temp = dir.join(format!(".memory-upload-{}.part", unique_temp_tag()));
+    std::fs::write(&temp, bytes).map_err(|e| format!("写入升级包临时文件失败：{e}"))?;
+    let result = stage_file(root, &temp);
+    let _ = std::fs::remove_file(&temp);
+    result
+}
+
+fn check_zip_len(len: u64) -> Result<(), String> {
+    if len > MAX_ZIP_BYTES as u64 {
+        return Err(format!(
+            "升级包超过 {} MiB 上限",
+            MAX_ZIP_BYTES / (1024 * 1024)
+        ));
+    }
+    Ok(())
+}
+
+fn unique_temp_tag() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+    format!("{}-{nanos}", std::process::id())
+}
+
+/// Remove hidden upload/staging work files left by an interrupted process.
+/// Called once when the Web server starts, before any new upload can begin.
+pub(crate) fn cleanup_stale_temps(root: &Path) {
+    let dir = upgrade_dir(root);
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !(name.starts_with(".upgrade-upload-")
+            || name.starts_with(".stage-build-")
+            || name.starts_with(".memory-upload-"))
+        {
+            continue;
+        }
+        let path = entry.path();
+        if path.is_dir() {
+            let _ = std::fs::remove_dir_all(path);
+        } else {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+struct TempStage {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempStage {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn commit(mut self, final_stage: &Path) -> Result<(), String> {
+        if final_stage.exists() {
+            std::fs::remove_dir_all(final_stage).map_err(|e| format!("清理旧升级暂存失败：{e}"))?;
+        }
+        std::fs::rename(&self.path, final_stage).map_err(|e| format!("提交升级暂存失败：{e}"))?;
+        self.armed = false;
+        Ok(())
+    }
+}
+
+impl Drop for TempStage {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+/// One ZIP entry described by the central directory of an archive on disk.
+struct FileZipEntry {
+    name: String,
+    method: u16,
+    crc: u32,
+    compressed_size: u64,
+    uncompressed_size: u64,
+    data_start: u64,
+}
+
+fn read_exact_at(
+    file: &mut File,
+    offset: u64,
+    buf: &mut [u8],
+    message: &str,
+) -> Result<(), String> {
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|e| format!("{message}：{e}"))?;
+    file.read_exact(buf).map_err(|_| message.to_string())
+}
+
+fn local_data_start_file(
+    file: &mut File,
+    file_len: u64,
+    offset: u64,
+    compressed_size: u64,
+) -> Result<u64, String> {
+    let mut header = [0u8; 30];
+    read_exact_at(file, offset, &mut header, "ZIP 本地文件头损坏")?;
+    if &header[..4] != b"PK\x03\x04" {
+        return Err("ZIP 本地文件头损坏".into());
+    }
+    let name_len = u16::from_le_bytes([header[26], header[27]]) as u64;
+    let extra_len = u16::from_le_bytes([header[28], header[29]]) as u64;
+    let start = offset
+        .checked_add(30)
+        .and_then(|v| v.checked_add(name_len))
+        .and_then(|v| v.checked_add(extra_len))
+        .ok_or_else(|| "ZIP 本地头越界".to_string())?;
+    let end = start
+        .checked_add(compressed_size)
+        .ok_or_else(|| "ZIP 数据越界".to_string())?;
+    if end > file_len {
+        return Err("ZIP 数据越界".into());
+    }
+    Ok(start)
+}
+
+/// Read only the tail/central directory from disk. Entry payloads stay on
+/// disk until [`stream_file_entry`] extracts them one at a time.
+fn parse_file_entries(file: &mut File, file_len: u64) -> Result<Vec<FileZipEntry>, String> {
+    if file_len < 22 {
+        return Err("不是完整的 ZIP 文件".into());
+    }
+    let tail_len = file_len.min((22 + 0xffff) as u64) as usize;
+    let tail_start = file_len - tail_len as u64;
+    let mut tail = vec![0u8; tail_len];
+    read_exact_at(file, tail_start, &mut tail, "ZIP 结束目录损坏")?;
+    let eocd_rel = find_eocd(&tail).ok_or_else(|| "找不到 ZIP 结束目录".to_string())?;
+    let eocd_abs = tail_start + eocd_rel as u64;
+    let eocd = &tail[eocd_rel..];
+    let disk = u16_at(eocd, 4)?;
+    let cd_disk = u16_at(eocd, 6)?;
+    let entries_this_disk = u16_at(eocd, 8)? as usize;
+    let total = u16_at(eocd, 10)? as usize;
+    if disk != 0 || cd_disk != 0 || entries_this_disk != total {
+        return Err("不支持分卷 ZIP".into());
+    }
+    if total > MAX_ENTRIES {
+        return Err(format!("ZIP 条目超过 {MAX_ENTRIES} 个"));
+    }
+    let cd_size = u32_at(eocd, 12)? as u64;
+    let cd_offset = u32_at(eocd, 16)? as u64;
+    let cd_end = cd_offset
+        .checked_add(cd_size)
+        .ok_or_else(|| "ZIP 中央目录越界".to_string())?;
+    if cd_end > eocd_abs || cd_end > file_len {
+        return Err("ZIP 中央目录越界".into());
+    }
+    if cd_size > MAX_CENTRAL_DIRECTORY {
+        return Err("ZIP 中央目录过大".into());
+    }
+    let mut directory = vec![0u8; cd_size as usize];
+    read_exact_at(file, cd_offset, &mut directory, "ZIP 中央目录损坏")?;
+    let data = directory.as_slice();
+    let mut entries = Vec::with_capacity(total);
+    let mut pos = 0usize;
+    let mut total_uncompressed = 0u64;
+    for _ in 0..total {
+        if pos + 46 > data.len() || &data[pos..pos + 4] != b"PK\x01\x02" {
+            return Err("ZIP 中央目录损坏".into());
+        }
+        let flags = u16_at(data, pos + 8)?;
+        let method = u16_at(data, pos + 10)?;
+        let crc = u32_at(data, pos + 16)?;
+        let compressed_size = u32_at(data, pos + 20)? as u64;
+        let uncompressed_size = u32_at(data, pos + 24)? as u64;
+        let name_len = u16_at(data, pos + 28)? as usize;
+        let extra_len = u16_at(data, pos + 30)? as usize;
+        let comment_len = u16_at(data, pos + 32)? as usize;
+        let local_offset = u32_at(data, pos + 42)? as u64;
+        if flags & 1 != 0 {
+            return Err("不支持加密 ZIP".into());
+        }
+        if method != 0 && method != 8 {
+            return Err(format!("不支持的 ZIP 压缩方式 {method}"));
+        }
+        let name_end = pos + 46 + name_len;
+        if name_end > data.len() {
+            return Err("ZIP 文件名越界".into());
+        }
+        let name = std::str::from_utf8(&data[pos + 46..name_end])
+            .map_err(|_| "ZIP 文件名不是 UTF-8".to_string())?
+            .to_string();
+        validate_name(&name)?;
+        let is_dir = name.ends_with('/');
+        if is_dir {
+            if uncompressed_size != 0 || compressed_size != 0 {
+                return Err("ZIP 目录条目包含数据".into());
+            }
+        } else {
+            if uncompressed_size > MAX_ENTRY as u64 {
+                return Err(format!("ZIP 单文件超过 {} MiB", MAX_ENTRY / (1024 * 1024)));
+            }
+            total_uncompressed = total_uncompressed
+                .checked_add(uncompressed_size)
+                .ok_or_else(|| "ZIP 解压总量越界".to_string())?;
+            if total_uncompressed > MAX_UNCOMPRESSED as u64 {
+                return Err(format!(
+                    "ZIP 解压超过 {} MiB",
+                    MAX_UNCOMPRESSED / (1024 * 1024)
+                ));
+            }
+        }
+        let data_start = local_data_start_file(file, file_len, local_offset, compressed_size)?;
+        entries.push(FileZipEntry {
+            name,
+            method,
+            crc,
+            compressed_size,
+            uncompressed_size,
+            data_start,
+        });
+        pos = pos
+            .checked_add(46 + name_len + extra_len + comment_len)
+            .ok_or_else(|| "ZIP 中央目录越界".to_string())?;
+    }
+    Ok(entries)
+}
+
+/// Decode one entry in bounded chunks, enforcing its declared size and CRC.
+/// The callback normally writes the chunk to a staging file and updates its
+/// SHA-256; ignored archive members pass a no-op callback so they are still
+/// checked for corrupt data without being allocated in memory.
+fn stream_file_entry<F>(
+    file: &mut File,
+    entry: &FileZipEntry,
+    max_entry: usize,
+    mut on_chunk: F,
+) -> Result<u64, String>
+where
+    F: FnMut(&[u8]) -> Result<(), String>,
+{
+    file.seek(SeekFrom::Start(entry.data_start))
+        .map_err(|e| format!("定位 ZIP 条目失败：{e}"))?;
+    let mut crc = crc32fast::Hasher::new();
+    let mut written = 0u64;
+    let mut feed = |chunk: &[u8]| -> Result<(), String> {
+        written = written
+            .checked_add(chunk.len() as u64)
+            .ok_or_else(|| "ZIP 单文件解压超过上限".to_string())?;
+        if written > max_entry as u64 {
+            return Err("ZIP 单文件解压超过上限".into());
+        }
+        crc.update(chunk);
+        on_chunk(chunk)
+    };
+    let mut buffer = [0u8; 64 * 1024];
+    if entry.method == 0 {
+        if entry.compressed_size != entry.uncompressed_size {
+            return Err("ZIP 存储条目大小不一致".into());
+        }
+        let mut limited = (&mut *file).take(entry.compressed_size);
+        loop {
+            let read = limited
+                .read(&mut buffer)
+                .map_err(|e| format!("ZIP 读取失败：{e}"))?;
+            if read == 0 {
+                break;
+            }
+            feed(&buffer[..read])?;
+        }
+    } else {
+        let limited = (&mut *file).take(entry.compressed_size);
+        let mut decoder = DeflateDecoder::new(limited);
+        loop {
+            let read = decoder
+                .read(&mut buffer)
+                .map_err(|e| format!("ZIP 解压失败：{e}"))?;
+            if read == 0 {
+                break;
+            }
+            feed(&buffer[..read])?;
+        }
+    }
+    drop(feed);
+    if written != entry.uncompressed_size {
+        return Err("ZIP 条目解压大小不一致".into());
+    }
+    if crc.finalize() != entry.crc {
+        return Err(format!("ZIP 文件 CRC 校验失败：{}", entry.name));
+    }
+    Ok(written)
+}
+
+fn digest_text_matches(expected: &str, actual: &str) -> bool {
+    expected.len() == 64
+        && expected.bytes().all(|b| b.is_ascii_hexdigit())
+        && actual.eq_ignore_ascii_case(expected)
+}
+
+/// Validate an uploaded version archive already stored on disk and extract
+/// only `System/**` plus `linkSlot/version.json` into a temporary staging
+/// directory. Files are decoded and hashed one at a time in 64 KiB chunks;
+/// peak memory stays independent of the 512 MiB archive size. A temporary
+/// directory is committed only after every entry and manifest hash passes.
+pub(crate) fn stage_file(root: &Path, archive: &Path) -> Result<Status, String> {
+    let file_len = std::fs::metadata(archive)
+        .map_err(|e| format!("读取升级包失败：{e}"))?
+        .len();
+    check_zip_len(file_len)?;
+    let mut file = File::open(archive).map_err(|e| format!("打开升级包失败：{e}"))?;
+    let entries = parse_file_entries(&mut file, file_len)?;
+    let mut manifest_entry: Option<&FileZipEntry> = None;
+    let mut system_entries: BTreeMap<String, &FileZipEntry> = BTreeMap::new();
+    for entry in &entries {
+        if entry.name == "linkSlot/version.json" || entry.name == "version.json" {
+            if manifest_entry.replace(entry).is_some() {
+                return Err("升级包包含重复的 version.json".into());
+            }
+            continue;
+        }
+        if entry.name.starts_with("System/") && !entry.name.ends_with('/') {
+            if system_entries.insert(entry.name.clone(), entry).is_some() {
+                return Err(format!("升级包包含重复文件：{}", entry.name));
+            }
+        }
+    }
+    let Some(manifest_entry) = manifest_entry else {
+        return Err("升级包缺少 linkSlot/version.json，请使用 v1.0.0 或更新的版本包".into());
+    };
+    let mut manifest_bytes = Vec::new();
+    stream_file_entry(&mut file, manifest_entry, MAX_ENTRY, |chunk| {
+        manifest_bytes.extend_from_slice(chunk);
+        Ok(())
+    })?;
+    let manifest: Manifest = serde_json::from_slice(&manifest_bytes)
+        .map_err(|e| format!("version.json 格式错误：{e}"))?;
+    if manifest.schema != 1 || manifest.product != "linkslot" {
+        return Err("version.json 不是 linkSlot 版本清单".into());
+    }
+    let current = slot_ui::PROJECT_VERSION;
+    let same_version = version_is_equal(&manifest.version, current);
+    if !version_is_newer(&manifest.version, current) {
+        if same_version && ALLOW_SAME_VERSION_REINSTALL {
+            // 开发期：允许重装同版本，方便反复验证。
+        } else if same_version {
+            return Err(format!(
+                "目标版本 {} 与当前版本相同；正式版只接受更高版本",
+                manifest.version
+            ));
+        } else {
+            return Err(format!(
+                "目标版本 {} 低于当前版本 {}，已拒绝升级",
+                manifest.version, current
+            ));
+        }
+    }
+    if manifest.files.is_empty() {
+        return Err("version.json 没有文件清单".into());
+    }
+    for required in REQUIRED_FILES {
+        if !system_entries.contains_key(required) {
+            return Err(format!("升级包缺少必需文件：{required}"));
+        }
+        if !manifest.files.contains_key(required) {
+            return Err(format!("version.json 未列出必需文件：{required}"));
+        }
+    }
+    for name in system_entries.keys() {
+        if !manifest.files.contains_key(name) {
+            return Err(format!("version.json 未列出文件：{name}"));
+        }
+    }
+    for name in manifest.files.keys() {
+        if name.starts_with("System/") && !system_entries.contains_key(name) {
+            return Err(format!("version.json 列出的文件不存在：{name}"));
+        }
+    }
+    // Entries outside System/** are intentionally not installed, but still
+    // have their CRC verified without retaining their uncompressed bytes.
+    for entry in &entries {
+        if entry.name.ends_with('/')
+            || entry.name == "linkSlot/version.json"
+            || entry.name == "version.json"
+            || entry.name.starts_with("System/")
+        {
+            continue;
+        }
+        stream_file_entry(&mut file, entry, MAX_ENTRY, |_| Ok(()))?;
+    }
+
+    let dir = upgrade_dir(root);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("创建升级目录失败：{e}"))?;
+    let build = dir.join(format!(".stage-build-{}", unique_temp_tag()));
+    std::fs::create_dir_all(build.join("System")).map_err(|e| format!("创建升级暂存失败：{e}"))?;
+    let guard = TempStage::new(build);
+    let build = &guard.path;
+    let manifest_path = build.join("linkSlot/version.json");
+    if let Some(parent) = manifest_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建版本清单目录失败：{e}"))?;
+    }
+    std::fs::write(&manifest_path, &manifest_bytes)
+        .map_err(|e| format!("写入版本清单失败：{e}"))?;
+
+    let mut total = 0usize;
+    for (name, entry) in &system_entries {
+        let expected = manifest
+            .files
+            .get(name)
+            .expect("manifest coverage checked above")
+            .trim();
+        let expected = expected.strip_prefix("sha256:").unwrap_or(expected);
+        let rel = name.strip_prefix("System/").unwrap_or(name);
+        let dest = build.join("System").join(rel);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("创建暂存目录失败：{e}"))?;
+        }
+        let mut out = File::create(&dest).map_err(|e| format!("创建暂存文件失败：{e}"))?;
+        let mut hasher = Sha256::new();
+        let written = stream_file_entry(&mut file, entry, MAX_ENTRY, |chunk| {
+            out.write_all(chunk)
+                .map_err(|e| format!("写入暂存文件失败：{e}"))?;
+            hasher.update(chunk);
+            Ok(())
+        })?;
+        out.flush().map_err(|e| format!("写入暂存文件失败：{e}"))?;
+        let actual = format!("{:x}", hasher.finalize());
+        if !digest_text_matches(expected, &actual) {
+            return Err(format!("文件校验失败：{name}"));
+        }
+        total = total
+            .checked_add(written as usize)
+            .ok_or_else(|| "升级包解压总量越界".to_string())?;
+        if total > MAX_UNCOMPRESSED {
+            return Err(format!(
+                "升级包解压超过 {} MiB 上限",
+                MAX_UNCOMPRESSED / (1024 * 1024)
+            ));
+        }
+    }
+    guard.commit(&dir.join(STAGE_DIR))?;
+    let status = Status {
+        state: "staged".into(),
+        target: manifest.version.clone(),
+        files: system_entries.len(),
+        bytes: total,
+        build: manifest.build,
+        message: if same_version {
+            "已上传同版本安装包，可在掌机 系统设置 → 安装更新 重装".into()
+        } else {
+            "已上传，请在掌机 系统设置 → 安装更新 确认安装".into()
+        },
+        same_version,
+    };
+    write_status(root, &status)?;
+    Ok(status)
+}
+
+/// Test-only reference implementation of the former in-memory validator.
+#[cfg(test)]
+fn stage_in_memory_reference(root: &Path, bytes: &[u8]) -> Result<Status, String> {
     if bytes.len() > MAX_ZIP_BYTES {
         return Err(format!(
             "升级包超过 {} MiB 上限",
@@ -336,6 +806,7 @@ pub(crate) fn apply(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
 fn digest_eq(expected: &str, data: &[u8]) -> bool {
     let actual = sha256_hex(data);
     expected.len() == 64
@@ -343,6 +814,7 @@ fn digest_eq(expected: &str, data: &[u8]) -> bool {
         && actual.eq_ignore_ascii_case(expected)
 }
 
+#[cfg(test)]
 fn sha256_hex(data: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(data);
@@ -399,6 +871,7 @@ fn parse_version(text: &str) -> Option<Vec<u64>> {
         .collect()
 }
 
+#[cfg(test)]
 pub(crate) fn parse_zip(data: &[u8]) -> Result<Vec<ZipEntry>, String> {
     parse_zip_with_limits(data, MAX_ENTRY, MAX_UNCOMPRESSED)
 }
@@ -406,10 +879,10 @@ pub(crate) fn parse_zip(data: &[u8]) -> Result<Vec<ZipEntry>, String> {
 /// 解析 ZIP，两个上限都由调用方给：`max_entry` 是**单个条目解压后**的上限，
 /// `max_total` 是该 ZIP **所有条目解压后之和**的上限。
 ///
-/// 升级包与扩展包的上限不同：升级包装的是几 MB 的前端二进制，而扩展包要装
-/// FBNeo（aarch64 `.so` 79.6 MiB），所以后者用 96 MiB。做成参数而不是直接抬高
-/// [`MAX_ENTRY`]，是因为解压全在内存里——顺手放宽升级路径会连带抬高设备峰值
-/// 内存，而那条路径永远用不到这么大的文件。
+/// 这是供扩展包和回归测试使用的整包入内存解析器，单条目上限仍严格保持
+/// [`MAX_ENTRY`]（64 MiB）；扩展包入口自己按需放宽到 96 MiB。Web 系统升级
+/// 已改走 [`stage_file`] 的磁盘流式解压，不走这里，因此大升级包不会借这条
+/// 内存路径抬高常驻插件安装的峰值内存。
 pub(crate) fn parse_zip_with_limits(
     data: &[u8],
     max_entry: usize,
@@ -678,7 +1151,7 @@ log "rebooting is the app's job"
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #[test]
     fn the_helper_runs_the_binary_from_the_new_layout() {
         let script = helper_script();
@@ -738,6 +1211,61 @@ mod tests {
         out
     }
 
+    fn zip_deflate(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+        for (name, data) in files {
+            let offset = out.len();
+            let crc = crc32fast::hash(data);
+            let mut encoder =
+                flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+            encoder.write_all(data).unwrap();
+            let compressed = encoder.finish().unwrap();
+            out.extend_from_slice(b"PK\x03\x04");
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0x0800u16.to_le_bytes());
+            out.extend_from_slice(&8u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0x21u16.to_le_bytes());
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(&compressed);
+            central.extend_from_slice(b"PK\x01\x02");
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&0x0800u16.to_le_bytes());
+            central.extend_from_slice(&8u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0x21u16.to_le_bytes());
+            central.extend_from_slice(&crc.to_le_bytes());
+            central.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&(offset as u32).to_le_bytes());
+            central.extend_from_slice(name.as_bytes());
+        }
+        let central_offset = out.len();
+        out.extend_from_slice(&central);
+        out.extend_from_slice(b"PK\x05\x06");
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&(files.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(files.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(central.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(central_offset as u32).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
     fn manifest(files: &[(&str, &[u8])]) -> String {
         manifest_version(files, "99.0.0")
     }
@@ -768,6 +1296,15 @@ mod tests {
             ("System/launch_frontend.sh", b"#!/bin/sh\n".as_slice()),
             ("System/linkSlot/shell/linkslot.sh", b"#!/bin/sh\n".as_slice()),
         ]
+    }
+
+    /// A small valid higher-version release archive for Web/socket tests.
+    pub(crate) fn valid_package(version: &str) -> Vec<u8> {
+        let files = required_files();
+        let manifest = manifest_version(&files, version);
+        let mut entries = files;
+        entries.push(("linkSlot/version.json", manifest.as_bytes()));
+        zip_store(&entries)
     }
 
     #[test]
@@ -879,5 +1416,140 @@ mod tests {
         entries.push(("linkSlot/version.json", manifest.as_bytes()));
         // Missing required files are rejected even if hashes are right.
         assert!(stage(root.path(), &zip_store(&entries)).is_err());
+    }
+
+    #[test]
+    fn the_512_mib_ceiling_is_shared_by_upgrade_validation_and_http_spool() {
+        assert_eq!(MAX_ZIP_BYTES, 512 * 1024 * 1024);
+        assert_eq!(MAX_UNCOMPRESSED, 512 * 1024 * 1024);
+        assert_eq!(MAX_ZIP_BYTES, crate::web::http::MAX_SPOOL_BYTES);
+        assert!(crate::web::http::MAX_BODY_BYTES < MAX_ZIP_BYTES);
+        assert!(check_zip_len(MAX_ZIP_BYTES as u64).is_ok());
+        let error = check_zip_len(MAX_ZIP_BYTES as u64 + 1).unwrap_err();
+        assert!(error.contains("512 MiB"), "{error}");
+
+        // A sparse oversized file is rejected from metadata alone; stage_file
+        // never reads or allocates the advertised 512 MiB + 1 bytes.
+        let card = tempfile::tempdir().unwrap();
+        let archive = card.path().join("too-large.zip");
+        let file = File::create(&archive).unwrap();
+        file.set_len(MAX_ZIP_BYTES as u64 + 1).unwrap();
+        drop(file);
+        let error = stage_file(card.path(), &archive).unwrap_err();
+        assert!(error.contains("512 MiB"), "{error}");
+        assert!(!upgrade_dir(card.path()).join("stage").exists());
+    }
+
+    #[test]
+    fn disk_streaming_stage_matches_the_former_in_memory_reference() {
+        let files = required_files();
+        let manifest = manifest(&files);
+        let mut entries = files.clone();
+        entries.push(("linkSlot/version.json", manifest.as_bytes()));
+        // Non-installed release members are ignored but still CRC-validated.
+        entries.push(("README.txt", b"release notes".as_slice()));
+        let package = zip_store(&entries);
+        let old_card = tempfile::tempdir().unwrap();
+        let new_card = tempfile::tempdir().unwrap();
+        let expected = stage_in_memory_reference(old_card.path(), &package).unwrap();
+        let actual = stage(new_card.path(), &package).unwrap();
+        assert_eq!(actual.state, expected.state);
+        assert_eq!(actual.target, expected.target);
+        assert_eq!(actual.files, expected.files);
+        assert_eq!(actual.bytes, expected.bytes);
+        assert_eq!(actual.build, expected.build);
+        assert_eq!(actual.message, expected.message);
+        assert_eq!(actual.same_version, expected.same_version);
+        for (name, data) in &files {
+            let rel = name.strip_prefix("System/").unwrap();
+            let staged = upgrade_dir(new_card.path()).join("stage/System").join(rel);
+            assert_eq!(std::fs::read(staged).unwrap(), *data);
+        }
+    }
+
+    #[test]
+    fn a_bad_new_archive_never_destroys_the_previous_valid_stage() {
+        let root = tempfile::tempdir().unwrap();
+        let valid = required_files();
+        let manifest = manifest_version(&valid, "99.0.0");
+        let mut entries = valid.clone();
+        entries.push(("linkSlot/version.json", manifest.as_bytes()));
+        let status = stage(root.path(), &zip_store(&entries)).unwrap();
+        assert_eq!(status.target, "99.0.0");
+        let installed = upgrade_dir(root.path()).join("stage/System/linkSlot/bin/linkslot");
+        assert_eq!(std::fs::read(&installed).unwrap(), b"slot");
+
+        // Same names and shape, but one payload does not match its manifest.
+        let mut tampered = entries.clone();
+        tampered[0] = ("System/linkSlot/bin/linkslot", b"evil");
+        let error = stage(root.path(), &zip_store(&tampered)).unwrap_err();
+        assert!(error.contains("文件校验失败"), "{error}");
+        assert_eq!(
+            std::fs::read(&installed).unwrap(),
+            b"slot",
+            "a rejected upload must leave the previous valid staging tree intact"
+        );
+        assert_eq!(status_value(root.path())["target"], "99.0.0");
+
+        // No hidden upload/build temporary files survive success or failure.
+        let leftovers: Vec<String> = std::fs::read_dir(upgrade_dir(root.path()))
+            .unwrap()
+            .flatten()
+            .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
+            .filter(|name| name.starts_with(".memory-upload") || name.starts_with(".stage-build"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "temporary entries left: {leftovers:?}"
+        );
+    }
+
+    #[test]
+    fn streaming_stage_accepts_deflated_members_above_the_old_128_mib_total() {
+        // Three highly compressible 44 MiB System members: the ZIP itself is
+        // tiny, but the decompressed payload is 132 MiB, beyond the old total
+        // ceiling. Only the streaming path can accept this without holding
+        // either the archive or the expanded members in memory all at once.
+        let root = tempfile::tempdir().unwrap();
+        let big = vec![0u8; 44 * 1024 * 1024];
+        let mut files = required_files();
+        files.push(("System/lib/data-a.bin", big.as_slice()));
+        files.push(("System/lib/data-b.bin", big.as_slice()));
+        files.push(("System/lib/data-c.bin", big.as_slice()));
+        let manifest = manifest(&files);
+        let mut entries = files.clone();
+        entries.push(("linkSlot/version.json", manifest.as_bytes()));
+        let package = zip_deflate(&entries);
+        assert!(
+            package.len() < 4 * 1024 * 1024,
+            "the deflated fixture should be small, got {} bytes",
+            package.len()
+        );
+        let status = stage(root.path(), &package).unwrap();
+        assert_eq!(status.state, "staged");
+        assert_eq!(status.files, files.len());
+        assert!(status.bytes > 128 * 1024 * 1024);
+        let staged = upgrade_dir(root.path()).join("stage/System/lib/data-a.bin");
+        assert_eq!(std::fs::metadata(staged).unwrap().len(), big.len() as u64);
+    }
+
+    #[test]
+    fn startup_cleanup_removes_orphaned_hidden_work_but_keeps_real_stage() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = upgrade_dir(root.path());
+        std::fs::create_dir_all(dir.join("stage/System")).unwrap();
+        std::fs::create_dir_all(dir.join(".stage-build-dead")).unwrap();
+        std::fs::write(dir.join(".stage-build-dead/partial"), b"x").unwrap();
+        std::fs::write(dir.join(".upgrade-upload-dead.part"), b"partial upload").unwrap();
+        std::fs::write(dir.join(".memory-upload-dead.part"), b"partial").unwrap();
+        std::fs::write(dir.join("status.json"), b"{}").unwrap();
+        std::fs::write(dir.join("stage/System/keep"), b"staged").unwrap();
+
+        cleanup_stale_temps(root.path());
+        assert!(dir.join("stage/System/keep").is_file());
+        assert!(dir.join("status.json").is_file());
+        assert!(!dir.join(".stage-build-dead").exists());
+        assert!(!dir.join(".upgrade-upload-dead.part").exists());
+        assert!(!dir.join(".memory-upload-dead.part").exists());
     }
 }

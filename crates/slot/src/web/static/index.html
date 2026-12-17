@@ -1181,6 +1181,7 @@
       <div class="field">
         <label for="upgradeFile" data-i18n="web.about.upgradeFile">版本包（linkslot-v*.zip）</label>
         <input id="upgradeFile" type="file" accept=".zip,application/zip">
+        <p class="hint" data-i18n="web.about.upgradeLimitHint">升级包 ZIP 与解压总量上限均为 512 MiB（单文件 64 MiB），且不能超过 Web“上传限制”中设置的更低上限；大包需要约 1 GiB 临时存储空间。</p>
       </div>
       <div class="actions">
         <button id="upgradeUpload" class="btn primary" type="button" data-i18n="web.about.upgradeUpload">上传版本包</button>
@@ -1212,7 +1213,7 @@
             <label for="webUploadMb" data-i18n="web.settings.uploadLabel">单个上传文件上限（MB）</label>
             <input id="webUploadMb" type="number" min="1" max="4096" step="1" value="512">
             <p class="hint" data-i18n="web.settings.uploadHint">
-              默认 512 MB，可设置 1–4096 MB。游戏包 / 整合包是分块上传，不受单次请求的 256 MB 内存硬顶限制。
+              默认 512 MB，可设置 1–4096 MB。普通整包上传受 256 MB 内存硬顶限制；游戏包 / 整合包走分块上传；系统升级包走独立磁盘流式通道，最高 512 MB。
             </p>
           </div>
           <div class="actions">

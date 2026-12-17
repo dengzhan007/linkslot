@@ -766,6 +766,10 @@ mod tests {
         assert!(APP_JS.contains("'sound'"));
         assert!(APP_JS.contains("status.baseos_version"));
         assert!(APP_JS.contains("web.about.baseosUnknown"));
+        assert!(APP_JS.contains("function upgradeUploadCap"));
+        assert!(APP_JS.contains("upgradeUploadCap()"));
+        assert!(APP_JS.contains("upgrade_max_mb"));
+        assert!(INDEX_HTML.contains("web.about.upgradeLimitHint"));
         assert!(APP_JS.contains("function refreshClockIfVisible"));
         assert!(APP_JS.contains("loadWebSettings"));
         assert!(APP_JS.contains("bindSettings"));

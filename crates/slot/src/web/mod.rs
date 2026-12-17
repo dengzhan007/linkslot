@@ -23,7 +23,7 @@ mod arcade_zip;
 mod assets;
 mod files;
 mod gbastation;
-mod http;
+pub(crate) mod http;
 mod i18n;
 mod led;
 mod link_trust;
@@ -309,6 +309,7 @@ impl WebServer {
             .local_addr()
             .map_err(|error| format!("无法读取 Web 监听端口：{error}"))?
             .port();
+        crate::upgrade::cleanup_stale_temps(&root);
         let shared = Shared::new(root, &ip, port, canvas);
         let accept_shared = shared.clone();
         let accept = std::thread::Builder::new()
@@ -459,12 +460,20 @@ fn serve_connection(mut stream: std::net::TcpStream, shared: &Arc<Shared>) {
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_nodelay(true);
-    // 请求体上限取"用户设置"与"扩展包安装需要"的较大者：FBNeo 的平台包有
-    // 80 MB 级，而上传大小默认 32 MB。放宽的只有**读进内存**这一步；每个
-    // handler 仍按 `shared.upload_limit()` 自己拒绝超限请求（`/api/packs/install`
-    // 用的是 `http::PACK_BODY_BYTES`），所以别处的语义没有变。
+    // Ordinary whole-body requests keep the in-memory ceiling. Only the
+    // upgrade route streams to card storage, where it may use up to 512 MiB
+    // (still bounded by the user's upload limit). Each handler continues to
+    // enforce its own limit too.
     let body_limit = shared.upload_limit().max(http::PACK_BODY_BYTES);
-    match http::read_request_with_limit(&mut stream, body_limit) {
+    let upgrade_limit = shared.upload_limit().min(crate::upgrade::MAX_ZIP_BYTES);
+    let upgrade_dir = crate::upgrade::upgrade_dir(&shared.root);
+    match http::read_request_with_spool(
+        &mut stream,
+        body_limit,
+        upgrade_limit,
+        "/api/upgrade",
+        &upgrade_dir,
+    ) {
         Ok(request) => {
             let head_only = request.method == Method::Head;
             let response = route(shared, &request);
@@ -545,6 +554,7 @@ mod test_support {
             query: query.to_string(),
             headers: Default::default(),
             body: Vec::new(),
+            body_file: None,
         }
     }
 

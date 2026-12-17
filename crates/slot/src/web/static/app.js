@@ -10,6 +10,8 @@
   var WRITE_HEADERS = { 'X-Slot-Web': '1' };
   var MAX_UPLOAD_BYTES = 512 * 1024 * 1024;
   var MAX_UPLOAD_MB = 512;
+  var UPGRADE_MAX_BYTES = 512 * 1024 * 1024;
+  var UPGRADE_MAX_MB = 512;
   var STATUS_POLL_MS = 30000;
   var TABS = ['overview', 'roms', 'saves', 'shots', 'sync', 'mods', 'files', 'settings'];
   // Old bookmarks keep working after the menu merge: #achievements opens the
@@ -312,11 +314,21 @@
     return Math.min(MAX_UPLOAD_MB, MAX_BODY_MB) + ' MB';
   }
 
+  // Upgrade packages have their own disk-spooled route (upgrade.rs /
+  // /api/upgrade), so they are not bound by the 256 MB whole-body RAM cap.
+  function upgradeUploadCap() {
+    return Math.min(MAX_UPLOAD_BYTES, UPGRADE_MAX_BYTES);
+  }
+
+  function upgradeUploadLimitText() {
+    return Math.min(MAX_UPLOAD_MB, UPGRADE_MAX_MB) + ' MB';
+  }
+
   function uploadLimitText() {
     return MAX_UPLOAD_MB + ' MB';
   }
 
-  function useUploadLimit(mb, bodyMb) {
+  function useUploadLimit(mb, bodyMb, upgradeMb) {
     if (!mb || mb < 1) return;
     MAX_UPLOAD_MB = mb;
     MAX_UPLOAD_BYTES = mb * 1024 * 1024;
@@ -324,6 +336,10 @@
     if (bodyMb && bodyMb > 0) {
       MAX_BODY_MB = bodyMb;
       MAX_BODY_BYTES = bodyMb * 1024 * 1024;
+    }
+    if (upgradeMb && upgradeMb > 0) {
+      UPGRADE_MAX_MB = upgradeMb;
+      UPGRADE_MAX_BYTES = upgradeMb * 1024 * 1024;
     }
   }
 
@@ -1450,8 +1466,8 @@
       toast(t('web.upgrade.not_zip'), 'error');
       return;
     }
-    if (file.size > singleUploadCap()) {
-      toast(t('web.upgrade.too_large', { limit: singleUploadLimitText() }), 'error');
+    if (file.size > upgradeUploadCap()) {
+      toast(t('web.upgrade.too_large', { limit: upgradeUploadLimitText() }), 'error');
       return;
     }
     var button = $('upgradeUpload');
@@ -13752,7 +13768,7 @@
     return api('/api/settings')
       .then(function (data) {
         if (!data) return;
-        useUploadLimit(Number(data.max_upload_mb), Number(data.max_body_mb));
+        useUploadLimit(Number(data.max_upload_mb), Number(data.max_body_mb), Number(data.upgrade_max_mb));
         applyHostedPlatforms(data.hosted_platforms);
         if ($('webUploadMb')) $('webUploadMb').value = String(data.max_upload_mb);
         if ($('webAutoTime')) $('webAutoTime').checked = data.auto_sync_time !== false;
@@ -13803,14 +13819,18 @@
       toast(t('web.settings.readonly'), 'warn');
       return Promise.resolve();
     }
-    if (!Number.isInteger(mb) || mb < 1 || mb > 256) {
+    if (!Number.isInteger(mb) || mb < 1 || mb > 4096) {
       toast(t('web.settings.invalid_limit'), 'warn');
       return Promise.resolve();
     }
     if (status) status.textContent = t('web.settings.saving');
     return apiWrite('/api/settings', { max_upload_mb: mb })
       .then(function (data) {
-        useUploadLimit(Number(data.max_upload_mb));
+        useUploadLimit(
+          Number(data.max_upload_mb),
+          Number(data.max_body_mb),
+          Number(data.upgrade_max_mb)
+        );
         if ($('webUploadMb')) $('webUploadMb').value = String(data.max_upload_mb);
         if (status) {
           status.textContent = t('web.settings.saved', {
