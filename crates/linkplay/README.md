@@ -22,6 +22,7 @@ No UI, no frontend crate dependencies (only `serde` + `toml`, and `libc` on Linu
 | `sync::trust` | Cross-version trust policy/verdict store; **app version is host-injected** via `set_app_version` | `slot/src/link_trust.rs` (P3) |
 | `room` | Four-pad `RoomHost`/`RoomClient`; talks to a core through the minimal `FrameCore` trait | `slot/src/room.rs` (P2) |
 | `session::starter` | Background link/room starters (`LinkStarter`, `RoomStarter`, progress/step/fail types, `link_port`) | `slot/src/link_start.rs` (P4 slice 1) |
+| `engine` | Host boundary vocabulary: `Host` trait, `Engine` trait, `Step`/`FrameInput`/`Event`/`Status`/`LeaveReason`/`HostError`/`LinkPlayError` (design §5/§8) | new (P3/P4 foundation) |
 | `types` | `LinkKind` (Cable/Wireless), `armgba_port`, `link_kind()` | `slot/src/link_kind.rs` (P4 slice 1) |
 
 The frontend keeps its historical module paths as thin re-export shims (`slot::cable`, `slot::link_net`,
