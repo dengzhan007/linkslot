@@ -108,6 +108,20 @@ pub fn hello_overdue(
     peer_hello_missing && elapsed >= hello_wait(four_pad_capable)
 }
 
+/// Wait for the host's SEAT after it said room mode (before confirmation).
+pub const ROOM_SEAT_WAIT: Duration = Duration::from_secs(3);
+/// Wait for the host's SEAT while the join is held for host confirmation
+/// (ROOM_PENDING): the host is waiting for a human, not stalled.
+pub const ROOM_SEAT_WAIT_PENDING: Duration = Duration::from_secs(25);
+
+/// How long a joiner waiting for SEAT tolerates before refusing the room.
+pub fn seat_wait(pending: bool) -> Duration {
+    if pending {
+        ROOM_SEAT_WAIT_PENDING
+    } else {
+        ROOM_SEAT_WAIT
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,5 +264,13 @@ mod tests {
             true,
             true
         ));
+    }
+
+    #[test]
+    fn a_held_join_gets_a_longer_seat_wait() {
+        assert_eq!(seat_wait(false), Duration::from_secs(3));
+        assert_eq!(seat_wait(true), Duration::from_secs(25));
+        assert_eq!(ROOM_SEAT_WAIT, Duration::from_secs(3));
+        assert_eq!(ROOM_SEAT_WAIT_PENDING, Duration::from_secs(25));
     }
 }

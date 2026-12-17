@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
@@ -166,7 +166,8 @@ pub struct Session {
     /// Host-side request for a still picture to show joiners while they sit in
     /// the room page, before the live room runtime starts.
     room_preview_rx: Option<Receiver<Vec<u8>>>,
-    room_preview_sent: HashSet<u8>,
+    /// Seats already sent the host preview still picture (LinkPlay).
+    room_preview_sent: linkplay::session::preview::PreviewSeats,
     /// When the host first had a peer to collect, so three joiners can say
     /// which game they are on before the room hands the wires over.
     room_join_at: Option<Instant>,
@@ -332,7 +333,7 @@ impl Session {
             room_join_frame: None,
             room_join_pending: false,
             room_preview_rx: None,
-            room_preview_sent: HashSet::new(),
+            room_preview_sent: linkplay::session::preview::PreviewSeats::new(),
             room_join_at: None,
             room_broadcasts: linkplay::session::roster::RoomBroadcasts::new(),
             room_ready_sent: false,
@@ -1723,11 +1724,7 @@ impl Session {
                     "room: joined seat {assigned} capacity {capacity} after waiting for SEAT"
                 ));
             } else {
-                let wait = if self.room_join_pending {
-                    Duration::from_secs(25)
-                } else {
-                    Duration::from_secs(3)
-                };
+                let wait = linkplay::session::timing::seat_wait(self.room_join_pending);
                 if pending.since.elapsed() < wait {
                     self.pending_seat = Some(pending);
                     return;
@@ -3171,9 +3168,8 @@ impl Session {
             // the host pressed start.
             if self.room_preview_rx.is_none()
                 && self
-                    .room_wires
-                    .iter()
-                    .any(|(seat, _)| !self.room_preview_sent.contains(seat))
+                    .room_preview_sent
+                    .any_unsent(self.room_wires.iter().map(|(seat, _)| *seat))
             {
                 if let Some(emu) = &self.emu {
                     self.room_preview_rx = Some(emu.request_state());
@@ -3184,15 +3180,15 @@ impl Session {
                     Ok(state) => {
                         let packet = crate::cable::room_preview_packet(&state);
                         for (seat, wire) in &mut self.room_wires {
-                            if !self.room_preview_sent.contains(seat) {
+                            if !self.room_preview_sent.contains(*seat) {
                                 wire.send(NETPACKET_RELIABLE, &packet);
-                                self.room_preview_sent.insert(*seat);
+                                self.room_preview_sent.mark_sent(*seat);
                             }
                         }
                         crate::link_log::debug(format!(
                             "room: sent preview state bytes={} seats={}",
                             state.len(),
-                            self.room_preview_sent.len()
+                            self.room_preview_sent.sent_count()
                         ));
                     }
                     Err(std::sync::mpsc::TryRecvError::Empty) => {
@@ -3432,7 +3428,7 @@ impl Session {
         self.room_join_frame = None;
         self.room_join_pending = false;
         self.room_preview_rx = None;
-        self.room_preview_sent.clear();
+        self.room_preview_sent.reset();
         crate::link_log::debug("room: runtime stopped");
     }
 
