@@ -186,12 +186,12 @@ fn list(args: &Args) -> i32 {
                 emit(
                     "ok",
                     "none",
-                    &format!("{} 个 mod（JSON 已输出）", entries.len()),
+                    &format!("{} 个插件（JSON 已输出）", entries.len()),
                     None,
                     None,
                 )
             }
-            Err(error) => fail(ErrorKind::Config, &format!("无法序列化 mods 列表：{error}")),
+            Err(error) => fail(ErrorKind::Config, &format!("无法序列化插件列表：{error}")),
         }
     } else {
         for entry in &entries {
@@ -207,7 +207,7 @@ fn list(args: &Args) -> i32 {
         emit(
             "ok",
             "none",
-            &format!("{} 个 mod", entries.len()),
+            &format!("{} 个插件", entries.len()),
             None,
             None,
         )
@@ -216,7 +216,7 @@ fn list(args: &Args) -> i32 {
 
 fn check(args: &Args) -> i32 {
     let Some(id) = args.id.as_deref() else {
-        return fail(ErrorKind::Config, "mods check 需要 --id <mod id>");
+        return fail(ErrorKind::Config, "mods check 需要 --id <插件 id>");
     };
     if let Some(action_id) = args.action.as_deref() {
         let detail = match slot_mods::read_action(&args.root, id, action_id) {
@@ -244,7 +244,7 @@ fn check(args: &Args) -> i32 {
     }
     let detail = match slot_mods::read_mod(&args.root, id) {
         Ok(detail) => detail,
-        Err(error) => return fail(ErrorKind::Config, &format!("mod {id} 无效：{error}")),
+        Err(error) => return fail(ErrorKind::Config, &format!("插件 {id} 无效：{error}")),
     };
     for action in &detail.actions {
         if !action.enabled {
@@ -277,7 +277,7 @@ fn check(args: &Args) -> i32 {
     emit(
         "ok",
         "none",
-        &format!("mod {id} 的 {} 个动作语法检查通过", detail.actions.len()),
+        &format!("插件 {id} 的 {} 个动作语法检查通过", detail.actions.len()),
         None,
         None,
     )
@@ -344,7 +344,7 @@ fn run_manual(args: &Args) -> i32 {
         ManualStatus::Noop => emit("noop", "none", &summary.detail, direction, None),
         ManualStatus::Choice => {
             let Some(request) = summary.choice.as_ref() else {
-                return fail(ErrorKind::Server, "mod 请求了选择但没有提供选项");
+                return fail(ErrorKind::Server, "插件请求了选择但没有提供选项");
             };
             let value = serde_json::to_value(request).unwrap_or_else(|_| json!({}));
             emit("choice", "none", &summary.detail, direction, Some(&value))
@@ -361,7 +361,7 @@ fn run_manual(args: &Args) -> i32 {
 
 fn boot(args: &Args) -> i32 {
     let Some(id) = args.id.as_deref() else {
-        return fail(ErrorKind::Config, "mods boot 需要 --id <mod id>");
+        return fail(ErrorKind::Config, "mods boot 需要 --id <插件 id>");
     };
     let Some(action) = args.action.as_deref() else {
         return fail(ErrorKind::Config, "mods boot 需要 --action <action id>");

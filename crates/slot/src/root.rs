@@ -8,10 +8,17 @@ pub use slot_model::layout::{SYSTEM_ASSETS, SYSTEM_BIN, SYSTEM_CORES, SYSTEM_SHE
 ///
 /// 公共区（Games/Saves/States/Labels/...）按机种建子目录；本前端私有区统一
 /// 放在 `linkSlot/` 下；运行文件放在 `System/linkSlot/` 下。
-pub const DIRS: [&str; 52] = [
+pub const DIRS: [&str; 67] = [
     // 公共区
     "BIOS",
     "Bootlogos",
+    "BoxFronts",
+    "BoxFronts/GBA",
+    "BoxFronts/GB",
+    "BoxFronts/GBC",
+    "BoxFronts/FC",
+    "BoxFronts/SFC",
+    "BoxFronts/MD",
     "Cheats",
     "Games",
     "Games/GBA",
@@ -38,6 +45,8 @@ pub const DIRS: [&str; 52] = [
     "Saves/FC",
     "Saves/SFC",
     "Saves/MD",
+    // 截图是用户资产：通用 PNG，换一个前端也还想留着（规范 §0）。
+    "Screenshots",
     "States",
     "States/GBA",
     "States/GB",
@@ -46,6 +55,13 @@ pub const DIRS: [&str; 52] = [
     "States/SFC",
     "States/MD",
     "Wallpapers",
+    "BGM",
+    "BGM/GBA",
+    "BGM/GB",
+    "BGM/GBC",
+    "BGM/FC",
+    "BGM/SFC",
+    "BGM/MD",
     // 本前端私有区
     "linkSlot",
     "linkSlot/Achievements",

@@ -304,13 +304,13 @@ pub fn set_order(root: &Path, id: &str, order: i32) -> Result<ModDetail, ModErro
         )));
     }
     if !path::mod_dir(root, id).is_dir() {
-        return Err(ModError::NotFound(format!("mod {id} 不存在")));
+        return Err(ModError::NotFound(format!("插件 {id} 不存在")));
     }
     let meta_raw = store::read_optional(&path::meta_path(root, id))?;
     let raw = parse_mod(meta_raw.as_deref());
     let mut meta = raw
         .validated()
-        .map_err(|error| ModError::Invalid(format!("mod {id} 的 mod.json 无法修改：{error}")))?;
+        .map_err(|error| ModError::Invalid(format!("插件 {id} 的 mod.json 无法修改：{error}")))?;
     if meta.order == order {
         return read_mod(root, id);
     }
@@ -324,7 +324,7 @@ pub fn set_order(root: &Path, id: &str, order: i32) -> Result<ModDetail, ModErro
 pub fn read_mod(root: &Path, id: &str) -> Result<ModDetail, ModError> {
     validate_id(id).map_err(ModError::Invalid)?;
     if !path::mod_dir(root, id).is_dir() {
-        return Err(ModError::NotFound(format!("mod {id} 不存在")));
+        return Err(ModError::NotFound(format!("插件 {id} 不存在")));
     }
     let (entry, actions) = read_parts(root, id);
     let meta_raw = store::read_optional(&path::meta_path(root, id))?;
@@ -342,11 +342,11 @@ pub fn read_action(root: &Path, mod_id: &str, action_id: &str) -> Result<ActionD
     validate_id(mod_id).map_err(ModError::Invalid)?;
     validate_id(action_id).map_err(ModError::Invalid)?;
     if !path::mod_dir(root, mod_id).is_dir() {
-        return Err(ModError::NotFound(format!("mod {mod_id} 不存在")));
+        return Err(ModError::NotFound(format!("插件 {mod_id} 不存在")));
     }
     if !path::action_dir(root, mod_id, action_id).is_dir() {
         return Err(ModError::NotFound(format!(
-            "mod {mod_id} 的动作 {action_id} 不存在"
+            "插件 {mod_id} 的动作 {action_id} 不存在"
         )));
     }
     let meta_raw = store::read_optional(&path::action_meta_path(root, mod_id, action_id))?;
@@ -390,14 +390,14 @@ pub fn save_mod(root: &Path, edit: ModEdit) -> Result<ModDetail, ModError> {
             validate_id(id).map_err(ModError::Invalid)?;
             let exists = path::mod_dir(root, id).is_dir();
             if !exists && !edit.allow_create {
-                return Err(ModError::NotFound(format!("mod {id} 不存在")));
+                return Err(ModError::NotFound(format!("插件 {id} 不存在")));
             }
             (id.clone(), !exists)
         }
         None => {
             path::ensure_mods_dir(root)?;
             if list(root)?.len() >= MAX_MODS {
-                return Err(ModError::TooLarge(format!("最多只能有 {MAX_MODS} 个 mod")));
+                return Err(ModError::TooLarge(format!("最多只能有 {MAX_MODS} 个插件")));
             }
             (store::new_mod_id(root), true)
         }
@@ -406,20 +406,20 @@ pub fn save_mod(root: &Path, edit: ModEdit) -> Result<ModDetail, ModError> {
     if creating {
         path::ensure_mods_dir(root)?;
         if list(root)?.len() >= MAX_MODS {
-            return Err(ModError::TooLarge(format!("最多只能有 {MAX_MODS} 个 mod")));
+            return Err(ModError::TooLarge(format!("最多只能有 {MAX_MODS} 个插件")));
         }
     }
 
     if creating {
         if edit.revision.is_some() {
-            return Err(ModError::Conflict("新 mod 不能携带 revision".to_string()));
+            return Err(ModError::Conflict("新插件不能携带 revision".to_string()));
         }
     } else if let Some(expected) = &edit.revision {
         let meta_raw = store::read_optional(&path::meta_path(root, &id))?;
         let current = revision_of(meta_raw.as_deref().unwrap_or(&[]), b"");
         if &current != expected {
             return Err(ModError::Conflict(
-                "mod 已被其他页面修改，请刷新".to_string(),
+                "插件已被其他页面修改，请刷新".to_string(),
             ));
         }
     }
@@ -461,12 +461,12 @@ pub fn save_action(root: &Path, edit: ActionEdit) -> Result<ActionDetail, ModErr
     validate_id(&edit.mod_id).map_err(ModError::Invalid)?;
     let mod_dir = path::mod_dir(root, &edit.mod_id);
     if !mod_dir.is_dir() {
-        return Err(ModError::NotFound(format!("mod {} 不存在", edit.mod_id)));
+        return Err(ModError::NotFound(format!("插件 {} 不存在", edit.mod_id)));
     }
     let mod_raw = parse_mod(store::read_optional(&path::meta_path(root, &edit.mod_id))?.as_deref());
     if let Some(error) = &mod_raw.error {
         return Err(ModError::Invalid(format!(
-            "mod {} 不可编辑：{error}",
+            "插件 {} 不可编辑：{error}",
             edit.mod_id
         )));
     }
@@ -501,13 +501,13 @@ pub fn save_action(root: &Path, edit: ActionEdit) -> Result<ActionDetail, ModErr
         let mod_detail = read_mod(root, &edit.mod_id)?;
         if mod_detail.actions.len() >= MAX_ACTIONS_PER_MOD {
             return Err(ModError::TooLarge(format!(
-                "每个 mod 最多 {MAX_ACTIONS_PER_MOD} 个动作"
+                "每个插件最多 {MAX_ACTIONS_PER_MOD} 个动作"
             )));
         }
         let total: usize = list(root)?.iter().map(|entry| entry.action_count).sum();
         if total >= MAX_TOTAL_ACTIONS {
             return Err(ModError::TooLarge(format!(
-                "全部 mod 最多 {MAX_TOTAL_ACTIONS} 个动作"
+                "全部插件最多 {MAX_TOTAL_ACTIONS} 个动作"
             )));
         }
         if edit.revision.is_some() {
@@ -567,7 +567,7 @@ pub fn save_action(root: &Path, edit: ActionEdit) -> Result<ActionDetail, ModErr
 pub fn toggle_mod(root: &Path, id: &str, enabled: bool) -> Result<ModDetail, ModError> {
     validate_id(id).map_err(ModError::Invalid)?;
     if !path::mod_dir(root, id).is_dir() {
-        return Err(ModError::NotFound(format!("mod {id} 不存在")));
+        return Err(ModError::NotFound(format!("插件 {id} 不存在")));
     }
     let meta_raw = store::read_optional(&path::meta_path(root, id))?;
     let raw = parse_mod(meta_raw.as_deref());
@@ -588,7 +588,7 @@ pub fn toggle_action(
     validate_id(action_id).map_err(ModError::Invalid)?;
     if !path::action_dir(root, mod_id, action_id).is_dir() {
         return Err(ModError::NotFound(format!(
-            "mod {mod_id} 的动作 {action_id} 不存在"
+            "插件 {mod_id} 的动作 {action_id} 不存在"
         )));
     }
     let meta_raw = store::read_optional(&path::action_meta_path(root, mod_id, action_id))?;
@@ -607,7 +607,7 @@ pub fn delete_mod(root: &Path, id: &str) -> Result<PathBuf, ModError> {
     validate_id(id).map_err(ModError::Invalid)?;
     let dir = path::mod_dir(root, id);
     if !dir.is_dir() {
-        return Err(ModError::NotFound(format!("mod {id} 不存在")));
+        return Err(ModError::NotFound(format!("插件 {id} 不存在")));
     }
     let target = store::trash_target(root, id)?;
     std::fs::rename(&dir, &target).map_err(|error| {
@@ -628,9 +628,9 @@ pub fn uninstall_mod(root: &Path, id: &str) -> Result<PathBuf, ModError> {
     validate_id(id).map_err(ModError::Invalid)?;
     let dir = path::mod_dir(root, id);
     let metadata = std::fs::symlink_metadata(&dir)
-        .map_err(|_| ModError::NotFound(format!("mod {id} 不存在")))?;
+        .map_err(|_| ModError::NotFound(format!("插件 {id} 不存在")))?;
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
-        return Err(ModError::Invalid(format!("mod {id} 不是目录")));
+        return Err(ModError::Invalid(format!("插件 {id} 不是目录")));
     }
     std::fs::remove_dir_all(&dir)
         .map_err(|error| ModError::Io(format!("无法卸载 {}：{error}", dir.display())))?;
@@ -644,7 +644,7 @@ pub fn delete_action(root: &Path, mod_id: &str, action_id: &str) -> Result<PathB
     let dir = path::action_dir(root, mod_id, action_id);
     if !dir.is_dir() {
         return Err(ModError::NotFound(format!(
-            "mod {mod_id} 的动作 {action_id} 不存在"
+            "插件 {mod_id} 的动作 {action_id} 不存在"
         )));
     }
     let target = store::action_trash_target(root, mod_id, action_id)?;
@@ -688,7 +688,7 @@ fn read_parts(root: &Path, id: &str) -> (ModEntry, Vec<ActionEntry>) {
     };
     if actions.len() > MAX_ACTIONS_PER_MOD {
         errors.push(format!(
-            "动作数量超过每个 mod 最多 {MAX_ACTIONS_PER_MOD} 个的限制"
+            "动作数量超过每个插件最多 {MAX_ACTIONS_PER_MOD} 个的限制"
         ));
     }
     let updated_at = meta_raw

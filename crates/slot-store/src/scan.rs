@@ -230,6 +230,42 @@ pub fn scan_cached(root: &Path) -> Result<Vec<Cart>, StoreError> {
     }
 }
 
+/// Fast-Resume boot path: reuse the cached library list without walking
+/// `Games/` directories, refreshing metadata for all carts, or writing the
+/// library report—ONLY if the target resumed ROM still exists as a non-empty
+/// file on disk and no full rescan was requested.  Any cache miss, missing
+/// file, or 0-byte file transparently falls back to `scan_cached(root)`.
+pub fn scan_fast_resume(
+    root: &Path,
+    stem: &str,
+    platform: Platform,
+) -> Result<Vec<Cart>, StoreError> {
+    if !rescan_requested(root) {
+        let started = Instant::now();
+        if let Some(cached) = load_cache(root, false) {
+            let target_ok = cached.iter().any(|c| {
+                c.stem == stem
+                    && c.platform == platform
+                    && std::fs::metadata(&c.rom)
+                        .map(|m| m.is_file() && m.len() > 0)
+                        .unwrap_or(false)
+            });
+            if target_ok {
+                eprintln!(
+                    "slot: scan: fast-resume cache hit ({} games, {:.1} ms)",
+                    cached.len(),
+                    started.elapsed().as_secs_f64() * 1e3
+                );
+                return Ok(cached);
+            }
+            eprintln!(
+                "slot: scan: fast-resume target missing in cache/disk; falling back to scan_cached"
+            );
+        }
+    }
+    scan_cached(root)
+}
+
 /// Ask the next startup to ignore the cache once and run the full scan.
 pub fn request_rescan(root: &Path) -> Result<(), StoreError> {
     let path = root.join(RESCAN_FILE);
@@ -292,9 +328,9 @@ fn refresh_metadata(root: &Path, carts: &mut [Cart]) {
         if let Some(shell) = meta.shell_choice() {
             cart.shell = Some(shell);
         }
-        if cart.platform == Platform::Fc {
-            cart.model = crate::CartModel::from_meta(&meta.extra);
-        }
+        // A cache hit still has to pick up model edits made while the device
+        // was off, for every platform (66SLOT is per game, not FC-only).
+        cart.model = crate::CartModel::from_meta(&meta.extra);
         let (front, updated) = index.selected_path(root, cart, meta);
         cart.front = front;
         changed |= updated;
@@ -584,9 +620,9 @@ fn collect(root: &Path) -> Result<Vec<Cart>, StoreError> {
                 if let Some(shell) = meta.shell_choice() {
                     cart.shell = Some(shell);
                 }
-                if platform == Platform::Fc {
-                    cart.model = crate::CartModel::from_meta(&meta.extra);
-                }
+                // Every cartridge platform can carry a model now: the classic
+                // shells are the default and 66SLOT is opt-in per game.
+                cart.model = crate::CartModel::from_meta(&meta.extra);
                 cart.front = crate::fronts::selected_path(root, &cart, Some(&meta));
             }
             carts.push(cart);

@@ -35,6 +35,7 @@ pub enum Toast {
     ShaderHalftone,
     ShaderSimpletex,
     ShaderFourPass,
+    ShaderReflective,
     FavoriteOn,
     FavoriteOff,
     RepairClean,
@@ -91,10 +92,14 @@ pub enum Toast {
     NoIntro,
     /// 金手指开了：这一局的成就不再发放。
     CheatsNoAchievements,
+    /// 整屏截图已经写进存储卡。
+    ShotSaved,
+    /// 截图没写成（卡满、读回失败）。
+    ShotFailed,
 }
 
 impl Toast {
-    const FIXED: [Toast; 54] = [
+    const FIXED: [Toast; 57] = [
         Toast::StateSaved,
         Toast::StateLoaded,
         Toast::NeedsGpsp,
@@ -149,6 +154,9 @@ impl Toast {
         Toast::FolderMissing,
         Toast::NoIntro,
         Toast::CheatsNoAchievements,
+        Toast::ShotSaved,
+        Toast::ShotFailed,
+        Toast::ShaderReflective,
     ];
 
     pub fn all() -> Vec<Toast> {
@@ -177,7 +185,8 @@ impl Toast {
             | Toast::CartDeleted
             | Toast::NetworkTimeSynced
             | Toast::ThemeSaved
-            | Toast::PacksChanged => ToastTone::Success,
+            | Toast::PacksChanged
+            | Toast::ShotSaved => ToastTone::Success,
             // Something is wrong or cannot be done right now.
             Toast::NeedsGpsp
             | Toast::NoLink
@@ -196,7 +205,8 @@ impl Toast {
             | Toast::CartDeleteFailed
             | Toast::NoGuide
             | Toast::FolderNone
-            | Toast::FolderMissing => ToastTone::Warning,
+            | Toast::FolderMissing
+            | Toast::ShotFailed => ToastTone::Warning,
             // A setting changed; there is nothing to celebrate or fix.
             _ => ToastTone::Info,
         }
@@ -227,6 +237,8 @@ impl Toast {
             }
             Toast::StateSaved => slot_i18n::t(lang, "device.toast.state_saved"),
             Toast::StateLoaded => slot_i18n::t(lang, "device.toast.state_loaded"),
+            Toast::ShotSaved => slot_i18n::t(lang, "device.toast.shot_saved"),
+            Toast::ShotFailed => slot_i18n::t(lang, "device.toast.shot_failed"),
             Toast::NeedsGpsp => slot_i18n::t(lang, "device.toast.needs_gpsp"),
             Toast::NoLink => slot_i18n::t(lang, "device.toast.no_link"),
             Toast::CoreNoLink => slot_i18n::t(lang, "device.toast.core_no_link"),
@@ -246,6 +258,7 @@ impl Toast {
             Toast::ShaderHalftone => slot_i18n::t(lang, "device.toast.shader_halftone"),
             Toast::ShaderSimpletex => slot_i18n::t(lang, "device.toast.shader_simpletex"),
             Toast::ShaderFourPass => slot_i18n::t(lang, "device.toast.shader_four_pass"),
+            Toast::ShaderReflective => slot_i18n::t(lang, "device.toast.shader_reflective"),
             Toast::FavoriteOn => slot_i18n::t(lang, "device.toast.favorite_on"),
             Toast::FavoriteOff => slot_i18n::t(lang, "device.toast.favorite_off"),
             Toast::RepairClean => slot_i18n::t(lang, "device.toast.repair_clean"),

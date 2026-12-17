@@ -18,3 +18,29 @@ maintained by the linkSlot project.
 
 Third-party components keep their own licences; see licenses/ and the
 System/licenses/ tree that ships with the SD card package.
+
+GBA picker artwork includes remixed skeuomorphic art from slot by Markus
+(https://github.com/MarkusMaribu), licensed GPL-3.0-or-later.  See
+licenses/slot-gba-art-NOTICE.txt for the files and modifications.
+
+GBC picker artwork is linkSlot's photographic-style cartridge, shell-tint mask
+and companion-board artwork created for the multicore GBC redesign.  See
+licenses/slot-gbc-art-NOTICE.txt for the shipped files and provenance.
+
+MD picker artwork is original linkSlot PCB/shell art in a Mega Drive cartridge
+layout. Its fixed cloud-sync module is cut directly from the photographed
+cloud-save QFP on linkSlot's GBA stage, and its reserved socket outline is a
+resized upstream socket (Markus, GPL-3.0-or-later). See licenses/slot-md-art-NOTICE.txt.
+
+GB picker artwork is a linkSlot redesign whose warm-smoke casing derives from
+upstream slot artwork by Markus (https://github.com/MarkusMaribu), licensed
+GPL-3.0-or-later.  Its photographic motherboard also incorporates GBC QFP
+sprites, gold-finger imagery and companion-board art created by the linkSlot
+contributors.  See licenses/slot-gb-art-NOTICE.txt for the files and provenance.
+
+The screen-glow ("reflection") shader pass is adapted from
+RetroGame66/LUCKLUCK-SLOT (https://github.com/RetroGame66/LUCKLUCK-SLOT,
+commit 25e39ec), itself a fork of slot by Brandon T. Kowalski. The upstream
+and fork modifications are MIT-licensed; see
+licenses/luckluck-slot-glow-NOTICE.txt for attribution, the full MIT text,
+and the list of adapted files.

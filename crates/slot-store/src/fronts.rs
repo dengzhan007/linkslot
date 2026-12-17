@@ -235,7 +235,7 @@ fn relative_to_root(root: &Path, path: &Path) -> String {
 }
 
 pub fn compatible(face_model: &str, cart_model: crate::CartModel) -> bool {
-    face_model == "any" || face_model == cart_model.to_value()
+    face_model == "any" || face_model == cart_model.face_model()
 }
 
 pub fn valid_id(id: &str) -> bool {

@@ -1,4 +1,4 @@
-# Windows 桌面版出包（P2-07 的桌面分支）。
+﻿# Windows 桌面版出包（P2-07 的桌面分支）。
 #
 #   powershell -ExecutionPolicy Bypass -File build\dist-windows.ps1
 #   powershell -ExecutionPolicy Bypass -File build\dist-windows.ps1 -Zip
@@ -103,7 +103,7 @@ if (-not $NoBuild) {
 
     Say "2/5 准备 linksave.exe（LinkSave 云同步引擎）"
     # 引擎来自 LinkSave 仓库：-LinkSaveSrc 现场构建，或 -LinkSaveBin 直接用现成
-    # 的 exe（LinkSave/dist/linksave-v0.0.3-windows-x86_64/linksave.exe 即可）。
+    # 的 exe（例如解压 LinkSave 发布包 linksave-v0.0.9-windows-x86_64.zip 得到的 linksave.exe）。
     $engine = $null
     if ($LinkSaveSrc) {
         if (-not (Test-Path (Join-Path $LinkSaveSrc 'Cargo.toml'))) {
@@ -344,6 +344,9 @@ if ($engineOut -notmatch '"http-backend"') {
 }
 if ($engineOut -notmatch '"state-format"') {
     Warn 'linksave.exe 不含 state-format（LinkSave < 0.0.6）：即时存档不按核心构建分 lane，走默认私有 lane'
+}
+if ($engineOut -notmatch '"s3-backend"') {
+    Warn 'linksave.exe 不含 s3-backend（LinkSave < 0.0.9）：无法使用 S3 兼容对象存储同步'
 }
 if ($prevRoot) { $env:SLOT_ROOT = $prevRoot } else { Remove-Item Env:\SLOT_ROOT -ErrorAction SilentlyContinue }
 

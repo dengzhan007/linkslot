@@ -1,9 +1,9 @@
 use slot_model::{Battery, Charge};
 use slot_store::{Cart, Platform};
 use slot_ui::{
-    cart_box, draw_shelf_legend, drop_to_clear, gauge_width, hint_face, label_colour, rest_y,
-    wifi_face, Draw, GbShell, Printed, Shelf, StatusBar, TexId, CART_W, GB_CART_H, GB_CART_W,
-    GAUGE_H, HINT_H, OUT_W, STATUS_H, STATUS_MARGIN, WIFI_PX,
+    bt_face, cart_box, draw_shelf_legend, drop_to_clear, gauge_width, hint_face, label_colour,
+    rest_y, wifi_face, Draw, GbShell, Printed, Shelf, StatusBar, TexId, BT_PX, CART_W, GAUGE_H,
+    GB_CART_H, GB_CART_W, HINT_H, OUT_W, STATUS_H, STATUS_MARGIN, WIFI_PX,
 };
 
 fn shelf_with(n: usize) -> Shelf {
@@ -17,9 +17,9 @@ fn shelf_with(n: usize) -> Shelf {
                 code: String::new(),
                 shell: None,
                 title: format!("GAME {i}"),
-            model: Default::default(),
-            front: None,
-})
+                model: Default::default(),
+                front: None,
+            })
             .collect(),
     )
 }
@@ -36,7 +36,7 @@ fn placed(s: &Shelf) -> Vec<(f32, f32)> {
             Draw::Rect { x, w, .. } => (x, w),
             Draw::Tex { x, w, .. } => (x, w),
             Draw::Turned { x, w, .. } => (x, w),
-            Draw::Game | Draw::Shot { .. } => (0.0, OUT_W as f32),
+            Draw::Game | Draw::Glow | Draw::Shot { .. } => (0.0, OUT_W as f32),
         })
         .collect();
     row.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -46,7 +46,7 @@ fn placed(s: &Shelf) -> Vec<(f32, f32)> {
 fn xw(d: &Draw) -> (f32, f32) {
     match *d {
         Draw::Rect { x, w, .. } | Draw::Tex { x, w, .. } | Draw::Turned { x, w, .. } => (x, w),
-        Draw::Game | Draw::Shot { .. } => (0.0, OUT_W as f32),
+        Draw::Game | Draw::Glow | Draw::Shot { .. } => (0.0, OUT_W as f32),
     }
 }
 
@@ -92,9 +92,9 @@ fn the_selected_cart_is_drawn_on_top_of_its_neighbours() {
         code: String::new(),
         shell: None,
         title: stem.to_uppercase(),
-    model: Default::default(),
-    front: None,
-};
+        model: Default::default(),
+        front: None,
+    };
     let mut s = Shelf::new(vec![
         cart(Platform::Gba, "Advance"),
         cart(Platform::Gb, "Brick"),
@@ -111,7 +111,10 @@ fn the_selected_cart_is_drawn_on_top_of_its_neighbours() {
             _ => None,
         })
     };
-    let at = |tex: TexId| out.iter().position(|d| matches!(*d, Draw::Tex { tex: t, .. } if t == tex));
+    let at = |tex: TexId| {
+        out.iter()
+            .position(|d| matches!(*d, Draw::Tex { tex: t, .. } if t == tex))
+    };
 
     let (cx, cw) = rect(faces[0]).expect("no selected face");
     let (rx, rw) = rect(faces[1]).expect("no right neighbour face");
@@ -540,7 +543,11 @@ fn spans(out: &[Draw]) -> Vec<(f32, f32, f32)> {
 
 #[test]
 fn the_header_prints_the_clock_at_the_left_margin() {
-    let clock = Printed { face: None, w: 40 , h: 24 };
+    let clock = Printed {
+        face: None,
+        w: 40,
+        h: 24,
+    };
     let mut out = Vec::new();
     StatusBar {
         clock,
@@ -559,7 +566,11 @@ fn the_header_prints_the_clock_at_the_left_margin() {
 
 #[test]
 fn the_header_ends_the_battery_at_the_right_margin() {
-    let percent = Printed { face: None, w: 30 , h: 24 };
+    let percent = Printed {
+        face: None,
+        w: 30,
+        h: 24,
+    };
     let mut out = Vec::new();
     StatusBar {
         battery: Some(Battery {
@@ -597,7 +608,11 @@ fn the_wifi_icon_sits_left_of_the_battery_and_dims_when_off() {
         percent: 68,
         charge: Charge::Charging,
     };
-    let percent = Printed { face: None, w: 30 , h: 24 };
+    let percent = Printed {
+        face: None,
+        w: 30,
+        h: 24,
+    };
     let wifi = (TexId::from_raw(7), WIFI_PX as u32, WIFI_PX as u32);
     let mut out = Vec::new();
     StatusBar {
@@ -766,6 +781,152 @@ fn the_wifi_icon_sits_centred_in_its_own_face() {
 }
 
 #[test]
+fn the_bluetooth_face_draws_a_visible_centred_icon() {
+    let face = bt_face(BT_PX, [0xf5, 0xf2, 0xef]);
+    assert_eq!((face.w, face.h), (BT_PX as u32, BT_PX as u32));
+    let mut top = None;
+    let mut bottom = 0;
+    for y in 0..face.h {
+        if (0..face.w).any(|x| face.rgba[((y * face.w + x) * 4 + 3) as usize] > 8) {
+            top.get_or_insert(y);
+            bottom = y;
+        }
+    }
+    let top = top.expect("the Bluetooth icon is blank");
+    let ink = (top as f32 + bottom as f32) / 2.0;
+    let centre = (face.h as f32 - 1.0) / 2.0;
+    assert!(
+        (ink - centre).abs() <= 1.5,
+        "the Bluetooth ink is centred at {ink}, the face at {centre}"
+    );
+}
+
+#[test]
+fn the_bluetooth_icon_appears_only_while_on_and_left_of_wifi() {
+    let battery = Battery {
+        percent: 68,
+        charge: Charge::Charging,
+    };
+    let percent = Printed {
+        face: None,
+        w: 30,
+        h: 24,
+    };
+    let wifi = (TexId::from_raw(7), WIFI_PX as u32, WIFI_PX as u32);
+    let bt = (TexId::from_raw(8), BT_PX as u32, BT_PX as u32);
+    let bar = |bt_on: bool| StatusBar {
+        battery: Some(battery),
+        percent,
+        wifi: Some(wifi),
+        wifi_on: false,
+        bt: Some(bt),
+        bt_on,
+        ..StatusBar::default()
+    };
+    let spans = |bar: &StatusBar, compact: bool| {
+        let mut out = Vec::new();
+        if compact {
+            bar.draw_compact(&mut out);
+        } else {
+            bar.draw(&mut out);
+        }
+        out
+    };
+
+    for compact in [false, true] {
+        let out = spans(&bar(true), compact);
+        let wifi_draws: Vec<_> = out
+            .iter()
+            .filter_map(|d| match *d {
+                Draw::Tex { x, tex, .. } if tex == wifi.0 => Some(x),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            wifi_draws.len(),
+            1,
+            "Wi-Fi drawn twice (compact: {compact})"
+        );
+        let (bt_x, bt_alpha) = out
+            .iter()
+            .find_map(|d| match *d {
+                Draw::Tex { x, tex, alpha, .. } if tex == bt.0 => Some((x, alpha)),
+                _ => None,
+            })
+            .expect("Bluetooth icon missing while on");
+        assert!(
+            bt_x + BT_PX <= wifi_draws[0],
+            "the Bluetooth icon overlaps Wi-Fi (compact: {compact})"
+        );
+        assert_eq!(bt_alpha, 1.0, "the Bluetooth icon is dim");
+
+        let off = spans(&bar(false), compact);
+        assert!(
+            !off.iter()
+                .any(|d| matches!(*d, Draw::Tex { tex, .. } if tex == bt.0)),
+            "the Bluetooth icon is still drawn while off (compact: {compact})"
+        );
+    }
+}
+
+#[test]
+fn the_game_menu_corner_has_the_clock_and_battery_but_no_status_icons() {
+    let clock = Printed {
+        face: Some(TexId::from_raw(21)),
+        w: 48,
+        h: HINT_H,
+    };
+    let percent = Printed {
+        face: Some(TexId::from_raw(22)),
+        w: 30,
+        h: HINT_H,
+    };
+    let battery = Battery {
+        percent: 68,
+        charge: Charge::Discharging,
+    };
+    let bar = StatusBar {
+        clock,
+        battery: Some(battery),
+        percent,
+        wifi: Some((TexId::from_raw(7), WIFI_PX as u32, WIFI_PX as u32)),
+        wifi_on: true,
+        bt: Some((TexId::from_raw(8), BT_PX as u32, BT_PX as u32)),
+        bt_on: true,
+        ..StatusBar::default()
+    };
+    let mut out = Vec::new();
+    bar.draw_corner(&mut out);
+
+    let (clock_x, clock_y) = out
+        .iter()
+        .find_map(|d| match *d {
+            Draw::Tex { x, y, tex, .. } if tex == clock.face.unwrap() => Some((x, y)),
+            _ => None,
+        })
+        .expect("the menu corner has no clock");
+    let battery_x = OUT_W as f32 - STATUS_MARGIN - gauge_width(percent);
+    assert_eq!(clock_x, STATUS_MARGIN, "the clock did not use the shelf margin");
+    assert_eq!(
+        clock_y,
+        (STATUS_H - HINT_H as f32) / 2.0,
+        "the clock did not use the shelf baseline"
+    );
+    assert!(
+        clock_x + clock.w as f32 <= battery_x,
+        "the clock overlaps the battery cluster"
+    );
+    assert!(
+        out.iter().any(|d| matches!(*d, Draw::Rect { .. })),
+        "the battery gauge did not draw"
+    );
+    assert!(
+        !out.iter().any(|d| matches!(*d, Draw::Tex { tex, .. } if tex == TexId::from_raw(7) || tex == TexId::from_raw(8))),
+        "the menu corner must not add Wi-Fi/Bluetooth icons"
+    );
+}
+
+#[test]
 fn a_refusal_moves_the_carts_and_leaves_the_device_where_it_is() {
     let s = shelf_with(3);
     let (mut still, mut shaken) = (Vec::new(), Vec::new());
@@ -831,7 +992,7 @@ fn cart_spans(out: &[Draw]) -> Vec<(f32, f32)> {
             Draw::Rect { x, w, h, .. }
             | Draw::Tex { x, w, h, .. }
             | Draw::Turned { x, w, h, .. } => (h > 60.0).then_some((x, x + w)),
-            Draw::Game | Draw::Shot { .. } => None,
+            Draw::Game | Draw::Glow | Draw::Shot { .. } => None,
         })
         .filter(|(x0, x1)| *x1 > 0.0 && *x0 < OUT_W as f32)
         .collect()
@@ -917,9 +1078,9 @@ fn gb_shelf_with(n: usize) -> Shelf {
                 code: String::new(),
                 shell: None,
                 title: format!("PAK {i}"),
-            model: Default::default(),
-            front: None,
-})
+                model: Default::default(),
+                front: None,
+            })
             .collect(),
     )
 }
@@ -994,9 +1155,9 @@ fn a_colour_pak_and_a_grey_one_are_backed_by_their_own_shells() {
                 code: String::new(),
                 shell: None,
                 title: (*stem).to_uppercase(),
-            model: Default::default(),
-            front: None,
-}
+                model: Default::default(),
+                front: None,
+            }
         })
         .collect();
 
@@ -1052,9 +1213,9 @@ fn a_cart_pushed_onto_the_row_draws_rather_than_stopping_the_device() {
         code: String::new(),
         shell: None,
         title: "PUSHED".into(),
-    model: Default::default(),
-    front: None,
-});
+        model: Default::default(),
+        front: None,
+    });
     settle(&mut s);
     assert_eq!(
         backed(&s),

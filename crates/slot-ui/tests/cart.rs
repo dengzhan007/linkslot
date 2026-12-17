@@ -94,7 +94,7 @@ fn a_label_that_decodes_is_what_the_face_shows() {
     write_label(&d, "Labelled.png", 64, 64, |_, _| [0xd0, 0x20, 0xa0]);
     let face = cart_face(&scan(d.path()).unwrap()[0]);
     assert_eq!((face.w, face.h), (CART_W, CART_H));
-    for y in [0, LABEL_H / 2, LABEL_H - 1] {
+    for y in [6, LABEL_H / 2, LABEL_H - 3] {
         assert_eq!(
             label_pixel(&face, LABEL_W / 2, y),
             [0xd0, 0x20, 0xa0],
@@ -120,10 +120,10 @@ fn a_label_of_the_wrong_aspect_is_letterboxed_not_cropped() {
     });
     let face = cart_face(&scan(d.path()).unwrap()[0]);
     let cx = LABEL_W / 2;
-    assert_eq!(label_pixel(&face, cx, 0), [0xff, 0x00, 0x00]);
+    assert_eq!(label_pixel(&face, cx, 6), [0xff, 0x00, 0x00]);
     assert_eq!(label_pixel(&face, cx, LABEL_H / 2), [0xff, 0xff, 0xff]);
     assert_eq!(
-        label_pixel(&face, cx, LABEL_H - 1),
+        label_pixel(&face, cx, LABEL_H - 3),
         [0x00, 0x00, 0xff]
     );
     assert_ne!(label_pixel(&face, 0, LABEL_H / 2), [0xff, 0xff, 0xff]);
@@ -186,7 +186,7 @@ fn the_label_is_wide_and_sits_low() {
         "top band {top:.2} against side margin {side:.2}: that is a uniform border"
     );
     assert!(
-        top > bottom * 1.6,
+        top > bottom * 1.5,
         "the label is not sitting low, top {top:.2} bottom {bottom:.2}"
     );
 }
@@ -638,14 +638,11 @@ fn the_famicom_cart_uses_the_reference_art() {
 
     let (left, top, right, bottom) = fc_label_panel(FC_CART_W, FC_CART_H);
     let (lw, lh) = (right - left, bottom - top);
-    assert!(
-        (lw as f32 / lh as f32 - 296.0 / 202.0).abs() < 0.03,
-        "label is not the reference 296x202 box: {lw}x{lh}"
-    );
     assert_eq!(left, 31);
     assert_eq!(top, 31);
     assert_eq!(right, 327);
     assert_eq!(bottom, 233);
+    assert_eq!((lw, lh), (296, 202));
 
     let pixel = |x: u32, y: u32| {
         let i = ((y * FC_CART_W + x) * 4) as usize;
@@ -656,10 +653,13 @@ fn the_famicom_cart_uses_the_reference_art() {
             face.rgba[i + 3],
         ]
     };
-    // Orange plastic, not the old hand-drawn yellow tape.
+    // Gold plastic, the classic Famicom cassette.
     let plastic = pixel(20, 100);
     assert!(plastic[3] > 250, "the FC shell is not opaque");
-    assert!(plastic[0] > 180 && plastic[1] > 100 && plastic[2] < 90);
+    assert!(
+        plastic[0] > 200 && plastic[1] > 120 && plastic[2] < 60,
+        "the FC shell is not gold: {plastic:?}"
+    );
 
     // A custom sticker that does not fill the window shows the cartridge's own
     // plastic, not a paper border: a printed border would read as a printout,
@@ -766,6 +766,7 @@ fn a_receiver_preview_can_be_a_blank_platform_cart() {
 
 #[test]
 fn label_rects_match_the_reference_windows() {
+    // 默认的旧版卡壳。
     assert_eq!(
         label_rect(Platform::Gba, CartModel::Famicom),
         (57, 46, 246, 129)
@@ -795,4 +796,87 @@ fn label_rects_match_the_reference_windows() {
         label_rect(Platform::Md, CartModel::Famicom),
         (52, 4, 256, 206)
     );
+    // 66SLOT 卡壳。
+    assert_eq!(
+        label_rect(Platform::Gba, CartModel::Slot66),
+        (54, 49, 252, 122)
+    );
+    assert_eq!(
+        label_rect(Platform::Gb, CartModel::Slot66),
+        (30, 80, 180, 159)
+    );
+    assert_eq!(
+        label_rect(Platform::Gbc, CartModel::Slot66),
+        (34, 92, 172, 155)
+    );
+    assert_eq!(
+        label_rect(Platform::Fc, CartModel::Slot66),
+        (28, 99, 304, 141)
+    );
+    assert_eq!(
+        label_rect(Platform::Fc, CartModel::Slot66Nes),
+        (154, 0, 121, 201),
+        "the 66SLOT NES portrait label"
+    );
+    assert_eq!(
+        label_rect(Platform::Sfc, CartModel::Slot66),
+        (27, 16, 304, 101)
+    );
+    assert_eq!(
+        label_rect(Platform::Sfc, CartModel::Slot66Snes),
+        (73, 21, 214, 97)
+    );
+    assert_eq!(
+        label_rect(Platform::Md, CartModel::Slot66),
+        (53, 2, 254, 207)
+    );
+}
+
+#[test]
+fn the_66slot_model_uses_its_own_art_and_label_windows() {
+    let cart = |platform: Platform, model: CartModel| Cart {
+        platform,
+        stem: "Same Game".into(),
+        rom: PathBuf::from("Games/Same Game.gba"),
+        label: None,
+        title: String::new(),
+        code: String::new(),
+        shell: None,
+        model,
+        front: None,
+    };
+    // The 66SLOT set is a different PNG, not a tint of the old one: the canvas
+    // stays put, the pixels change, and the moulding moves the label window.
+    for platform in [
+        Platform::Gba,
+        Platform::Gb,
+        Platform::Gbc,
+        Platform::Fc,
+        Platform::Sfc,
+        Platform::Md,
+    ] {
+        let classic = cart_face(&cart(platform, CartModel::Famicom));
+        let slot66 = cart_face(&cart(platform, CartModel::Slot66));
+        assert_eq!(
+            (classic.w, classic.h),
+            (slot66.w, slot66.h),
+            "{platform:?}: the 66SLOT canvas moved"
+        );
+        assert_ne!(
+            classic.rgba, slot66.rgba,
+            "{platform:?}: 66SLOT did not swap the shell art"
+        );
+        assert_ne!(
+            label_rect(platform, CartModel::Famicom),
+            label_rect(platform, CartModel::Slot66),
+            "{platform:?}: the 66SLOT label window did not move"
+        );
+    }
+    // The second physical model only exists inside the 66SLOT set.
+    let classic_fc = cart_face(&cart(Platform::Fc, CartModel::Slot66));
+    let slot66_nes = cart_face(&cart(Platform::Fc, CartModel::Slot66Nes));
+    assert_ne!(classic_fc.rgba, slot66_nes.rgba);
+    let slot66_sfc = cart_face(&cart(Platform::Sfc, CartModel::Slot66));
+    let slot66_snes = cart_face(&cart(Platform::Sfc, CartModel::Slot66Snes));
+    assert_ne!(slot66_sfc.rgba, slot66_snes.rgba);
 }

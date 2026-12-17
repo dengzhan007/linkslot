@@ -17,7 +17,7 @@ pub enum ScreenEffect {
     Dot,
     Simpletex,
     FourPass,
-    /// dot.glsl 的忠实版。必须留在末尾：序号就是 `u_mode`。
+    /// dot.glsl 的忠实版。序号就是 `u_mode`（6）。
     Halftone,
 }
 

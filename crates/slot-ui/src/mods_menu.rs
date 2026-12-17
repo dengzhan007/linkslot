@@ -1,5 +1,5 @@
-//! The on-device "mod 设置" page: one card per installed mod with the same
-//! track-and-knob switch as the Wi-Fi page.  A toggles the selected mod's
+//! The on-device "插件管理" page: one card per installed plugin with the same
+//! track-and-knob switch as the Wi-Fi page.  A toggles the selected plugin's
 //! total `enabled` flag; B returns to the quick menu.
 //!
 //! The app owns the list; this module only rasterises the snapshot.
@@ -329,7 +329,7 @@ mod tests {
             rows: &[],
             selected: 0,
             offset: 0,
-            error: Some("无法读取 mods 目录"),
+            error: Some("无法读取插件目录"),
         };
         let face = mods_menu(&empty, Language::ZhCn);
         assert_eq!((face.w, face.h), (out_w(), out_h()));

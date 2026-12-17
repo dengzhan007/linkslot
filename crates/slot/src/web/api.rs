@@ -69,6 +69,10 @@ pub const ROUTES: &[Route] = &[
     route!(Get, "/api/saves", w_list_saves),
     route!(Post, "/api/saves/delete", delete_save),
     route!(Post, "/api/saves/upload", super::save_upload::upload),
+    route!(Get, "/api/shots", super::shots::list),
+    route!(Get, "/api/shots/file", super::shots::file),
+    route!(Get, "/api/shots/thumb", super::shots::thumb),
+    route!(Post, "/api/shots/delete", super::shots::delete),
     route!(Get, "/api/file", file_get),
     route!(Put, "/api/file", file_put),
     route!(Get, "/api/files", super::files::list),
@@ -90,6 +94,9 @@ pub const ROUTES: &[Route] = &[
     route!(Get, "/api/rom/cover", super::roms::cover),
     route!(Get, "/api/rom/sha256", super::roms::sha256_get),
     route!(Put, "/api/rom/cover", super::roms::cover_put),
+    route!(Get, "/api/rom/box-front", super::roms::box_front_get),
+    route!(Put, "/api/rom/box-front", super::roms::box_front_put),
+    route!(Post, "/api/rom/box-front/delete", super::roms::box_front_delete),
     route!(Get, "/api/rom/intro", super::roms::intro_get),
     route!(Put, "/api/rom/intro", super::roms::intro_put),
     route!(Put, "/api/rom/video", super::roms::video_put),
@@ -99,6 +106,7 @@ pub const ROUTES: &[Route] = &[
     route!(Get, "/api/rom/fronts/index", super::roms::fronts_index),
     route!(Get, "/api/rom/front", super::roms::front_get),
     route!(Get, "/api/rom/front/template", super::roms::front_template),
+    route!(Get, "/api/rom/front/default", super::roms::front_default),
     route!(Post, "/api/rom/fronts", super::roms::front_put),
     route!(Put, "/api/rom/fronts/select", super::roms::front_select),
     route!(Post, "/api/rom/fronts/delete", super::roms::front_delete),
@@ -150,6 +158,19 @@ pub const ROUTES: &[Route] = &[
     route!(Put, "/api/masks", super::masks::save),
     route!(Post, "/api/masks/delete", super::masks::delete),
     route!(Post, "/api/settings", settings_save),
+    route!(Get, "/api/led", super::led::info),
+    route!(Post, "/api/led", super::led::save),
+    route!(Post, "/api/led/mode", super::led::switch_mode),
+    route!(Post, "/api/led/preview", super::led::preview),
+    route!(Get, "/api/sfx", super::sfx::info),
+    route!(Post, "/api/sfx", super::sfx::save),
+    route!(Post, "/api/sfx/mode", super::sfx::switch_mode),
+    route!(Put, "/api/sfx/upload", super::sfx::upload),
+    route!(Get, "/api/sfx/preview", super::sfx::preview),
+    route!(Get, "/api/boot-intro", super::boot_intro::info),
+    route!(Post, "/api/boot-intro", super::boot_intro::save),
+    route!(Put, "/api/boot-intro/bios", super::boot_intro::upload_bios),
+    route!(Put, "/api/boot-intro/mask", super::boot_intro::upload_mask),
     route!(Get, "/api/i18n", super::i18n::info),
     route!(Get, "/api/network/scan", w_network_scan),
     route!(Post, "/api/crypto/encrypt", crypto_encrypt),
@@ -347,6 +368,7 @@ fn status(shared: &Shared) -> Response {
             "web": {
                 "port": shared.port,
                 "url": &shared.url,
+                "asset_version": super::assets::asset_version(),
             },
             "network": wifi,
             "storage": storage,
@@ -601,6 +623,8 @@ fn settings_info(shared: &Shared) -> Response {
             "fc_no_sprite_limit": slot_store::fc_no_sprite_limit(&shared.root),
             // 开机进书架时后台自动连 WiFi（Fast-Resume 直接进游戏不连）。
             "auto_connect_on_boot": crate::linkcfg::read(&shared.root).wifi.auto_connect_on_boot,
+            "wallpaper_parallax": super::settings::wallpaper_effects(&shared.root).parallax,
+            "wallpaper_vignette": super::settings::wallpaper_effects(&shared.root).vignette,
             // 主机画面（FC/SFC/MD）铺屏用 4:3 还是按源像素。只有 4:3 的屏才有
             // 这个选择，页面靠 `canvas` 判断要不要显示它。
             "picture_aspect": crate::picture_aspect::read(&shared.root).as_str(),
@@ -698,12 +722,30 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
                 localized_error(shared, 400, "web_api.error.invalid_auto_connect")
             })?),
         };
+        let wallpaper_parallax = match value.get("wallpaper_parallax") {
+            None => None,
+            Some(field) => Some(
+                field
+                    .as_bool()
+                    .ok_or_else(|| Response::error(400, "wallpaper_parallax 必须是布尔值"))?,
+            ),
+        };
+        let wallpaper_vignette = match value.get("wallpaper_vignette") {
+            None => None,
+            Some(field) => Some(
+                field
+                    .as_bool()
+                    .ok_or_else(|| Response::error(400, "wallpaper_vignette 必须是布尔值"))?,
+            ),
+        };
         if language.is_none()
             && upload.is_none()
             && force_time.is_none()
             && fc_no_sprite_limit.is_none()
             && picture_aspect.is_none()
             && auto_connect_on_boot.is_none()
+            && wallpaper_parallax.is_none()
+            && wallpaper_vignette.is_none()
         {
             // `{}` or a body of unrelated keys: nothing was asked to be saved,
             // which is not "a missing language parameter".
@@ -740,11 +782,26 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
             crate::linkcfg::write_wifi_auto_connect(&shared.root, on)
                 .map_err(|error| Response::error(400, error))?;
         }
+        if wallpaper_parallax.is_some() || wallpaper_vignette.is_some() {
+            let mut effects = super::settings::wallpaper_effects(&shared.root);
+            if let Some(on) = wallpaper_parallax {
+                effects.parallax = on;
+            }
+            if let Some(on) = wallpaper_vignette {
+                effects.vignette = on;
+            }
+            super::settings::write_wallpaper_effects(&shared.root, effects)
+                .map_err(|error| Response::error(400, error))?;
+            shared.set_wallpaper_effects(effects);
+        }
+        let effects = super::settings::wallpaper_effects(&shared.root);
         Ok(Response::json(
             200,
             json!({
                 "ok": true,
                 "max_upload_mb": super::settings::upload_mb(&shared.root),
+                "wallpaper_parallax": effects.parallax,
+                "wallpaper_vignette": effects.vignette,
                 "max_body_mb": super::http::MAX_BODY_BYTES / (1024 * 1024),
                 "upload_limit_bytes": shared.upload_limit(),
                 "language": slot_store::read_language(&shared.root).code(),

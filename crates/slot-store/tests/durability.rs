@@ -79,7 +79,11 @@ fn the_default_timezone_is_beijing_and_an_old_zero_migrates_once() {
 #[test]
 fn corrupt_slot_state_reads_as_default_rather_than_panicking() {
     let d = tmp_root();
-    std::fs::write(d.path().join("linkSlot/Config/slot.state"), b"\x00\xff not json").unwrap();
+    std::fs::write(
+        d.path().join("linkSlot/Config/slot.state"),
+        b"\x00\xff not json",
+    )
+    .unwrap();
     assert_eq!(read_slot_state(d.path()), SlotState::default());
 }
 
@@ -143,7 +147,18 @@ fn a_first_boot_is_neither_dark_nor_silent() {
 fn an_old_card_brightness_rescales_to_the_new_twenty_step_scale() {
     let d = tmp_root();
     let known = "blue_light=1\nvolume=40\nmuted=0\nclock_set=1\nutc_offset_min=0\n";
-    for (old, new) in [(0, 1), (1, 1), (2, 3), (3, 6), (4, 8), (5, 10), (6, 12), (7, 15), (8, 17), (9, 19)] {
+    for (old, new) in [
+        (0, 1),
+        (1, 1),
+        (2, 3),
+        (3, 6),
+        (4, 8),
+        (5, 10),
+        (6, 12),
+        (7, 15),
+        (8, 17),
+        (9, 19),
+    ] {
         std::fs::write(
             d.path().join("linkSlot/Config/slot.state"),
             format!("cart=Emerald\nbrightness={old}\n{known}"),
@@ -219,7 +234,7 @@ fn a_first_boot_rumbles_and_fast_forwards_silently_at_the_default() {
     assert!(!s.colour_correction, "boots with the picture tinted");
     assert_eq!(s.shader_gba, Shader::Grid);
     assert_eq!(s.shader_gb, Shader::Simpletex);
-    assert!(!s.turbo, "boots with button turbo enabled");
+    assert!(!s.any_turbo(), "boots with button turbo enabled");
 }
 
 #[test]
@@ -241,8 +256,10 @@ fn a_card_from_before_the_settings_keeps_all_its_values() {
             blue_light: 1,
             volume: 40,
             volume_hp: 40,
+            volume_bt: 40,
             muted: true,
             muted_hp: true,
+            muted_bt: true,
             clock_set: true,
             utc_offset_min: -300,
             rumble: true,
@@ -254,7 +271,6 @@ fn a_card_from_before_the_settings_keeps_all_its_values() {
             // No resume keys at all: every platform follows the default.
             resume_load: BTreeMap::new(),
             resume_save: BTreeMap::new(),
-            turbo: false,
             rewind: true,
             gb_palettes: false,
             gb_palette: GbPalette::DEFAULT,
@@ -268,8 +284,65 @@ fn old_turbo_key_does_not_enable_turbo_in_v007() {
     let d = tmp_root();
     std::fs::write(d.path().join("linkSlot/Config/slot.state"), "turbo=1\n").unwrap();
     let s = read_slot_state(d.path());
-    assert!(!s.turbo, "legacy turbo=1 must not turn button turbo on");
+    assert!(
+        !s.any_turbo(),
+        "legacy turbo=1 must not turn button turbo on"
+    );
     assert!(s.rewind);
+}
+
+#[test]
+fn the_global_turbo_key_upgrades_to_all_four_turbo_platforms() {
+    let d = tmp_root();
+    std::fs::write(
+        d.path().join("linkSlot/Config/slot.state"),
+        "cart=Emerald\ncart_platform=gba\nbrightness=5\nbrightness_scale=20\nblue_light=0\nvolume=60\nmuted=0\nclock_set=1\nutc_offset_min=0\nturbo_enabled=1\n",
+    )
+    .unwrap();
+    let s = read_slot_state(d.path());
+    for platform in [Platform::Gba, Platform::Gb, Platform::Gbc, Platform::Fc] {
+        assert!(s.turbo(platform), "{platform:?} lost the old global turbo");
+    }
+    assert!(!s.turbo(Platform::Sfc), "the SFC has real X/Y buttons");
+
+    // 写回后旧键消失，四个机种各存一行；再读一次结果不变。
+    write_slot_state(d.path(), &s).unwrap();
+    let text = std::fs::read_to_string(d.path().join("linkSlot/Config/slot.state")).unwrap();
+    assert!(!text.contains("turbo_enabled"), "{text}");
+    assert!(
+        text.lines()
+            .any(|l| l == "turbo_platform=fc:1,gb:1,gba:1,gbc:1"),
+        "{text}"
+    );
+    assert_eq!(read_slot_state(d.path()), s);
+}
+
+#[test]
+fn each_turbo_switch_is_saved_on_its_own() {
+    let d = tmp_root();
+    let mut state = SlotState::default();
+    state.set_turbo(Platform::Gba, true);
+    state.set_turbo(Platform::Fc, true);
+    write_slot_state(d.path(), &state).unwrap();
+    let text = std::fs::read_to_string(d.path().join("linkSlot/Config/slot.state")).unwrap();
+    assert!(
+        text.lines().any(|l| l == "turbo_platform=fc:1,gba:1"),
+        "{text}"
+    );
+
+    let read = read_slot_state(d.path());
+    assert!(read.turbo(Platform::Gba));
+    assert!(read.turbo(Platform::Fc));
+    assert!(!read.turbo(Platform::Gb), "GB was never switched on");
+    assert!(!read.turbo(Platform::Gbc), "GBC was never switched on");
+
+    // 关掉一个只影响它自己。
+    let mut state = read;
+    state.set_turbo(Platform::Gba, false);
+    write_slot_state(d.path(), &state).unwrap();
+    let read = read_slot_state(d.path());
+    assert!(!read.turbo(Platform::Gba));
+    assert!(read.turbo(Platform::Fc));
 }
 
 #[test]
@@ -299,7 +372,9 @@ fn the_quick_menu_settings_round_trip_as_their_own_lines() {
         ]
         .into_iter()
         .collect(),
-        turbo: false,
+        turbo_platform: [(MachineId("GBA"), true), (MachineId("FC"), true)]
+            .into_iter()
+            .collect(),
         rewind: false,
         gb_palettes: true,
         gb_palette: GbPalette::parse("GBC 深绿 →A").unwrap(),
@@ -317,7 +392,7 @@ fn the_quick_menu_settings_round_trip_as_their_own_lines() {
         "shader_gb=off",
         "auto_load=fc:0,gb:1,gba:0,gbc:1",
         "auto_save=fc:1,gb:0,gba:1,gbc:0",
-        "turbo_enabled=0",
+        "turbo_platform=fc:1,gba:1",
         "rewind=0",
         "gb_palettes=1",
         "gb_palette=GBC 深绿 →A",
@@ -375,7 +450,11 @@ fn an_out_of_range_setting_falls_back_to_its_default() {
         "ff_speed=8\n",
         "ff_speed=255\n",
     ] {
-        std::fs::write(d.path().join("linkSlot/Config/slot.state"), format!("{known}{bad}")).unwrap();
+        std::fs::write(
+            d.path().join("linkSlot/Config/slot.state"),
+            format!("{known}{bad}"),
+        )
+        .unwrap();
         let s = read_slot_state(d.path());
         assert_eq!(
             (s.rumble, s.ff_speed, s.ff_sound, s.colour_correction),
@@ -441,7 +520,11 @@ fn an_unreadable_platform_reads_as_a_card_that_never_said() {
         ("cart_platform=GBA\n", Some(Platform::Gba)),
         ("cart_platform=Gbc\n", Some(Platform::Gbc)),
     ] {
-        std::fs::write(d.path().join("linkSlot/Config/slot.state"), format!("{known}{line}")).unwrap();
+        std::fs::write(
+            d.path().join("linkSlot/Config/slot.state"),
+            format!("{known}{line}"),
+        )
+        .unwrap();
         let s = read_slot_state(d.path());
         assert_eq!(s.cart_platform, want, "read {line:?} wrong");
         assert_eq!(
@@ -474,7 +557,11 @@ fn a_missing_or_unknown_palette_falls_back_to_dmg_green() {
         "gb_palette=Purple\n",
         "gb_palettes=2\ngb_palette=dmg green\n",
     ] {
-        std::fs::write(d.path().join("linkSlot/Config/slot.state"), format!("{known}{bad}")).unwrap();
+        std::fs::write(
+            d.path().join("linkSlot/Config/slot.state"),
+            format!("{known}{bad}"),
+        )
+        .unwrap();
         let s = read_slot_state(d.path());
         assert_eq!(
             s.cart.as_deref(),
@@ -499,18 +586,12 @@ fn each_platform_remembers_its_own_resume_switches() {
     write_slot_state(d.path(), &state).unwrap();
 
     let read = read_slot_state(d.path());
-    let load: BTreeMap<MachineId, bool> = [
-        (MachineId("GBA"), false),
-        (MachineId("FC"), false),
-    ]
-    .into_iter()
-    .collect();
-    let save: BTreeMap<MachineId, bool> = [
-        (MachineId("GBC"), false),
-        (MachineId("FC"), false),
-    ]
-    .into_iter()
-    .collect();
+    let load: BTreeMap<MachineId, bool> = [(MachineId("GBA"), false), (MachineId("FC"), false)]
+        .into_iter()
+        .collect();
+    let save: BTreeMap<MachineId, bool> = [(MachineId("GBC"), false), (MachineId("FC"), false)]
+        .into_iter()
+        .collect();
     assert_eq!(read.resume_load, load);
     assert_eq!(read.resume_save, save);
     assert!(!read.resume(Platform::Gba, ResumeKind::Load));
@@ -539,7 +620,11 @@ fn a_v099_state_file_migrates_every_resume_switch() {
     let s = read_slot_state(d.path());
     assert_eq!(s.resume(Platform::Gba, ResumeKind::Load), true);
     assert_eq!(s.resume(Platform::Gb, ResumeKind::Load), false);
-    assert_eq!(s.resume(Platform::Gbc, ResumeKind::Load), true, "default 跟随默认");
+    assert_eq!(
+        s.resume(Platform::Gbc, ResumeKind::Load),
+        true,
+        "default 跟随默认"
+    );
     assert_eq!(s.resume(Platform::Fc, ResumeKind::Load), false);
     assert_eq!(s.resume(Platform::Sfc, ResumeKind::Load), true);
     assert_eq!(s.resume(Platform::Md, ResumeKind::Load), true);
@@ -596,11 +681,13 @@ fn old_global_resume_keys_are_ignored_and_new_platform_defaults_are_on() {
     );
 }
 
-
 #[test]
 fn the_platforms_follow_the_default_until_they_are_set() {
     let mut s = SlotState::default();
-    assert!(s.resume(Platform::Gb, ResumeKind::Load), "defaults start on");
+    assert!(
+        s.resume(Platform::Gb, ResumeKind::Load),
+        "defaults start on"
+    );
     s.set_resume_default(ResumeKind::Load, false);
     assert!(
         !s.resume(Platform::Gb, ResumeKind::Load),
@@ -614,7 +701,10 @@ fn the_platforms_follow_the_default_until_they_are_set() {
         "an explicit platform ignored its own switch"
     );
     s.set_resume(Platform::Gb, ResumeKind::Load, None);
-    assert!(!s.resume(Platform::Gb, ResumeKind::Load), "reset did not re-follow");
+    assert!(
+        !s.resume(Platform::Gb, ResumeKind::Load),
+        "reset did not re-follow"
+    );
     // The save side has its own default and switch.
     assert!(s.resume(Platform::Gb, ResumeKind::Save));
 }
@@ -673,8 +763,14 @@ fn the_fc_mask_selection_round_trips() {
     s.gba_mask = Some("GBA01.png".to_string());
     s.md_mask = Some("MD04.png".to_string());
     write_slot_state(d.path(), &s).unwrap();
-    assert_eq!(read_slot_state(d.path()).fc_mask.as_deref(), Some("FC02.png"));
-    assert_eq!(read_slot_state(d.path()).gb_mask.as_deref(), Some("GB02.png"));
+    assert_eq!(
+        read_slot_state(d.path()).fc_mask.as_deref(),
+        Some("FC02.png")
+    );
+    assert_eq!(
+        read_slot_state(d.path()).gb_mask.as_deref(),
+        Some("GB02.png")
+    );
     assert_eq!(
         read_slot_state(d.path()).gbc_mask.as_deref(),
         Some("GBC03.png")
@@ -683,7 +779,10 @@ fn the_fc_mask_selection_round_trips() {
         read_slot_state(d.path()).gba_mask.as_deref(),
         Some("GBA01.png")
     );
-    assert_eq!(read_slot_state(d.path()).md_mask.as_deref(), Some("MD04.png"));
+    assert_eq!(
+        read_slot_state(d.path()).md_mask.as_deref(),
+        Some("MD04.png")
+    );
     let text = std::fs::read_to_string(d.path().join("linkSlot/Config/slot.state")).unwrap();
     assert!(text.lines().any(|l| l == "fc_mask=FC02.png"), "{text}");
     assert!(text.lines().any(|l| l == "gb_mask=GB02.png"), "{text}");

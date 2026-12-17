@@ -1,6 +1,6 @@
 # Capabilities and the restricted API bridge
 
-A mod page cannot fetch `/api/**` directly. Declare capabilities in `mod.json` `permissions` or `action.json` `capabilities`; the user grants them on the mod detail page. Only granted capabilities reach `LinkSlotMod.request('api', ...)`. Records live in `linkSlot/Config/mod_permissions.toml`, outside the mod directory.
+A plugin page cannot fetch `/api/**` directly. Declare capabilities in `mod.json` `permissions` or `action.json` `capabilities`; the user grants them on the plugin detail page. Only granted capabilities reach `LinkSlotMod.request('api', ...)`. Records live in `linkSlot/Config/mod_permissions.toml`, outside the plugin directory.
 
 ```text
 context:read      /api/status /api/roms /api/saves /api/achievements* /api/i18n /api/rom/* GET

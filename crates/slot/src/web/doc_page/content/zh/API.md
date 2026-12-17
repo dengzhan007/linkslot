@@ -1,6 +1,6 @@
-# linkSlot Mod API 参考
+# linkSlot 插件 API 参考
 
-适用版本：linkSlot **1.x** / Mod API **1.1**（schema 2 mod）。
+适用版本：linkSlot **1.x** / 插件 API **1.1**（schema 2 插件）。
 
 - [1. 目录结构](#1-目录结构)
 - [2. `mod.json`](#2-modjson)
@@ -20,10 +20,10 @@
 
 ```
 linkSlot/mods/<mod-id>/
-├── mod.json                     必需，mod 清单（schema 2）
-├── README.md                    可选，Web「mod 详情」里的简介
-├── web/index.html               可选但强烈建议，mod 自己的管理页面
-├── config.json                  可选，mod 自己的配置（Lua 中通过 ctx.mod.config 读取）
+├── mod.json                     必需，插件清单（schema 2）
+├── README.md                    可选，Web「插件详情」里的简介
+├── web/index.html               可选但强烈建议，插件自己的管理页面
+├── config.json                  可选，插件自己的配置（Lua 中通过 ctx.mod.config 读取）
 ├── sticker.png                  可选（预留，当前版本不绘制）
 ├── sync-chip.png                可选，联网芯片封面
 ├── theme.txt                    可选，主题调色（主题包）
@@ -71,7 +71,7 @@ linkSlot/mods/<mod-id>/
 | `order` | 否 | 优先级，默认 `100`，范围 `-9999..=9999`，**数字越小越优先** |
 | `category` | 否 | 分组提示，只能是 `sync` / `info` / `tool` / `theme`。留空时按行为推断：有 `manual` 动作 → `sync`；只带图片（`sync-chip.png` 或 `slot_back_*.png`）→ `theme`；其余 → `other` |
 
-`order` 影响：长按 Y 时网络芯片卡的排列顺序、Web 端「mod 设置」的排序。它**不再**决定「谁抢到长按」——每个在 `action.json` 里声明了 `ui.animation = cloud_sync` 的 manual 动作各占一张卡，由用户选择。
+`order` 影响：长按 Y 时网络芯片卡的排列顺序、设备「插件管理」与 Web「插件列表」的排序。它**不再**决定「谁抢到长按」——每个在 `action.json` 里声明了 `ui.animation = cloud_sync` 的 manual 动作各占一张卡，由用户选择。
 
 ---
 
@@ -100,7 +100,7 @@ linkSlot/mods/<mod-id>/
 | `schema` | 是 | 固定 `1` |
 | `name` | 是 | 动作名，≤ 64 字符 |
 | `timing` | 是 | 见[执行时机](#4-执行时机) |
-| `enabled` | 否 | 默认 `false`；mod 总开关与其共同决定是否执行 |
+| `enabled` | 否 | 默认 `false`；插件总开关与其共同决定是否执行 |
 | `order` | 否 | 默认 `100`，同机时同优先级的排序 |
 | `boot_delay_minutes` | 否 | 仅 `after_boot` 用，`0..=1440` 分钟 |
 | `ui` | 否 | 长按 Y 时的界面声明，仅 `manual` 有意义 |
@@ -118,7 +118,7 @@ linkSlot/mods/<mod-id>/
 > **重要**：只有声明了 `ui.animation = "cloud_sync"` 的 manual 动作，才会出现在长按 Y 的网络芯片卡列表里。
 > 没有 `ui` 的 manual 动作依然可以被 `linkSlot mods run` 调用，但用户在设备上看不到它的卡片。
 >
-> `ui` 是**声明式**的：mod 只能借用现有的动画语法，不能声明一个不真实的方向或节点。真实进度请用 `mods.progress`。
+> `ui` 是**声明式**的：插件只能借用现有的动画语法，不能声明一个不真实的方向或节点。真实进度请用 `mods.progress`。
 
 ---
 
@@ -241,11 +241,11 @@ log.info("...")   log.warn("...")   log.error("...")   log.debug("...")
 print("...")      -- 等价于 log.info
 ```
 
-日志会带上 `[mods:<mod-id>/<action-id>]` 前缀写入 `Logs/linkSlot.log`。
+日志会带上 `[mods:<mod-id>/<action-id>]` 前缀写入 `Logs/linkSlot.log`（分类是 `[sync]`，同一行前面还有本次动作和游戏名；动作结束时的 `result=… error=… detail=…` 摘要也会写进去，即使插件没有输出任何日志行）。
 
 ### 6.6 `http`（仅 manual 动作）
 
-需要 mod 自己的 `config.json` 里有 `base_url`：
+需要插件自己的 `config.json` 里有 `base_url`：
 
 ```json
 { "base_url": "http://192.168.1.20:8080" }
@@ -393,7 +393,7 @@ LINKSLOT_ERROR=none|net|auth|...
 
 ### 8.1 卡片贴纸 `sticker.png`（预留）
 
-- 文件名仍被识别：动作级 `actions/<action-id>/sticker.png` 与 mod 级 `sticker.png`；
+- 文件名仍被识别：动作级 `actions/<action-id>/sticker.png` 与插件级 `sticker.png`；
 - 长按 Y 使用网络芯片卡，贴纸不再绘制；保留该字段只为兼容旧包；
 - 想让长按 Y 有画面，请用下面的 `sync-chip.png`。
 
@@ -402,21 +402,22 @@ LINKSLOT_ERROR=none|net|auth|...
 - 覆盖放大后的网络芯片正面；
 - 画布建议 **3:2（如 540×360）**，与贴纸区域同比例，铺满时不裁切；
 - 芯片自身的边框、两颗状态灯由系统绘制，不随封面变化。
+- 同步插件还可以附带 `sync-pcb-gba.png`（**118×106 RGBA**，透明底 QFP 正面切图）：在设备上选中该同步插件后，它会替换拍照 PCB 上的云存档芯片。GBA 使用原生尺寸，GB / GBC / FC / SFC / MD 复用同一张图并缩放到各自的芯片区域；内置云存档保留 `LS-SYNC 云存档` 芯片，所选插件没有可用切图（缺失、损坏或尺寸不符）时则直接在该位置显示插件名称，便于确认已切换。通过 Web「导入」安装插件时会一并保留该图片，升级后需重新导入插件包。
 
 ### 8.3 卡槽铭牌 `slot_back_<machine>.png`
 
 `<machine>` 可选：`recents`、`favorites`、`gba`、`gb`、`gbc`、`fc`。
 
-优先级：**存储卡上的 `System/linkSlot/assets/carts/slot_back_*.png`** → **启用且 `order` 最小的 mod** → 内置雕刻铭牌。
+优先级：**存储卡上的 `System/linkSlot/assets/carts/slot_back_*.png`** → **启用且 `order` 最小的插件** → 内置雕刻铭牌。
 
-### 8.4 mod 自己的管理页 `web/index.html`
+### 8.4 插件自己的管理页 `web/index.html`
 
-在设备 Web 的「mods」页点开 mod 时以 iframe 加载，可用桥接 SDK：
+在设备 Web 的「插件列表」点开插件时以 iframe 加载，可用桥接 SDK：
 
 ```js
 const info = await LinkSlotMod.ready;      // { id, name, version }
 
-const files = await LinkSlotMod.request('files.list');                  // mod 目录文件
+const files = await LinkSlotMod.request('files.list');                  // 插件目录文件
 const text  = await LinkSlotMod.request('files.read', { path: 'config.json' });
 await LinkSlotMod.request('files.write', { path: 'config.json', content: '{}' });
 
@@ -432,7 +433,7 @@ const saves = await LinkSlotMod.request('context.saves');
 const { storages, timings } = await LinkSlotMod.request('context.storages');
 ```
 
-页面运行在 `sandbox="allow-scripts"` 的 iframe 里，**不能**直接调用 `/api/**`；只能使用上表的方法。没有 `web/index.html` 的 mod 在 Web 里打不开管理页。
+页面运行在 `sandbox="allow-scripts"` 的 iframe 里，**不能**直接调用 `/api/**`；只能使用上表的方法。没有 `web/index.html` 的插件在 Web 里打不开管理页。
 
 ---
 
@@ -459,7 +460,7 @@ const { storages, timings } = await LinkSlotMod.request('context.storages');
 | `rom:manage` | 新增、重命名、替换 ROM，以及 `/api/rom/zip/*`（高风险） |
 | `crypto:use` | `/api/crypto/encrypt`、`/api/crypto/decrypt`（默认密钥或调用方密钥） |
 
-能力默认**不授予**。`rom:manage` 允许新增、重命名、替换 ROM 和 ZIP 导入，属于高风险能力。用户在 Web「mod 详情 → 权限」勾选并保存后，`linkSlot/Config/mod_permissions.toml` 记录授权；`mod.json` 只能申请，不能自己批准。
+能力默认**不授予**。`rom:manage` 允许新增、重命名、替换 ROM 和 ZIP 导入，属于高风险能力。用户在 Web「插件详情 → 权限」勾选并保存后，`linkSlot/Config/mod_permissions.toml` 记录授权；`mod.json` 只能申请，不能自己批准。
 
 管理页通过一个受能力表约束的通用接口访问：
 
@@ -486,11 +487,11 @@ await LinkSlotMod.request('api', {
 });
 ```
 
-`api` 只接受上表的 `/api/**` 路径；`/api/mods/*`、`/api/settings`、`/api/upgrade`、`/api/packs/remove` 等管理接口不会通过这个桥暴露。mod 仍然不能直接 `fetch('/api/...')`。
+`api` 只接受上表的 `/api/**` 路径；`/api/mods/*`、`/api/settings`、`/api/upgrade`、`/api/packs/remove` 等管理接口不会通过这个桥暴露。插件仍然不能直接 `fetch('/api/...')`。
 
 ## 9. 主题包
 
-一个 mod 只要带了下列任意一个文件，就会被识别成主题包（`category: "theme"`）：
+一个插件只要带了下列任意一个文件，就会被识别成主题包（`category: "theme"`）：
 
 | 文件 | 作用 |
 |---|---|
@@ -531,8 +532,8 @@ accent_dim      #8a6a44
 
 | 项 | 上限 |
 |---|---|
-| mod 数量 | 64 |
-| 单 mod 动作数 | 16 |
+| 插件数量 | 64 |
+| 单插件动作数 | 16 |
 | 全部动作数 | 64 |
 | `main.lua` | 256 KiB（UTF-8） |
 | 名称 | 64 字符 |
@@ -553,12 +554,12 @@ accent_dim      #8a6a44
 - 网络只有两条受控通道：`http`（`config.json` 的 `base_url` 主机）与 `webdav`（用户在设备上配置的同步方式）；
 - `library.write` 只能写当前游戏的 `intro` / `guide`。
 
-> mod 拥有 `Saves/` 与 `States/` 的写权限，**只启用你信任的 mod**。启用前建议先备份存档。
+> 插件拥有 `Saves/` 与 `States/` 的写权限，**只启用你信任的插件**。启用前建议先备份存档。
 
 ---
 
 ## 11. 兼容与升级
 
-- 旧的 `schema=1` 单脚本 mod（根部 `main.lua`、`mod.json` 里写 `timing`）**不再支持**，需要迁移成 `actions/<action-id>/` 结构。
-- `mod.json` 的未知字段会被忽略，缺失的 `version` / `order` / `category` 会取默认值，因此旧 mod 目录一般可以直接读。
+- 旧的 `schema=1` 单脚本插件（根部 `main.lua`、`mod.json` 里写 `timing`）**不再支持**，需要迁移成 `actions/<action-id>/` 结构。
+- `mod.json` 的未知字段会被忽略，缺失的 `version` / `order` / `category` 会取默认值，因此旧插件目录一般可以直接读。
 - 新增字段时以本文件为准；`mods check` 会给出不符合 schema 的具体原因。

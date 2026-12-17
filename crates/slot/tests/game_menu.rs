@@ -1,8 +1,8 @@
 //! The in-game menu that one press of M opens.
 //!
-//! A flat seven-row list behind `App::utility`. What is pinned here is the list
-//! itself — order, one page — and what its bottom two rows actually do, since
-//! both of them end the running session.
+//! A flat eight-row list behind `App::utility`. What is pinned here is the list
+//! itself — order, how it pages on a Wide panel — and what its bottom two rows
+//! actually do, since both of them end the running session.
 
 mod common;
 
@@ -31,6 +31,18 @@ fn down(app: &mut App, times: usize) {
     }
 }
 
+/// Move the cursor onto the row with this label (rows that show a value carry
+/// it after a tab).  The in-game menu grows rows over time, so selecting by
+/// label keeps these tests from breaking on an inserted row.
+fn choose(app: &mut App, label: &str) {
+    let (_, rows, selected) = app.utility_text().expect("the game menu is not open");
+    let at = rows
+        .iter()
+        .position(|row| row == label || row.starts_with(&format!("{label}\t")))
+        .unwrap_or_else(|| panic!("the {label} row was missing: {rows:?}"));
+    down(app, at.saturating_sub(selected));
+}
+
 fn step_until(app: &mut App, what: &str, mut done: impl FnMut(&App) -> bool) {
     for _ in 0..600 {
         if done(app) {
@@ -42,7 +54,7 @@ fn step_until(app: &mut App, what: &str, mut done: impl FnMut(&App) -> bool) {
 }
 
 #[test]
-fn the_menu_lists_seven_rows_on_one_page() {
+fn the_menu_lists_all_in_game_rows() {
     let d = common::tmp_root_with_carts(&["Emerald", "Ruby"]);
     let mut a = playing(d.path(), "Emerald");
 
@@ -62,11 +74,17 @@ fn the_menu_lists_seven_rows_on_one_page() {
         ],
         "the game menu changed shape"
     );
-    assert_eq!(rows.len(), 8, "the game menu must stay on one screen");
+    assert_eq!(rows.len(), 8, "the game menu lists every in-game row");
+    assert!(
+        !rows.iter().any(|row| row.starts_with("十字键防串键")),
+        "the in-game D-pad guard row was removed"
+    );
+    // A Wide panel draws eight rows per page, so all eight rows now fit on
+    // its first page; a square canvas (base + 4) also shows them all at once.
     assert_eq!(
         a.utility_rows_per_page(),
         8,
-        "the panel paged the eight rows"
+        "the Wide panel still pages at eight rows"
     );
 }
 
@@ -308,6 +326,10 @@ fn game_shortcuts_show_only_in_game_actions() {
         "the fast-forward binding was not shown: {rows:?}"
     );
     assert!(
+        rows.iter().any(|row| row == "截图（整屏）：SEL+X"),
+        "the screenshot shortcut was not shown: {rows:?}"
+    );
+    assert!(
         rows.iter().all(|row| !row.starts_with("主界面")),
         "shelf-only help leaked into the in-game page: {rows:?}"
     );
@@ -355,12 +377,12 @@ fn game_shortcuts_read_the_users_remapping() {
 fn the_selection_wraps_from_the_last_row_back_to_the_first() {
     let d = common::tmp_root_with_carts(&["Emerald", "Ruby"]);
     let mut a = playing(d.path(), "Emerald");
-    open_menu(&mut a);
+    let last = open_menu(&mut a).len() - 1;
 
-    for _ in 0..7 {
+    for _ in 0..last {
         a.apply(Action::GbaDown(Btn::Down));
     }
-    assert_eq!(a.utility_text().map(|(_, _, at)| at), Some(7));
+    assert_eq!(a.utility_text().map(|(_, _, at)| at), Some(last));
 
     a.apply(Action::GbaDown(Btn::Down));
     assert_eq!(
@@ -375,7 +397,7 @@ fn exit_game_returns_to_the_shelf_and_keeps_the_cart_loadable() {
     let d = common::tmp_root_with_carts(&["Emerald", "Ruby"]);
     let mut a = playing(d.path(), "Emerald");
     open_menu(&mut a);
-    down(&mut a, 7);
+    choose(&mut a, "退出游戏");
 
     a.apply(Action::GbaDown(Btn::A));
 
@@ -397,7 +419,7 @@ fn a_tap_on_restart_reopens_the_cart_from_the_top_in_place() {
     let d = common::tmp_root_with_carts(&["Emerald", "Ruby"]);
     let mut a = playing(d.path(), "Emerald");
     open_menu(&mut a);
-    down(&mut a, 6);
+    choose(&mut a, "重新开始游戏");
 
     a.apply(Action::GbaDown(Btn::A));
     a.apply(Action::GbaUp(Btn::A));
@@ -420,7 +442,7 @@ fn restart_comes_back_clean_instead_of_resuming() {
     let d = common::tmp_root_with_carts(&["Emerald", "Ruby"]);
     let mut a = playing(d.path(), "Emerald");
     open_menu(&mut a);
-    down(&mut a, 6);
+    choose(&mut a, "重新开始游戏");
 
     a.apply(Action::GbaDown(Btn::A));
 
@@ -447,7 +469,7 @@ fn a_single_cart_card_can_still_restart() {
     let d = common::tmp_root_with_carts(&["Emerald"]);
     let mut a = playing(d.path(), "Emerald");
     open_menu(&mut a);
-    down(&mut a, 6);
+    choose(&mut a, "重新开始游戏");
 
     a.apply(Action::GbaDown(Btn::A));
     assert!(

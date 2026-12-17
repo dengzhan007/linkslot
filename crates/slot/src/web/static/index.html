@@ -6,9 +6,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#1a1a2e">
+<meta name="slot-asset-version" content="__SLOT_ASSET_VERSION__">
 <title data-i18n="web.page.title">linkSlot · Slot 掌机管理</title>
 <link rel="icon" type="image/svg+xml" href="/icon.svg">
-<link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/app.css?v=__SLOT_ASSET_VERSION__">
 </head>
 <body>
 
@@ -26,8 +27,9 @@
       <a class="tab" href="#overview" data-tab="overview" data-i18n="web.nav.overview">概览</a>
       <a class="tab" href="#roms" data-tab="roms" data-i18n="web.nav.roms">游戏库</a>
       <a class="tab" href="#saves" data-tab="saves" data-i18n="web.nav.saves">存档</a>
+      <a class="tab" href="#shots" data-tab="shots" data-i18n="web.nav.shots">截图</a>
       <a class="tab" href="#sync" data-tab="sync" data-i18n="web.nav.sync">云同步</a>
-      <a class="tab" href="#mods" data-tab="mods" data-i18n="web.nav.mods">扩展</a>
+      <a class="tab" href="#mods" data-tab="mods" data-i18n="web.nav.mods">插件列表</a>
       <a class="tab" href="#files" data-tab="files" data-i18n="web.nav.files">文件</a>
       <a class="tab" href="#settings" data-tab="settings" data-i18n="web.nav.settings">设置</a>
     </nav>
@@ -251,6 +253,46 @@
     </div>
   </section>
 
+  <!-- ============================ 截图 ============================ -->
+  <section class="page" data-page="shots" hidden>
+    <div class="toolbar">
+      <button class="btn" type="button" id="refreshShots" data-i18n="web.common.refresh">刷新</button>
+      <span class="muted small" id="shotsSummary" data-i18n="web.common.reading">正在读取…</span>
+      <div class="toolbar-filter">
+        <div class="search-field rom-search">
+          <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-4.3-4.3"></path></svg>
+          <input id="shotsSearch" type="search" placeholder="搜索游戏名或机种" data-i18n-placeholder="web.shots.searchPlaceholder" data-i18n-aria="web.common.search" autocomplete="off">
+          <button class="search-clear" type="button" data-search-clear="shotsSearch" aria-label="清除搜索" data-i18n-aria="web.common.clearSearch" data-i18n-title="web.common.clearSearch" title="清除搜索">×</button>
+        </div>
+        <select id="shotsSort" class="sort-select" aria-label="排序" data-i18n-aria="web.shots.sortLabel">
+          <option value="recent" data-i18n="web.shots.sortRecent">最新</option>
+          <option value="game" data-i18n="web.shots.sortGame">游戏名</option>
+          <option value="platform" data-i18n="web.shots.sortPlatform">机种</option>
+        </select>
+      </div>
+    </div>
+    <div id="shotsList" class="shots">
+      <div class="empty" data-i18n="web.shots.loading">正在读取截图…</div>
+    </div>
+
+    <div class="shot-viewer hidden" id="shotViewer" role="dialog" aria-modal="true" aria-label="截图预览" data-i18n-aria="web.shots.viewerTitle">
+      <div class="shot-viewer-backdrop" data-shot-close="1"></div>
+      <figure class="shot-viewer-card">
+        <img id="shotViewerImage" alt="">
+        <figcaption class="shot-viewer-bar">
+          <span class="shot-viewer-meta" id="shotViewerMeta"></span>
+          <span class="shot-viewer-actions">
+            <button class="btn small ghost" type="button" id="shotPrev" data-i18n="web.shots.prev">上一张</button>
+            <button class="btn small ghost" type="button" id="shotNext" data-i18n="web.shots.next">下一张</button>
+            <a class="btn small" id="shotDownload" download data-i18n="web.shots.download">下载</a>
+            <button class="btn small danger" type="button" id="shotDelete" data-i18n="web.shots.delete">删除</button>
+            <button class="btn small ghost" type="button" data-shot-close="1" data-i18n="web.common.close">关闭</button>
+          </span>
+        </figcaption>
+      </figure>
+    </div>
+  </section>
+
   <!-- ============================ 文件 ============================ -->
   <section class="page" data-page="files" hidden>
     <section class="card">
@@ -262,7 +304,7 @@
           <button class="btn ghost small" type="button" id="fileUpload" data-file-write data-i18n="web.files.upload">上传文件</button>
         </span>
       </h2>
-      <p class="hint" data-i18n="web.files.hint">浏览存储卡上的游戏、存档、mod 与说明文件。点击文件夹进入；点击文件名预览图片/文本或下载。Config 目录包含凭据，不显示；System 目录只读。</p>
+      <p class="hint" data-i18n="web.files.hint">浏览存储卡上的游戏、存档、插件与说明文件。点击文件夹进入；点击文件名预览图片/文本或下载。Config 目录包含凭据，不显示；System 目录只读。</p>
       <div class="file-tools">
         <div class="search-field rom-search">
           <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-4.3-4.3"></path></svg>
@@ -277,12 +319,22 @@
       </div>
       <div class="file-breadcrumb" id="fileBreadcrumb"></div>
       <p class="muted small" id="fileSummary" data-i18n="web.common.reading">正在读取…</p>
+      <div class="file-batch-bar" id="fileBatchBar" hidden>
+        <span class="file-batch-count" id="fileBatchCount">已选 0 项</span>
+        <div class="file-batch-actions">
+          <button class="btn ghost small" type="button" id="fileBatchDownload" data-i18n="web.files.batchDownload">下载</button>
+          <button class="btn ghost small" type="button" id="fileBatchCopy" data-i18n="web.files.batchCopy">复制路径</button>
+          <button class="btn ghost small" type="button" id="fileBatchMove" data-file-write data-i18n="web.files.batchMove">移动到…</button>
+          <button class="btn danger small" type="button" id="fileBatchDelete" data-file-write data-i18n="web.files.batchDelete">删除</button>
+          <button class="btn ghost small" type="button" id="fileBatchClear" data-i18n="web.files.clearSelection">取消选择</button>
+        </div>
+      </div>
       <input id="fileUploadInput" type="file" multiple hidden>
       <div class="file-list-wrap">
         <table class="file-table file-table-main">
-          <thead><tr><th data-i18n="web.common.name">名称</th><th data-i18n="web.common.size">大小</th><th data-i18n="web.common.modified">修改时间</th><th data-i18n="web.common.actions">操作</th></tr></thead>
+          <thead><tr><th class="file-check-col"><input id="fileSelectAll" type="checkbox" aria-label="全选" data-i18n-aria="web.files.selectAll"></th><th data-i18n="web.common.name">名称</th><th data-i18n="web.common.size">大小</th><th data-i18n="web.common.modified">修改时间</th><th data-i18n="web.common.actions">操作</th></tr></thead>
           <tbody id="fileList">
-            <tr><td colspan="4" class="empty" data-i18n="web.files.loading">正在读取目录…</td></tr>
+            <tr><td colspan="5" class="empty" data-i18n="web.files.loading">正在读取目录…</td></tr>
           </tbody>
         </table>
       </div>
@@ -445,14 +497,14 @@
   <!-- ============================ mods ============================ -->
   <section class="page" data-page="mods" hidden>
     <div class="banner warn hidden" id="modsRuntimeBanner" role="status" data-i18n="web.mods.runtime_missing">
-      设备上的 linkSlot CLI 未报告 mods=1：同步时不会执行 mods，语法检查不可用；请升级设备端 linkSlot 以执行 mods。
+      设备上的 linkSlot CLI 未报告 mods=1：同步时不会执行插件，语法检查不可用；请升级设备端 linkSlot。
     </div>
 
     <div class="mod-tabs" id="modTabs" role="tablist">
       <button class="mod-tab active" type="button" role="tab" aria-selected="true"
               data-modtab="packs" data-i18n="web.about.packs">扩展包</button>
       <button class="mod-tab" type="button" role="tab" aria-selected="false"
-              data-modtab="mods" data-i18n="web.mods.list_title">mods 列表</button>
+              data-modtab="mods" data-i18n="web.mods.list_title">插件列表</button>
     </div>
     <div data-modpanel="packs">
     <section class="card">
@@ -478,23 +530,23 @@
     </div>
     <div data-modpanel="mods" hidden>
     <section class="card">
-      <h2><span data-i18n="web.mods.list_heading">已安装 mod</span>
+      <h2><span data-i18n="web.mods.list_heading">已安装插件</span>
         <span class="mods-toolbar">
           <button class="btn ghost small" type="button" id="refreshMods" data-i18n="web.common.refresh">刷新</button>
-          <button class="btn ghost small" type="button" id="modImport" title="导入完整 mod ZIP 包" data-i18n-title="web.mods.importTitle" data-i18n="web.mods.import">导入</button>
-          <button class="btn ghost small" type="button" id="modExport" title="导出全部 mod（含 web/README/config）为 ZIP 备份包" data-i18n-title="web.mods.exportTitle" data-i18n="web.mods.export">导出</button>
+          <button class="btn ghost small" type="button" id="modImport" title="导入完整插件 ZIP 包" data-i18n-title="web.mods.importTitle" data-i18n="web.mods.import">导入</button>
+          <button class="btn ghost small" type="button" id="modExport" title="导出全部插件（含 web/README/config）为 ZIP 备份包" data-i18n-title="web.mods.exportTitle" data-i18n="web.mods.export">导出</button>
         </span>
       </h2>
       <input id="modImportFile" type="file" accept=".zip,application/zip" hidden>
-      <p class="hint"><span data-i18n="web.mods.list_hint_prefix">mod 必须自带完整管理页面（</span><span class="mono">web/index.html</span><span data-i18n="web.mods.list_hint_tail">）。列表只显示名称、版本、作者和总开关；点击一行查看 README 并打开 mod 自己的管理页面，文件请到「文件」页浏览。mod 的 WebDAV 访问范围是它自己选择的同步方式的远程根目录。</span></p>
+      <p class="hint"><span data-i18n="web.mods.list_hint_prefix">插件必须自带完整管理页面（</span><span class="mono">web/index.html</span><span data-i18n="web.mods.list_hint_tail">）。列表只显示名称、版本、作者和总开关；点击一行查看 README 并打开插件自己的管理页面，文件请到「文件」页浏览。插件的 WebDAV 访问范围是它自己选择的同步方式的远程根目录。</span></p>
       <p class="muted small" id="modsSummary" data-i18n="web.common.reading">正在读取…</p>
       <div class="cache-wrap">
         <table class="mods-table">
           <thead>
-            <tr><th data-i18n="web.mods.col_name">mod 名称</th><th data-i18n="web.mods.col_author">作者</th><th data-i18n="web.mods.col_enabled">是否启用</th></tr>
+            <tr><th data-i18n="web.mods.col_name">插件名称</th><th data-i18n="web.mods.col_author">作者</th><th data-i18n="web.mods.col_enabled">是否启用</th></tr>
           </thead>
           <tbody id="modList">
-            <tr><td colspan="3" class="empty" data-i18n="web.mods.loading">正在读取 mod…</td></tr>
+            <tr><td colspan="3" class="empty" data-i18n="web.mods.loading">正在读取插件…</td></tr>
           </tbody>
         </table>
       </div>
@@ -502,13 +554,13 @@
 
     <section class="card docs-card" id="modsDocsCard">
       <div class="docs-head">
-        <h2><span data-i18n="web.mods.docs">mod 开发文档</span> <span class="pill">Mod API 1.1</span></h2>
+        <h2><span data-i18n="web.mods.docs">插件开发文档</span> <span class="pill">插件 API 1.1</span></h2>
         <div class="doc-actions">
           <a class="btn primary small" href="/mod-docs" target="_blank" rel="noopener" data-i18n="web.mods.openDocs">打开开发文档</a>
           <button class="btn ghost small" type="button" data-export-mod-docs title="导出 API、AI 提示词、模板和 Web Bridge 文档" data-i18n-title="web.mods.exportDocsTitle" data-i18n="web.mods.exportDocs">导出开发文档</button>
         </div>
       </div>
-      <p class="hint" data-i18n="web.mods.docsHint">面向 mod 作者的完整 API、AI 提示词、模板和 Web Bridge 文档，在独立页面打开。</p>
+      <p class="hint" data-i18n="web.mods.docsHint">面向插件作者的完整 API、AI 提示词、模板和 Web Bridge 文档，在独立页面打开。</p>
     </section>
 
     </div>
@@ -583,6 +635,304 @@
           <p id="webPictureStatus" class="hint" role="status"></p>
         </form>
       </section>
+        <section class="card" id="webBootIntroCard">
+        <h2>开机画面</h2>
+        <div class="banner warn led-unavail-banner" id="webBootIntroUnavailableBanner" hidden>当前系统未检测到 <code>baseos-boot-anim</code>，需升级至 <b>BaseOS-MultiFrontend v1.6.0.1+</b> 才可启用开机动画。</div>
+        <div class="kv"><span>GBA BIOS</span><b class="mono" id="webBootBiosState">—</b></div>
+        <div class="actions">
+          <button class="btn" type="button" id="webBootBiosUpload">上传 gba_bios.bin</button>
+          <input id="webBootBiosInput" type="file" accept=".bin,.rom,application/octet-stream" hidden>
+        </div>
+        <p class="hint">
+          使用 GBA BIOS 开机动画前，需要先放置正版 16 KB 的 <span class="mono">BIOS/gba_bios.bin</span>（可直接点上方按钮上传，或手动拷入存储卡 <span class="mono">BIOS/</span> 目录）。
+        </p>
+        <form id="webBootIntroForm">
+          <div class="field">
+            <label for="webBootIntroMode">开机画面模式</label>
+            <select id="webBootIntroMode">
+              <option value="static">静态 Logo（默认）</option>
+              <option value="gba_bios">GBA BIOS 开机动画</option>
+            </select>
+            <p class="hint">
+              选择 GBA BIOS 动画后，开机前段切换为纯黑画面（更贴近 GBA 真机），随后播放原版 BIOS 动画与音效，并与主界面 / Fast-Resume 续玩无缝衔接。
+            </p>
+          </div>
+          <div id="webBootBiosOptions" hidden>
+            <div class="field">
+              <label class="check">
+                <input id="webBootIntroFastResumeOnly" type="checkbox">
+                <span>仅在 Fast-Resume 续玩时播放（正常开机仍显示静态 bootlogo）</span>
+              </label>
+            </div>
+            <div class="field">
+              <label for="webBootIntroNintendo">BIOS 动画样式</label>
+              <select id="webBootIntroNintendo">
+                <option value="1">带 Nintendo 字样（插卡效果，默认）</option>
+                <option value="0">不带 Nintendo 字样（空槽效果）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="webBootIntroShader">画面滤镜（着色器效果）</label>
+              <select id="webBootIntroShader">
+                <option value="none">无滤镜（原始锐利像素，默认）</option>
+                <option value="lcd3x">LCD3x 经典液晶网格</option>
+                <option value="grid">像素网格（Grid）</option>
+                <option value="scanlines">横向扫描线</option>
+              </select>
+            </div>
+            <div class="field">
+              <label class="check">
+                <input id="webBootIntroColorCorr" type="checkbox">
+                <span>开启 GBA 色彩校正（还原真机偏暖 LCD 观感）</span>
+              </label>
+            </div>
+            <div class="field">
+              <label for="webBootIntroVolMode">开机音效音量</label>
+              <select id="webBootIntroVolMode">
+                <option value="system">跟随上次关机前系统音量（默认）</option>
+                <option value="fixed">手动固定音量</option>
+              </select>
+            </div>
+            <div class="field" id="webBootIntroVolWrap" hidden>
+              <label for="webBootIntroVol">固定音量：<b class="mono" id="webBootIntroVolLabel">50%</b></label>
+              <input id="webBootIntroVol" type="range" min="0" max="100" step="1" value="50">
+            </div>
+            <div class="field">
+              <label for="webBootIntroMask">开机动画遮罩</label>
+              <select id="webBootIntroMask">
+                <option value="none">无遮罩（默认）</option>
+                <option value="follow_gba">跟随当前 GBA 遮罩</option>
+              </select>
+              <div class="actions" style="margin-top:8px">
+                <button class="btn" type="button" id="webBootMaskUpload">上传开机遮罩 (PNG)</button>
+                <input id="webBootMaskInput" type="file" accept="image/png,.png" hidden>
+              </div>
+              <p class="hint" id="webBootMaskHint">
+                可直接复用 <span class="mono">Overlay/GBA/</span> 里的现有遮罩，或单独上传带透明通道的 PNG 遮罩图（按屏幕原生分辨率实时叠加，保持清晰像素网格）。
+              </p>
+            </div>
+          </div>
+          <div class="actions">
+            <button class="btn primary" type="submit" id="saveWebBootIntro">保存设置</button>
+          </div>
+          <p id="webBootIntroStatus" class="hint" role="status"></p>
+        </form>
+      </section>
+      <section class="card" id="webLedCard">
+        <div class="led-head-row">
+          <h2>指示灯（LED）控制</h2>
+          <label class="check led-enable-chk">
+            <input id="webLedEnabled" type="checkbox">
+            <span>启用接管</span>
+          </label>
+        </div>
+        <div class="led-meta mono" id="webLedRuntime">正在读取指示灯状态…</div>
+        <div class="banner warn led-unavail-banner" id="webLedUnavailableBanner" hidden>当前系统未检测到 <code>baseos-led</code>，需升级至 <b>BaseOS-MultiFrontend v1.6.0.2+</b> 才可启用指示灯控制。</div>
+        <div class="led-notice" role="note">
+          <b>功耗与占用：</b>绿/红<b>软件呼吸</b>约增 <b>0.2%–0.5% 单核 CPU</b> 与少量待机唤醒功耗（游戏默认灭灯时不运行，不影响帧率）；绿/红<b>闪烁</b> <b>&lt; 0.05%</b>；常亮/熄灭/自动及<b>橙灯全部模式（含硬件呼吸）</b>为 <b>0%</b>。
+        </div>
+
+        <div class="led-subtabs" role="tablist">
+          <button class="chip active" type="button" data-led-tab="mode">试灯与定时</button>
+          <button class="chip" type="button" data-led-tab="rules">场景规则</button>
+        </div>
+
+        <div class="led-panel" data-led-panel="mode">
+          <div class="led-block-head">
+            <h3>实时试灯预览（当前模式：<span id="webLedPreviewModeName">—</span>）</h3>
+            <div class="led-mini-actions">
+              <button class="btn" type="button" id="webLedPreviewRun">试亮 5 秒</button>
+              <button class="btn" type="button" id="webLedPreviewStop">停止</button>
+            </div>
+          </div>
+          <div class="led-preview-list">
+            <div class="led-preview-row">
+              <span class="led-preview-label"><span class="led-dot led-dot-green"></span><b>绿灯</b></span>
+              <select id="webLedPrevWork"></select>
+              <span id="webLedPrevWorkMsWrap" class="led-ms-wrap"><input id="webLedPrevWorkMs" type="number" min="100" max="20000" step="50" value="2400" class="led-ms-input"><span class="led-ms-unit">ms</span></span>
+            </div>
+            <div class="led-preview-row">
+              <span class="led-preview-label"><span class="led-dot led-dot-red"></span><b>红灯</b></span>
+              <select id="webLedPrevLowpwr"></select>
+              <span id="webLedPrevLowpwrMsWrap" class="led-ms-wrap" hidden><input id="webLedPrevLowpwrMs" type="number" min="100" max="20000" step="50" value="1600" class="led-ms-input"><span class="led-ms-unit">ms</span></span>
+            </div>
+            <div class="led-preview-row">
+              <span class="led-preview-label"><span class="led-dot led-dot-orange"></span><b>橙灯</b></span>
+              <select id="webLedPrevChg"></select>
+            </div>
+          </div>
+          <div class="led-block">
+            <div class="led-block-head">
+              <label class="check">
+                <input id="webLedSchedEnabled" type="checkbox">
+                <span>启用每日定时切换</span>
+              </label>
+              <button class="btn" type="button" id="webLedAddSched">+ 添加</button>
+            </div>
+            <div id="webLedSchedList" class="led-sched-list"></div>
+            <p class="hint" style="margin-top:6px">到点自动切换模式；手动切换后将保持至下一时间点（依赖设备校时）。</p>
+          </div>
+        </div>
+
+        <div class="led-panel" data-led-panel="rules" hidden>
+          <div class="led-mode-bar">
+            <div class="led-block-head">
+              <h3>模式切换：<span id="webLedEditingName">—</span></h3>
+              <div class="led-mini-actions">
+                <button class="btn" type="button" id="webLedNewProfile">复制</button>
+                <button class="btn" type="button" id="webLedRenameProfile">改名</button>
+                <button class="btn danger" type="button" id="webLedDeleteProfile">删除</button>
+              </div>
+            </div>
+            <div class="led-profile-chips" id="webLedProfileChips"></div>
+          </div>
+          <div class="led-rule-toolbar">
+            <div class="led-view-switch" role="tablist" aria-label="规则设置视图">
+              <button class="chip active" type="button" data-led-view="by_led">常规</button>
+              <button class="chip" type="button" data-led-view="by_scene">高级</button>
+            </div>
+            <button class="btn led-add-custom-btn" type="button" id="webLedOpenCustom" hidden>+ 自定义场景</button>
+          </div>
+          <div class="led-bat-bar">
+            <div class="led-toggle-row">
+              <label class="check">
+                <input id="webLedSuppressCharge" type="checkbox">
+                <span>充电时抑制低电量红灯</span>
+              </label>
+              <label class="check">
+                <input id="webLedSuppressOrangeGame" type="checkbox">
+                <span>游戏中熄灭橙灯</span>
+              </label>
+            </div>
+            <div class="led-thresholds">
+              <label>1档≤<input id="webLedLow1" type="number" min="1" max="99" value="20" class="led-pct-input">%</label>
+              <label>2档≤<input id="webLedLow2" type="number" min="1" max="99" value="10" class="led-pct-input">%</label>
+              <label>3档≤<input id="webLedLow3" type="number" min="1" max="99" value="5" class="led-pct-input">%</label>
+            </div>
+          </div>
+          <div id="webLedBgmRhythmBar" class="led-bat-bar" hidden>
+            <div class="led-toggle-row" style="justify-content:space-between;align-items:center;width:100%">
+              <label for="webLedBgmRhythm" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <span>BGM 律动呼吸灯</span>
+                <select id="webLedBgmRhythm">
+                  <option value="off">关闭</option>
+                  <option value="green">绿灯呼吸</option>
+                  <option value="red">红灯呼吸</option>
+                  <option value="alternate">红绿交替呼吸</option>
+                </select>
+              </label>
+              <span class="hint" style="margin:0">货架播放背景音乐时随节奏动态调节呼吸频率（低电量告警优先）</span>
+            </div>
+          </div>
+          <div id="webLedCustomForm" class="led-custom-form" hidden>
+            <div class="led-custom-row">
+              <input id="webLedCustomName" type="text" maxlength="32" placeholder="场景名称（如：游戏中充电、深夜静默）">
+            </div>
+            <div class="led-custom-grid">
+              <label>画面
+                <select id="webLedCustomState">
+                  <option value="any">任意</option>
+                  <option value="shelf">货架主界面</option>
+                  <option value="in_game">游戏中</option>
+                  <option value="quick_menu">快捷菜单</option>
+                  <option value="sleep">休眠待机</option>
+                </select>
+              </label>
+              <label>电源
+                <select id="webLedCustomPower">
+                  <option value="any">任意</option>
+                  <option value="charging">充电中</option>
+                  <option value="discharging">未充电</option>
+                  <option value="full">已充满</option>
+                </select>
+              </label>
+              <label>电量%
+                <span class="led-range-inputs">
+                  <input id="webLedCustomBatMin" type="number" min="0" max="100" placeholder="最低" class="led-pct-input">
+                  <span>–</span>
+                  <input id="webLedCustomBatMax" type="number" min="0" max="100" placeholder="最高" class="led-pct-input">
+                </span>
+              </label>
+              <label>时段
+                <span class="led-range-inputs">
+                  <input id="webLedCustomTimeStart" type="time">
+                  <span>–</span>
+                  <input id="webLedCustomTimeEnd" type="time">
+                </span>
+              </label>
+            </div>
+            <div class="led-mini-actions" style="margin-top:6px">
+              <button class="btn primary" type="button" id="webLedCustomAdd">添加到顶部</button>
+              <button class="btn" type="button" id="webLedCustomCancel">取消</button>
+            </div>
+          </div>
+          <p class="led-rule-hint" id="webLedRuleHint"></p>
+          <div id="webLedSceneTable" class="led-scene-table"></div>
+        </div>
+
+        <div class="actions" style="margin-top:10px">
+          <button class="btn primary" type="button" id="webLedSave">保存并生效</button>
+          <button class="btn" type="button" id="webLedReset">恢复默认</button>
+        </div>
+        <p id="webLedStatus" class="hint" role="status"></p>
+      </section>
+      <section class="card" id="webSwitchSfxCard">
+        <h2>平台切换音效</h2>
+        <p class="hint">在货架切换主机平台时播放短促提示音（与 BGM 混音叠加、不打断背景音乐）。内置机械滑轨与机种复古两套方案，也支持创建自己的混搭或自定义 WAV/OGG/MP3 方案。</p>
+        <div class="field">
+          <label class="check">
+            <input id="webSfxEnabled" type="checkbox" checked>
+            <span>启用平台切换音效</span>
+          </label>
+        </div>
+        <div class="field">
+          <label for="webSfxVolume">切换音效音量（<span id="webSfxVolumeVal" class="mono">75%</span>）</label>
+          <input id="webSfxVolume" type="range" min="10" max="100" step="5" value="75">
+        </div>
+        <div class="field">
+          <label for="webSfxCartSound">切换卡带音效</label>
+          <div class="sfx-profile-row">
+            <select id="webSfxCartSound">
+              <option value="cart_tick">轻咔 · 卡带触点（50 ms）</option>
+              <option value="cart_slide">轻扫 · 滑入下一槽（102 ms）</option>
+              <option value="cart_blip">复古轻点 · C6→G6 双音（70 ms）</option>
+              <option value="off">关闭</option>
+            </select>
+            <button class="btn" type="button" id="webSfxCartPlayBtn">▶ 试听</button>
+          </div>
+          <p class="hint">同一卡带架内换卡时共用的提示音，全机种通用；与平台切换音效互相独立，共用上方「切换音效音量」。保存后掌机即时生效，也可在掌机「设置 → 主界面 → 切换卡带音效」切换。</p>
+        </div>
+        <div class="field">
+          <label for="webSfxProfile">当前音效方案</label>
+          <div class="sfx-profile-row">
+            <select id="webSfxProfile"></select>
+            <button class="btn" type="button" id="webSfxNewBtn">+ 新建方案</button>
+            <button class="btn" type="button" id="webSfxDupBtn">复制方案</button>
+            <button class="btn danger" type="button" id="webSfxDelBtn" hidden>删除</button>
+          </div>
+          <p class="hint" id="webSfxProfileDesc"></p>
+        </div>
+        <div id="webSfxCustomMeta" class="sfx-custom-meta" hidden>
+          <div class="field">
+            <label for="webSfxCustomName">方案名称</label>
+            <input id="webSfxCustomName" type="text" maxlength="40" placeholder="例如：我的复古混搭">
+          </div>
+          <div class="field">
+            <label for="webSfxCustomDesc">方案说明（可选）</label>
+            <input id="webSfxCustomDesc" type="text" maxlength="120" placeholder="简单备注本方案特点">
+          </div>
+        </div>
+        <div class="field">
+          <label id="webSfxListTitle">各平台音效预览</label>
+          <div id="webSfxRows" class="sfx-rows"></div>
+          <input id="webSfxFileInput" type="file" accept=".wav,.ogg,.mp3,audio/wav,audio/ogg,audio/mpeg" hidden>
+          <p class="hint">自定义方案可为每个平台分别挑选内置音效、静音或上传自定义短音效（WAV / OGG / MP3，≤ 1 MB，自动裁剪至 2 秒内）。</p>
+        </div>
+        <div class="actions">
+          <button class="btn primary" type="button" id="webSfxSaveBtn">保存音效设置</button>
+        </div>
+        <p id="webSfxStatus" class="hint" role="status"></p>
+      </section>
       </div>
     </div>
 
@@ -594,6 +944,30 @@
         <p class="hint" data-i18n="web.settings.backdropsHint">
           为每个机种上传一张全屏背景图（PNG/JPEG）。上传后需要重启掌机，才会应用到对应卡带架。
         </p>
+        <form id="webWallpaperEffectsForm" style="margin-bottom:14px;">
+          <div class="field">
+            <label class="check">
+              <input id="webWallpaperParallax" type="checkbox" checked>
+              <span data-i18n="web.settings.wallpaperParallaxLabel">壁纸视差滚动</span>
+            </label>
+            <p class="hint" data-i18n="web.settings.wallpaperParallaxHint">
+              左右翻卡带时背景壁纸按 15% 速度平滑跟随横移，适合横向连续壁纸；默认开启。
+            </p>
+          </div>
+          <div class="field">
+            <label class="check">
+              <input id="webWallpaperVignette" type="checkbox" checked>
+              <span data-i18n="web.settings.wallpaperVignetteLabel">壁纸居中光晕</span>
+            </label>
+            <p class="hint" data-i18n="web.settings.wallpaperVignetteHint">
+              在屏幕正中固定柔和提亮、两侧微暗角，突出当前卡带；换用自带构图的壁纸时可关闭；默认开启。
+            </p>
+          </div>
+          <div class="actions">
+            <button class="btn primary" type="submit" id="saveWebWallpaperEffects" data-i18n="web.common.save">保存设置</button>
+          </div>
+          <p id="webWallpaperEffectsStatus" class="hint" role="status"></p>
+        </form>
         <div id="backdropList" class="net-list"><div class="empty" data-i18n="web.common.reading">正在读取…</div></div>
         <div class="actions">
           <button class="btn danger" type="button" id="backdropReset" data-i18n="web.settings.backdropsResetAll">恢复默认背景</button>
@@ -735,7 +1109,7 @@
     <div id="settingsMaintenance" data-settings-panel="maintenance" role="tabpanel" hidden>
     <section class="card">
       <h2 data-i18n="web.about.upgrade">上传系统更新</h2>
-      <p class="hint"><span data-i18n="web.about.upgradeHintPrefix">先在这里上传新的版本包；上传成功后，请在掌机上打开</span> <b data-i18n="web.about.upgradePath">系统设置 → 安装更新</b> <span data-i18n="web.about.upgradeHintTail">确认安装。安装会重启设备，但保留游戏、存档、配置和 mods。</span></p>
+      <p class="hint"><span data-i18n="web.about.upgradeHintPrefix">先在这里上传新的版本包；上传成功后，请在掌机上打开</span> <b data-i18n="web.about.upgradePath">系统设置 → 安装更新</b> <span data-i18n="web.about.upgradeHintTail">确认安装。安装会重启设备，但保留游戏、存档、配置和插件。</span></p>
       <div class="field">
         <label for="upgradeFile" data-i18n="web.about.upgradeFile">版本包（linkslot-v*.zip）</label>
         <input id="upgradeFile" type="file" accept=".zip,application/zip">
@@ -787,7 +1161,7 @@
             <label for="webCryptoKey" data-i18n="web.settings.cryptoLabel">用户自定义密钥（可选）</label>
             <input id="webCryptoKey" type="password" autocomplete="new-password" data-i18n-placeholder="web.settings.cryptoPlaceholder" placeholder="留空使用设备默认密钥">
             <p class="hint" data-i18n="web.settings.cryptoHint">
-              用于 mod 和应用的敏感字符串加密。修改或清除后，之前用旧密钥加密的数据将无法解密。
+              用于插件和应用的敏感字符串加密。修改或清除后，之前用旧密钥加密的数据将无法解密。
             </p>
           </div>
           <div class="actions">
@@ -883,11 +1257,32 @@
   </div>
   <div class="rom-detail">
     <div class="rom-cover-pane">
-      <div class="rom-dialog-cover-wrap">
-        <img id="romDialogCover" class="rom-dialog-cover" alt="游戏封面" data-i18n-alt="web.rom.coverAlt" hidden>
-        <div id="romDialogNoCover" class="rom-cover-empty" data-i18n="web.rom.noCover">暂无封面</div>
-      </div>
-      <button class="btn primary" type="button" id="romReplaceCover" data-i18n="web.rom.replaceCover">替换封面</button>
+      <section class="rom-box-front" aria-labelledby="romBoxFrontTitle">
+        <div class="rom-asset-head">
+          <strong id="romBoxFrontTitle" data-i18n="web.rom.boxFront">盒子封面</strong>
+          <span class="rom-box-front-ratio" data-i18n="web.rom.boxFrontRatio">1 : 1</span>
+        </div>
+        <div class="rom-box-front-frame">
+          <img id="romDialogBoxFront" class="rom-box-front-image" alt="盒子封面" data-i18n-alt="web.rom.boxFrontAlt" hidden>
+          <div id="romDialogNoBoxFront" class="rom-cover-empty" data-i18n="web.rom.boxFrontEmpty">暂无盒子封面</div>
+        </div>
+        <p class="hint rom-box-front-hint" data-i18n="web.rom.boxFrontHint">1:1 方图；上传后居中裁切并保存为 512 × 512 PNG。</p>
+        <div class="rom-box-front-actions">
+          <button class="btn secondary" type="button" id="romBoxFrontPick" data-i18n="web.rom.boxFrontUpload">上传盒子封面</button>
+          <button class="btn ghost" type="button" id="romBoxFrontRemove" data-i18n="web.rom.boxFrontRemove" hidden>移除</button>
+        </div>
+        <input id="romBoxFrontInput" type="file" accept="image/*" hidden>
+      </section>
+      <section class="rom-label-cover">
+        <div class="rom-asset-head">
+          <strong data-i18n="web.rom.labelCover">卡带封面</strong>
+        </div>
+        <div class="rom-dialog-cover-wrap">
+          <img id="romDialogCover" class="rom-dialog-cover" alt="游戏封面" data-i18n-alt="web.rom.coverAlt" hidden>
+          <div id="romDialogNoCover" class="rom-cover-empty" data-i18n="web.rom.noCover">暂无封面</div>
+        </div>
+        <button class="btn primary" type="button" id="romReplaceCover" data-i18n="web.rom.replaceCover">替换封面</button>
+      </section>
       <div id="romAchievements" class="rom-achievements" hidden>
         <div class="rom-ach-head">
           <span class="rom-ach-title" data-i18n="web.rom.achievementsTitle">已解锁成就</span>
@@ -990,10 +1385,13 @@
           <select id="romModel">
             <option value="famicom" data-i18n="web.rom.modelFamicom">FC 卡带（Famicom）</option>
             <option value="nes" data-i18n="web.rom.modelNes">NES 卡带</option>
+            <option value="66slot" data-i18n="web.rom.model66slot">66SLOT 卡带</option>
+            <option value="66slot-nes" data-i18n="web.rom.model66slotNes">66SLOT NES 卡带</option>
+            <option value="66slot-snes" data-i18n="web.rom.model66slotSnes">66SLOT SNES 卡带</option>
           </select>
           <button class="btn primary" type="button" id="romModelSave" data-i18n="web.rom.modelSave">保存模型</button>
         </div>
-        <p class="hint" data-i18n="web.rom.modelHint">仅 FC 机种可切换；默认 FC 卡带。</p>
+        <p class="hint" data-i18n="web.rom.modelHint">默认使用旧版卡带外壳；可给单张卡带换成 66SLOT 卡壳。</p>
       </div>
       </div>
       <div class="rom-panel" data-rom-panel="content" hidden>
@@ -1278,7 +1676,7 @@
 <dialog id="modDetailDialog" class="modal mod-dialog" aria-labelledby="modDetailTitle">
   <div class="dialog-head">
     <div>
-      <h2 id="modDetailTitle" data-i18n="web.mod.detail">mod 详情</h2>
+      <h2 id="modDetailTitle" data-i18n="web.mod.detail">插件详情</h2>
       <p class="hint"><span class="pill dim mono" id="modDetailId" data-i18n="web.mod.unsaved">未保存</span><span class="pill dim" id="modDetailVersion"></span><span class="pill dim" id="modDetailAuthor" data-i18n="web.mod.noAuthor">无作者信息</span></p>
     </div>
     <button class="icon-btn" type="button" id="closeModDetail" aria-label="关闭" data-i18n-aria="web.common.close">×</button>
@@ -1286,7 +1684,7 @@
   <p class="hint" id="modDetailStatus" role="status">—</p>
   <div class="row-actions">
     <button class="btn primary" type="button" id="openModUi" data-i18n="web.mod.openPage">打开管理页面</button>
-    <button class="btn danger" type="button" id="uninstallMod" data-i18n="web.mod.uninstall">卸载 mod</button>
+    <button class="btn danger" type="button" id="uninstallMod" data-i18n="web.mod.uninstall">卸载插件</button>
   </div>
   <div class="battery-block">
     <h3 data-i18n="web.mod.readme">简介</h3>
@@ -1295,7 +1693,7 @@
   <div class="battery-block">
     <h3 data-i18n="web.mod.permissions">权限</h3>
     <p class="hint" data-i18n="web.mod.permissionsHint">
-      mod 只能使用勾选的能力；敏感权限请确认来源后再授权。
+      插件只能使用勾选的能力；敏感权限请确认来源后再授权。
     </p>
     <div id="modPermissionList"></div>
     <div class="row-actions">
@@ -1309,12 +1707,12 @@
 <dialog id="modUiDialog" class="modal mod-ui-dialog" aria-labelledby="modUiTitle">
   <div class="dialog-head">
     <div>
-      <h2 id="modUiTitle" data-i18n="web.mod.page">mod 管理页面</h2>
-      <p class="hint" id="modUiHint" data-i18n="web.mod.pageHint">页面在沙箱中运行，只能通过受限 API 操作当前 mod。</p>
+      <h2 id="modUiTitle" data-i18n="web.mod.page">插件管理页面</h2>
+      <p class="hint" id="modUiHint" data-i18n="web.mod.pageHint">页面在沙箱中运行，只能通过受限 API 操作当前插件。</p>
     </div>
     <button class="icon-btn" type="button" id="closeModUi" aria-label="关闭" data-i18n-aria="web.common.close">×</button>
   </div>
-  <iframe id="modUiFrame" sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer" title="mod 管理页面" data-i18n-title="web.mod.page"></iframe>
+  <iframe id="modUiFrame" sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer" title="插件管理页面" data-i18n-title="web.mod.page"></iframe>
   <p class="hint" id="modUiStatus" role="status">—</p>
 </dialog>
 
@@ -1440,6 +1838,10 @@
     </div>
   </div>
 </div>
+<div class="web-update-banner hidden" id="webUpdateNotice" role="status" aria-live="polite">
+  <span data-i18n="web.update.available">管理页面已更新，请刷新页面以使用最新功能。</span>
+  <button type="button" class="btn primary" id="webUpdateRefresh" data-i18n="web.update.refresh">立即刷新</button>
+</div>
 <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
 <dialog id="savePickDialog" class="modal save-pick-dialog" aria-labelledby="savePickTitle">
   <div class="dialog-head">
@@ -1503,6 +1905,6 @@
   </div>
 </dialog>
 <input type="file" id="uploadInput" hidden>
-<script src="/app.js"></script>
+<script src="/app.js?v=__SLOT_ASSET_VERSION__"></script>
 </body>
 </html>

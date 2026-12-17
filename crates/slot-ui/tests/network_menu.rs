@@ -75,7 +75,7 @@ fn the_quick_menu_hangs_the_network_page_off_the_main_menu() {
             "画面",
             "主界面",
             "游戏",
-            "按键与快捷键",
+            "按键与手柄",
             "网络",
             "系统",
         ]
@@ -84,6 +84,7 @@ fn the_quick_menu_hangs_the_network_page_off_the_main_menu() {
         QuickRow::NETWORK,
         [
             QuickRow::Wifi,
+            QuickRow::Bluetooth,
             QuickRow::Web,
             QuickRow::SyncStorage,
             QuickRow::SyncContent,
@@ -95,6 +96,7 @@ fn the_quick_menu_hangs_the_network_page_off_the_main_menu() {
         QuickRow::NETWORK.map(|row| row.label(Language::ZhCn)),
         [
             "WiFi 连接",
+            "蓝牙",
             "启动网络服务器",
             "同步方式",
             "云同步内容",
@@ -120,8 +122,9 @@ fn the_quick_menu_hangs_the_network_page_off_the_main_menu() {
     assert!(QuickRow::Network.opens());
     assert_eq!(QuickRow::Network.position(), 4);
     assert_eq!(QuickRow::Wifi.position(), 0);
-    assert_eq!(QuickRow::Web.position(), 1);
-    assert_eq!(QuickRow::SyncContent.position(), 3);
+    assert_eq!(QuickRow::Bluetooth.position(), 1);
+    assert_eq!(QuickRow::Web.position(), 2);
+    assert_eq!(QuickRow::SyncContent.position(), 4);
 
     // The shelf deliberately has no link page any more: linking lives in the
     // in-game menu only.
@@ -185,15 +188,17 @@ fn the_quick_menu_hangs_the_network_page_off_the_main_menu() {
     assert_eq!(QuickRow::SystemSettings.down(), QuickRow::Screen);
     assert_eq!(QuickRow::Shelf.up(), QuickRow::Screen);
     assert_eq!(QuickRow::Shelf.down(), QuickRow::Game);
-    assert_eq!(QuickRow::Wifi.down(), QuickRow::Web);
+    assert_eq!(QuickRow::Wifi.down(), QuickRow::Bluetooth);
+    assert_eq!(QuickRow::Bluetooth.down(), QuickRow::Web);
     assert_eq!(QuickRow::Web.down(), QuickRow::SyncStorage);
     assert_eq!(QuickRow::SyncStorage.down(), QuickRow::SyncContent);
     assert_eq!(QuickRow::SyncContent.down(), QuickRow::CartTransfer);
     assert_eq!(QuickRow::CartTransfer.down(), QuickRow::HotspotBand);
     assert_eq!(QuickRow::HotspotBand.down(), QuickRow::Wifi);
     assert_eq!(QuickRow::Wifi.up(), QuickRow::HotspotBand);
+    assert_eq!(QuickRow::Bluetooth.up(), QuickRow::Wifi);
     assert_eq!(QuickRow::HotspotBand.up(), QuickRow::CartTransfer);
-    assert_eq!(QuickRow::Web.up(), QuickRow::Wifi);
+    assert_eq!(QuickRow::Web.up(), QuickRow::Bluetooth);
     assert_eq!(QuickRow::SyncStorage.up(), QuickRow::Web);
     assert_eq!(QuickRow::SyncContent.up(), QuickRow::SyncStorage);
 }

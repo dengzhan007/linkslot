@@ -21,7 +21,7 @@ const SDK_JS: &str = r#"(function () {
     if (!entry) return;
     delete pending[id];
     if (ok) entry.resolve(data);
-    else entry.reject(new Error(error || (info && info.locale === 'en-US' ? 'Mod API request failed' : 'mod API 调用失败')));
+    else entry.reject(new Error(error || (info && info.locale === 'en-US' ? 'Plugin API request failed' : '插件 API 调用失败')));
   }
 
   window.addEventListener('message', function (event) {
@@ -137,7 +137,7 @@ mod tests {
         // The parent includes this in the init message; the SDK uses it to
         // choose the language of its own fallback error.
         assert!(SDK_JS.contains("info && info.locale === 'en-US'"));
-        assert!(SDK_JS.contains("Mod API request failed"));
+        assert!(SDK_JS.contains("Plugin API request failed"));
         assert!(SDK_JS.contains("info = message.info"));
     }
 }

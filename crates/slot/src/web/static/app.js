@@ -11,7 +11,7 @@
   var MAX_UPLOAD_BYTES = 512 * 1024 * 1024;
   var MAX_UPLOAD_MB = 512;
   var STATUS_POLL_MS = 30000;
-  var TABS = ['overview', 'roms', 'saves', 'sync', 'mods', 'files', 'settings'];
+  var TABS = ['overview', 'roms', 'saves', 'shots', 'sync', 'mods', 'files', 'settings'];
   // Old bookmarks keep working after the menu merge: #achievements opens the
   // library's achievements view, #network and #about open a settings sub-tab.
   var TAB_ALIASES = { achievements: 'roms', network: 'settings', about: 'settings' };
@@ -19,6 +19,12 @@
   var ROM_BATCH = 40;
   var SAVE_BATCH = 10;
   var EXPORT_PLAN_KEY = 'linkslot.exportPlan.v1';
+  // The build identity embedded in this page's stamped CSS/JS URLs and meta tag.
+  // /api/status reports the identity of the scripts the device is serving now.
+  var PAGE_ASSET_VERSION = (function () {
+    var meta = document.querySelector('meta[name="slot-asset-version"]');
+    return meta ? String(meta.getAttribute('content') || '') : '';
+  })();
 
   var state = {
     modGroupsClosed: {},
@@ -30,6 +36,8 @@
     filesSort: 'name',
     fileMove: null,
     fileAction: null,
+    fileSelected: {},
+    fileLastSelected: null,
     status: null,
     overviewRomsCount: null,
     overviewPlatforms: null,
@@ -68,6 +76,8 @@
     coverY: 0,
     coverPointer: null,
     coverBusy: false,
+    // ROM path whose box front is being uploaded or removed right now.
+    boxFrontBusyRom: null,
     upload: null,
     scanBusy: false,
     formFilled: false,
@@ -95,6 +105,7 @@
     uploadXhr: null,
     toastTimer: null,
     offlineNotified: false,
+    pageUpdateAvailable: false,
     achGame: null,
     achTab: 'public'
   };
@@ -240,6 +251,22 @@
     );
   }
 
+  /// The square box-front URL.  Its file mtime busts the cache after a
+  /// replacement while the endpoint's ETag still allows a cheap 304.
+  function romBoxFrontUrl(game) {
+    if (!game || !game.has_box_front) return '';
+    var url = String(
+      game.box_front || '/api/rom/box-front?rom=' + encodePath(game.rom)
+    );
+    var stamp = game.box_front_mtime || game.mtime || 0;
+    return (
+      url +
+      (url.indexOf('?') >= 0 ? '&' : '?') +
+      't=' +
+      encodeURIComponent(String(stamp))
+    );
+  }
+
   // The name shown for a game.  Cartridges are named by their file stem;
   // arcade sets get a display title from the server — the short Chinese name
   // on a Chinese page, the DAT title otherwise — so `nbbatman` reads as
@@ -379,6 +406,20 @@
   function showError(error, fallback) {
     var message = error && error.message ? error.message : fallback || t('web.error.operation');
     toast(message, 'error', 6000);
+  }
+
+  // An already-open tab keeps running the JS it loaded with.  When the device is
+  // upgraded underneath it, /api/status reports a different embedded asset
+  // identity; show a persistent manual refresh action instead of reloading
+  // under an in-progress upload/sync.
+  function checkPageUpdate(status) {
+    var latest = status && status.web && status.web.asset_version;
+    if (!PAGE_ASSET_VERSION || !latest || latest === PAGE_ASSET_VERSION) return;
+    if (state.pageUpdateAvailable) return;
+    state.pageUpdateAvailable = true;
+    var notice = $('webUpdateNotice');
+    if (notice) notice.classList.remove('hidden');
+    toast(t('web.update.available'), 'warn', 8000);
   }
 
   // --------------------------------------------------------------- 网络请求
@@ -769,6 +810,7 @@
       closeMoveDialog();
       closeFileAction();
     }
+    if (tab !== 'shots') closeShot();
     var tabs = document.querySelectorAll('.tab');
     for (var index = 0; index < tabs.length; index += 1) {
       tabs[index].classList.toggle('active', tabs[index].getAttribute('data-tab') === tab);
@@ -783,6 +825,8 @@
       showRomsView(currentRomsView());
     } else if (tab === 'saves') {
       loadSaves();
+    } else if (tab === 'shots') {
+      loadShots();
     } else if (tab === 'sync') {
       loadSync();
     } else if (tab === 'mods') {
@@ -801,6 +845,7 @@
       .then(function (status) {
         state.status = status;
         state.offlineNotified = false;
+        checkPageUpdate(status);
         renderStatus();
         applyWritable();
         return status;
@@ -1498,6 +1543,16 @@
     if (syncClock) syncClock.disabled = !writable;
     var romCover = $('romReplaceCover');
     if (romCover) romCover.disabled = !writable;
+    var boxFrontBusy = !!(
+      state.selectedRom && state.boxFrontBusyRom === state.selectedRom.rom
+    );
+    var boxFrontPick = $('romBoxFrontPick');
+    if (boxFrontPick) boxFrontPick.disabled = !writable || boxFrontBusy;
+    var boxFrontRemove = $('romBoxFrontRemove');
+    if (boxFrontRemove) {
+      boxFrontRemove.disabled =
+        !writable || boxFrontBusy || !(state.selectedRom && state.selectedRom.has_box_front);
+    }
     var introPick = $('romIntroPick');
     if (introPick) introPick.disabled = !writable;
     var videoPick = $('romVideoPick');
@@ -1828,6 +1883,179 @@
     }
   }
 
+  function renderRomDialogBoxFront(game) {
+    var image = $('romDialogBoxFront');
+    var empty = $('romDialogNoBoxFront');
+    if (!image || !empty) return;
+    var has = !!(game && game.has_box_front);
+    var busy = !!(game && state.boxFrontBusyRom === game.rom);
+    var pick = $('romBoxFrontPick');
+    if (pick) {
+      pick.textContent = busy
+        ? t('web.rom.boxFrontUploading')
+        : t(has ? 'web.rom.boxFrontReplace' : 'web.rom.boxFrontUpload');
+      pick.disabled = !isWritable() || busy;
+    }
+    var remove = $('romBoxFrontRemove');
+    if (remove) {
+      remove.hidden = !has;
+      remove.disabled = !isWritable() || busy;
+    }
+    // Only the picture belonging to the currently open game may flip the
+    // placeholder; a late load from the previously viewed game is ignored.
+    image.onload = function () {
+      if (state.selectedRom !== game || !game.has_box_front) return;
+      image.hidden = false;
+      empty.hidden = true;
+    };
+    image.onerror = function () {
+      if (state.selectedRom !== game) return;
+      image.hidden = true;
+      empty.hidden = false;
+    };
+    if (has) {
+      var url = romBoxFrontUrl(game);
+      if (image.getAttribute('src') !== url) {
+        // Keep the placeholder up until the square picture has loaded.
+        image.hidden = true;
+        empty.hidden = false;
+        image.setAttribute('src', url);
+      }
+    } else {
+      image.hidden = true;
+      empty.hidden = false;
+      image.removeAttribute('src');
+    }
+  }
+
+  var BOX_FRONT_SIZE = 512;
+
+  /// Centre-crop the chosen picture to a square and encode it as PNG.  The
+  /// browser's decoder accepts PNG / JPEG / WebP (and anything else the
+  /// browser can draw); the server then stores the fixed 512x512 square PNG.
+  function boxFrontImageBlob(file) {
+    return new Promise(function (resolve, reject) {
+      var url = URL.createObjectURL(file);
+      var image = new Image();
+      image.onload = function () {
+        try {
+          var width = image.naturalWidth || image.width;
+          var height = image.naturalHeight || image.height;
+          if (!width || !height) throw new Error(t('web.rom.boxFrontUnreadable'));
+          var side = Math.min(width, height);
+          var canvas = document.createElement('canvas');
+          canvas.width = BOX_FRONT_SIZE;
+          canvas.height = BOX_FRONT_SIZE;
+          var ctx = canvas.getContext('2d');
+          if (!ctx) throw new Error(t('web.rom.boxFrontUploadFailed'));
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
+          ctx.drawImage(
+            image,
+            Math.floor((width - side) / 2),
+            Math.floor((height - side) / 2),
+            side,
+            side,
+            0,
+            0,
+            BOX_FRONT_SIZE,
+            BOX_FRONT_SIZE
+          );
+          URL.revokeObjectURL(url);
+          canvas.toBlob(function (blob) {
+            if (blob) resolve(blob);
+            else reject(new Error(t('web.rom.boxFrontUploadFailed')));
+          }, 'image/png');
+        } catch (error) {
+          URL.revokeObjectURL(url);
+          reject(error);
+        }
+      };
+      image.onerror = function () {
+        URL.revokeObjectURL(url);
+        reject(new Error(t('web.rom.boxFrontUnreadable')));
+      };
+      image.src = url;
+    });
+  }
+
+  function uploadBoxFront(game, file) {
+    if (!game || !file || !state.selectedRom) return;
+    if (!isWritable()) {
+      toast(t('web.rom.boxFrontReadonly'), 'warn');
+      return;
+    }
+    if (state.boxFrontBusyRom === game.rom) return;
+    if (file.size > 16 * 1024 * 1024) {
+      toast(t('web.rom.boxFrontTooLarge'), 'error', 5000);
+      return;
+    }
+    state.boxFrontBusyRom = game.rom;
+    if (state.selectedRom === game) renderRomDialogBoxFront(game);
+    applyWritable();
+    boxFrontImageBlob(file)
+      .then(function (blob) {
+        return putBinary(
+          '/api/rom/box-front?rom=' + encodePath(game.rom),
+          blob,
+          'image/png'
+        );
+      })
+      .then(function (data) {
+        game.has_box_front = true;
+        if (data && data.url) game.box_front = data.url;
+        // Date.now() also separates two replacements inside the same second.
+        game.box_front_mtime = Date.now();
+        if (state.selectedRom === game) {
+          renderRomDialogBoxFront(game);
+          toast(t('web.rom.boxFrontSaved'), 'ok');
+        }
+      })
+      .catch(function (error) {
+        if (state.selectedRom === game) {
+          showError(error, t('web.rom.boxFrontUploadFailed'));
+        }
+      })
+      .then(function () {
+        if (state.boxFrontBusyRom === game.rom) state.boxFrontBusyRom = null;
+        if (state.selectedRom === game) renderRomDialogBoxFront(game);
+        applyWritable();
+      });
+  }
+
+  function removeBoxFront() {
+    var game = state.selectedRom;
+    if (!game || !game.has_box_front) return;
+    if (!isWritable()) {
+      toast(t('web.rom.boxFrontReadonly'), 'warn');
+      return;
+    }
+    if (state.boxFrontBusyRom === game.rom) return;
+    if (!window.confirm(t('web.rom.boxFrontRemoveConfirm'))) return;
+    state.boxFrontBusyRom = game.rom;
+    renderRomDialogBoxFront(game);
+    applyWritable();
+    apiWrite('/api/rom/box-front/delete?rom=' + encodePath(game.rom), {}, 'POST')
+      .then(function () {
+        game.has_box_front = false;
+        game.box_front_mtime = 0;
+        if (state.selectedRom === game) {
+          renderRomDialogBoxFront(game);
+          toast(t('web.rom.boxFrontRemoved'), 'ok');
+        }
+      })
+      .catch(function (error) {
+        if (state.selectedRom === game) {
+          showError(error, t('web.rom.boxFrontRemoveFailed'));
+        }
+      })
+      .then(function () {
+        if (state.boxFrontBusyRom === game.rom) state.boxFrontBusyRom = null;
+        if (state.selectedRom === game) renderRomDialogBoxFront(game);
+        applyWritable();
+      });
+  }
+
   function clearRomAchievements() {
     state.romAchToken += 1;
     var box = $('romAchievements');
@@ -2076,7 +2304,7 @@
       toast(t('web.rom.modelReadonly'), 'warn');
       return;
     }
-    var model = $('romModel').value === 'nes' ? 'nes' : 'famicom';
+    var model = $('romModel').value || 'famicom';
     apiWrite('/api/rom/model?rom=' + encodePath(game.rom), { model: model }, 'PUT')
       .then(function (data) {
         game.model = (data && data.model) || model;
@@ -2104,12 +2332,50 @@
         faces = faces.filter(function (face) {
           if ((game.platform || '') !== 'FC') return face.model === 'any' || !face.model;
           if (face.model === 'any' || !face.model) return true;
-          return face.model === (game.model === 'nes' ? 'nes' : 'famicom');
+          return face.model === frontFaceModel(game);
         });
         state.frontCount = faces.length;
         state.frontCountRom = game.rom;
         frontQuickUpdateCount();
         frontQuickRefreshPreview(game);
+        // The default shell is always the first card: it is what the device
+        // draws when no custom front is selected.  It is display-only — no
+        // edit/select/more buttons, so it cannot be operated.  A face kept for
+        // another model does not count as "in use" here.
+        var selectedVisible = !!data.selected && faces.some(function (face) {
+          return face.id === data.selected;
+        });
+        var defaultCard = document.createElement('div');
+        defaultCard.className = 'front-card front-default' + (selectedVisible ? '' : ' selected');
+        var defaultImage = document.createElement('img');
+        defaultImage.src = '/api/rom/front/default?rom=' + encodePath(game.rom);
+        defaultImage.alt = t('web.rom.frontDefault');
+        defaultCard.appendChild(defaultImage);
+        var defaultName = document.createElement('strong');
+        defaultName.textContent = t('web.rom.frontDefault');
+        defaultCard.appendChild(defaultName);
+        var defaultNote = document.createElement('span');
+        defaultNote.className = 'muted small';
+        defaultNote.textContent = selectedVisible
+          ? t('web.rom.frontDefaultNote')
+          : t('web.rom.frontSelected');
+        defaultCard.appendChild(defaultNote);
+        if (selectedVisible) {
+          // Switching back to the default look is the one thing this card can
+          // do; it still has no edit/delete/more actions.
+          var defaultActions = document.createElement('div');
+          defaultActions.className = 'row-actions';
+          var useDefault = document.createElement('button');
+          useDefault.type = 'button';
+          useDefault.className = 'btn ghost small';
+          useDefault.textContent = t('web.rom.frontSelect');
+          useDefault.addEventListener('click', function () {
+            selectDefaultFront(game);
+          });
+          defaultActions.appendChild(useDefault);
+          defaultCard.appendChild(defaultActions);
+        }
+        box.appendChild(defaultCard);
         if (!faces.length) {
           var empty = document.createElement('p');
           empty.className = 'hint';
@@ -2269,6 +2535,24 @@
       });
   }
 
+  function selectDefaultFront(game) {
+    if (!isWritable()) {
+      toast(t('web.rom.frontReadonly'), 'warn');
+      return;
+    }
+    // No `id` asks the server to clear the custom front and fall back to the
+    // cartridge's own shell.
+    apiWrite('/api/rom/fronts/select?rom=' + encodePath(game.rom), {}, 'PUT')
+      .then(function () {
+        toast(t('web.rom.frontDefaultUsed'));
+        loadFronts(game);
+        loadRoms();
+      })
+      .catch(function (error) {
+        showError(error, t('web.rom.frontUploadFailed'));
+      });
+  }
+
   function deleteFront(game, id) {
     if (!isWritable()) {
       toast(t('web.rom.frontReadonly'), 'warn');
@@ -2302,8 +2586,7 @@
   function frontQuickModel(game) {
     var select = $('frontModel');
     if (select && !select.hidden && select.offsetParent !== null) return select.value;
-    if ((game.platform || '') === 'FC') return game.model === 'nes' ? 'nes' : 'famicom';
-    return 'any';
+    return frontFaceModel(game);
   }
 
   function frontQuickRoundRect(ctx, x, y, w, h, r) {
@@ -2709,9 +2992,7 @@
 
   function frontNewProject(game) {
     var size = frontCanvasSize(game);
-    var model = (game.platform || '') === 'FC'
-      ? (game.model === 'nes' ? 'nes' : 'famicom')
-      : 'any';
+    var model = frontFaceModel(game);
     return {
       schema: 1,
       revision: 0,
@@ -3019,8 +3300,13 @@
     if (platform === 'GBA') return [25, 20, 310, 160];
     if (platform === 'GB' || platform === 'GBC') return [30, 32, 180, 180];
     if (platform === 'FC') {
-      if (game.model === 'nes') return [154, 2, 121, 200];
-      return [31, 31, 296, 202];
+      // The classic and 66SLOT mouldings sit their label windows differently;
+      // the guide follows the model the game will actually render.
+      var slot66 = String(game.model || '').indexOf('66slot') === 0;
+      if (frontFaceModel(game) === 'nes') {
+        return slot66 ? [154, 0, 121, 201] : [154, 2, 121, 200];
+      }
+      return slot66 ? [28, 99, 304, 141] : [31, 31, 296, 202];
     }
     if (platform === 'SFC') return [80, 30, 200, 190];
     if (platform === 'MD') return [50, 20, 260, 200];
@@ -6126,6 +6412,43 @@
     }
   }
 
+  // The classic shells stay the default; the 66SLOT mouldings are an opt-in
+  // model per game.  `famicom` doubles as "this platform's default shell" so a
+  // record without a model still maps to the classic art.
+  function romModelOptions(platform) {
+    var p = String(platform || '').toUpperCase();
+    if (p === 'FC') {
+      return [
+        { value: 'famicom', label: t('web.rom.modelFamicom') },
+        { value: 'nes', label: t('web.rom.modelNes') },
+        { value: '66slot', label: t('web.rom.model66slot') },
+        { value: '66slot-nes', label: t('web.rom.model66slotNes') }
+      ];
+    }
+    if (p === 'SFC') {
+      return [
+        { value: 'famicom', label: t('web.rom.modelSfc') },
+        { value: '66slot', label: t('web.rom.model66slotSfc') },
+        { value: '66slot-snes', label: t('web.rom.model66slotSnes') }
+      ];
+    }
+    if (p === 'GBA' || p === 'GB' || p === 'GBC' || p === 'MD') {
+      return [
+        { value: 'famicom', label: t('web.rom.modelClassic') },
+        { value: '66slot', label: t('web.rom.model66slot') }
+      ];
+    }
+    return [];
+  }
+
+  // Front faces are keyed on the physical model, not on the art style: a front
+  // drawn for a Famicom shell still fits the 66SLOT one.
+  function frontFaceModel(game) {
+    if ((game.platform || '') !== 'FC') return 'any';
+    var model = String(game.model || '');
+    return model === 'nes' || model === '66slot-nes' ? 'nes' : 'famicom';
+  }
+
   function openRomDialog(game) {
     if (!game) return;
     state.selectedRom = game;
@@ -6136,14 +6459,24 @@
     $('romDialogPath').value = game.rom || '';
     $('romDialogSize').value = fmtBytes(game.size);
     renderRomSha256(game);
-    var isFc = String(game.platform || '').toUpperCase() === 'FC';
+    var platUpper = String(game.platform || '').toUpperCase();
+    var isFc = platUpper === 'FC';
+    var modelOptions = romModelOptions(game.platform);
     var modelField = $('romModelField');
-    if (modelField) modelField.hidden = !isFc;
-    if (isFc && $('romModel')) $('romModel').value = game.model === 'nes' ? 'nes' : 'famicom';
+    if (modelField) modelField.hidden = modelOptions.length === 0;
+    var romModelSel = $('romModel');
+    if (romModelSel && modelOptions.length) {
+      romModelSel.innerHTML = modelOptions.map(function (option) {
+        return '<option value="' + option.value + '">' + option.label + '</option>';
+      }).join('');
+      var wanted = String(game.model || 'famicom');
+      var known = modelOptions.some(function (option) { return option.value === wanted; });
+      romModelSel.value = known ? wanted : modelOptions[0].value;
+    }
     var frontModel = $('frontModel');
     if (frontModel) {
       frontModel.hidden = !isFc;
-      frontModel.value = isFc && game.model === 'nes' ? 'nes' : 'any';
+      frontModel.value = isFc && frontFaceModel(game) === 'nes' ? 'nes' : 'any';
     }
     var frontModelRow = $('frontModelRow');
     if (frontModelRow) frontModelRow.hidden = !isFc;
@@ -6154,6 +6487,7 @@
     var guideInput = $('romGuidePath');
     if (guideInput) guideInput.value = game.guide || '';
     renderRomDialogCover(game);
+    renderRomDialogBoxFront(game);
     renderRomAssets(game);
     loadRomAchievements(game);
     applyWritable();
@@ -6782,6 +7116,34 @@
     var romGuideInput = $('romGuideInput');
     if (romGuideInput) romGuideInput.addEventListener('change', uploadRomGuide);
     $('romReplaceCover').addEventListener('click', openCoverEditor);
+    var boxFrontPick = $('romBoxFrontPick');
+    if (boxFrontPick) {
+      boxFrontPick.addEventListener('click', function () {
+        var game = state.selectedRom;
+        if (!game) return;
+        if (!isWritable()) {
+          toast(t('web.rom.boxFrontReadonly'), 'warn');
+          return;
+        }
+        if (state.boxFrontBusyRom === game.rom) return;
+        var input = $('romBoxFrontInput');
+        if (input) {
+          input.value = '';
+          input.click();
+        }
+      });
+    }
+    var boxFrontInput = $('romBoxFrontInput');
+    if (boxFrontInput) {
+      boxFrontInput.addEventListener('change', function () {
+        var file = this.files && this.files[0] ? this.files[0] : null;
+        this.value = '';
+        var game = state.selectedRom;
+        if (game && file) uploadBoxFront(game, file);
+      });
+    }
+    var boxFrontRemove = $('romBoxFrontRemove');
+    if (boxFrontRemove) boxFrontRemove.addEventListener('click', removeBoxFront);
     $('romReplaceRom').addEventListener('click', chooseRomFile);
     var rename = $('romRename');
     if (rename) rename.addEventListener('click', renameSelectedRom);
@@ -6908,9 +7270,24 @@
   }
 
   function loadFiles(path) {
-    var target = path === undefined ? (state.files ? state.files.path : '') : path;
+    var prevPath = state.files ? (state.files.path || '') : '';
+    var target = path === undefined ? prevPath : path;
     return api('/api/files?path=' + encodePath(target || ''))
       .then(function (data) {
+        var nextPath = (data && data.path) || '';
+        if (nextPath !== prevPath) {
+          state.fileSelected = {};
+          state.fileLastSelected = null;
+        } else {
+          var existing = {};
+          var entries = (data && data.entries) || [];
+          for (var i = 0; i < entries.length; i += 1) existing[entries[i].path] = true;
+          var kept = {};
+          Object.keys(state.fileSelected || {}).forEach(function (k) {
+            if (existing[k]) kept[k] = true;
+          });
+          state.fileSelected = kept;
+        }
         state.files = data;
         renderFiles();
       })
@@ -6918,7 +7295,7 @@
         var list = $('fileList');
         if (list) {
           list.innerHTML =
-            '<tr><td colspan="4" class="empty">' + esc(t('web.error.files_retry')) + '</td></tr>';
+            '<tr><td colspan="5" class="empty">' + esc(t('web.error.files_retry')) + '</td></tr>';
         }
         if ($('fileSummary')) $('fileSummary').textContent = t('web.overview.read_failed');
         showError(error, t('web.error.files_read'));
@@ -6998,7 +7375,8 @@
         ? t('web.files.none_match')
         : t('web.files.empty');
       root.innerHTML =
-        '<tr><td colspan="4" class="empty">' + esc(emptyText) + '</td></tr>';
+        '<tr><td colspan="5" class="empty">' + esc(emptyText) + '</td></tr>';
+      syncFileBatchBar(entries);
       applyWritable();
       return;
     }
@@ -7031,10 +7409,21 @@
         esc(entry.path) +
         '" title="' + esc(t('web.files.more')) + '" aria-label="' + esc(t('web.files.more')) +
         '">⋯</button>';
+      var checked = !!(state.fileSelected && state.fileSelected[entry.path]);
+      var rowClass = (entry.is_dir ? 'is-dir' : '') + (checked ? ' is-selected' : '');
       html +=
         '<tr class="' +
-        (entry.is_dir ? 'is-dir' : '') +
+        rowClass.trim() +
+        '" data-file-row="' +
+        esc(entry.path) +
         '">' +
+        '<td class="file-check-col"><input class="file-check" type="checkbox" data-file-select="' +
+        esc(entry.path) +
+        '"' +
+        (checked ? ' checked' : '') +
+        ' aria-label="' +
+        esc(t('web.files.selectItem', { name: entry.name })) +
+        '"></td>' +
         '<td><button class="file-open" type="button" data-file-open="' +
         esc(entry.path) +
         '"><span class="file-icon">' +
@@ -7054,7 +7443,94 @@
         '</tr>';
     }
     root.innerHTML = html;
+    syncFileBatchBar(entries);
     applyWritable();
+  }
+
+  function visibleFileEntries() {
+    var all = (state.files && state.files.entries) || [];
+    return sortedFileEntries(all.filter(fileEntryMatches));
+  }
+
+  function selectedFileEntries() {
+    var all = (state.files && state.files.entries) || [];
+    var selected = state.fileSelected || {};
+    var result = [];
+    for (var i = 0; i < all.length; i += 1) {
+      if (selected[all[i].path]) result.push(all[i]);
+    }
+    return result;
+  }
+
+  function syncFileBatchBar(visible) {
+    var entries = visible || visibleFileEntries();
+    var selected = selectedFileEntries();
+    var bar = $('fileBatchBar');
+    if (bar) bar.hidden = selected.length === 0;
+    var countEl = $('fileBatchCount');
+    if (countEl) countEl.textContent = t('web.files.selectedCount', { count: selected.length });
+    var dlBtn = $('fileBatchDownload');
+    if (dlBtn) {
+      var hasFile = selected.some(function (e) { return !e.is_dir; });
+      dlBtn.disabled = !hasFile || state.filesBusy;
+    }
+    var selectAll = $('fileSelectAll');
+    if (selectAll) {
+      var visibleSelected = 0;
+      for (var i = 0; i < entries.length; i += 1) {
+        if (state.fileSelected && state.fileSelected[entries[i].path]) visibleSelected += 1;
+      }
+      selectAll.disabled = entries.length === 0;
+      selectAll.checked = entries.length > 0 && visibleSelected === entries.length;
+      selectAll.indeterminate = visibleSelected > 0 && visibleSelected < entries.length;
+    }
+  }
+
+  function clearFileSelection() {
+    state.fileSelected = {};
+    state.fileLastSelected = null;
+    renderFiles();
+  }
+
+  function toggleFileSelection(path, checked, shiftKey) {
+    if (!state.fileSelected) state.fileSelected = {};
+    var entries = visibleFileEntries();
+    if (shiftKey && state.fileLastSelected && state.fileLastSelected !== path) {
+      var start = -1;
+      var end = -1;
+      for (var i = 0; i < entries.length; i += 1) {
+        if (entries[i].path === state.fileLastSelected) start = i;
+        if (entries[i].path === path) end = i;
+      }
+      if (start >= 0 && end >= 0) {
+        var lo = Math.min(start, end);
+        var hi = Math.max(start, end);
+        for (var j = lo; j <= hi; j += 1) {
+          if (checked) state.fileSelected[entries[j].path] = true;
+          else delete state.fileSelected[entries[j].path];
+        }
+        state.fileLastSelected = path;
+        renderFiles();
+        return;
+      }
+    }
+    if (checked) state.fileSelected[path] = true;
+    else delete state.fileSelected[path];
+    state.fileLastSelected = path;
+    var row = $('fileList') && $('fileList').querySelector('tr[data-file-row="' + CSS.escape(path) + '"]');
+    if (row) row.classList.toggle('is-selected', !!checked);
+    syncFileBatchBar(entries);
+  }
+
+  function toggleSelectAllFiles(checked) {
+    if (!state.fileSelected) state.fileSelected = {};
+    var entries = visibleFileEntries();
+    for (var i = 0; i < entries.length; i += 1) {
+      if (checked) state.fileSelected[entries[i].path] = true;
+      else delete state.fileSelected[entries[i].path];
+    }
+    state.fileLastSelected = null;
+    renderFiles();
   }
 
   function downloadBrowserFile(path) {
@@ -7178,9 +7654,15 @@
   function moveIsInvalid() {
     var move = state.fileMove;
     if (!move) return true;
-    if (move.dir === moveSourceParent(move.path)) return true;
-    if (move.isDir && (move.dir === move.path || move.dir.indexOf(move.path + '/') === 0)) {
-      return true;
+    var items = move.items && move.items.length
+      ? move.items
+      : [{ path: move.path, isDir: move.isDir }];
+    for (var i = 0; i < items.length; i += 1) {
+      var item = items[i];
+      if (move.dir === moveSourceParent(item.path)) return true;
+      if (item.isDir && (move.dir === item.path || move.dir.indexOf(item.path + '/') === 0)) {
+        return true;
+      }
     }
     return false;
   }
@@ -7293,6 +7775,31 @@
     state.fileMove = null;
   }
 
+  function openBatchMoveDialog() {
+    var items = selectedFileEntries();
+    if (!items.length) return;
+    if (!isWritable()) {
+      toast(t('web.files.readonly_move'), 'warn');
+      return;
+    }
+    state.fileMove = {
+      path: items[0].path,
+      name: items[0].name,
+      isDir: !!items[0].is_dir,
+      items: items.map(function (e) { return { path: e.path, name: e.name, isDir: !!e.is_dir }; }),
+      dir: '',
+      parent: null
+    };
+    $('fileMoveSource').textContent = items.length === 1
+      ? t('web.files.moveSource', { name: items[0].name })
+      : t('web.files.batchMoveSource', { count: items.length });
+    $('fileMoveHint').textContent = '';
+    $('fileMoveConfirm').disabled = true;
+    var dialog = $('fileMoveDialog');
+    if (dialog && !dialog.open) dialog.showModal();
+    loadMoveDir((state.files && state.files.path) || '');
+  }
+
   function confirmMove() {
     var move = state.fileMove;
     if (!move || moveIsInvalid()) return;
@@ -7302,16 +7809,54 @@
     }
     var button = $('fileMoveConfirm');
     if (button) button.disabled = true;
-    apiWrite('/api/files/move', { path: move.path, dest: move.dir })
-      .then(function () {
-        toast(t('web.files.moved'), 'ok');
-        closeMoveDialog();
-        loadFiles();
-      })
-      .catch(function (error) {
-        showError(error, t('web.error.move_failed'));
-        if (button) button.disabled = moveIsInvalid() || !isWritable();
+    var items = move.items && move.items.length
+      ? move.items
+      : [{ path: move.path, name: move.name, isDir: move.isDir }];
+    if (items.length === 1) {
+      apiWrite('/api/files/move', { path: items[0].path, dest: move.dir })
+        .then(function () {
+          if (state.fileSelected) delete state.fileSelected[items[0].path];
+          toast(t('web.files.moved'), 'ok');
+          closeMoveDialog();
+          loadFiles();
+        })
+        .catch(function (error) {
+          showError(error, t('web.error.move_failed'));
+          if (button) button.disabled = moveIsInvalid() || !isWritable();
+        });
+      return;
+    }
+    state.filesBusy = true;
+    applyWritable();
+    var done = 0;
+    var failed = 0;
+    var lastError = null;
+    var chain = Promise.resolve();
+    items.forEach(function (item) {
+      chain = chain.then(function () {
+        return apiWrite('/api/files/move', { path: item.path, dest: move.dir })
+          .then(function () {
+            done += 1;
+            if (state.fileSelected) delete state.fileSelected[item.path];
+          })
+          .catch(function (err) {
+            failed += 1;
+            lastError = err;
+          });
       });
+    });
+    chain.then(function () {
+      state.filesBusy = false;
+      closeMoveDialog();
+      if (failed === 0) {
+        toast(t('web.files.batchMoved', { count: done }), 'ok');
+      } else if (done > 0) {
+        toast(t('web.files.batchMovePartial', { done: done, total: items.length, failed: failed }), 'warn');
+      } else {
+        showError(lastError, t('web.error.move_failed'));
+      }
+      loadFiles();
+    });
   }
 
   function openFileAction(path) {
@@ -7392,6 +7937,76 @@
       .catch(function (error) {
         showError(error, t('web.error.delete_failed'));
       });
+  }
+
+  function downloadSelectedFiles() {
+    var files = selectedFileEntries().filter(function (e) { return !e.is_dir; });
+    if (!files.length) {
+      toast(t('web.files.batchDownloadNone'), 'warn');
+      return;
+    }
+    files.forEach(function (entry, idx) {
+      window.setTimeout(function () {
+        downloadBrowserFile(entry.path);
+      }, idx * 180);
+    });
+  }
+
+  function copySelectedFilePaths() {
+    var items = selectedFileEntries();
+    if (!items.length) return;
+    var text = items.map(function (e) { return e.path; }).join('\n');
+    copyPlainText(text)
+      .then(function () {
+        toast(t('web.files.batchCopied', { count: items.length }), 'ok');
+      })
+      .catch(function () {
+        toast(t('web.files.copyFailed'), 'warn');
+      });
+  }
+
+  function deleteSelectedFiles() {
+    var items = selectedFileEntries();
+    if (!items.length) return;
+    if (!isWritable()) {
+      toast(t('web.files.readonly_delete'), 'warn');
+      return;
+    }
+    var hasDir = items.some(function (e) { return !!e.is_dir; });
+    var message = hasDir
+      ? t('web.files.batchDeleteConfirmDir', { count: items.length })
+      : t('web.files.batchDeleteConfirm', { count: items.length });
+    if (!window.confirm(message)) return;
+    state.filesBusy = true;
+    applyWritable();
+    var done = 0;
+    var failed = 0;
+    var lastError = null;
+    var chain = Promise.resolve();
+    items.forEach(function (entry) {
+      chain = chain.then(function () {
+        return apiWrite('/api/files/delete', { path: entry.path, recursive: !!entry.is_dir })
+          .then(function () {
+            done += 1;
+            if (state.fileSelected) delete state.fileSelected[entry.path];
+          })
+          .catch(function (err) {
+            failed += 1;
+            lastError = err;
+          });
+      });
+    });
+    chain.then(function () {
+      state.filesBusy = false;
+      if (failed === 0) {
+        toast(t('web.files.batchDeleted', { count: done }), 'ok');
+      } else if (done > 0) {
+        toast(t('web.files.batchDeletePartial', { done: done, total: items.length, failed: failed }), 'warn');
+      } else {
+        showError(lastError, t('web.error.delete_failed'));
+      }
+      loadFiles();
+    });
   }
 
   function createBrowserFolder() {
@@ -7506,6 +8121,11 @@
 
   function bindFileBrowser() {
     $('fileList').addEventListener('click', function (event) {
+      var check = event.target.closest('[data-file-select]');
+      if (check) {
+        toggleFileSelection(check.getAttribute('data-file-select'), check.checked, !!event.shiftKey);
+        return;
+      }
       var target = event.target.closest('[data-file-open],[data-file-download],[data-file-menu]');
       if (!target) return;
       var open = target.getAttribute('data-file-open');
@@ -7537,6 +8157,16 @@
       state.filesSort = this.value;
       renderFiles();
     });
+    if ($('fileSelectAll')) {
+      $('fileSelectAll').addEventListener('change', function () {
+        toggleSelectAllFiles(this.checked);
+      });
+    }
+    if ($('fileBatchDownload')) $('fileBatchDownload').addEventListener('click', downloadSelectedFiles);
+    if ($('fileBatchCopy')) $('fileBatchCopy').addEventListener('click', copySelectedFilePaths);
+    if ($('fileBatchMove')) $('fileBatchMove').addEventListener('click', openBatchMoveDialog);
+    if ($('fileBatchDelete')) $('fileBatchDelete').addEventListener('click', deleteSelectedFiles);
+    if ($('fileBatchClear')) $('fileBatchClear').addEventListener('click', clearFileSelection);
     $('fileNewFolder').addEventListener('click', createBrowserFolder);
     $('fileUpload').addEventListener('click', function () {
       if (!isWritable()) {
@@ -9084,6 +9714,14 @@
         'PUT'
       );
     }
+    if (id === 'gba-cover-fronts' && method === 'fronts.delete') {
+      if (!isWritable()) return Promise.reject(new Error(t('web.files.readonly_delete')));
+      return apiWrite(
+        '/api/rom/fronts/delete?rom=' + encodePath(params.rom || '') +
+          '&id=' + encodeURIComponent(params.id || ''),
+        {}
+      );
+    }
     if (id === 'gba-zip-import' && method === 'zip.list') {
       return api('/api/rom/zip/list');
     }
@@ -10143,6 +10781,7 @@
     return (
       relative === 'sticker.png' ||
       relative === 'sync-chip.png' ||
+      /^sync-pcb-[a-z0-9-]+\.png$/.test(relative) ||
       relative === 'wallpaper.png' ||
       /^slot_back_[a-z0-9]+\.png$/.test(relative) ||
       /^font\.(otf|ttf|ttc)$/.test(relative) ||
@@ -11410,7 +12049,1408 @@
       });
   }
 
+  function syncBootIntroUi() {
+    var mode = $('webBootIntroMode') ? $('webBootIntroMode').value : 'static';
+    var opts = $('webBootBiosOptions');
+    if (opts) opts.hidden = mode !== 'gba_bios';
+    var volMode = $('webBootIntroVolMode') ? $('webBootIntroVolMode').value : 'system';
+    var volWrap = $('webBootIntroVolWrap');
+    if (volWrap) volWrap.hidden = volMode !== 'fixed';
+    var volInput = $('webBootIntroVol');
+    var volLabel = $('webBootIntroVolLabel');
+    if (volInput && volLabel) volLabel.textContent = String(volInput.value) + '%';
+  }
+
+  function populateBootIntroMaskOptions(data) {
+    var sel = $('webBootIntroMask');
+    if (!sel) return;
+    sel.innerHTML = '';
+    var addOpt = function (value, label) {
+      var opt = document.createElement('option');
+      opt.value = value;
+      opt.textContent = label;
+      sel.appendChild(opt);
+    };
+    addOpt('none', '无遮罩（默认）');
+    var followLabel = data.active_gba_mask
+      ? '跟随当前 GBA 遮罩（' + data.active_gba_mask + '）'
+      : '跟随当前 GBA 遮罩（当前未开启）';
+    addOpt('follow_gba', followLabel);
+    if (data.custom_mask_present) {
+      addOpt('custom', '自定义开机遮罩（已上传 PNG）');
+    }
+    var masks = Array.isArray(data.gba_masks) ? data.gba_masks : [];
+    for (var i = 0; i < masks.length; i += 1) {
+      addOpt('gba:' + masks[i], 'GBA 遮罩：' + masks[i]);
+    }
+    var wanted = typeof data.mask === 'string' && data.mask ? data.mask : 'none';
+    sel.value = wanted;
+    if (sel.value !== wanted) sel.value = 'none';
+  }
+
+  var bootIntroAvailable = true;
+
+  function syncBootIntroAvailability() {
+    var card = $('webBootIntroCard');
+    if (!card) return;
+    var ok = !!bootIntroAvailable;
+    card.classList.toggle('is-unavailable', !ok);
+    if ($('webBootIntroUnavailableBanner')) $('webBootIntroUnavailableBanner').hidden = ok;
+    card.querySelectorAll('input, select, button').forEach(function (el) {
+      el.disabled = !ok;
+    });
+  }
+
+  function applyBootIntroData(data) {
+    if (!data) return;
+    bootIntroAvailable = data.available !== false;
+    if ($('webBootIntroMode')) {
+      $('webBootIntroMode').value = data.mode === 'gba_bios' ? 'gba_bios' : 'static';
+    }
+    if ($('webBootIntroFastResumeOnly')) {
+      $('webBootIntroFastResumeOnly').checked = !!data.fast_resume_only;
+    }
+    if ($('webBootIntroNintendo')) {
+      $('webBootIntroNintendo').value = data.nintendo === false ? '0' : '1';
+    }
+    if ($('webBootIntroShader')) {
+      var sh = typeof data.shader === 'string' ? data.shader : 'none';
+      $('webBootIntroShader').value = sh;
+      if ($('webBootIntroShader').value !== sh) $('webBootIntroShader').value = 'none';
+    }
+    if ($('webBootIntroColorCorr')) {
+      $('webBootIntroColorCorr').checked = !!data.color_correction;
+    }
+    if ($('webBootIntroVolMode')) {
+      $('webBootIntroVolMode').value = data.volume_mode === 'fixed' ? 'fixed' : 'system';
+    }
+    if ($('webBootIntroVol')) {
+      var v = Number(data.volume);
+      $('webBootIntroVol').value = String(Number.isFinite(v) ? Math.max(0, Math.min(100, Math.round(v))) : 50);
+    }
+    populateBootIntroMaskOptions(data);
+    if ($('webBootBiosState')) {
+      $('webBootBiosState').textContent = data.bios_present
+        ? '已就绪（' + (data.bios_path || 'BIOS/gba_bios.bin') + '）'
+        : '未放置（需要 16 KB gba_bios.bin）';
+    }
+    syncBootIntroUi();
+    syncBootIntroAvailability();
+  }
+
+  function loadBootIntro() {
+    return api('/api/boot-intro')
+      .then(function (data) {
+        applyBootIntroData(data);
+      })
+      .catch(function (error) {
+        if ($('webBootIntroStatus')) {
+          $('webBootIntroStatus').textContent = '读取开机画面设置失败：' + error.message;
+        }
+      });
+  }
+
+  function saveBootIntro() {
+    if (!bootIntroAvailable) return Promise.resolve();
+    var status = $('webBootIntroStatus');
+    if (!isWritable()) {
+      toast(t('web.settings.readonly'), 'warn');
+      return Promise.resolve();
+    }
+    var mode = $('webBootIntroMode') && $('webBootIntroMode').value === 'gba_bios' ? 'gba_bios' : 'static';
+    var nintendo = !($('webBootIntroNintendo') && $('webBootIntroNintendo').value === '0');
+    var fastResumeOnly = !!($('webBootIntroFastResumeOnly') && $('webBootIntroFastResumeOnly').checked);
+    var shader = $('webBootIntroShader') && $('webBootIntroShader').value ? $('webBootIntroShader').value : 'none';
+    var colorCorrection = !!($('webBootIntroColorCorr') && $('webBootIntroColorCorr').checked);
+    var volumeMode = $('webBootIntroVolMode') && $('webBootIntroVolMode').value === 'fixed' ? 'fixed' : 'system';
+    var volume = $('webBootIntroVol') ? parseInt($('webBootIntroVol').value, 10) : 50;
+    if (!Number.isFinite(volume)) volume = 50;
+    volume = Math.max(0, Math.min(100, volume));
+    var mask = $('webBootIntroMask') && $('webBootIntroMask').value ? $('webBootIntroMask').value : 'none';
+    if (status) {
+      status.textContent = mode === 'gba_bios' ? '正在生成 GBA BIOS 动画缓存并保存…' : '正在保存…';
+    }
+    return apiWrite('/api/boot-intro', {
+      mode: mode,
+      nintendo: nintendo,
+      fast_resume_only: fastResumeOnly,
+      shader: shader,
+      color_correction: colorCorrection,
+      volume_mode: volumeMode,
+      volume: volume,
+      mask: mask
+    })
+      .then(function (data) {
+        applyBootIntroData(data);
+        var msg = data && data.mode === 'gba_bios'
+          ? (data.baked ? '已生成 GBA BIOS 动画缓存并保存，重启掌机后生效。' : '开机画面设置已保存，重启掌机后生效。')
+          : '已切回静态 Logo，重启掌机后生效。';
+        if (status) status.textContent = msg;
+        toast(msg, 'ok');
+      })
+      .catch(function (error) {
+        if (status) status.textContent = '保存失败：' + error.message;
+        showError(error, '保存开机画面设置失败');
+      });
+  }
+
+  function uploadBootBios(file) {
+    if (!bootIntroAvailable) return;
+    if (!file) return;
+    var status = $('webBootIntroStatus');
+    if (!isWritable()) {
+      toast(t('web.settings.readonly'), 'warn');
+      return;
+    }
+    if (status) status.textContent = '正在上传 gba_bios.bin…';
+    putBinary('/api/boot-intro/bios', file, 'application/octet-stream')
+      .then(function (data) {
+        applyBootIntroData(data);
+        var msg = data && data.baked
+          ? 'BIOS 上传成功，已重新生成 GBA BIOS 动画缓存。'
+          : 'BIOS 上传成功（BIOS/gba_bios.bin），现在可以选择 GBA BIOS 开机动画并保存。';
+        if (status) status.textContent = msg;
+        toast(msg, 'ok');
+      })
+      .catch(function (error) {
+        if (status) status.textContent = '上传 BIOS 失败：' + error.message;
+        showError(error, '上传 GBA BIOS 失败');
+      });
+  }
+
+  function uploadBootMask(file) {
+    if (!bootIntroAvailable) return;
+    if (!file) return;
+    var status = $('webBootIntroStatus');
+    if (!isWritable()) {
+      toast(t('web.settings.readonly'), 'warn');
+      return;
+    }
+    if (status) status.textContent = '正在上传并生成开机遮罩…';
+    putBinary('/api/boot-intro/mask', file, 'image/png')
+      .then(function (data) {
+        applyBootIntroData(data);
+        var msg = '自定义开机遮罩已上传并启用，重启掌机后生效。';
+        if (status) status.textContent = msg;
+        toast(msg, 'ok');
+      })
+      .catch(function (error) {
+        if (status) status.textContent = '上传开机遮罩失败：' + error.message;
+        showError(error, '上传开机遮罩失败');
+      });
+  }
+
+
+  var ledState = {
+    available: false,
+    config: null,
+    defaults: null,
+    runtime: null,
+  };
+
+  var LED_ACTIONS_GPIO = [
+    ['keep', '不干预'],
+    ['auto', '系统自动'],
+    ['on', '常亮'],
+    ['off', '熄灭'],
+    ['blink_slow', '慢闪'],
+    ['blink_fast', '快闪'],
+    ['breathe', '呼吸'],
+  ];
+
+  var LED_ACTIONS_CHG = [
+    ['keep', '不干预'],
+    ['auto', '系统自动'],
+    ['on', '常亮'],
+    ['off', '熄灭'],
+    ['blink_slow', '慢闪 (1Hz)'],
+    ['blink_fast', '快闪 (4Hz)'],
+    ['breathe', '硬件呼吸'],
+  ];
+
+  var LED_SCENE_LABELS = {
+    achievement: '成就解锁 (2.5s)',
+    save_state: '即时存档 (0.5s)',
+    sleep: '休眠待机',
+    low_bat_3: '极低电量 3 档',
+    low_bat_2: '低电量 2 档',
+    low_bat_1: '低电量 1 档',
+    charge_full: '已充满',
+    charging: '充电中',
+    link_active: '联机 / 传卡中',
+    syncing: '云存档同步中',
+    web_active: 'Web 服务开启中',
+    quick_menu: '快捷菜单 / 暂停',
+    in_game: '进入游戏',
+    shelf: '货架 / 主界面',
+  };
+
+  var LED_DEFAULT_ORDER = [
+    'achievement', 'save_state', 'sleep',
+    'low_bat_3', 'low_bat_2', 'low_bat_1',
+    'charge_full', 'charging',
+    'link_active', 'syncing', 'web_active',
+    'quick_menu', 'in_game', 'shelf',
+  ];
+
+  var LED_SIMPLE_GROUPS = [
+    {
+      title: '绿灯（界面、游玩与事件）',
+      slot: 'work',
+      dot: 'led-dot-green',
+      actions: LED_ACTIONS_GPIO,
+      allowMs: true,
+      keys: ['shelf', 'in_game', 'quick_menu', 'sleep', 'syncing', 'link_active', 'achievement', 'save_state', 'web_active'],
+    },
+    {
+      title: '红灯（低电量梯度提醒）',
+      slot: 'lowpwr',
+      dot: 'led-dot-red',
+      actions: LED_ACTIONS_GPIO,
+      allowMs: true,
+      keys: ['low_bat_1', 'low_bat_2', 'low_bat_3'],
+    },
+    {
+      title: '橙灯（充电指示）',
+      slot: 'chg',
+      dot: 'led-dot-orange',
+      actions: LED_ACTIONS_CHG,
+      allowMs: false,
+      keys: ['charging', 'charge_full'],
+    },
+  ];
+
+  var LED_STATE_NAMES = {
+    any: '',
+    shelf: '货架',
+    in_game: '游戏中',
+    quick_menu: '快捷菜单',
+    sleep: '休眠',
+  };
+
+  var LED_POWER_NAMES = {
+    any: '',
+    charging: '充电中',
+    discharging: '未充电',
+    full: '已充满',
+  };
+
+  function ledFmtMin(m) {
+    var hh = String(Math.floor(m / 60)).padStart(2, '0');
+    var mm = String(m % 60).padStart(2, '0');
+    return hh + ':' + mm;
+  }
+
+  function ledCustomCondSummary(c) {
+    var parts = [];
+    if (c.state && c.state !== 'any' && LED_STATE_NAMES[c.state]) parts.push(LED_STATE_NAMES[c.state]);
+    if (c.power && c.power !== 'any' && LED_POWER_NAMES[c.power]) parts.push(LED_POWER_NAMES[c.power]);
+    if (c.bat_min != null && c.bat_max != null) {
+      parts.push(c.bat_min + '%–' + c.bat_max + '%');
+    } else if (c.bat_min != null) {
+      parts.push('≥' + c.bat_min + '%');
+    } else if (c.bat_max != null) {
+      parts.push('≤' + c.bat_max + '%');
+    }
+    if (c.time_start_min != null && c.time_end_min != null) {
+      parts.push(ledFmtMin(c.time_start_min) + '–' + ledFmtMin(c.time_end_min));
+    }
+    return parts.length ? parts.join(' · ') : '始终命中';
+  }
+
+  function ledEnsureOrder(rules) {
+    rules.custom_scenes = Array.isArray(rules.custom_scenes) ? rules.custom_scenes : [];
+    var validCustom = {};
+    rules.custom_scenes.forEach(function (c) { validCustom[c.id] = c; });
+    var raw = Array.isArray(rules.scene_order) && rules.scene_order.length ? rules.scene_order : LED_DEFAULT_ORDER.slice();
+    var out = [];
+    var seen = {};
+    raw.forEach(function (k) {
+      if ((LED_SCENE_LABELS[k] || validCustom[k]) && !seen[k]) {
+        seen[k] = true;
+        out.push(k);
+      }
+    });
+    LED_DEFAULT_ORDER.forEach(function (k) {
+      if (!seen[k]) { seen[k] = true; out.push(k); }
+    });
+    rules.custom_scenes.forEach(function (c) {
+      if (!seen[c.id]) { seen[c.id] = true; out.push(c.id); }
+    });
+    rules.scene_order = out;
+    return validCustom;
+  }
+
+  function ledActionSupportsPeriod(act) {
+    return act === 'breathe' || act === 'blink_slow' || act === 'blink_fast';
+  }
+
+  function ledDefaultPeriod(act) {
+    if (act === 'breathe') return 2400;
+    if (act === 'blink_slow') return 1000;
+    if (act === 'blink_fast') return 250;
+    return 1000;
+  }
+
+  function ledFillSelect(sel, options, selectedVal) {
+    if (!sel) return;
+    sel.innerHTML = '';
+    options.forEach(function (pair) {
+      var opt = document.createElement('option');
+      opt.value = pair[0];
+      opt.textContent = pair[1];
+      if (pair[0] === selectedVal) opt.selected = true;
+      sel.appendChild(opt);
+    });
+  }
+
+  function ledActiveProfile() {
+    if (!ledState.config || !ledState.config.profiles || !ledState.config.profiles.length) return null;
+    var id = ledState.config.active_profile_id;
+    for (var i = 0; i < ledState.config.profiles.length; i++) {
+      if (ledState.config.profiles[i].id === id) return ledState.config.profiles[i];
+    }
+    return ledState.config.profiles[0];
+  }
+
+  function ledFmtEffect(eff) {
+    if (!eff) return 'auto';
+    var name = eff.action || 'auto';
+    return eff.period_ms ? (name + '(' + eff.period_ms + 'ms)') : name;
+  }
+
+  function ledMakeSlotCell(ruleObj, slotName, dotClass, actions, allowMs) {
+    var cell = document.createElement('div');
+    cell.className = 'led-scene-cell';
+    var dot = document.createElement('span');
+    dot.className = 'led-dot ' + dotClass;
+    cell.appendChild(dot);
+
+    var slotObj = ruleObj[slotName] || { action: 'keep' };
+    ruleObj[slotName] = slotObj;
+
+    var sel = document.createElement('select');
+    ledFillSelect(sel, actions, slotObj.action || 'keep');
+    sel.classList.toggle('is-keep', (slotObj.action || 'keep') === 'keep');
+    cell.appendChild(sel);
+
+    var msWrap = null;
+    var msInput = null;
+    if (allowMs) {
+      msWrap = document.createElement('span');
+      msWrap.className = 'led-ms-wrap';
+      msWrap.hidden = !ledActionSupportsPeriod(slotObj.action);
+      msInput = document.createElement('input');
+      msInput.type = 'number';
+      msInput.className = 'led-ms-input';
+      msInput.min = slotObj.action === 'breathe' ? '300' : '100';
+      msInput.max = '20000';
+      msInput.step = '50';
+      msInput.value = slotObj.period_ms != null ? String(slotObj.period_ms) : String(ledDefaultPeriod(slotObj.action));
+      msInput.addEventListener('change', function () {
+        var v = parseInt(msInput.value, 10);
+        if (!isNaN(v)) slotObj.period_ms = v;
+      });
+      var msUnit = document.createElement('span');
+      msUnit.className = 'led-ms-unit';
+      msUnit.textContent = 'ms';
+      msWrap.appendChild(msInput);
+      msWrap.appendChild(msUnit);
+      cell.appendChild(msWrap);
+    }
+
+    sel.addEventListener('change', function () {
+      slotObj.action = sel.value;
+      sel.classList.toggle('is-keep', sel.value === 'keep');
+      if (msInput && msWrap) {
+        var show = ledActionSupportsPeriod(sel.value);
+        msWrap.hidden = !show;
+        if (show) {
+          msInput.min = sel.value === 'breathe' ? '300' : '100';
+          if (!slotObj.period_ms) {
+            slotObj.period_ms = ledDefaultPeriod(sel.value);
+          }
+          msInput.value = String(slotObj.period_ms);
+        } else {
+          delete slotObj.period_ms;
+        }
+      }
+    });
+
+    return cell;
+  }
+
+  function renderLedCard() {
+    var cfg = ledState.config;
+    if (!cfg) return;
+    if ($('webLedEnabled')) $('webLedEnabled').checked = !!cfg.enabled;
+    if ($('webLedSchedEnabled')) $('webLedSchedEnabled').checked = !!cfg.schedule_enabled;
+
+    var viewMode = cfg.rule_view_mode === 'by_scene' ? 'by_scene' : 'by_led';
+    document.querySelectorAll('[data-led-view]').forEach(function (b) {
+      b.classList.toggle('active', b.getAttribute('data-led-view') === viewMode);
+    });
+    if ($('webLedOpenCustom')) $('webLedOpenCustom').hidden = (viewMode !== 'by_scene');
+    if ($('webLedBgmRhythmBar')) $('webLedBgmRhythmBar').hidden = (viewMode !== 'by_scene');
+    if (viewMode !== 'by_scene' && $('webLedCustomForm')) $('webLedCustomForm').hidden = true;
+
+    var rt = ledState.runtime || {};
+    if ($('webLedRuntime')) {
+      var availTxt = ledState.available ? 'baseos-led 已就绪' : '未检测到 baseos-led（需 BaseOS v1.6.0.2+）';
+      var batTxt = rt.battery_percent != null ? ('电量 ' + rt.battery_percent + '%' + (rt.charge_full ? ' (已满)' : rt.charging ? ' (充电中)' : '')) : '';
+      var effTxt = '绿:' + ledFmtEffect(rt.effective_work) + ' 红:' + ledFmtEffect(rt.effective_lowpwr) + ' 橙:' + ledFmtEffect(rt.effective_chg);
+      $('webLedRuntime').textContent = [availTxt, batTxt, effTxt].filter(Boolean).join(' · ');
+    }
+
+    // Preview dropdowns (populate once)
+    if ($('webLedPrevWork') && !$('webLedPrevWork').options.length) {
+      ledFillSelect($('webLedPrevWork'), LED_ACTIONS_GPIO, 'breathe');
+      ledFillSelect($('webLedPrevLowpwr'), LED_ACTIONS_GPIO, 'keep');
+      ledFillSelect($('webLedPrevChg'), LED_ACTIONS_CHG, 'keep');
+    }
+
+    // Profile chips
+    var chips = $('webLedProfileChips');
+    if (chips) {
+      chips.innerHTML = '';
+      (cfg.profiles || []).forEach(function (prof) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'chip' + (prof.id === cfg.active_profile_id ? ' active' : '');
+        btn.textContent = prof.name;
+        btn.addEventListener('click', function () {
+          switchLedMode(prof.id);
+        });
+        chips.appendChild(btn);
+      });
+    }
+
+    // Schedule list
+    var schedList = $('webLedSchedList');
+    if (schedList) {
+      schedList.innerHTML = '';
+      if (!cfg.schedules || !cfg.schedules.length) {
+        var empty = document.createElement('p');
+        empty.className = 'hint';
+        empty.textContent = '暂无定时切换规则，点击上方「+ 添加」。';
+        schedList.appendChild(empty);
+      } else {
+        cfg.schedules.forEach(function (item, idx) {
+          var row = document.createElement('div');
+          row.className = 'led-sched-row';
+
+          var chk = document.createElement('input');
+          chk.type = 'checkbox';
+          chk.checked = !!item.enabled;
+          chk.addEventListener('change', function () { item.enabled = chk.checked; });
+
+          var timeInput = document.createElement('input');
+          timeInput.type = 'time';
+          var hh = String(item.hour || 0).padStart(2, '0');
+          var mm = String(item.minute || 0).padStart(2, '0');
+          timeInput.value = hh + ':' + mm;
+          timeInput.addEventListener('change', function () {
+            var parts = (timeInput.value || '00:00').split(':');
+            item.hour = Math.min(23, Math.max(0, parseInt(parts[0], 10) || 0));
+            item.minute = Math.min(59, Math.max(0, parseInt(parts[1], 10) || 0));
+          });
+
+          var arrow = document.createElement('span');
+          arrow.textContent = '→ 切换为';
+          arrow.className = 'hint';
+
+          var sel = document.createElement('select');
+          (cfg.profiles || []).forEach(function (p) {
+            var opt = document.createElement('option');
+            opt.value = p.id;
+            opt.textContent = p.name;
+            if (p.id === item.profile_id) opt.selected = true;
+            sel.appendChild(opt);
+          });
+          sel.addEventListener('change', function () { item.profile_id = sel.value; });
+
+          var del = document.createElement('button');
+          del.type = 'button';
+          del.className = 'btn danger';
+          del.textContent = '删除';
+          del.addEventListener('click', function () {
+            cfg.schedules.splice(idx, 1);
+            renderLedCard();
+          });
+
+          row.appendChild(chk);
+          row.appendChild(timeInput);
+          row.appendChild(arrow);
+          row.appendChild(sel);
+          row.appendChild(del);
+          schedList.appendChild(row);
+        });
+      }
+    }
+
+    // Active profile rules
+    var prof = ledActiveProfile();
+    if (!prof || !prof.rules) return;
+    var rules = prof.rules;
+    var validCustom = ledEnsureOrder(rules);
+
+    if ($('webLedEditingName')) $('webLedEditingName').textContent = prof.name;
+    if ($('webLedPreviewModeName')) $('webLedPreviewModeName').textContent = prof.name;
+    if ($('webLedSuppressCharge')) $('webLedSuppressCharge').checked = !!rules.suppress_low_battery_while_charging;
+    if ($('webLedSuppressOrangeGame')) $('webLedSuppressOrangeGame').checked = !!rules.suppress_orange_in_game;
+    if ($('webLedLow1')) $('webLedLow1').value = String(rules.low_bat_1_pct);
+    if ($('webLedLow2')) $('webLedLow2').value = String(rules.low_bat_2_pct);
+    if ($('webLedLow3')) $('webLedLow3').value = String(rules.low_bat_3_pct);
+    if ($('webLedBgmRhythm')) $('webLedBgmRhythm').value = rules.bgm_rhythm_led || 'off';
+    if ($('webLedDeleteProfile')) $('webLedDeleteProfile').disabled = (cfg.profiles.length <= 1);
+
+    var ruleHint = $('webLedRuleHint');
+    if (ruleHint) {
+      ruleHint.textContent = viewMode === 'by_led'
+        ? '常规视图按灯颜色分栏，互不冲突；如需调整跨场景优先级或添加自定义条件，可切换到「高级」。'
+        : '高级视图优先级从上到下：命中后仅覆盖非「不干预」的灯，点 ↑ ↓ 调整顺序，也可添加自定义场景。';
+    }
+
+    var table = $('webLedSceneTable');
+    if (!table) return;
+    table.innerHTML = '';
+
+    if (viewMode === 'by_led') {
+      LED_SIMPLE_GROUPS.forEach(function (group) {
+        var title = document.createElement('div');
+        title.className = 'led-group-title';
+        title.textContent = group.title;
+        table.appendChild(title);
+
+        group.keys.forEach(function (key) {
+          var rule = rules[key];
+          if (!rule) return;
+          var row = document.createElement('div');
+          row.className = 'led-simple-row';
+
+          var lbl = document.createElement('label');
+          lbl.className = 'check';
+          var chk = document.createElement('input');
+          chk.type = 'checkbox';
+          chk.checked = !!rule.enabled;
+          chk.addEventListener('change', function () { rule.enabled = chk.checked; });
+          var sp = document.createElement('span');
+          sp.textContent = LED_SCENE_LABELS[key] || key;
+          lbl.appendChild(chk);
+          lbl.appendChild(sp);
+          row.appendChild(lbl);
+
+          row.appendChild(ledMakeSlotCell(rule, group.slot, group.dot, group.actions, group.allowMs));
+          table.appendChild(row);
+        });
+      });
+
+      if (rules.custom_scenes.length) {
+        var ctitle = document.createElement('div');
+        ctitle.className = 'led-group-title';
+        ctitle.textContent = '自定义场景（在「高级」中调整顺序或删除）';
+        table.appendChild(ctitle);
+        rules.custom_scenes.forEach(function (c) {
+          var crow = document.createElement('div');
+          crow.className = 'led-simple-row';
+          var clbl = document.createElement('label');
+          clbl.className = 'check';
+          var cchk = document.createElement('input');
+          cchk.type = 'checkbox';
+          cchk.checked = !!c.enabled;
+          cchk.addEventListener('change', function () { c.enabled = cchk.checked; });
+          var csp = document.createElement('span');
+          csp.textContent = c.name;
+          clbl.appendChild(cchk);
+          clbl.appendChild(csp);
+          crow.appendChild(clbl);
+
+          var ctag = document.createElement('span');
+          ctag.className = 'led-cond-tag';
+          ctag.textContent = ledCustomCondSummary(c);
+          crow.appendChild(ctag);
+          table.appendChild(crow);
+        });
+      }
+      syncLedAvailability();
+      return;
+    }
+
+    // Advanced ("高级"): flat priority list top-to-bottom with ↑ ↓ reorder & custom scenes
+    rules.scene_order.forEach(function (key, idx) {
+      var customObj = validCustom[key] || null;
+      var rule = customObj || rules[key];
+      if (!rule) return;
+
+      var row = document.createElement('div');
+      row.className = 'led-scene-row';
+
+      var head = document.createElement('div');
+      head.className = 'led-scene-head';
+
+      var titleWrap = document.createElement('div');
+      titleWrap.className = 'led-scene-title';
+
+      var rank = document.createElement('span');
+      rank.className = 'led-rank';
+      rank.textContent = '#' + (idx + 1);
+      titleWrap.appendChild(rank);
+
+      var lbl = document.createElement('label');
+      lbl.className = 'check';
+      var chk = document.createElement('input');
+      chk.type = 'checkbox';
+      chk.checked = !!rule.enabled;
+      chk.addEventListener('change', function () { rule.enabled = chk.checked; });
+      var sp = document.createElement('span');
+      sp.textContent = customObj ? customObj.name : (LED_SCENE_LABELS[key] || key);
+      lbl.appendChild(chk);
+      lbl.appendChild(sp);
+      titleWrap.appendChild(lbl);
+
+      if (customObj) {
+        var ctag = document.createElement('span');
+        ctag.className = 'led-cond-tag';
+        ctag.textContent = ledCustomCondSummary(customObj);
+        titleWrap.appendChild(ctag);
+      }
+      head.appendChild(titleWrap);
+
+      var btns = document.createElement('div');
+      btns.className = 'led-order-btns';
+
+      var upBtn = document.createElement('button');
+      upBtn.type = 'button';
+      upBtn.className = 'btn';
+      upBtn.textContent = '↑';
+      upBtn.title = '提高优先级';
+      upBtn.disabled = idx === 0;
+      upBtn.addEventListener('click', function () {
+        if (idx <= 0) return;
+        var tmp = rules.scene_order[idx - 1];
+        rules.scene_order[idx - 1] = rules.scene_order[idx];
+        rules.scene_order[idx] = tmp;
+        renderLedCard();
+      });
+      btns.appendChild(upBtn);
+
+      var dnBtn = document.createElement('button');
+      dnBtn.type = 'button';
+      dnBtn.className = 'btn';
+      dnBtn.textContent = '↓';
+      dnBtn.title = '降低优先级';
+      dnBtn.disabled = idx === rules.scene_order.length - 1;
+      dnBtn.addEventListener('click', function () {
+        if (idx >= rules.scene_order.length - 1) return;
+        var tmp = rules.scene_order[idx + 1];
+        rules.scene_order[idx + 1] = rules.scene_order[idx];
+        rules.scene_order[idx] = tmp;
+        renderLedCard();
+      });
+      btns.appendChild(dnBtn);
+
+      if (customObj) {
+        var delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'btn danger';
+        delBtn.textContent = '×';
+        delBtn.title = '删除自定义场景';
+        delBtn.addEventListener('click', function () {
+          rules.custom_scenes = rules.custom_scenes.filter(function (c) { return c.id !== customObj.id; });
+          rules.scene_order = rules.scene_order.filter(function (k) { return k !== customObj.id; });
+          renderLedCard();
+        });
+        btns.appendChild(delBtn);
+      }
+
+      head.appendChild(btns);
+      row.appendChild(head);
+
+      var slotsWrap = document.createElement('div');
+      slotsWrap.className = 'led-scene-slots';
+      slotsWrap.appendChild(ledMakeSlotCell(rule, 'work', 'led-dot-green', LED_ACTIONS_GPIO, true));
+      slotsWrap.appendChild(ledMakeSlotCell(rule, 'lowpwr', 'led-dot-red', LED_ACTIONS_GPIO, true));
+      slotsWrap.appendChild(ledMakeSlotCell(rule, 'chg', 'led-dot-orange', LED_ACTIONS_CHG, false));
+      row.appendChild(slotsWrap);
+      table.appendChild(row);
+    });
+    syncLedAvailability();
+  }
+
+  function syncLedAvailability() {
+    var card = $('webLedCard');
+    if (!card) return;
+    var ok = !!ledState.available;
+    card.classList.toggle('is-unavailable', !ok);
+    if ($('webLedUnavailableBanner')) $('webLedUnavailableBanner').hidden = ok;
+    if (!ok) {
+      card.querySelectorAll('input, select, button').forEach(function (el) {
+        el.disabled = true;
+      });
+    } else {
+      card.querySelectorAll('input, select, button').forEach(function (el) {
+        if (el.id === 'webLedDeleteProfile') return;
+        if (el.classList.contains('btn') && (el.textContent === '↑' || el.textContent === '↓')) return;
+        el.disabled = false;
+      });
+    }
+  }
+
+  function loadLedConfig() {
+    if (!$('webLedCard')) return Promise.resolve();
+    return api('/api/led')
+      .then(function (data) {
+        if (!data) return;
+        ledState.available = !!data.available;
+        ledState.config = data.config;
+        ledState.defaults = data.defaults;
+        ledState.runtime = data.runtime || {};
+        renderLedCard();
+      })
+      .catch(function (error) {
+        if ($('webLedStatus')) $('webLedStatus').textContent = '读取指示灯配置失败：' + error.message;
+      });
+  }
+
+  function collectLedTopFields() {
+    var cfg = ledState.config;
+    if (!cfg) return null;
+    if ($('webLedEnabled')) cfg.enabled = $('webLedEnabled').checked;
+    if ($('webLedSchedEnabled')) cfg.schedule_enabled = $('webLedSchedEnabled').checked;
+    var prof = ledActiveProfile();
+    if (prof && prof.rules) {
+      if ($('webLedSuppressCharge')) prof.rules.suppress_low_battery_while_charging = $('webLedSuppressCharge').checked;
+      if ($('webLedSuppressOrangeGame')) prof.rules.suppress_orange_in_game = $('webLedSuppressOrangeGame').checked;
+      if ($('webLedLow1')) prof.rules.low_bat_1_pct = parseInt($('webLedLow1').value, 10) || 20;
+      if ($('webLedLow2')) prof.rules.low_bat_2_pct = parseInt($('webLedLow2').value, 10) || 10;
+      if ($('webLedLow3')) prof.rules.low_bat_3_pct = parseInt($('webLedLow3').value, 10) || 5;
+      if ($('webLedBgmRhythm')) prof.rules.bgm_rhythm_led = $('webLedBgmRhythm').value || 'off';
+    }
+    return cfg;
+  }
+
+  function saveLedConfig() {
+    if (!ledState.available) return;
+    var cfg = collectLedTopFields();
+    if (!cfg) return;
+    var status = $('webLedStatus');
+    if (status) status.textContent = '正在保存指示灯配置…';
+    apiWrite('/api/led', cfg)
+      .then(function (data) {
+        if (data && data.config) ledState.config = data.config;
+        renderLedCard();
+        if (status) status.textContent = '已保存并实时应用到掌机。';
+        setTimeout(loadLedConfig, 600);
+      })
+      .catch(function (error) {
+        if (status) status.textContent = '保存失败：' + error.message;
+        showError(error, '保存指示灯配置失败');
+      });
+  }
+
+  function switchLedMode(profileId) {
+    if (!ledState.available) return;
+    if (!ledState.config) return;
+    ledState.config.active_profile_id = profileId;
+    renderLedCard();
+    var status = $('webLedStatus');
+    if (status) status.textContent = '正在切换模式…';
+    apiWrite('/api/led/mode', { profile_id: profileId })
+      .then(function (data) {
+        if (data && data.config) ledState.config = data.config;
+        renderLedCard();
+        if (status) status.textContent = '已切换模式并实时生效。';
+        setTimeout(loadLedConfig, 600);
+      })
+      .catch(function (error) {
+        if (status) status.textContent = '切换模式失败：' + error.message;
+        showError(error, '切换模式失败');
+      });
+  }
+
+  function runLedPreview(stop) {
+    if (!ledState.available) return;
+    var status = $('webLedStatus');
+    var payload = stop ? { stop: true } : {
+      stop: false,
+      duration_secs: 5,
+      work: {
+        action: $('webLedPrevWork') ? $('webLedPrevWork').value : 'keep',
+        period_ms: $('webLedPrevWorkMs') ? (parseInt($('webLedPrevWorkMs').value, 10) || 2400) : 2400,
+      },
+      lowpwr: {
+        action: $('webLedPrevLowpwr') ? $('webLedPrevLowpwr').value : 'keep',
+        period_ms: $('webLedPrevLowpwrMs') ? (parseInt($('webLedPrevLowpwrMs').value, 10) || 1600) : 1600,
+      },
+      chg: {
+        action: $('webLedPrevChg') ? $('webLedPrevChg').value : 'keep',
+      },
+    };
+    apiWrite('/api/led/preview', payload)
+      .then(function () {
+        if (status) status.textContent = stop ? '已停止预览，恢复当前模式。' : '已发送 5 秒试灯预览到掌机。';
+      })
+      .catch(function (error) {
+        if (status) status.textContent = '预览失败：' + error.message;
+      });
+  }
+
+  function parseLedTimeMin(str) {
+    if (!str || str.indexOf(':') < 0) return null;
+    var parts = str.split(':');
+    var h = parseInt(parts[0], 10);
+    var m = parseInt(parts[1], 10);
+    if (isNaN(h) || isNaN(m)) return null;
+    return Math.min(23, Math.max(0, h)) * 60 + Math.min(59, Math.max(0, m));
+  }
+
+  function bindLedEvents() {
+    document.querySelectorAll('[data-led-tab]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var target = btn.getAttribute('data-led-tab');
+        document.querySelectorAll('[data-led-tab]').forEach(function (b) {
+          b.classList.toggle('active', b.getAttribute('data-led-tab') === target);
+        });
+        document.querySelectorAll('[data-led-panel]').forEach(function (panel) {
+          panel.hidden = panel.getAttribute('data-led-panel') !== target;
+        });
+      });
+    });
+    document.querySelectorAll('[data-led-view]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        if (!ledState.config) return;
+        ledState.config.rule_view_mode = btn.getAttribute('data-led-view') === 'by_scene' ? 'by_scene' : 'by_led';
+        renderLedCard();
+      });
+    });
+    if ($('webLedOpenCustom') && $('webLedCustomForm')) {
+      $('webLedOpenCustom').addEventListener('click', function () {
+        $('webLedCustomForm').hidden = !$('webLedCustomForm').hidden;
+        if (!$('webLedCustomForm').hidden && $('webLedCustomName')) $('webLedCustomName').focus();
+      });
+    }
+    if ($('webLedCustomCancel') && $('webLedCustomForm')) {
+      $('webLedCustomCancel').addEventListener('click', function () {
+        $('webLedCustomForm').hidden = true;
+      });
+    }
+    if ($('webLedCustomAdd')) {
+      $('webLedCustomAdd').addEventListener('click', function () {
+        var prof = ledActiveProfile();
+        if (!prof || !prof.rules) return;
+        var name = ($('webLedCustomName') && $('webLedCustomName').value || '').trim() || '自定义场景';
+        var stateVal = $('webLedCustomState') ? $('webLedCustomState').value : 'any';
+        var powerVal = $('webLedCustomPower') ? $('webLedCustomPower').value : 'any';
+        var bMinRaw = $('webLedCustomBatMin') ? $('webLedCustomBatMin').value.trim() : '';
+        var bMaxRaw = $('webLedCustomBatMax') ? $('webLedCustomBatMax').value.trim() : '';
+        var tStart = parseLedTimeMin($('webLedCustomTimeStart') ? $('webLedCustomTimeStart').value : '');
+        var tEnd = parseLedTimeMin($('webLedCustomTimeEnd') ? $('webLedCustomTimeEnd').value : '');
+        var id = 'custom_' + Date.now();
+        var item = {
+          id: id,
+          name: name,
+          enabled: true,
+          state: stateVal,
+          power: powerVal,
+          work: { action: 'keep' },
+          lowpwr: { action: 'keep' },
+          chg: { action: 'keep' },
+        };
+        if (bMinRaw !== '' && !isNaN(parseInt(bMinRaw, 10))) item.bat_min = Math.min(100, Math.max(0, parseInt(bMinRaw, 10)));
+        if (bMaxRaw !== '' && !isNaN(parseInt(bMaxRaw, 10))) item.bat_max = Math.min(100, Math.max(0, parseInt(bMaxRaw, 10)));
+        if (tStart != null && tEnd != null) {
+          item.time_start_min = tStart;
+          item.time_end_min = tEnd;
+        }
+        ledEnsureOrder(prof.rules);
+        prof.rules.custom_scenes.push(item);
+        prof.rules.scene_order.unshift(id);
+        if ($('webLedCustomName')) $('webLedCustomName').value = '';
+        if ($('webLedCustomBatMin')) $('webLedCustomBatMin').value = '';
+        if ($('webLedCustomBatMax')) $('webLedCustomBatMax').value = '';
+        if ($('webLedCustomTimeStart')) $('webLedCustomTimeStart').value = '';
+        if ($('webLedCustomTimeEnd')) $('webLedCustomTimeEnd').value = '';
+        if ($('webLedCustomForm')) $('webLedCustomForm').hidden = true;
+        renderLedCard();
+      });
+    }
+    if ($('webLedBgmRhythm')) {
+      $('webLedBgmRhythm').addEventListener('change', function () {
+        var prof = ledActiveProfile();
+        if (prof && prof.rules) prof.rules.bgm_rhythm_led = $('webLedBgmRhythm').value || 'off';
+      });
+    }
+    if ($('webLedSave')) $('webLedSave').addEventListener('click', saveLedConfig);
+    if ($('webLedReset')) {
+      $('webLedReset').addEventListener('click', function () {
+        if (!ledState.defaults) return;
+        if (!window.confirm('确认将所有 LED 模式与定时规则恢复为默认配置吗？')) return;
+        ledState.config = JSON.parse(JSON.stringify(ledState.defaults));
+        renderLedCard();
+        saveLedConfig();
+      });
+    }
+    if ($('webLedNewProfile')) {
+      $('webLedNewProfile').addEventListener('click', function () {
+        var cur = ledActiveProfile();
+        if (!cur || !ledState.config) return;
+        var name = window.prompt('请输入新模式名称：', cur.name + ' 副本');
+        if (!name || !name.trim()) return;
+        var id = 'mode_' + Date.now();
+        ledState.config.profiles.push({
+          id: id,
+          name: name.trim(),
+          rules: JSON.parse(JSON.stringify(cur.rules)),
+        });
+        ledState.config.active_profile_id = id;
+        renderLedCard();
+        saveLedConfig();
+      });
+    }
+    if ($('webLedRenameProfile')) {
+      $('webLedRenameProfile').addEventListener('click', function () {
+        var cur = ledActiveProfile();
+        if (!cur) return;
+        var name = window.prompt('重命名当前模式：', cur.name);
+        if (!name || !name.trim()) return;
+        cur.name = name.trim();
+        renderLedCard();
+        saveLedConfig();
+      });
+    }
+    if ($('webLedDeleteProfile')) {
+      $('webLedDeleteProfile').addEventListener('click', function () {
+        var cfg = ledState.config;
+        var cur = ledActiveProfile();
+        if (!cfg || !cur || cfg.profiles.length <= 1) return;
+        if (!window.confirm('确认删除模式「' + cur.name + '」吗？')) return;
+        cfg.profiles = cfg.profiles.filter(function (p) { return p.id !== cur.id; });
+        cfg.active_profile_id = cfg.profiles[0].id;
+        cfg.schedules = (cfg.schedules || []).filter(function (s) { return s.profile_id !== cur.id; });
+        renderLedCard();
+        saveLedConfig();
+      });
+    }
+    if ($('webLedAddSched')) {
+      $('webLedAddSched').addEventListener('click', function () {
+        if (!ledState.config || !ledState.config.profiles.length) return;
+        ledState.config.schedules = ledState.config.schedules || [];
+        ledState.config.schedules.push({
+          id: 'sched_' + Date.now(),
+          enabled: true,
+          hour: 22,
+          minute: 0,
+          profile_id: ledState.config.profiles[0].id,
+        });
+        renderLedCard();
+      });
+    }
+    if ($('webLedPrevWork') && $('webLedPrevWorkMsWrap')) {
+      $('webLedPrevWork').addEventListener('change', function () {
+        $('webLedPrevWorkMsWrap').hidden = !ledActionSupportsPeriod($('webLedPrevWork').value);
+      });
+    }
+    if ($('webLedPrevLowpwr') && $('webLedPrevLowpwrMsWrap')) {
+      $('webLedPrevLowpwr').addEventListener('change', function () {
+        $('webLedPrevLowpwrMsWrap').hidden = !ledActionSupportsPeriod($('webLedPrevLowpwr').value);
+      });
+    }
+    if ($('webLedPreviewRun')) $('webLedPreviewRun').addEventListener('click', function () { runLedPreview(false); });
+    if ($('webLedPreviewStop')) $('webLedPreviewStop').addEventListener('click', function () { runLedPreview(true); });
+  }
+
+
+  // --- Platform-switch SFX settings ---
+  var switchSfxState = {
+    config: null,
+    targets: [],
+    builtinSounds: [],
+    customFiles: [],
+    uploadTargetKey: null,
+    audioEl: null
+  };
+
+  function sfxLabelForSpec(spec) {
+    if (!spec) return '默认';
+    for (var i = 0; i < switchSfxState.builtinSounds.length; i++) {
+      if (switchSfxState.builtinSounds[i].spec === spec) {
+        return switchSfxState.builtinSounds[i].label;
+      }
+    }
+    if (spec.indexOf('file:') === 0) {
+      return '自定义 · ' + spec.slice(5);
+    }
+    return spec;
+  }
+
+  function sfxActiveProfile() {
+    var cfg = switchSfxState.config;
+    if (!cfg || !Array.isArray(cfg.profiles)) return null;
+    for (var i = 0; i < cfg.profiles.length; i++) {
+      if (cfg.profiles[i].id === cfg.active_profile_id) return cfg.profiles[i];
+    }
+    return cfg.profiles[0] || null;
+  }
+
+  function sfxPlayPreview(spec) {
+    if (!spec || spec === 'none') return;
+    try {
+      if (!switchSfxState.audioEl) {
+        switchSfxState.audioEl = new Audio();
+      }
+      var el = switchSfxState.audioEl;
+      el.pause();
+      el.src = '/api/sfx/preview?spec=' + encodeURIComponent(spec) + '&t=' + Date.now();
+      var vol = switchSfxState.config ? Number(switchSfxState.config.volume || 75) : 75;
+      el.volume = Math.max(0.1, Math.min(1.0, vol / 100));
+      el.play().catch(function () {});
+    } catch (_) {}
+  }
+
+  function renderSwitchSfx() {
+    var cfg = switchSfxState.config;
+    if (!cfg || !$('webSwitchSfxCard')) return;
+
+    if ($('webSfxEnabled')) $('webSfxEnabled').checked = !!cfg.enabled;
+    var vol = Number(cfg.volume || 75);
+    if ($('webSfxVolume')) $('webSfxVolume').value = String(vol);
+    if ($('webSfxVolumeVal')) $('webSfxVolumeVal').textContent = vol + '%';
+    var cartSel = $('webSfxCartSound');
+    if (cartSel) {
+      var cartSound = cfg.cart_sfx || 'cart_tick';
+      cartSel.value = cartSound;
+      if (cartSel.value !== cartSound) cartSel.value = 'cart_tick';
+    }
+
+    var sel = $('webSfxProfile');
+    if (sel) {
+      sel.innerHTML = '';
+      (cfg.profiles || []).forEach(function (p) {
+        var opt = document.createElement('option');
+        opt.value = p.id;
+        opt.textContent = p.builtin ? p.name : ('自定义 · ' + p.name);
+        if (p.id === cfg.active_profile_id) opt.selected = true;
+        sel.appendChild(opt);
+      });
+    }
+
+    var active = sfxActiveProfile();
+    if (!active) return;
+    if ($('webSfxProfileDesc')) {
+      $('webSfxProfileDesc').textContent = active.description || '';
+    }
+    if ($('webSfxDelBtn')) {
+      $('webSfxDelBtn').hidden = !!active.builtin;
+    }
+    if ($('webSfxCustomMeta')) {
+      $('webSfxCustomMeta').hidden = !!active.builtin;
+    }
+    if (!active.builtin) {
+      if ($('webSfxCustomName')) $('webSfxCustomName').value = active.name || '';
+      if ($('webSfxCustomDesc')) $('webSfxCustomDesc').value = active.description || '';
+    }
+    if ($('webSfxListTitle')) {
+      $('webSfxListTitle').textContent = active.builtin
+        ? '当前方案音效试听（内置方案不可直接修改，可点「复制方案」自定义）'
+        : '自定义各平台音效（支持混搭内置音效或上传 WAV/OGG/MP3）';
+    }
+
+    var rowsEl = $('webSfxRows');
+    if (!rowsEl) return;
+    rowsEl.innerHTML = '';
+
+    var targets = switchSfxState.targets || [];
+    // For mechanical built-in scheme, show one concise row; for platform/custom, show all targets.
+    var displayTargets = (active.builtin && active.kind === 'mechanical')
+      ? targets.filter(function (item) { return item.key === 'default'; })
+      : targets;
+
+    displayTargets.forEach(function (item) {
+      var row = document.createElement('div');
+      row.className = 'sfx-row';
+
+      var label = document.createElement('span');
+      label.className = 'sfx-row-label';
+      label.textContent = item.label;
+      row.appendChild(label);
+
+      var sounds = active.sounds || {};
+      var currentSpec = sounds[item.key] || sounds['default'] || 'builtin:mechanical';
+      var explicitSpec = sounds[item.key] || '';
+
+      if (active.builtin) {
+        var specText = document.createElement('span');
+        specText.className = 'sfx-row-spec';
+        specText.textContent = sfxLabelForSpec(currentSpec);
+        row.appendChild(specText);
+
+        var playBtn = document.createElement('button');
+        playBtn.type = 'button';
+        playBtn.className = 'btn';
+        playBtn.textContent = '▶ 试听';
+        playBtn.addEventListener('click', function () {
+          sfxPlayPreview(currentSpec);
+        });
+        row.appendChild(playBtn);
+
+        var spacer = document.createElement('span');
+        row.appendChild(spacer);
+      } else {
+        var select = document.createElement('select');
+        if (item.key !== 'default') {
+          var inheritOpt = document.createElement('option');
+          inheritOpt.value = '';
+          inheritOpt.textContent = '跟随通用兜底';
+          select.appendChild(inheritOpt);
+        }
+        var builtGroup = document.createElement('optgroup');
+        builtGroup.label = '内置音效';
+        (switchSfxState.builtinSounds || []).forEach(function (b) {
+          var o = document.createElement('option');
+          o.value = b.spec;
+          o.textContent = b.label;
+          builtGroup.appendChild(o);
+        });
+        select.appendChild(builtGroup);
+
+        if (switchSfxState.customFiles && switchSfxState.customFiles.length) {
+          var customGroup = document.createElement('optgroup');
+          customGroup.label = '已上传音频';
+          switchSfxState.customFiles.forEach(function (fname) {
+            var o = document.createElement('option');
+            o.value = 'file:' + fname;
+            o.textContent = '自定义 · ' + fname;
+            customGroup.appendChild(o);
+          });
+          select.appendChild(customGroup);
+        }
+
+        select.value = item.key === 'default' ? (explicitSpec || 'builtin:mechanical') : explicitSpec;
+        select.addEventListener('change', function () {
+          if (!active.sounds) active.sounds = {};
+          if (!select.value && item.key !== 'default') {
+            delete active.sounds[item.key];
+          } else {
+            active.sounds[item.key] = select.value || 'builtin:mechanical';
+          }
+        });
+        row.appendChild(select);
+
+        var playBtn2 = document.createElement('button');
+        playBtn2.type = 'button';
+        playBtn2.className = 'btn';
+        playBtn2.textContent = '▶';
+        playBtn2.title = '试听当前音效';
+        playBtn2.addEventListener('click', function () {
+          var s = (active.sounds && active.sounds[item.key])
+            || (active.sounds && active.sounds['default'])
+            || 'builtin:mechanical';
+          sfxPlayPreview(s);
+        });
+        row.appendChild(playBtn2);
+
+        var upBtn = document.createElement('button');
+        upBtn.type = 'button';
+        upBtn.className = 'btn';
+        upBtn.textContent = '上传';
+        upBtn.title = '上传自定义 WAV/OGG/MP3';
+        upBtn.addEventListener('click', function () {
+          switchSfxState.uploadTargetKey = item.key;
+          var fi = $('webSfxFileInput');
+          if (fi) {
+            fi.value = '';
+            fi.click();
+          }
+        });
+        row.appendChild(upBtn);
+      }
+
+      rowsEl.appendChild(row);
+    });
+  }
+
+  function loadSwitchSfx() {
+    if (!$('webSwitchSfxCard')) return Promise.resolve();
+    return api('/api/sfx')
+      .then(function (data) {
+        if (!data || !data.config) return;
+        switchSfxState.config = data.config;
+        switchSfxState.targets = data.targets || [];
+        switchSfxState.builtinSounds = data.builtin_sounds || [];
+        switchSfxState.customFiles = data.custom_files || [];
+        renderSwitchSfx();
+      })
+      .catch(function (err) {
+        if ($('webSfxStatus')) $('webSfxStatus').textContent = '读取切换音效配置失败：' + (err.message || err);
+      });
+  }
+
+  function saveSwitchSfx(statusMsg) {
+    if (!switchSfxState.config) return Promise.resolve();
+    var active = sfxActiveProfile();
+    if (active && !active.builtin) {
+      if ($('webSfxCustomName')) {
+        var nm = $('webSfxCustomName').value.trim();
+        if (nm) active.name = nm;
+      }
+      if ($('webSfxCustomDesc')) {
+        active.description = $('webSfxCustomDesc').value.trim();
+      }
+    }
+    if ($('webSfxStatus')) $('webSfxStatus').textContent = '正在保存…';
+    return apiWrite('/api/sfx', switchSfxState.config)
+      .then(function (res) {
+        if (res && res.config) switchSfxState.config = res.config;
+        if (res && res.custom_files) switchSfxState.customFiles = res.custom_files;
+        renderSwitchSfx();
+        if ($('webSfxStatus')) $('webSfxStatus').textContent = statusMsg || '已保存并即时生效';
+      })
+      .catch(function (err) {
+        if ($('webSfxStatus')) $('webSfxStatus').textContent = '保存失败：' + (err.message || err);
+      });
+  }
+
+  function bindSwitchSfxEvents() {
+    if (!$('webSwitchSfxCard')) return;
+    if ($('webSfxEnabled')) {
+      $('webSfxEnabled').addEventListener('change', function () {
+        if (!switchSfxState.config) return;
+        switchSfxState.config.enabled = !!$('webSfxEnabled').checked;
+      });
+    }
+    if ($('webSfxVolume')) {
+      $('webSfxVolume').addEventListener('input', function () {
+        var v = Number($('webSfxVolume').value || 75);
+        if ($('webSfxVolumeVal')) $('webSfxVolumeVal').textContent = v + '%';
+        if (switchSfxState.config) switchSfxState.config.volume = v;
+      });
+    }
+    if ($('webSfxCartSound')) {
+      $('webSfxCartSound').addEventListener('change', function () {
+        if (!switchSfxState.config) return;
+        switchSfxState.config.cart_sfx = $('webSfxCartSound').value || 'cart_tick';
+        if ($('webSfxStatus')) $('webSfxStatus').textContent = '已选择卡带音效，点击「保存音效设置」生效';
+      });
+    }
+    if ($('webSfxCartPlayBtn')) {
+      $('webSfxCartPlayBtn').addEventListener('click', function () {
+        var key = $('webSfxCartSound') ? $('webSfxCartSound').value : 'cart_tick';
+        var spec = key === 'cart_slide' ? 'builtin:cart_slide'
+          : key === 'cart_blip' ? 'builtin:cart_blip'
+          : key === 'cart_tick' ? 'builtin:cart_tick' : 'none';
+        sfxPlayPreview(spec);
+      });
+    }
+    if ($('webSfxProfile')) {
+      $('webSfxProfile').addEventListener('change', function () {
+        if (!switchSfxState.config) return;
+        switchSfxState.config.active_profile_id = $('webSfxProfile').value;
+        renderSwitchSfx();
+      });
+    }
+    if ($('webSfxNewBtn')) {
+      $('webSfxNewBtn').addEventListener('click', function () {
+        if (!switchSfxState.config) return;
+        var id = 'custom_' + Date.now().toString(36);
+        var p = {
+          id: id,
+          name: '我的音效方案 ' + (switchSfxState.config.profiles.length - 1),
+          builtin: false,
+          kind: 'custom',
+          description: '自定义混搭或上传音效方案',
+          sounds: { default: 'builtin:mechanical' }
+        };
+        switchSfxState.config.profiles.push(p);
+        switchSfxState.config.active_profile_id = id;
+        renderSwitchSfx();
+        if ($('webSfxStatus')) $('webSfxStatus').textContent = '已新建自定义方案，配置后请点击「保存音效设置」';
+      });
+    }
+    if ($('webSfxDupBtn')) {
+      $('webSfxDupBtn').addEventListener('click', function () {
+        var active = sfxActiveProfile();
+        if (!switchSfxState.config || !active) return;
+        var id = 'custom_' + Date.now().toString(36);
+        var clonedSounds = {};
+        Object.keys(active.sounds || {}).forEach(function (k) {
+          clonedSounds[k] = active.sounds[k];
+        });
+        var p = {
+          id: id,
+          name: (active.name || '方案') + ' (副本)',
+          builtin: false,
+          kind: 'custom',
+          description: active.description || '',
+          sounds: clonedSounds
+        };
+        switchSfxState.config.profiles.push(p);
+        switchSfxState.config.active_profile_id = id;
+        renderSwitchSfx();
+        if ($('webSfxStatus')) $('webSfxStatus').textContent = '已复制为自定义方案，修改后请点击「保存音效设置」';
+      });
+    }
+    if ($('webSfxDelBtn')) {
+      $('webSfxDelBtn').addEventListener('click', function () {
+        var active = sfxActiveProfile();
+        if (!switchSfxState.config || !active || active.builtin) return;
+        if (!confirm('确定删除自定义方案「' + active.name + '」吗？')) return;
+        switchSfxState.config.profiles = switchSfxState.config.profiles.filter(function (p) {
+          return p.id !== active.id;
+        });
+        switchSfxState.config.active_profile_id = 'platform';
+        saveSwitchSfx('已删除方案并切回默认方案 2');
+      });
+    }
+    if ($('webSfxFileInput')) {
+      $('webSfxFileInput').addEventListener('change', function () {
+        var file = $('webSfxFileInput').files && $('webSfxFileInput').files[0];
+        var targetKey = switchSfxState.uploadTargetKey;
+        if (!file || !targetKey) return;
+        if (file.size > 1024 * 1024) {
+          if ($('webSfxStatus')) $('webSfxStatus').textContent = '文件超过 1 MB，请选择更短的提示音';
+          return;
+        }
+        if ($('webSfxStatus')) $('webSfxStatus').textContent = '正在上传 ' + file.name + '…';
+        var url = '/api/sfx/upload?name=' + encodeURIComponent(file.name);
+        fetch(url, {
+          method: 'PUT',
+          headers: {
+            'X-Slot-Web': '1',
+            'Content-Type': file.type || 'application/octet-stream'
+          },
+          body: file
+        })
+          .then(function (resp) { return resp.json().then(function (j) { return { ok: resp.ok, json: j }; }); })
+          .then(function (r) {
+            if (!r.ok || !r.json || !r.json.ok) {
+              throw new Error((r.json && r.json.error) || '上传失败');
+            }
+            if (r.json.custom_files) switchSfxState.customFiles = r.json.custom_files;
+            var active = sfxActiveProfile();
+            if (active && !active.builtin) {
+              if (!active.sounds) active.sounds = {};
+              active.sounds[targetKey] = r.json.spec;
+            }
+            renderSwitchSfx();
+            sfxPlayPreview(r.json.spec);
+            if ($('webSfxStatus')) $('webSfxStatus').textContent = '已上传 ' + r.json.filename + '，点击「保存音效设置」生效';
+          })
+          .catch(function (err) {
+            if ($('webSfxStatus')) $('webSfxStatus').textContent = '上传失败：' + (err.message || err);
+          });
+      });
+    }
+    if ($('webSfxSaveBtn')) {
+      $('webSfxSaveBtn').addEventListener('click', function () {
+        saveSwitchSfx('音效设置已保存并在掌机即时生效');
+      });
+    }
+  }
+
   function loadWebSettings() {
+    loadBootIntro();
+    loadLedConfig();
+    loadSwitchSfx();
     return api('/api/settings')
       .then(function (data) {
         if (!data) return;
@@ -11420,6 +13460,8 @@
         if ($('webForceTime')) $('webForceTime').checked = !!data.force_network_time;
         if ($('webFcNoSpriteLimit')) $('webFcNoSpriteLimit').checked = !!data.fc_no_sprite_limit;
         if ($('webAutoWifi')) $('webAutoWifi').checked = !!data.auto_connect_on_boot;
+        if ($('webWallpaperParallax')) $('webWallpaperParallax').checked = data.wallpaper_parallax !== false;
+        if ($('webWallpaperVignette')) $('webWallpaperVignette').checked = data.wallpaper_vignette !== false;
         if ($('webFcSettingsStatus')) {
           $('webFcSettingsStatus').textContent = t('web.settings.fcCurrent', {
             state: t(data.fc_no_sprite_limit ? 'web.settings.fcOn' : 'web.settings.fcOff')
@@ -11657,7 +13699,37 @@
       });
   }
 
+  function saveWebWallpaperEffects() {
+    var status = $('webWallpaperEffectsStatus');
+    if (!isWritable()) {
+      toast(t('web.settings.readonly'), 'warn');
+      return Promise.resolve();
+    }
+    if (status) status.textContent = t('web.settings.saving');
+    return apiWrite('/api/settings', {
+      wallpaper_parallax: !!($('webWallpaperParallax') && $('webWallpaperParallax').checked),
+      wallpaper_vignette: !!($('webWallpaperVignette') && $('webWallpaperVignette').checked)
+    })
+      .then(function () {
+        if (status) status.textContent = t('web.settings.wallpaperEffectsSaved');
+        toast(t('web.settings.wallpaperEffectsSaved'), 'ok');
+      })
+      .catch(function (error) {
+        if (status) {
+          status.textContent = t('web.settings.wallpaperEffectsFailed', { message: error.message });
+        }
+        showError(error, t('web.settings.save_error'));
+      });
+  }
+
   function bindSettings() {
+    var wpForm = $('webWallpaperEffectsForm');
+    if (wpForm) {
+      wpForm.addEventListener('submit', function (event) {
+        event.preventDefault();
+        saveWebWallpaperEffects();
+      });
+    }
     var clockForm = $('webClockForm');
     if (clockForm) {
       clockForm.addEventListener('submit', function (event) {
@@ -11792,6 +13864,50 @@
       pictureForm.addEventListener('submit', function (event) {
         event.preventDefault();
         saveWebPicture();
+      });
+    }
+    bindLedEvents();
+    bindSwitchSfxEvents();
+    var bootIntroForm = $('webBootIntroForm');
+    if (bootIntroForm) {
+      bootIntroForm.addEventListener('submit', function (event) {
+        event.preventDefault();
+        saveBootIntro();
+      });
+    }
+    if ($('webBootIntroMode')) $('webBootIntroMode').addEventListener('change', syncBootIntroUi);
+    if ($('webBootIntroVolMode')) $('webBootIntroVolMode').addEventListener('change', syncBootIntroUi);
+    if ($('webBootIntroVol')) $('webBootIntroVol').addEventListener('input', syncBootIntroUi);
+    var bootBiosBtn = $('webBootBiosUpload');
+    var bootBiosInput = $('webBootBiosInput');
+    if (bootBiosBtn && bootBiosInput) {
+      bootBiosBtn.addEventListener('click', function () {
+        if (!isWritable()) {
+          toast(t('web.settings.readonly'), 'warn');
+          return;
+        }
+        bootBiosInput.value = '';
+        bootBiosInput.click();
+      });
+      bootBiosInput.addEventListener('change', function () {
+        var file = bootBiosInput.files && bootBiosInput.files[0];
+        if (file) uploadBootBios(file);
+      });
+    }
+    var bootMaskBtn = $('webBootMaskUpload');
+    var bootMaskInput = $('webBootMaskInput');
+    if (bootMaskBtn && bootMaskInput) {
+      bootMaskBtn.addEventListener('click', function () {
+        if (!isWritable()) {
+          toast(t('web.settings.readonly'), 'warn');
+          return;
+        }
+        bootMaskInput.value = '';
+        bootMaskInput.click();
+      });
+      bootMaskInput.addEventListener('change', function () {
+        var file = bootMaskInput.files && bootMaskInput.files[0];
+        if (file) uploadBootMask(file);
       });
     }
     var autoWifiForm = $('webAutoWifiForm');
@@ -12607,6 +14723,263 @@
     });
   }
 
+  // ------------------------------------------------------------------ 截图
+  // 掌机端把整屏存进 `Screenshots/<机种>/<游戏>/`；这里只负责看：分组缩略图、
+  // 大图翻页、下载、删除。缩略图是设备侧的私有缓存，接口缺失时回退加载原图。
+
+  function shotState() {
+    if (!state.shotsView) {
+      state.shotsView = { query: '', sort: 'recent', flat: [], at: -1 };
+    }
+    return state.shotsView;
+  }
+
+  function loadShots() {
+    return api('/api/shots')
+      .then(function (data) {
+        state.shots = data || { total: 0, bytes: 0, groups: [] };
+        renderShots();
+      })
+      .catch(function (error) {
+        showError(error, t('web.shots.loadError'));
+      });
+  }
+
+  // `2026-12-13_22-31-05` → `2026-12-13 22:31`；文件名本身就是设备本地时间。
+  function fmtShotStamp(stamp) {
+    var text = String(stamp || '');
+    var at = text.indexOf('_');
+    if (at < 0) return text;
+    return text.slice(0, at) + ' ' + text.slice(at + 1, at + 6);
+  }
+
+  function shotGroups() {
+    var view = shotState();
+    var source = (state.shots && state.shots.groups) || [];
+    var query = view.query.trim().toLowerCase();
+    var groups = [];
+    for (var index = 0; index < source.length; index += 1) {
+      var group = source[index];
+      if (query) {
+        var haystack = String(group.platform + ' ' + group.game).toLowerCase();
+        if (haystack.indexOf(query) < 0) continue;
+      }
+      groups.push(group);
+    }
+    if (view.sort === 'game') {
+      groups.sort(function (left, right) {
+        return String(left.game).localeCompare(String(right.game)) ||
+          String(left.platform).localeCompare(String(right.platform));
+      });
+    } else if (view.sort === 'platform') {
+      groups.sort(function (left, right) {
+        return String(left.platform).localeCompare(String(right.platform)) ||
+          String(left.game).localeCompare(String(right.game));
+      });
+    }
+    return groups;
+  }
+
+  function renderShots() {
+    var container = $('shotsList');
+    if (!container) return;
+    var summary = $('shotsSummary');
+    var all = (state.shots && state.shots.groups) || [];
+    var total = (state.shots && state.shots.total) || 0;
+    var bytes = (state.shots && state.shots.bytes) || 0;
+    if (summary) {
+      summary.textContent = total
+        ? t('web.shots.summary', { total: total, size: fmtBytes(bytes) })
+        : t('web.shots.empty');
+    }
+    if (!all.length) {
+      container.innerHTML = '<div class="empty">' + esc(t('web.shots.empty')) + '</div>';
+      shotState().flat = [];
+      return;
+    }
+    var groups = shotGroups();
+    if (!groups.length) {
+      container.innerHTML = '<div class="empty">' + esc(t('web.shots.noneMatch')) + '</div>';
+      shotState().flat = [];
+      return;
+    }
+    var flat = [];
+    var html = '';
+    if (state.shots && state.shots.truncated) {
+      html += '<p class="hint">' + esc(t('web.shots.truncated')) + '</p>';
+    }
+    for (var groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
+      var group = groups[groupIndex];
+      html +=
+        '<section class="shot-group">' +
+        '<header class="shot-group-head">' +
+        '<span class="pill">' + esc(group.platform) + '</span>' +
+        '<b class="shot-group-title">' + esc(group.game) + '</b>' +
+        '<span class="muted small">' +
+        esc(t('web.shots.groupCount', { count: group.count, size: fmtBytes(group.bytes) })) +
+        '</span>' +
+        '</header><div class="shot-grid">';
+      for (var shotIndex = 0; shotIndex < group.shots.length; shotIndex += 1) {
+        var shot = group.shots[shotIndex];
+        flat.push({ shot: shot, platform: group.platform, game: group.game });
+        var stamp = fmtShotStamp(shot.stamp);
+        html +=
+          '<button class="shot-tile" type="button" data-shot="' + (flat.length - 1) +
+          '" title="' + esc(stamp) + '">' +
+          '<img loading="lazy" decoding="async" src="' + esc(shot.thumb) +
+          '" data-full="' + esc(shot.url) + '" alt="">' +
+          '<span class="shot-stamp">' + esc(stamp) + '</span>' +
+          '</button>';
+      }
+      html += '</div></section>';
+    }
+    container.innerHTML = html;
+    shotState().flat = flat;
+  }
+
+  function openShot(index) {
+    var view = shotState();
+    if (index < 0 || index >= view.flat.length) return;
+    var entry = view.flat[index];
+    var viewer = $('shotViewer');
+    var image = $('shotViewerImage');
+    if (!viewer || !image) return;
+    view.at = index;
+    image.src = entry.shot.url;
+    image.alt = entry.game + ' ' + entry.shot.stamp;
+    var meta = $('shotViewerMeta');
+    if (meta) {
+      meta.textContent =
+        entry.platform + ' · ' + entry.game + ' · ' + fmtShotStamp(entry.shot.stamp) +
+        ' · ' + fmtBytes(entry.shot.size);
+    }
+    var download = $('shotDownload');
+    if (download) {
+      download.href = entry.shot.url;
+      download.setAttribute('download', entry.shot.name);
+    }
+    var remove = $('shotDelete');
+    if (remove) remove.disabled = !isWritable();
+    viewer.classList.remove('hidden');
+    document.body.classList.add('shot-open');
+  }
+
+  function closeShot() {
+    var viewer = $('shotViewer');
+    if (!viewer || viewer.classList.contains('hidden')) return;
+    viewer.classList.add('hidden');
+    document.body.classList.remove('shot-open');
+    shotState().at = -1;
+  }
+
+  function stepShot(delta) {
+    var view = shotState();
+    if (view.at < 0) return;
+    var next = view.at + delta;
+    if (next < 0 || next >= view.flat.length) return;
+    openShot(next);
+  }
+
+  function deleteShot() {
+    var view = shotState();
+    var entry = view.flat[view.at];
+    if (!entry || !isWritable()) return;
+    if (!window.confirm(t('web.shots.deleteConfirm'))) return;
+    apiWrite('/api/shots/delete', { paths: [entry.shot.path] })
+      .then(function (body) {
+        if (body && body.deleted) {
+          toast(t('web.shots.deleteDone'), 'ok');
+          closeShot();
+          loadShots();
+          return;
+        }
+        var reason = body && body.failed && body.failed[0] ? body.failed[0].error : '';
+        toast(reason || t('web.shots.loadError'), 'error', 6000);
+      })
+      .catch(function (error) {
+        showError(error, t('web.shots.loadError'));
+      });
+  }
+
+  function bindShots() {
+    var refresh = $('refreshShots');
+    if (refresh) {
+      refresh.addEventListener('click', function () {
+        loadShots();
+      });
+    }
+    var search = $('shotsSearch');
+    if (search) {
+      search.addEventListener('input', function () {
+        shotState().query = this.value;
+        renderShots();
+      });
+    }
+    var sort = $('shotsSort');
+    if (sort) {
+      sort.addEventListener('change', function () {
+        shotState().sort = this.value;
+        renderShots();
+      });
+    }
+    var list = $('shotsList');
+    if (list) {
+      list.addEventListener('click', function (event) {
+        var tile = event.target.closest ? event.target.closest('[data-shot]') : null;
+        if (!tile) return;
+        openShot(Number(tile.getAttribute('data-shot')));
+      });
+      // 缩略图只是缓存：404 的时候回退加载原图。error 事件不冒泡，用捕获。
+      list.addEventListener(
+        'error',
+        function (event) {
+          var image = event.target;
+          if (!image || image.tagName !== 'IMG') return;
+          var full = image.getAttribute('data-full');
+          if (!full || image.getAttribute('src') === full) return;
+          image.src = full;
+        },
+        true
+      );
+    }
+    var viewer = $('shotViewer');
+    if (viewer) {
+      viewer.addEventListener('click', function (event) {
+        if (event.target && event.target.getAttribute && event.target.getAttribute('data-shot-close')) {
+          closeShot();
+        }
+      });
+    }
+    var previous = $('shotPrev');
+    if (previous) {
+      previous.addEventListener('click', function () {
+        stepShot(-1);
+      });
+    }
+    var next = $('shotNext');
+    if (next) {
+      next.addEventListener('click', function () {
+        stepShot(1);
+      });
+    }
+    var remove = $('shotDelete');
+    if (remove) remove.addEventListener('click', deleteShot);
+    document.addEventListener('keydown', function (event) {
+      var panel = $('shotViewer');
+      if (!panel || panel.classList.contains('hidden')) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeShot();
+      } else if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        stepShot(-1);
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        stepShot(1);
+      }
+    });
+  }
+
   function bindRefreshButtons() {
     $('refreshSaves').addEventListener('click', function () {
       $('savesSummary').textContent = t('web.common.reading');
@@ -12718,6 +15091,14 @@
 
   function bindUpgrade() {
     if ($('upgradeUpload')) $('upgradeUpload').addEventListener('click', uploadUpgrade);
+  }
+
+  function bindPageUpdate() {
+    var button = $('webUpdateRefresh');
+    if (!button) return;
+    button.addEventListener('click', function () {
+      window.location.reload();
+    });
   }
 
   // ------------------------------------------------------------- 扩展包
@@ -13317,8 +15698,10 @@
     bindLinkTrust();
     bindLogLevel();
     bindRefreshButtons();
+    bindShots();
     bindScan();
     bindUpgrade();
+    bindPageUpdate();
     bindLogExport();
     bindPacks();
     bindSettings();

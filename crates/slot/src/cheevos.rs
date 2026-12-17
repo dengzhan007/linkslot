@@ -124,6 +124,19 @@ pub fn load_for_stem(root: &Path, platform: &str, stem: &str) -> Result<Option<G
 /// and an old definition with an empty sha256 is still accepted as a fallback.
 /// A stem-named definition whose sha256 disagrees with the live ROM is refused,
 /// so two different dumps cannot accidentally share a name-based definition.
+/// Fast check whether any achievement definition JSON exists for `platform`,
+/// so game launch avoids hashing the full ROM on the main thread when no
+/// achievement pack is installed for that platform.
+pub fn has_defs(root: &Path, platform: &str) -> bool {
+    let Ok(entries) = std::fs::read_dir(defs_dir(root, platform)) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let path = entry.path();
+        path.extension().and_then(|ext| ext.to_str()) == Some("json") && path.is_file()
+    })
+}
+
 pub fn load_for_game(
     root: &Path,
     platform: &str,

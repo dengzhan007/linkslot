@@ -1,4 +1,5 @@
 mod alsa;
+mod bgm;
 #[cfg(feature = "host")]
 mod host;
 mod pacer;
@@ -7,9 +8,11 @@ mod sfx;
 mod silence;
 mod sink;
 mod stub;
+pub mod switch_sfx;
 pub mod volume;
 
 pub use alsa::AlsaSink;
+pub use bgm::{unpack_rhythm_sample, scan_bgm_dir, scan_bgm_tracks_for_platform, BgmDesired, BgmPlayer};
 #[cfg(feature = "host")]
 pub use host::HostAudio;
 pub use pacer::Pacer;
@@ -20,6 +23,25 @@ pub use sink::{AudioError, AudioSink};
 pub use stub::StubSink;
 
 pub const OUTPUT_HZ: u32 = 48_000;
+
+/// A handle that asks the deferred sink to reopen its ALSA PCM.
+///
+/// Bluetooth routing writes `$HOME/.asoundrc` from the device script; the
+/// already-open PCM keeps pointing at the old device until it is reopened.
+/// The handle is cloneable and non-blocking: the worker owns the real sink and
+/// performs the (possibly slow) reopen off the UI thread.
+#[derive(Clone)]
+pub struct AudioControl {
+    tx: std::sync::mpsc::Sender<()>,
+}
+
+impl AudioControl {
+    /// Reopen the output with the current ALSA config. No-op if the worker is
+    /// already gone.
+    pub fn reopen(&self) {
+        let _ = self.tx.send(());
+    }
+}
 
 /// The Game Boy Advance's core sample rate. The sink itself runs at
 /// [`OUTPUT_HZ`]; this is kept for callers that name the core rate directly.
@@ -41,6 +63,7 @@ pub fn opened_sink() -> Box<dyn AudioSink> {
 /// then the ring is silent; nothing is playing that early.
 pub struct DeferredSink {
     ring: std::sync::Arc<Ring>,
+    control: AudioControl,
 }
 
 impl AudioSink for DeferredSink {
@@ -51,6 +74,10 @@ impl AudioSink for DeferredSink {
     fn ring(&self) -> std::sync::Arc<Ring> {
         self.ring.clone()
     }
+
+    fn control(&self) -> Option<AudioControl> {
+        Some(self.control.clone())
+    }
 }
 
 /// Hand the caller a ring-only sink and start opening the real device on a
@@ -58,30 +85,42 @@ impl AudioSink for DeferredSink {
 ///
 /// Keeping the open off the boot thread means a slow ALSA start can never
 /// delay the menu; the fallback (spawn failed) opens synchronously as before.
+/// The worker also answers [`AudioControl::reopen`] after a Bluetooth route
+/// change.
 pub fn deferred_opened_sink() -> Box<dyn AudioSink> {
     let mut sink = open_sink();
     let ring = sink.ring();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let control = AudioControl { tx };
     let spawned = std::thread::Builder::new()
         .name("slot-audio-open".into())
         .spawn(move || {
             let started = std::time::Instant::now();
             if let Err(e) = sink.open(OUTPUT_HZ) {
                 eprintln!("slot: audio: {e}");
-                return;
+            } else {
+                eprintln!(
+                    "slot: audio: opened in {:.0} ms",
+                    started.elapsed().as_secs_f64() * 1e3
+                );
             }
-            eprintln!(
-                "slot: audio: opened in {:.0} ms",
-                started.elapsed().as_secs_f64() * 1e3
-            );
-            // The sink owns the playback thread; parking keeps its Drop away.
-            loop {
-                std::thread::park();
+            // The sink owns the playback thread; the channel keeps its Drop
+            // away and lets the UI request a reopen after a route change.
+            while rx.recv().is_ok() {
+                let started = std::time::Instant::now();
+                match sink.open(OUTPUT_HZ) {
+                    Ok(()) => eprintln!(
+                        "slot: audio: reopened in {:.0} ms",
+                        started.elapsed().as_secs_f64() * 1e3
+                    ),
+                    Err(e) => eprintln!("slot: audio: reopen: {e}"),
+                }
             }
         });
     if spawned.is_err() {
         return opened_sink();
     }
-    Box::new(DeferredSink { ring })
+    Box::new(DeferredSink { ring, control })
 }
 
 #[cfg(feature = "host")]

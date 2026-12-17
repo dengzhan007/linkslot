@@ -144,10 +144,16 @@ impl Client {
     }
 
     fn fill(&self, command: &mut Command, args: &[OsString]) {
-        command.args(ENGINE_GLOBAL_ARGS);
+        // The engine reads argv[1] as the command, so its "generic" flags have to
+        // follow the subcommand — the same order the frontend builds in
+        // `SyncRequest::argv`.  Putting `--profile` first made every call die
+        // with `未知命令 "--profile"`: `post-sync` (playtime + achievements)
+        // and `mods test` then failed silently, because their stderr is not
+        // kept anywhere.
         for arg in args {
             command.arg(arg);
         }
+        command.args(ENGINE_GLOBAL_ARGS);
         if let Some(config) = &self.config {
             command.arg("--config").arg(config);
         }
@@ -495,6 +501,9 @@ mod tests {
         let _ = client.config_show();
         let recorded = std::fs::read_to_string(&args_file).unwrap_or_default();
         let recorded: Vec<&str> = recorded.lines().collect();
+        // The command must come first: the engine resolves argv[1] as the
+        // subcommand and rejects a leading `--profile` outright.
+        assert_eq!(recorded.first().copied(), Some("config"), "argv was {recorded:?}");
         assert!(
             recorded.windows(2).any(|pair| pair == ["--profile", "linkslot"]),
             "argv was {recorded:?}"

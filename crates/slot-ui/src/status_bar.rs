@@ -22,11 +22,23 @@ pub const STATUS_MARGIN: f32 = 24.0;
 const CLUSTER_GAP: f32 = 14.0;
 /// The Wi-Fi icon's nominal size (square).
 pub const WIFI_PX: f32 = 22.0;
+/// The Bluetooth icon's nominal size (square).
+pub const BT_PX: f32 = 22.0;
 /// A dimmed Wi-Fi icon means "not associated".
 const WIFI_OFF_ALPHA: f32 = 0.28;
 
-const BAR: [f32; 4] = [0x16 as f32 / 255.0, 0x16 as f32 / 255.0, 0x19 as f32 / 255.0, 1.0];
-const BAR_EDGE: [f32; 4] = [0x3a as f32 / 255.0, 0x3a as f32 / 255.0, 0x42 as f32 / 255.0, 1.0];
+const BAR: [f32; 4] = [
+    0x16 as f32 / 255.0,
+    0x16 as f32 / 255.0,
+    0x19 as f32 / 255.0,
+    1.0,
+];
+const BAR_EDGE: [f32; 4] = [
+    0x3a as f32 / 255.0,
+    0x3a as f32 / 255.0,
+    0x42 as f32 / 255.0,
+    1.0,
+];
 
 /// The faces the header needs, owned by the caller (the `slot` app).
 #[derive(Clone, Copy, Debug, Default)]
@@ -37,6 +49,10 @@ pub struct StatusBar {
     pub bolt: Option<TexId>,
     pub wifi: Option<(TexId, u32, u32)>,
     pub wifi_on: bool,
+    /// Drawn only while `bt_on`; Bluetooth has no dimmed "off" state because
+    /// the user reads the icon as "the radio is on".
+    pub bt: Option<(TexId, u32, u32)>,
+    pub bt_on: bool,
 }
 
 impl StatusBar {
@@ -56,20 +72,15 @@ impl StatusBar {
         let gauge = gauge_width(self.percent);
         let battery_x = out_w() as f32 - STATUS_MARGIN - gauge;
         let gauge_y = y + 7.0;
-        draw_gauge(battery_x, gauge_y, self.battery, self.percent, self.bolt, out);
-        if let Some((tex, w, h)) = self.wifi {
-            // Centre the square icon face on the gauge's centre line.  Pinning
-            // it to a fixed y left it hanging below the battery, which is what
-            // the menu page showed.
-            out.push(Draw::Tex {
-                x: battery_x - CLUSTER_GAP - w as f32,
-                y: gauge_y + (GAUGE_H - h as f32) / 2.0,
-                w: w as f32,
-                h: h as f32,
-                tex,
-                alpha: if self.wifi_on { 1.0 } else { WIFI_OFF_ALPHA },
-            });
-        }
+        draw_gauge(
+            battery_x,
+            gauge_y,
+            self.battery,
+            self.percent,
+            self.bolt,
+            out,
+        );
+        self.draw_icons(battery_x, gauge_y + GAUGE_H / 2.0, out);
     }
 
     pub fn draw(&self, out: &mut Vec<Draw>) {
@@ -102,16 +113,68 @@ impl StatusBar {
             out,
         );
 
+        self.draw_icons(battery_x, STATUS_H / 2.0, out);
+    }
+
+    /// Clock and battery for the in-game menu's top-right corner.  The menu
+    /// title owns the left side, so only the two pieces the player asked for
+    /// are drawn: no Wi-Fi/Bluetooth icons and no full header band.
+    pub fn draw_corner(&self, out: &mut Vec<Draw>) {
+        let gauge = gauge_width(self.percent);
+        let battery_x = out_w() as f32 - STATUS_MARGIN - gauge;
+        // The shelf header's baselines: clock top 4, gauge top 13 in the 36 px
+        // band.  Reusing them keeps the in-game menu from looking detached.
+        let y = (STATUS_H - HINT_H as f32) / 2.0;
+        draw_gauge(
+            battery_x,
+            (STATUS_H - GAUGE_H) / 2.0,
+            self.battery,
+            self.percent,
+            self.bolt,
+            out,
+        );
+        if let Some(tex) = self.clock.face {
+            // Same top-left anchor as the shelf header.
+            out.push(Draw::Tex {
+                x: STATUS_MARGIN,
+                y,
+                w: self.clock.w as f32,
+                h: self.clock.h as f32,
+                tex,
+                alpha: 1.0,
+            });
+        }
+    }
+
+    /// Icons sit right-to-left before the battery: Bluetooth, then Wi-Fi.
+    /// Shared by the shelf header and the compact system-menu bar so the two
+    /// cannot drift apart.
+    fn draw_icons(&self, right: f32, centre_y: f32, out: &mut Vec<Draw>) {
+        let mut right = right;
         if let Some((tex, w, h)) = self.wifi {
-            let x = battery_x - CLUSTER_GAP - w as f32;
+            let x = right - CLUSTER_GAP - w as f32;
             out.push(Draw::Tex {
                 x,
-                y: (STATUS_H - h as f32) / 2.0,
+                y: centre_y - h as f32 / 2.0,
                 w: w as f32,
                 h: h as f32,
                 tex,
                 alpha: if self.wifi_on { 1.0 } else { WIFI_OFF_ALPHA },
             });
+            right = x;
+        }
+        if self.bt_on {
+            if let Some((tex, w, h)) = self.bt {
+                let x = right - CLUSTER_GAP - w as f32;
+                out.push(Draw::Tex {
+                    x,
+                    y: centre_y - h as f32 / 2.0,
+                    w: w as f32,
+                    h: h as f32,
+                    tex,
+                    alpha: 1.0,
+                });
+            }
         }
     }
 }
@@ -185,4 +248,58 @@ pub fn wifi_face(px: f32, colour: [u8; 3]) -> CartFace {
         }
     }
     CartFace { rgba, w, h }
+}
+
+/// Rasterise the Bluetooth rune for the header: a vertical stem with the two
+/// crossed diagonals, matching the quick-menu glyph.
+pub fn bt_face(px: f32, colour: [u8; 3]) -> CartFace {
+    let size = px.clamp(8.0, 64.0) as u32;
+    let (w, h) = (size, size);
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    let scale = size as f32 / 32.0;
+    let stroke = (3.0 * scale).max(1.2);
+    let half = stroke / 2.0;
+    let point = |x: f32, y: f32| (x * scale, y * scale);
+    let p = [
+        point(16.0, 4.0),
+        point(16.0, 28.0),
+        point(25.0, 11.0),
+        point(7.0, 23.0),
+        point(25.0, 23.0),
+        point(7.0, 11.0),
+    ];
+    // (a, b) index pairs into `p`.
+    let segments = [(0, 1), (0, 2), (2, 3), (1, 4), (4, 5)];
+
+    for y in 0..h {
+        for x in 0..w {
+            let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let mut nearest = f32::MAX;
+            for (a, b) in segments {
+                nearest = nearest.min(segment_distance(cx, cy, p[a].0, p[a].1, p[b].0, p[b].1));
+            }
+            let cover = (1.0 - (nearest - half).max(0.0)).clamp(0.0, 1.0);
+            if cover <= 0.0 {
+                continue;
+            }
+            let alpha = (cover * 255.0).round() as u8;
+            let i = ((y * w + x) * 4) as usize;
+            rgba[i] = colour[0];
+            rgba[i + 1] = colour[1];
+            rgba[i + 2] = colour[2];
+            rgba[i + 3] = alpha;
+        }
+    }
+    CartFace { rgba, w, h }
+}
+
+fn segment_distance(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let (dx, dy) = (bx - ax, by - ay);
+    let len = dx * dx + dy * dy;
+    if len <= f32::EPSILON {
+        return ((px - ax).powi(2) + (py - ay).powi(2)).sqrt();
+    }
+    let t = (((px - ax) * dx + (py - ay) * dy) / len).clamp(0.0, 1.0);
+    let (qx, qy) = (ax + dx * t, ay + dy * t);
+    ((px - qx).powi(2) + (py - qy).powi(2)).sqrt()
 }

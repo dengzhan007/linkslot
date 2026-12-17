@@ -51,6 +51,10 @@ fn bind_key(a: &mut App, key: Btn) {
 }
 
 fn open_at(a: &mut App, row: QuickRow) {
+    if QuickRow::CONTROL_PLATFORMS.contains(&row) || QuickRow::CONTROLS.contains(&row) {
+        open_builtin_mapping(a, row);
+        return;
+    }
     let mut path = Vec::new();
     let mut current = row;
     while let Some(parent) = current.parent() {
@@ -70,6 +74,35 @@ fn open_at(a: &mut App, row: QuickRow) {
         }
         press(a, Btn::A);
     }
+    for _ in 0..row.position() {
+        press(a, Btn::Down);
+    }
+    assert_eq!(a.quick_menu(), Some(row), "the bar never reached {row:?}");
+}
+
+/// 设置 → 按键与手柄 → 手柄管理 → 内置手柄 → 按键映射.
+///
+/// The mapping rows no longer hang directly off `按键与手柄`; they are one
+/// controller selection deeper now.
+fn open_builtin_mapping(a: &mut App, row: QuickRow) {
+    while a.quick_menu().is_some() {
+        a.apply(Action::GbaDown(Btn::B));
+    }
+    a.apply(Action::QuickMenu);
+    for _ in 0..QuickRow::ButtonSettings.position() {
+        press(a, Btn::Down);
+    }
+    press(a, Btn::A); // enter 按键与手柄
+    press(a, Btn::A); // open 手柄管理
+    press(a, Btn::A); // built-in controller -> platform list
+    if QuickRow::CONTROL_PLATFORMS.contains(&row) {
+        for _ in 0..row.position() {
+            press(a, Btn::Down);
+        }
+        assert_eq!(a.quick_menu(), Some(row), "the bar never reached {row:?}");
+        return;
+    }
+    press(a, Btn::A); // default platform -> mapping rows
     for _ in 0..row.position() {
         press(a, Btn::Down);
     }
@@ -201,7 +234,7 @@ fn the_hotspot_band_page_writes_the_compatible_choice() {
     let (d, mut a, _) = on_carousel();
     open_at(&mut a, QuickRow::Network);
     press(&mut a, Btn::A);
-    for _ in 0..5 {
+    for _ in 0..6 {
         press(&mut a, Btn::Down);
     }
     assert_eq!(a.quick_menu(), Some(QuickRow::HotspotBand));
@@ -610,6 +643,43 @@ fn a_shortcut_capture_waits_for_the_confirm_panel() {
     );
 }
 
+/// 「快捷键一览」读的是当前映射，不是出厂表：把保存状态改成 START 之后，
+/// 这一页必须跟着换，旧组合不能再出现。
+#[test]
+fn the_help_page_follows_a_remapped_shortcut() {
+    let (_d, mut a, _) = on_carousel();
+
+    open_at(&mut a, QuickRow::Shortcuts);
+    press(&mut a, Btn::A);
+    let (title, rows, _) = a.utility_text().expect("the help page did not open");
+    assert_eq!(title, "快捷键一览");
+    assert!(
+        rows.iter().any(|row| row.contains("即时存档：SEL+R1")),
+        "the default save-state chord is missing: {rows:?}"
+    );
+    // 主界面那两行也是实时值（默认 L1/R1 切架）。
+    assert!(
+        rows.iter().any(|row| row.contains("L1 / R1 切换卡带架")),
+        "the default shelf keys are missing: {rows:?}"
+    );
+    a.apply(Action::GbaDown(Btn::B));
+
+    open_at(&mut a, QuickRow::ShortcutSaveState);
+    bind_key(&mut a, Btn::Start);
+
+    open_at(&mut a, QuickRow::Shortcuts);
+    press(&mut a, Btn::A);
+    let (_, rows, _) = a.utility_text().expect("the help page did not open");
+    assert!(
+        rows.iter().any(|row| row.contains("即时存档：START")),
+        "the help page still shows the factory chord: {rows:?}"
+    );
+    assert!(
+        !rows.iter().any(|row| row.contains("SEL+R1")),
+        "the old chord is still on the page: {rows:?}"
+    );
+}
+
 /// 恢复默认按键: the machine page drops its own map and follows the fallback
 /// again, and the machine list says so before and after.
 #[test]
@@ -711,12 +781,9 @@ fn shortcut_rows_cycle_the_select_chord_and_write_the_shortcut_config() {
 #[test]
 fn game_button_rows_remap_the_in_game_controls() {
     let (d, mut a, _) = on_carousel();
-    open_at(&mut a, QuickRow::ButtonLayout);
+    open_at(&mut a, QuickRow::ControlPlatformDefault);
     press(&mut a, Btn::A);
-    // 按键映射 opens the 机种 list; the fallback entry is the global map the
-    // old single-page editor used to show.
-    assert_eq!(a.quick_menu(), Some(QuickRow::ControlPlatformDefault));
-    press(&mut a, Btn::A);
+    // 机种 → the fallback mapping page.
     assert_eq!(a.quick_menu(), Some(QuickRow::ControlUp));
     assert_eq!(
         a.quick_value(QuickRow::ControlUp),
@@ -943,21 +1010,45 @@ fn the_game_page_flips_turbo_and_rewind_and_saves_each() {
     open_at(&mut a, QuickRow::Rewind);
     let card = |d: &TempDir| {
         let s = read_slot_state(d.path());
-        (s.turbo, s.rewind)
+        (s.any_turbo(), s.rewind)
     };
     assert_eq!(card(&d), (false, true));
-    assert!(!a.turbo(), "turbo is on by default");
+    assert!(!a.turbo_for(Platform::Gba), "turbo is on by default");
     press(&mut a, Btn::Right);
     assert_eq!(card(&d), (false, false));
     assert!(!a.may_rewind(), "rewind still offered with it off");
-    // Turbo lives on the 按键 page now.
+
+    // Turbo lives one page deeper now: 按键 → 连发 → 机种.
     open_at(&mut a, QuickRow::Turbo);
+    press(&mut a, Btn::A);
+    assert_eq!(a.quick_menu(), Some(QuickRow::TurboGba));
     press(&mut a, Btn::Right);
     assert_eq!(card(&d), (true, false));
-    assert!(a.turbo());
+    assert!(a.turbo_for(Platform::Gba));
+    assert_eq!(a.quick_value(QuickRow::TurboGba), Some(QuickValue::On));
+
+    // 每台机器一行，打开 GBA 不会顺手打开 GB / GBC / FC。
+    press(&mut a, Btn::Down);
+    press(&mut a, Btn::Right);
+    assert_eq!(a.quick_value(QuickRow::TurboGb), Some(QuickValue::On));
+    assert!(a.turbo_for(Platform::Gb));
+    assert!(!a.turbo_for(Platform::Gbc));
+    assert!(!a.turbo_for(Platform::Fc));
+    let saved = read_slot_state(d.path());
+    assert!(
+        saved.turbo_platform.keys().any(|id| id.as_str() == "GBA")
+            && saved.turbo_platform.keys().any(|id| id.as_str() == "GB"),
+        "{saved:?}"
+    );
+
+    press(&mut a, Btn::Left);
+    assert!(!a.turbo_for(Platform::Gb));
+    press(&mut a, Btn::Up);
     press(&mut a, Btn::Left);
     assert_eq!(card(&d), (false, false));
-    assert!(!a.turbo());
+    assert_eq!(a.quick_menu(), Some(QuickRow::TurboGba));
+    press(&mut a, Btn::B);
+    assert_eq!(a.quick_menu(), Some(QuickRow::Turbo));
     press(&mut a, Btn::B);
     assert_eq!(a.quick_menu(), Some(QuickRow::ButtonSettings));
 }
@@ -1033,6 +1124,8 @@ fn each_platform_keeps_its_own_shader_wraps_and_starts_on_grid_and_simpletex() {
         (Btn::Right, Shader::Dot, QuickValue::Dot),
         (Btn::Right, Shader::Halftone, QuickValue::Halftone),
         (Btn::Right, Shader::FourPass, QuickValue::FourPass),
+        (Btn::Right, Shader::Reflective, QuickValue::Reflective),
+        (Btn::Left, Shader::FourPass, QuickValue::FourPass),
         (Btn::Left, Shader::Halftone, QuickValue::Halftone),
         (Btn::Left, Shader::Dot, QuickValue::Dot),
         (Btn::Left, Shader::Grid, QuickValue::Grid),
@@ -1245,6 +1338,8 @@ fn fake_faces(a: &mut App) {
             (id(815), 160, 40),
             (id(816), 160, 40),
             (id(817), 160, 40),
+            (id(818), 160, 40),
+            (id(819), 160, 40),
         ],
         page_metas: std::array::from_fn(|i| (id(820 + i), 90, 20)),
         numbers: (0..7).map(|i| (id(830 + i), 18, 20)).collect(),
@@ -1545,11 +1640,29 @@ fn gb_palettes_cycles_auto_and_the_forty_eight_palettes() {
 }
 
 #[test]
+fn the_network_bluetooth_row_opens_the_bluetooth_page() {
+    let (_d, mut a, _) = on_carousel();
+    open_at(&mut a, QuickRow::Network);
+    press(&mut a, Btn::A);
+    press(&mut a, Btn::Down);
+    assert_eq!(a.quick_menu(), Some(QuickRow::Bluetooth));
+    press(&mut a, Btn::A);
+    assert!(
+        a.bt_ui.is_some(),
+        "A on the Bluetooth row did not open the Bluetooth page"
+    );
+    press(&mut a, Btn::B);
+    assert!(a.bt_ui.is_none(), "B did not leave the Bluetooth page");
+}
+
+#[test]
 fn the_network_page_opens_a_second_page_of_wifi_and_web() {
     let (_d, mut a, _) = on_carousel();
     open_at(&mut a, QuickRow::Network);
     press(&mut a, Btn::A);
     assert_eq!(a.quick_menu(), Some(QuickRow::Wifi));
+    press(&mut a, Btn::Down);
+    assert_eq!(a.quick_menu(), Some(QuickRow::Bluetooth));
     press(&mut a, Btn::Down);
     assert_eq!(a.quick_menu(), Some(QuickRow::Web));
     press(&mut a, Btn::B);
@@ -1559,12 +1672,13 @@ fn the_network_page_opens_a_second_page_of_wifi_and_web() {
 }
 
 #[test]
-fn the_network_page_has_sync_content_as_its_fourth_row() {
+fn the_network_page_has_sync_content_as_its_fifth_row() {
     let (_d, mut a, _) = on_carousel();
     open_at(&mut a, QuickRow::Network);
     press(&mut a, Btn::A);
     assert_eq!(a.quick_menu(), Some(QuickRow::Wifi));
     for expected in [
+        QuickRow::Bluetooth,
         QuickRow::Web,
         QuickRow::SyncStorage,
         QuickRow::SyncContent,
@@ -1578,21 +1692,20 @@ fn the_network_page_has_sync_content_as_its_fourth_row() {
     assert_eq!(
         a.quick_menu(),
         Some(QuickRow::Wifi),
-        "the six network rows should wrap"
+        "the seven network rows should wrap"
     );
-    // The main menu now has six rows; the three button pages live under
-    // 按键设置 and 日期/关于 live under 系统设置.
+    // The main menu has seven rows; 手柄 was appended after 系统.
     press(&mut a, Btn::B);
     assert_eq!(a.quick_menu(), Some(QuickRow::Network));
     press(&mut a, Btn::B);
     a.apply(Action::QuickMenu);
     let mut labels = Vec::new();
-    for _ in 0..6 {
+    for _ in 0..QuickRow::MAIN.len() {
         labels.push(a.quick_menu().expect("row").label(a.language()));
         press(&mut a, Btn::Down);
     }
     assert_eq!(a.quick_menu(), Some(QuickRow::MAIN[0]));
-    assert_eq!(labels.len(), 6);
+    assert_eq!(labels.len(), QuickRow::MAIN.len());
 }
 
 #[test]
@@ -2140,4 +2253,123 @@ fn cpu_perf_x_resets_current_platform_and_y_resets_all() {
     a.apply(Action::GbaDown(Btn::Y));
     assert_eq!(a.quick_value(QuickRow::CpuPerfGb).unwrap(), gb_default);
     assert_eq!(a.quick_value(QuickRow::CpuPerfGba).unwrap(), gba_default);
+}
+
+#[test]
+fn moving_between_cartridges_queues_the_shared_cart_sfx() {
+    let d = tmp_root_with_carts(&["Alpha", "Beta", "Gamma"]);
+    let mut a = common::boot(d.path());
+    assert_eq!(a.selected_stem(), Some("Alpha"));
+    assert!(a.take_cart_switch_sfx().is_none(), "boot is silent");
+
+    a.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(a.selected_stem(), Some("Beta"));
+    assert_eq!(
+        a.take_cart_switch_sfx(),
+        Some(None),
+        "GBA A → GBA B queues the configured shared cart sound"
+    );
+
+    a.apply(Action::GbaDown(Btn::Left));
+    assert_eq!(a.selected_stem(), Some("Alpha"));
+    assert_eq!(a.take_cart_switch_sfx(), Some(None), "B → A plays it too");
+
+    // Jumping by initial (Down = next letter) changes the selected cart as well.
+    a.apply(Action::GbaDown(Btn::Down));
+    assert_ne!(a.selected_stem(), Some("Alpha"));
+    assert_eq!(a.take_cart_switch_sfx(), Some(None));
+
+    // Switching to another rack is the platform-switch effect, not the cart tick.
+    a.take_switch_sfx();
+    a.apply(Action::GbaDown(Btn::R1));
+    assert_eq!(a.take_cart_switch_sfx(), None, "changing rack must not tick");
+}
+
+#[test]
+fn a_single_cart_shelf_does_not_tick_when_it_cannot_move() {
+    let d = tmp_root_with_carts(&["Solo"]);
+    let mut a = common::boot(d.path());
+    assert_eq!(a.selected_stem(), Some("Solo"));
+    assert_eq!(a.take_cart_switch_sfx(), None);
+    a.apply(Action::GbaDown(Btn::Right));
+    a.apply(Action::GbaDown(Btn::Left));
+    assert_eq!(a.selected_stem(), Some("Solo"));
+    assert_eq!(a.take_cart_switch_sfx(), None);
+}
+
+#[test]
+fn holding_a_direction_ticks_once_per_cart_the_repeat_moves_to() {
+    let d = tmp_root_with_carts(&["Alpha", "Beta", "Gamma", "Delta"]);
+    let mut a = common::boot(d.path());
+    a.apply_at(Action::GbaDown(Btn::Right), 1_000);
+    assert_eq!(a.selected_stem(), Some("Beta"));
+    assert_eq!(a.take_cart_switch_sfx(), Some(None), "the first step ticks");
+
+    // No repeat before REPEAT_DELAY_MS (400 ms): no new sound, same cart.
+    a.tick_ms(1_300);
+    a.update(1.0 / 60.0);
+    assert_eq!(a.selected_stem(), Some("Beta"));
+    assert_eq!(a.take_cart_switch_sfx(), None);
+
+    // Once the hold repeats and the shelf advances, one tick is queued.
+    a.tick_ms(1_400);
+    a.update(1.0 / 60.0);
+    // Shelves are sorted by name: Alpha, Beta, Delta, Gamma.
+    assert_eq!(a.selected_stem(), Some("Delta"));
+    assert_eq!(a.take_cart_switch_sfx(), Some(None));
+
+    // Releasing stops the repeat: no tick while the same cart stays selected.
+    a.apply_at(Action::GbaUp(Btn::Right), 1_420);
+    a.tick_ms(2_000);
+    a.update(1.0 / 60.0);
+    assert_eq!(a.selected_stem(), Some("Delta"));
+    assert_eq!(a.take_cart_switch_sfx(), None);
+}
+
+#[test]
+fn cart_switch_sfx_row_cycles_and_auditions_all_three_on_the_handheld() {
+    let (d, mut a, _clock) = on_carousel();
+    let before = slot::audio::switch_sfx::read_config(d.path());
+    assert!(before.enabled);
+    assert_eq!(before.active_profile_id, "platform");
+    assert_eq!(before.cart_sfx, "cart_tick");
+    assert_eq!(a.cart_sfx_display_label(), "轻咔");
+
+    open_at(&mut a, QuickRow::ShelfCartSfx);
+    assert_eq!(a.quick_menu(), Some(QuickRow::ShelfCartSfx));
+
+    press(&mut a, Btn::Right);
+    assert_eq!(a.cart_sfx_display_label(), "轻扫");
+    assert_eq!(a.take_cart_switch_sfx(), Some(Some("builtin:cart_slide")));
+    assert_eq!(
+        slot::audio::switch_sfx::read_config(d.path()).cart_sfx,
+        "cart_slide"
+    );
+
+    press(&mut a, Btn::Right);
+    assert_eq!(a.cart_sfx_display_label(), "复古轻点");
+    assert_eq!(a.take_cart_switch_sfx(), Some(Some("builtin:cart_blip")));
+
+    press(&mut a, Btn::Right);
+    assert_eq!(a.cart_sfx_display_label(), "关闭");
+    assert_eq!(a.take_cart_switch_sfx(), None, "关闭 is silent");
+    assert_eq!(slot::audio::switch_sfx::read_config(d.path()).cart_sfx, "off");
+
+    press(&mut a, Btn::Right);
+    assert_eq!(a.cart_sfx_display_label(), "轻咔");
+    assert_eq!(a.take_cart_switch_sfx(), Some(Some("builtin:cart_tick")));
+
+    press(&mut a, Btn::Left);
+    assert_eq!(a.cart_sfx_display_label(), "关闭");
+    assert_eq!(a.take_cart_switch_sfx(), None);
+
+    // A cycles forward just like Right.
+    press(&mut a, Btn::A);
+    assert_eq!(a.cart_sfx_display_label(), "轻咔");
+    assert_eq!(a.take_cart_switch_sfx(), Some(Some("builtin:cart_tick")));
+
+    let after = slot::audio::switch_sfx::read_config(d.path());
+    assert!(after.enabled, "the platform-switch master switch stays untouched");
+    assert_eq!(after.active_profile_id, "platform");
+    assert_eq!(after.volume, before.volume);
 }

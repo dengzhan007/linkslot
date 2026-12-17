@@ -48,32 +48,51 @@ bash build/aarch64-linux.sh
 - 从源码构建（推荐）：`LINKSAVE_SRC=/path/LinkSave build/dist.sh h700`；脚本会以
   `--profile linkslot --features tls-rustls` 构建
   `target-brick/aarch64-unknown-linux-gnu/linkslot/linksave`。
-- 用现成二进制：`LINKSAVE_BIN=/path/linksave build/dist.sh h700`。建议用 **LinkSave ≥ 0.0.6**：
-  出包脚本会检查 `--profile` / `--data-dir`，并提示缺失的 `http-backend` / `state-format`。
+- 用现成二进制：`LINKSAVE_BIN=/path/linksave build/dist.sh h700`。建议用 **LinkSave ≥ 0.0.9**：
+  出包脚本会检查 `--profile` / `--data-dir`，并提示缺失的 `http-backend` /
+  `state-format` / `s3-backend`。CI 与发布流程固定检出 LinkSave `v0.0.9`。
 - **即时存档 lane**（0.0.6 起）：前端在卡内找到 `<核心>_libretro.so`、且引擎
   `version --json` 含 `state-format` 时，自动给 `sync` 加 `--core-build <核心指纹>`
   （核心 `.so` 的 SHA-256 前 12 位）走共享 lane；找不到核心或旧引擎则回退默认私有 lane。
   首次从 0.0.5 及更早的云端升级时，旧 `state/<核心>/` 会触发一次 `state-format` 冲突，
   需在掌机上选方向导入（或者用 `--resolve state=download` 手工跑一次）。
+- **云端历史快照（0.0.9 起）**：普通 `sync` 在内容变化、要覆盖已有云端版本前，会先把
+  旧 `meta.json` 和全部旧文件写到 `<unit>/.linksave-history.<时间戳>-<id>/`，逐文件上传、
+  回读校验并写清单，确认完整后才提交新版本；强制覆盖仍写独立的 `.conflict.*` 备份。
+  `protocol: 1`、`layout: 2`、`meta.json` schema 2 与现有配置不变，但**首次覆盖同一游戏时
+  会多出上传/回读请求，云端也会多占一份完整旧版本**；直连 WebDAV/S3 不会自动清理历史快照，
+  `keep_remote` 也不阻止写入。server 0.3.9 可在 Web“历史与恢复”里固定/清理服务端历史。
+- **S3 兼容对象存储**（`kind = "s3"`）需要 **LinkSave ≥ 0.0.9**（`s3-backend` 特性）。
+  引擎支持 AWS S3、Cloudflare R2、Backblaze B2、MinIO 等；配置字段与示例见 LinkSave
+  的 `docs/CONFIG.md` §3.1。注意：**本版 linkSlot 的 Web 设置页、掌机同步选择器和插件
+  云端目录尚未接入 S3**，S3 配置目前应使用 LinkSave 命令行写在主配置 `[[storage]]` 里，
+  不要期待 linkSlot 的 Web 表单能编辑或展示它。
 - **HTTP 服务器同步**（`kind = "http"`，自建 `linksave-server`）需要 **LinkSave ≥ 0.0.4**
   （`http-backend` 特性）。出包脚本会检查特性字符串：缺了只提示，不阻断（WebDAV 仍可用）。
   服务器程序来自 LinkSave 仓库 `server/`（`go build -o bin/linksave-server ./cmd/linksave-server`），
-  发行包里也带 `linksave-server-v0.3.2-<平台>` 预编译二进制与飞牛 `.fpk`；0.3.1 起服务端
-  自带 Web 管理页（`http://主机:8788/`）和 SQLite 索引（`-index`，默认在程序旁）；0.3.2
-  起管理页支持按单元删除存档/缩略图，且默认监听 `0.0.0.0:8788`（未配认证会警告），
-  部署见 README 10.1.1。客户端 API 地址始终是 `http://主机:8788/v1`。
+  发行包里也带 `linksave-server-v0.3.9-<平台>` 预编译二进制（x86_64 / aarch64）与飞牛
+  `.fpk`。0.3.9 的服务端自带 Web 管理页（`http://主机:8788/`）、SQLite 索引
+  （`-index`，默认在程序旁，可 `-index off` 关闭）和 `/v1` API；管理页支持 WebDAV / S3
+  存储库、跨库同步、历史快照固定/清理/恢复、云端与本机冲突副本恢复、回收站恢复、
+  完整性校验/审计、整库导出/导入。客户端 API 地址始终是 `http://主机:8788/v1`。
+  **安全默认值（0.3.9 起）**：默认只监听 `127.0.0.1:8788`；绑定非回环地址（如
+  `-listen 0.0.0.0:8788`）时必须配置认证（`-username`，密码建议走
+  `LINKSAVE_SERVER_PASSWORD` 环境变量）或显式 `-allow-anonymous` /
+  `LINKSAVE_SERVER_ALLOW_ANONYMOUS=true`，否则拒绝启动。0.3.2–0.3.8 的“默认监听
+  `0.0.0.0`、未认证仅警告”已不适用；部署见 README 10.1.1。
 - 主机侧自测（不需要设备）：
   ```sh
   cargo build --manifest-path /path/LinkSave/Cargo.toml --features tls-rustls
-  /path/LinkSave/target/release/linksave version --json   # 需要 protocol 1 + profile + data-dir + http-backend + state-format
+  /path/LinkSave/target/release/linksave version --json   # 需要 protocol 1 + profile + data-dir + http-backend + s3-backend + state-format
 
   # 真实引擎 + 真实 HTTP 服务端的冒烟（Windows / Linux 都可）
   LINKSAVE_BIN=/path/LinkSave/target/release/linksave \
   LINKSAVE_SERVER_BIN=/path/linksave-server \
     cargo test -p slot --test web_endpoints -- --test-threads=1
   ```
-  设置 `LINKSAVE_SERVER_BIN` 时会额外跑「LinkSave 服务器」的配置/切换/测速、真实推拉往返，
-  以及（0.0.6+）共享 lane 的端到端测试。
+  推荐配套 LinkSave CLI `v0.0.9` 与 `linksave-server 0.3.9`；设置 `LINKSAVE_SERVER_BIN`
+  时会额外跑「LinkSave 服务器」的配置/切换/测速、真实推拉往返，以及（0.0.6+）共享 lane
+  的端到端测试。
 - 产物检查：
   ```sh
   file …/linksave                                        # 必须是 aarch64
@@ -89,6 +108,8 @@ bash build/aarch64-linux.sh
   密码建议用环境变量 `LINKSAVE_WEBDAV_PASSWORD`（旧名 `LINKSLOT_WEBDAV_PASSWORD` 仍兼容）。
 - 手持端行为：主界面选中卡带后长按 **Y 约 1.5 秒**触发 `linksave sync`；冲突时 UI 直接做
   “覆盖云端/覆盖本地”方向选择并自动备份被覆盖方。`push` / `pull` / `status` 保留给 PC/调试使用。
+  引擎 0.0.9 起，普通上传覆盖云端旧版本前会先写已校验的历史快照；长按 Y 的同步耗时和
+  云端占用可能上升（尚未做 H700 真机实测，以实际网络与存档大小为准）。
 - 注意：本仓库原有的 Windows 构建链（Rust + LLD + bullseye sysroot）**没有交叉 C 编译器**，
   直接编 `--features tls-rustls` 会卡在 ring；需要先按上面任一方式准备工具链。主机默认构建
   不支持 HTTPS，`url` 为 https 时会给出配置错误。

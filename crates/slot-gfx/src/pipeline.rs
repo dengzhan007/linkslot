@@ -11,8 +11,17 @@ pub const WHOLE_TEXTURE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 const DEFAULT_SRC_W: u32 = 240;
 const DEFAULT_SRC_H: u32 = 160;
 
+/// 最近一次真正绘制到主 FBO 的帧：屏幕漏光 pass 取它的源纹理、源尺寸和窗口矩形。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Present {
+    pub texture: gl::types::GLuint,
+    pub rect: [f32; 4],
+    pub source: (u32, u32),
+}
+
 pub struct GamePass {
     four_pass: std::cell::OnceCell<Result<crate::four_pass::FourPass, String>>,
+    last_present: Option<Present>,
     /// Compiled on the first frame that actually draws a game; the boot
     /// compositor only shows the shelf, so this (large) shader has no business
     /// being compiled there.
@@ -60,6 +69,7 @@ impl GamePass {
         );
         Ok(GamePass {
             four_pass: std::cell::OnceCell::new(),
+            last_present: None,
             prog: None,
             game,
             src_w,
@@ -156,6 +166,10 @@ impl GamePass {
 
     pub fn set_power(&mut self, t: f32) {
         self.power = t.clamp(0.0, 1.0);
+    }
+
+    pub(crate) fn last_present(&self) -> Option<Present> {
+        self.last_present
     }
 
     pub fn set_picture(&mut self, rect: [f32; 4]) {
@@ -285,6 +299,13 @@ impl GamePass {
         } else {
             crate::power::screen_rect(self.canvas, self.src_w, self.src_h, self.power)
         };
+        // Record the live rectangle even when FourPass renders through its own chain: the
+        // screen-glow pass is independent of the chosen LCD filter and reads this geometry.
+        self.last_present = Some(Present {
+            texture: tex,
+            rect: [x, y, w, h],
+            source: (self.src_w, self.src_h),
+        });
         if self.effect == ScreenEffect::FourPass && self.power > 0.0 {
             let chain = self.four_pass.get_or_init(|| {
                 eprintln!("slot: four-pass: initializing on first use");

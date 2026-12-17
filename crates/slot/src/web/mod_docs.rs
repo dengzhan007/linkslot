@@ -63,11 +63,11 @@ pub(crate) fn export(_shared: &crate::web::Shared, _request: &crate::web::http::
             if zip.start_file(*name, options).is_err()
                 || zip.write_all(content.as_bytes()).is_err()
             {
-                return Response::error(500, "无法生成 mod 开发文档包");
+                return Response::error(500, "无法生成插件开发文档包");
             }
         }
         if zip.finish().is_err() {
-            return Response::error(500, "无法生成 mod 开发文档包");
+            return Response::error(500, "无法生成插件开发文档包");
         }
     }
     Response::new(200, "application/zip", cursor.into_inner())
@@ -115,7 +115,7 @@ mod tests {
             .unwrap()
             .read_to_string(&mut text)
             .unwrap();
-        assert!(text.contains("Mod API 1.1"));
+        assert!(text.contains("插件 API 1.1"));
         assert!(
             !text.contains("{{version}}"),
             "the exported AI prompt must not contain a page-only placeholder"
@@ -135,7 +135,7 @@ mod tests {
             assert!(page.contains(needle), "the docs page is missing {needle}");
         }
         assert!(EXPORT_BRIDGE.contains("LinkSlotMod.request"));
-        assert!(EXPORT_AI.contains("Mod API 1.1"));
+        assert!(EXPORT_AI.contains("插件 API 1.1"));
     }
 
     #[test]

@@ -225,6 +225,76 @@ fn lerp(a: u8, b: u8, t: f32) -> u8 {
     (a as f32 + (b as f32 - a as f32) * t.clamp(0.0, 1.0)).round() as u8
 }
 
+/// The built-in cabinet scene: a panelled wall above a warm shelf board.
+///
+/// It is compiled into the binary instead of shipping as a card-side file, so
+/// an incremental update that only replaces `bin/linkslot` cannot lose it.
+const CABINET_WALLPAPER: &[u8] = include_bytes!("../assets/cabinet_wallpaper.png");
+
+/// First row of the shelf board in [`CABINET_WALLPAPER`] (a 720×480 frame).
+const CABINET_BOARD_TOP: f32 = 358.0;
+
+/// The board edge sits this far below the cartridge foot line on the baseline.
+/// The foot line comes from [`crate::shelf::cart_line`] — *not* from
+/// `chrome().cart_foot`, which the square canvas overrides (it centres the row
+/// between the title and the slot band).  Keeping the gap rather than a fixed
+/// fraction of the height is what makes the cartridges read as standing on the
+/// board on every canvas.
+const CABINET_BOARD_GAP: f32 = 17.0;
+
+/// Rasterise the built-in cabinet wallpaper for the current canvas.
+///
+/// The picture is remapped band by band instead of cover-cropped: the anchor
+/// lines move differently per class (341 px foot line on 640×480 and 720×480,
+/// 560 on the square canvas), and a plain `cover()` would leave the board edge
+/// 40 px away from the cartridges on a square panel and further still on 4:3
+/// panels taller than 480.
+///
+/// - the width is scaled to fill the canvas, so the 90 px wall grid keeps its
+///   proportions and nothing is cropped;
+/// - the wall band `0..CABINET_BOARD_TOP` is stretched onto `0..board_top`;
+/// - the board band `CABINET_BOARD_TOP..src_h` is stretched onto `board_top..h`.
+///
+/// On 720×480 both bands map 1:1, so the shipped frame comes out pixel for
+/// pixel unchanged.
+pub fn cabinet_wallpaper_face() -> UndoFace {
+    let (w, h) = (out_w(), out_h());
+    let Some((src, sw, sh)) = art::decode_bytes(CABINET_WALLPAPER) else {
+        // Compiled-in art cannot be corrupt; still, never panic on the boot path.
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for _ in 0..w * h {
+            rgba.extend_from_slice(&[0x1b, 0x1b, 0x1e, 0xff]);
+        }
+        return UndoFace { rgba, w, h };
+    };
+    let (sw_f, sh_f) = (sw as f32, sh as f32);
+    let h_f = h as f32;
+    let foot = crate::shelf::cart_line(crate::cart::CART_H as f32);
+    let board_top = (foot + CABINET_BOARD_GAP).clamp(1.0, (h_f - 1.0).max(1.0));
+    // Target row back onto the source frame, hinged at the board edge.
+    let source_y = |y: f32| {
+        if y <= board_top {
+            y * CABINET_BOARD_TOP / board_top
+        } else {
+            CABINET_BOARD_TOP + (y - board_top) * (sh_f - CABINET_BOARD_TOP) / (h_f - board_top)
+        }
+    };
+    let x_scale = w as f32 / sw_f;
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        let y0 = source_y(y as f32);
+        let y1 = source_y((y + 1) as f32).max(y0 + 0.001);
+        for x in 0..w {
+            let x0 = x as f32 / x_scale;
+            let x1 = (x + 1) as f32 / x_scale;
+            let px = art::box_average(&src, sw, sh, x0, y0, x1, y1);
+            let at = ((y * w + x) * 4) as usize;
+            rgba[at..at + 4].copy_from_slice(&px);
+        }
+    }
+    UndoFace { rgba, w, h }
+}
+
 /// The gold star's diameter as a fraction of the badge face side.  The shelf
 /// uses this to anchor the visible star (not its transparent rim padding) to
 /// the cartridge label's corner.
@@ -840,15 +910,94 @@ pub fn draw_backdrop(
     overlay: Option<TexId>,
     out: &mut Vec<Draw>,
 ) {
+    draw_backdrop_parallax(wallpaper, base, accent, kind, overlay, 0.0, None, out);
+}
+
+/// Same as [`draw_backdrop`], but shifts an active wallpaper horizontally by
+/// `scroll_px` (wrapping seamlessly across `out_w()`) so scrolling the shelf
+/// glides the backdrop with subtle parallax depth.
+/// Pre-baked smooth 2D elliptical studio vignette (transparent in the centre,
+/// softly darkening toward the left/right edges and corners) with 4×4 ordered
+/// dithering so 8-bit alpha never produces visible banding or vertical stripes.
+pub fn wallpaper_vignette_face() -> UndoFace {
+    const BAYER4: [[f32; 4]; 4] = [
+        [0.0 / 16.0, 8.0 / 16.0, 2.0 / 16.0, 10.0 / 16.0],
+        [12.0 / 16.0, 4.0 / 16.0, 14.0 / 16.0, 6.0 / 16.0],
+        [3.0 / 16.0, 11.0 / 16.0, 1.0 / 16.0, 9.0 / 16.0],
+        [15.0 / 16.0, 7.0 / 16.0, 13.0 / 16.0, 5.0 / 16.0],
+    ];
+    let w = out_w();
+    let h = out_h();
+    let mut face = UndoFace {
+        rgba: vec![0u8; (w * h * 4) as usize],
+        w,
+        h,
+    };
+    let wf = w.max(1) as f32;
+    let hf = h.max(1) as f32;
+    for y in 0..h {
+        let dy = ((y as f32 + 0.5) / hf - 0.46) * 2.0;
+        for x in 0..w {
+            let dx = ((x as f32 + 0.5) / wf - 0.5) * 2.0;
+            let r = (dx * dx + (dy * 0.45) * (dy * 0.45)).sqrt();
+            let t = ((r - 0.30) / 0.80).clamp(0.0, 1.0);
+            let smooth = t * t * (3.0 - 2.0 * t);
+            let dither = (BAYER4[(y & 3) as usize][(x & 3) as usize] - 0.5) / 255.0;
+            let a = ((0.44 * smooth + dither).clamp(0.0, 1.0) * 255.0).round() as u8;
+            let at = ((y * w + x) * 4) as usize;
+            face.rgba[at + 3] = a;
+        }
+    }
+    face
+}
+
+pub fn draw_backdrop_parallax(
+    wallpaper: Option<TexId>,
+    base: Option<TexId>,
+    accent: [u8; 3],
+    kind: CollectionKind,
+    overlay: Option<TexId>,
+    scroll_px: f32,
+    vignette: Option<TexId>,
+    out: &mut Vec<Draw>,
+) {
+    let w = out_w() as f32;
+    let h = out_h() as f32;
     match wallpaper.or(base) {
-        Some(tex) => out.push(Draw::Tex {
-            x: 0.0,
-            y: 0.0,
-            w: out_w() as f32,
-            h: out_h() as f32,
-            tex,
-            alpha: 1.0,
-        }),
+        Some(tex) => {
+            let shift = if wallpaper.is_some() && scroll_px.is_finite() && w > 0.0 {
+                scroll_px.rem_euclid(w)
+            } else {
+                0.0
+            };
+            if shift < 0.01 || (w - shift) < 0.01 {
+                out.push(Draw::Tex {
+                    x: 0.0,
+                    y: 0.0,
+                    w,
+                    h,
+                    tex,
+                    alpha: 1.0,
+                });
+            } else {
+                out.push(Draw::Tex {
+                    x: -shift,
+                    y: 0.0,
+                    w,
+                    h,
+                    tex,
+                    alpha: 1.0,
+                });
+                out.push(Draw::Tex {
+                    x: w - shift,
+                    y: 0.0,
+                    w,
+                    h,
+                    tex,
+                    alpha: 1.0,
+                });
+            }
+        }
         None => out.push(Draw::Rect {
             x: 0.0,
             y: 0.0,
@@ -902,6 +1051,18 @@ pub fn draw_backdrop(
         h: 92.0,
         colour: [accent[0], accent[1], accent[2], 0.045],
     });
+    if wallpaper.is_some() {
+        if let Some(tex) = vignette {
+            out.push(Draw::Tex {
+                x: 0.0,
+                y: 0.0,
+                w,
+                h,
+                tex,
+                alpha: 1.0,
+            });
+        }
+    }
     if wallpaper.is_none() {
         if let Some(tex) = overlay {
             out.push(Draw::Tex {
@@ -913,5 +1074,84 @@ pub fn draw_backdrop(
                 alpha: 0.90,
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod parallax_tests {
+    use super::*;
+
+    #[test]
+    fn wallpaper_parallax_wraps_into_two_contiguous_tiles() {
+        let mut draws = Vec::new();
+        draw_backdrop_parallax(
+            Some(TexId::from_raw(7)),
+            None,
+            [200, 120, 40],
+            CollectionKind::Gba,
+            None,
+            54.0,
+            None,
+            &mut draws,
+        );
+        let tex_xs: Vec<(f32, f32)> = draws
+            .iter()
+            .filter_map(|d| match d {
+                Draw::Tex { x, w, tex, .. } if *tex == TexId::from_raw(7) => Some((*x, *w)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tex_xs.len(), 2);
+        let w = out_w() as f32;
+        assert!((tex_xs[0].0 + 54.0).abs() < 0.01);
+        assert!((tex_xs[1].0 - (w - 54.0)).abs() < 0.01);
+        assert!(((tex_xs[0].0 + tex_xs[0].1) - tex_xs[1].0).abs() < 0.01);
+    }
+
+    #[test]
+    fn wallpaper_parallax_zero_offset_draws_single_quad() {
+        let mut draws = Vec::new();
+        draw_backdrop_parallax(
+            Some(TexId::from_raw(7)),
+            None,
+            [200, 120, 40],
+            CollectionKind::Gba,
+            None,
+            0.0,
+            None,
+            &mut draws,
+        );
+        let count = draws
+            .iter()
+            .filter(|d| matches!(d, Draw::Tex { tex, .. } if *tex == TexId::from_raw(7)))
+            .count();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn wallpaper_vignette_draws_single_smooth_overlay_texture() {
+        let face = wallpaper_vignette_face();
+        assert_eq!((face.w, face.h), (out_w(), out_h()));
+        let mid = (((face.h / 2) * face.w + face.w / 2) * 4 + 3) as usize;
+        let edge = (((face.h / 2) * face.w + 2) * 4 + 3) as usize;
+        assert_eq!(face.rgba[mid], 0);
+        assert!(face.rgba[edge] > 60);
+
+        let mut draws = Vec::new();
+        draw_backdrop_parallax(
+            Some(TexId::from_raw(7)),
+            None,
+            [200, 120, 40],
+            CollectionKind::Gba,
+            None,
+            0.0,
+            Some(TexId::from_raw(9)),
+            &mut draws,
+        );
+        let vig_count = draws
+            .iter()
+            .filter(|d| matches!(d, Draw::Tex { tex, .. } if *tex == TexId::from_raw(9)))
+            .count();
+        assert_eq!(vig_count, 1);
     }
 }

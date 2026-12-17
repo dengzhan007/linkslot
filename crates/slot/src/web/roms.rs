@@ -54,6 +54,8 @@ struct Entry {
     cover_width: u32,
     cover_height: u32,
     has_cover: bool,
+    has_box_front: bool,
+    box_front_mtime: u64,
     has_intro: bool,
     has_video: bool,
     color: Option<String>,
@@ -63,8 +65,11 @@ struct Entry {
     sha256: Option<String>,
 }
 
-/// `PUT /api/rom/model?rom=Games/FC/Game.nes` — JSON `{"model":"famicom"|"nes"}`.
-/// Only the FC platform has two physical shell models.
+/// `PUT /api/rom/model?rom=Games/FC/Game.nes` — JSON `{"model":"famicom"|"nes"|"66slot"|…}`.
+///
+/// The classic shells stay the default; every cartridge platform can opt into
+/// the 66SLOT set, and FC / SFC additionally expose their second physical model
+/// within each set (`nes` for FC, the 66SLOT-only `66slot-snes` for SFC).
 pub(super) fn model_put(shared: &Shared, request: &Request) -> Response {
     let handled = (|| -> Result<Response, Response> {
         guard_write(shared, request)?;
@@ -74,11 +79,38 @@ pub(super) fn model_put(shared: &Shared, request: &Request) -> Response {
             .get("model")
             .and_then(Value::as_str)
             .ok_or_else(|| Response::error(400, "缺少 model 参数"))?;
-        let model = slot_store::CartModel::parse(raw)
-            .ok_or_else(|| Response::error(400, "模型必须是 famicom 或 nes"))?;
+        let model = slot_store::CartModel::parse(raw).ok_or_else(|| {
+            Response::error(
+                400,
+                "模型必须是 famicom、nes、sfc、snes、66slot、66slot-nes 或 66slot-snes",
+            )
+        })?;
         let entry = find(shared, request)?;
-        if entry.cart.platform != slot_store::Platform::Fc {
-            return Err(Response::error(400, "只有 FC 机种可以切换 FC/NES 卡带模型"));
+        let allowed = match entry.cart.platform {
+            slot_store::Platform::Fc => matches!(
+                model,
+                slot_store::CartModel::Famicom
+                    | slot_store::CartModel::Nes
+                    | slot_store::CartModel::Slot66
+                    | slot_store::CartModel::Slot66Nes
+            ),
+            slot_store::Platform::Sfc => matches!(
+                model,
+                slot_store::CartModel::Famicom
+                    | slot_store::CartModel::Slot66
+                    | slot_store::CartModel::Slot66Snes
+            ),
+            slot_store::Platform::Gb
+            | slot_store::Platform::Gbc
+            | slot_store::Platform::Gba
+            | slot_store::Platform::Md => matches!(
+                model,
+                slot_store::CartModel::Famicom | slot_store::CartModel::Slot66
+            ),
+            slot_store::Platform::Arcade | slot_store::Platform::Neogeo => false,
+        };
+        if !allowed {
+            return Err(Response::error(400, "这个机种不支持所选卡带模型"));
         }
         slot_store::cart_meta::update(&shared.root, &entry.cart, |meta| {
             if model == slot_store::CartModel::Famicom {
@@ -328,6 +360,22 @@ pub(super) fn front_template(shared: &Shared, request: &Request) -> Response {
     handled.unwrap_or_else(|response| response)
 }
 
+/// `GET /api/rom/front/default?rom=...` — the cartridge exactly as the shelf
+/// draws it with no custom front: the default shell plus its own cover (or the
+/// generated label).  The Web front list shows it as a read-only card so the
+/// player can see what "default" actually looks like.
+pub(super) fn front_default(shared: &Shared, request: &Request) -> Response {
+    let handled = (|| -> Result<Response, Response> {
+        let entry = find(shared, request)?;
+        let mut cart = entry.cart.clone();
+        cart.front = None;
+        let face = slot_ui::cart_face(&cart);
+        let png = encode_png(&face.rgba, face.w, face.h)?;
+        Ok(Response::new(200, "image/png", png).with_header("Cache-Control", "no-store"))
+    })();
+    handled.unwrap_or_else(|response| response)
+}
+
 /// `GET /api/rom/fronts/index` — front names grouped by GBA game stem.
 ///
 /// The cover mod needs one cheap round trip to hide already-imported fronts;
@@ -518,18 +566,35 @@ pub(super) fn front_put(shared: &Shared, request: &Request) -> Response {
 }
 
 /// `PUT /api/rom/fronts/select?rom=...&id=...`
+///
+/// Without `id` (or with `id=default` / `id=none`) the selection is cleared so
+/// the cartridge falls back to its default shell — that is how the Web front
+/// list's "默认外壳" card switches back.
 pub(super) fn front_select(shared: &Shared, request: &Request) -> Response {
     let handled = (|| -> Result<Response, Response> {
         guard_write(shared, request)?;
         let entry = find(shared, request)?;
         let id = http::query_param(request, "id")
             .map_err(|error| Response::error(error.status, error.message))?
-            .ok_or_else(|| Response::error(400, "缺少 id 参数"))?;
+            .unwrap_or_default();
+        if id.is_empty() || id == "default" || id == "none" {
+            clear_front(shared, &entry)?;
+            shared.touch_library_changed();
+            return Ok(Response::json(200, json!({ "ok": true, "id": Value::Null })));
+        }
         select_front(shared, &entry, &id)?;
         shared.touch_library_changed();
         Ok(Response::json(200, json!({ "ok": true, "id": id })))
     })();
     handled.unwrap_or_else(|response| response)
+}
+
+fn clear_front(shared: &Shared, entry: &Entry) -> Result<(), Response> {
+    slot_store::cart_meta::update(&shared.root, &entry.cart, |meta| {
+        meta.extra.remove("front_face");
+    })
+    .map_err(|e| Response::error(500, format!("更新前盖选择失败：{e}")))?;
+    Ok(())
 }
 
 /// `DELETE /api/rom/fronts?rom=...&id=...`
@@ -1077,12 +1142,34 @@ pub(super) fn intro_get(shared: &Shared, request: &Request) -> Response {
 
 /// Shared tail of the cover endpoint: ETag revalidation plus a bounded body.
 fn serve_label(shared: &Shared, request: &Request, label: &Path, stem: &str) -> Result<Response, Response> {
-    if !under_root(&shared.root, label) {
-        return Err(Response::error(403, "封面路径越界"));
+    serve_image(
+        &shared.root,
+        request,
+        label,
+        &format!("{stem}.png"),
+        "封面",
+        "image/png",
+    )
+}
+
+/// Shared tail of the image endpoints: ETag revalidation plus a bounded body.
+/// The caller supplies the content type: cartridge labels are always PNG while
+/// hand-copied JPEG / WebP box fronts keep their own format.
+fn serve_image(
+    root: &Path,
+    request: &Request,
+    path: &Path,
+    name: &str,
+    noun: &str,
+    content_type: &'static str,
+) -> Result<Response, Response> {
+    if !under_root(root, path) {
+        return Err(Response::error(403, format!("{noun}路径越界")));
     }
-    let metadata = std::fs::metadata(label).map_err(|_| Response::error(404, "封面不存在"))?;
+    let metadata = std::fs::metadata(path)
+        .map_err(|_| Response::error(404, format!("{noun}不存在")))?;
     if metadata.len() > COVER_MAX_BYTES as u64 {
-        return Err(Response::error(413, "封面文件过大"));
+        return Err(Response::error(413, format!("{noun}文件过大")));
     }
     let etag = format!(
         "\"{}-{}\"",
@@ -1098,16 +1185,16 @@ fn serve_label(shared: &Shared, request: &Request, label: &Path, stem: &str) -> 
         .header("if-none-match")
         .is_some_and(|value| value == etag)
     {
-        return Ok(Response::new(304, "image/png", Vec::new())
+        return Ok(Response::new(304, content_type, Vec::new())
             .with_header("ETag", etag)
             .with_header("Cache-Control", COVER_CACHE_CONTROL));
     }
-    let bytes = std::fs::read(label).map_err(|_| Response::error(404, "封面不存在"))?;
-    let name = format!("{stem}.png");
-    Ok(Response::new(200, "image/png", bytes)
+    let bytes = std::fs::read(path)
+        .map_err(|_| Response::error(404, format!("{noun}不存在")))?;
+    Ok(Response::new(200, content_type, bytes)
         .with_header(
             "Content-Disposition",
-            http::content_disposition("inline", &name),
+            http::content_disposition("inline", name),
         )
         .with_header("ETag", etag)
         .with_header("Cache-Control", COVER_CACHE_CONTROL))
@@ -1155,6 +1242,108 @@ pub(super) fn cover_put(shared: &Shared, request: &Request) -> Response {
                 "size": png.len(),
             }),
         ))
+    })();
+    handled.unwrap_or_else(|response| response)
+}
+
+/// `GET /api/rom/box-front?rom=Games/GBA/Game.gba`
+///
+/// The game's 1:1 box art, separate from its cartridge label.  Uploads are
+/// stored as PNG under `BoxFronts/<platform>/<stem>.png`; hand-copied JPEG or
+/// WebP files are served too.
+pub(super) fn box_front_get(shared: &Shared, request: &Request) -> Response {
+    let handled = (|| -> Result<Response, Response> {
+        let rom = parse_rom(request)?;
+        let Some(path) = slot_store::box_fronts::resolve(&shared.root, rom.platform, &rom.stem)
+        else {
+            return Err(Response::error(404, "该游戏还没有盒子封面"));
+        };
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("box-front.png")
+            .to_string();
+        serve_image(
+            &shared.root,
+            request,
+            &path,
+            &name,
+            "盒子封面",
+            slot_store::box_fronts::content_type(&path),
+        )
+    })();
+    handled.unwrap_or_else(|response| response)
+}
+
+/// `PUT /api/rom/box-front?rom=Games/GBA/Game.gba` — raw PNG bytes, normally
+/// produced by the browser after centre-cropping the chosen image to 1:1.
+/// The server normalises it again to a square 512x512 PNG and replaces any
+/// hand-copied JPEG / WebP variant so one game keeps one box front.
+pub(super) fn box_front_put(shared: &Shared, request: &Request) -> Response {
+    let handled = (|| -> Result<Response, Response> {
+        guard_write(shared, request)?;
+        if request.body.len() > slot_store::box_fronts::MAX_BYTES {
+            return Err(Response::error(413, "盒子封面超过 8MB 上限"));
+        }
+        let entry = find(shared, request)?;
+        let side = slot_store::box_fronts::SIZE;
+        let png = normalize_image_fill(&shared.root, &request.body, side, side, "盒子封面")?;
+        let target = slot_store::box_fronts::path(
+            &shared.root,
+            entry.cart.platform,
+            &entry.cart.stem,
+            "png",
+        );
+        let target = checked_target(&shared.root, &target)?;
+        slot_store::atomic_write(&target, &png)
+            .map_err(|e| Response::error(500, format!("写入盒子封面失败：{e}")))?;
+        for &extension in &slot_store::box_fronts::EXTENSIONS[1..] {
+            let asset = slot_store::box_fronts::path(
+                &shared.root,
+                entry.cart.platform,
+                &entry.cart.stem,
+                extension,
+            );
+            if let Ok(metadata) = std::fs::symlink_metadata(&asset) {
+                if metadata.file_type().is_file() {
+                    let _ = std::fs::remove_file(&asset);
+                }
+            }
+        }
+        let mtime = std::fs::metadata(&target).map(|m| util::mtime_secs(&m)).unwrap_or(0);
+        let url = format!("/api/rom/box-front?rom={}", util::encode_query(&entry.rom));
+        shared.touch_library_changed();
+        Ok(Response::json(
+            200,
+            json!({
+                "ok": true,
+                "width": side,
+                "height": side,
+                "size": png.len(),
+                "mtime": mtime,
+                "url": url,
+            }),
+        ))
+    })();
+    handled.unwrap_or_else(|response| response)
+}
+
+/// `POST /api/rom/box-front/delete?rom=Games/GBA/Game.gba` — remove this
+/// game's box front.  Other games' artwork is untouched.
+pub(super) fn box_front_delete(shared: &Shared, request: &Request) -> Response {
+    let handled = (|| -> Result<Response, Response> {
+        guard_write(shared, request)?;
+        let entry = find(shared, request)?;
+        let removed = slot_store::box_fronts::remove(
+            &shared.root,
+            entry.cart.platform,
+            &entry.cart.stem,
+        )
+        .map_err(|e| Response::error(500, format!("移除盒子封面失败：{e}")))?;
+        if removed {
+            shared.touch_library_changed();
+        }
+        Ok(Response::json(200, json!({ "ok": true, "removed": removed })))
     })();
     handled.unwrap_or_else(|response| response)
 }
@@ -2130,6 +2319,20 @@ fn add_sidecar_moves(
             }
         }
     }
+    // The square box front is keyed by the ROM stem like the label, so keep it
+    // attached to the renamed game.  Hand-copied JPEG / WebP variants move too.
+    for source in slot_store::box_fronts::existing(root, old.platform, &old.stem) {
+        if let Some(extension) = source
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .map(str::to_string)
+        {
+            moves.push((
+                source,
+                slot_store::box_fronts::path(root, new.platform, &new.stem, &extension),
+            ));
+        }
+    }
     let old_fronts = slot_store::fronts::face_dir(root, old.platform, &old.stem);
     if old_fronts.is_dir() {
         moves.push((
@@ -2335,6 +2538,10 @@ fn entry_value(
     titles: &slot_store::arcade_titles::ArcadeTitles,
 ) -> Value {
     let cover = format!("/api/rom/cover?rom={}", util::encode_query(&entry.rom));
+    let box_front = format!(
+        "/api/rom/box-front?rom={}",
+        util::encode_query(&entry.rom)
+    );
     json!({
         "rom": &entry.rom,
         "platform": entry.cart.platform.dir_name(),
@@ -2345,6 +2552,9 @@ fn entry_value(
         "size": entry.size,
         "mtime": entry.mtime,
         "has_cover": entry.has_cover,
+        "has_box_front": entry.has_box_front,
+        "box_front": box_front,
+        "box_front_mtime": entry.box_front_mtime,
         "has_intro": entry.has_intro,
         "has_video": entry.has_video,
         "cheat": entry.cheat,
@@ -2382,6 +2592,13 @@ fn collect(root: &Path) -> Result<Vec<Entry>, Response> {
             .label
             .as_deref()
             .is_some_and(|label| under_root(root, label) && label.is_file());
+        let box_front = slot_store::box_fronts::resolve(root, cart.platform, &cart.stem);
+        let has_box_front = box_front.is_some();
+        let box_front_mtime = box_front
+            .as_deref()
+            .and_then(|path| std::fs::metadata(path).ok())
+            .map(|metadata| util::mtime_secs(&metadata))
+            .unwrap_or(0);
         let has_intro = meta
             .and_then(|meta| meta.intro_path(root))
             .is_some()
@@ -2405,6 +2622,8 @@ fn collect(root: &Path) -> Result<Vec<Entry>, Response> {
             cover_width: label_w.saturating_mul(2),
             cover_height: label_h.saturating_mul(2),
             has_cover,
+            has_box_front,
+            box_front_mtime,
             has_intro,
             has_video,
             cheat,
@@ -2623,12 +2842,25 @@ pub(crate) fn checked_target(root: &Path, target: &Path) -> Result<PathBuf, Resp
 }
 
 fn normalize_cover(root: &Path, body: &[u8], width: u32, height: u32) -> Result<Vec<u8>, Response> {
+    normalize_image_fill(root, body, width, height, "封面")
+}
+
+/// Decode a PNG upload and crop it to fill `width x height` exactly.  Used by
+/// the wide cartridge label and the square box front; `noun` only shapes the
+/// error messages the user sees.
+fn normalize_image_fill(
+    root: &Path,
+    body: &[u8],
+    width: u32,
+    height: u32,
+    noun: &str,
+) -> Result<Vec<u8>, Response> {
     if !body.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Err(Response::error(400, "封面必须是 PNG 图片"));
+        return Err(Response::error(400, format!("{noun}必须是 PNG 图片")));
     }
     let dir = root.join("System").join("Cache").join("Covers");
     std::fs::create_dir_all(&dir)
-        .map_err(|e| Response::error(500, format!("无法创建封面缓存目录：{e}")))?;
+        .map_err(|e| Response::error(500, format!("无法创建{noun}缓存目录：{e}")))?;
     let name = format!(
         "cover-{}-{}.png",
         std::process::id(),
@@ -2637,16 +2869,25 @@ fn normalize_cover(root: &Path, body: &[u8], width: u32, height: u32) -> Result<
     let temp = dir.join(name);
     let result = (|| -> Result<Vec<u8>, Response> {
         std::fs::write(&temp, body)
-            .map_err(|e| Response::error(500, format!("无法读取上传封面：{e}")))?;
+            .map_err(|e| Response::error(500, format!("无法读取上传{noun}：{e}")))?;
         let rgba = slot_ui::cover(&temp, width, height)
-            .ok_or_else(|| Response::error(400, "封面图片无法解码"))?;
-        encode_png(&rgba, width, height)
+            .ok_or_else(|| Response::error(400, format!("{noun}图片无法解码")))?;
+        encode_png_named(&rgba, width, height, noun)
     })();
     let _ = std::fs::remove_file(&temp);
     result
 }
 
 fn encode_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, Response> {
+    encode_png_named(rgba, width, height, "封面")
+}
+
+fn encode_png_named(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    noun: &str,
+) -> Result<Vec<u8>, Response> {
     let mut out = Vec::new();
     {
         let mut encoder = png::Encoder::new(&mut out, width, height);
@@ -2654,10 +2895,10 @@ fn encode_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, Response>
         encoder.set_depth(png::BitDepth::Eight);
         let mut writer = encoder
             .write_header()
-            .map_err(|e| Response::error(500, format!("生成封面失败：{e}")))?;
+            .map_err(|e| Response::error(500, format!("生成{noun}失败：{e}")))?;
         writer
             .write_image_data(rgba)
-            .map_err(|e| Response::error(500, format!("生成封面失败：{e}")))?;
+            .map_err(|e| Response::error(500, format!("生成{noun}失败：{e}")))?;
     }
     Ok(out)
 }

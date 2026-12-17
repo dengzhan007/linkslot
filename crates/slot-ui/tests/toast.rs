@@ -11,6 +11,12 @@ fn saving_and_loading_say_which_one_happened() {
 }
 
 #[test]
+fn the_reflective_shader_has_its_own_banner() {
+    assert_eq!(Toast::ShaderReflective.text(Language::ZhCn), "着色器：反射");
+    assert_eq!(Toast::ShaderReflective.text(Language::EnUs), "Shader: reflective");
+}
+
+#[test]
 fn the_link_shortcut_on_the_wrong_core_says_to_switch() {
     assert_eq!(Toast::NeedsGpsp.text(Language::ZhCn), "请切换至 gpSP");
     let f = toast_face(Toast::NeedsGpsp, Language::ZhCn);

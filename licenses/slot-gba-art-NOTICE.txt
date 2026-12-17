@@ -1,0 +1,61 @@
+slot — GBA skeuomorphic artwork
+================================
+
+Source project: slot (formerly BrandonKowalski/slot, now slot-cfw/slot)
+Source repository: https://github.com/slot-cfw/slot
+Artist: Markus (https://github.com/MarkusMaribu)
+Upstream license: GPL-3.0-or-later
+
+Files derived from upstream raster artwork and shipped in crates/slot-ui/assets/gba/:
+
+  upstream_board.png   verbatim copy of upstream assets/board.png
+  chip.png             verbatim copy of upstream assets/chip.png
+  socket.png           verbatim copy of upstream assets/socket.png
+  gba_interior.png     verbatim copy of upstream assets/gba_interior.png
+  stage.png            linkSlot derivative: weathered upstream board with its baked
+                       "2026 Slot." wordmark repaired away and replaced by the
+                       project's neutral "linkslot" wordmark, with the neutral RUN
+                       lamp; transparent PCB-only layer composited over shell.png.
+  shell.png            linkSlot derivative of upstream gba_interior.png: the original
+                       GBA cartridge back geometry and neutral grey shading mask,
+                       providing the outer shell rim, rounded shoulders, side clips,
+                       lower rails and top-centre screw boss around the remixed PCB.
+                       Tinted at runtime to the cart's assigned plastic colour.
+  extension.png        linkSlot original companion PCB in the upstream weathered
+                       emerald/gold style (not an upstream file); carries the neutral
+                       "linkslot EXP-2" footer and linkslot's "扩展板" heading.
+
+At runtime slot-ui also derives the following from the upstream chip/socket/front art:
+neutral-ink core labels (mGBA, gpSP, armGBA), the fixed cloud-sync "云存档" chip and
+the empty-bay outline label. The GBA picker's `GAME BOY ADVANCE` cartridge front keeps the original
+upstream moulding and is tinted, like every platform's opened shell, to the user's per-cart colour.
+The original files under .planning/ are design references and are not part of the built binary.
+
+-----------------------------------------------------------------------------
+Bright-emerald photographic GBA picker redesign (slot-ui 1.3.10+):
+
+  stage.png            linkSlot derivative based on the public LUCKLUCK-SLOT
+                       (RetroGame66 fork) release artwork for its GBA board,
+                       Copyright (c) 2026 Brandon T. Kowalski and
+                       Copyright (c) 2026 RetroGame66, used under the MIT
+                       License (see licenses/slot-luckluck-art-LICENSE.txt).
+                       linkSlot modifications: single retained left-side core
+                       with runtime-rendered active core name; right-hand
+                       package redrawn as the fixed cloud-save co-processor;
+                       cloud-save lettering and magenta indicator; dynamic
+                       game-name capsule replacing the contributor badge;
+                       "linkslot" wordmark and bright-emerald colour grade.
+  extension_bright.png linkSlot original bright-emerald companion board art,
+                       with relocated standby-module imagery and neutral
+                       "linkslot" footer. It is baked for the GBA redesign;
+                       the older extension.png above remains for GB/GBC.
+  extension_bright_*.png linkSlot derivatives of extension_bright.png for the
+                       dynamic standby layouts: retouched epoxy labels (mGBA
+                       lettering sampled from the LUCKLUCK-SLOT reference) and
+                       unoccupied-bay solder mask plates derived from the same
+                       bright-emerald art. The default three-core layout keeps
+                       the original extension_bright.png unchanged.
+
+The combined work is distributed under GPL-3.0-or-later; see the repository LICENSE.
+This notice supplements, and does not replace, the upstream project's copyright and
+license terms.

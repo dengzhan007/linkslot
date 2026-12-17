@@ -12,11 +12,16 @@ const STEP_TIMEOUT: Duration = Duration::from_millis(12);
 
 const MARGIN: Duration = Duration::from_micros(1500);
 
-const LOG_SYNC: Duration = Duration::from_secs(1);
+const LOG_SYNC: Duration = Duration::from_secs(5);
 
 /// Fast-Resume delays non-essential background work (fonts / boot-logo /
 /// log-sync / menu faces) until after the first game frames are on screen.
 const DEFER_FRAMES: u32 = 8;
+
+/// Hold CPU at Max during initial post-boot settling (font parse, deferred
+/// textures, bootlogo/Wi-Fi warmup) so neither Fast-Resume's opening seconds
+/// nor first shelf input gets starved by an immediate Frame-2 Eco drop.
+const BOOT_BOOST_CAP: Duration = Duration::from_secs(3);
 
 struct Pacer {
     last_return: Option<Instant>,
@@ -101,12 +106,19 @@ pub fn run() {
     // Fast-Resume（检测到有正在运行的卡带）把字体、bootlogo、日志同步和菜单
     // 贴图推迟到游戏首帧之后；普通启动仍走完整的开机优化流程。
     let root = slot_model::resolve_root(None, std::env::var_os("SLOT_ROOT").map(PathBuf::from));
-    let fast_resume = fast_resume_wanted(&root);
+    let fast_resume_target = slot::boot_intro::fast_resume_target(&root);
+    let fast_resume = fast_resume_target.is_some();
     let mut deferred: Option<PathBuf> = None;
     slot::boot_time::mark("root resolved");
     // 扫描是最长的一条卡 I/O，必须在 `slot-egl-libs` 的 `dlopen` 之前拉起并跑起来，
     // 否则 glibc 的 `_dl_load_lock` 会把新线程的启动一直卡到 `egl libs` 装载完成（~400 ms）。
-    slot::app::App::prefetch_scan_async(root.clone());
+    // Fast-Resume 时跳过全盘目录签名与 400+ 游戏元数据刷新，直接校验目标 ROM 存在后复用缓存，
+    // 把 ~1 s 的扫描时间让给核心加载与 ROM 解压；若目标 ROM 缺失或损坏则自动回退完整扫描 / 货架。
+    if let Some((stem, platform)) = fast_resume_target {
+        slot::app::App::prefetch_scan_fast_resume_async(root.clone(), stem, platform);
+    } else {
+        slot::app::App::prefetch_scan_async(root.clone());
+    }
     slot::boot_time::mark("scan prefetch");
     if fast_resume {
         deferred = Some(root.clone());
@@ -131,6 +143,50 @@ pub fn run() {
         slot::app::App::prefetch_boot_io(&root);
         slot::boot_time::mark("boot io done");
     }
+    // Remember whether BaseOS played the GBA BIOS boot animation BEFORE waiting
+    // for the lock to disappear, so we never flash the old static bootlogo.bmp
+    // between the final white BIOS frame and the shelf UI.
+    let intro_cfg = slot::boot_intro::read_config(&root);
+    let boot_intro_active = slot::boot_intro::is_anim_running()
+        || (intro_cfg.mode == slot::boot_intro::BootIntroMode::GbaBios
+            && (!intro_cfg.fast_resume_only || fast_resume)
+            && slot::boot_intro::cache_ready(&root));
+    // Platform, Session/App, and input do not touch /dev/fb0 or OpenGL, so
+    // build them while EGL dlopen and BaseOS's framebuffer boot animation are
+    // still running; only surface/compositor/texture upload wait for fb0.
+    let platform = DevicePlatform::new(root.clone());
+    eprintln!("slot: {}", platform.report());
+    platform.trace_boot();
+    slot::boot_time::mark("platform");
+    let mut frontend = Frontend::boot_with(Box::new(platform), sink);
+    slot::boot_time::mark("frontend");
+    let mut input = DeviceInput::open(&root);
+    slot::boot_time::mark("input");
+    // Probe panel canvas read-only before EGL/fb0 so both boot paths can run
+    // CPU-only work while BaseOS's framebuffer boot animation is still playing:
+    // - Normal boot: pre-bake CPU boot textures (paper, HUD/shadows, backdrop,
+    //   vignette, wallpaper PNG decode).
+    // - Fast-Resume: enable driven mode and spawn the libretro core + ROM
+    //   decompression + resume.state restore on the worker thread (pausing at
+    //   frame 0 until the main loop calls step_emulator()).
+    let pre_panel = FbdevSurface::probe_panel_size();
+    let pre_window = if pre_panel.0 < pre_panel.1 {
+        (pre_panel.1, pre_panel.0)
+    } else {
+        pre_panel
+    };
+    slot_ui::set_canvas(slot::screen::boot_canvas(pre_window));
+    if fast_resume {
+        frontend.set_cpu_performance(slot_store::CpuPerformanceMode::Max);
+        frontend.drive_emulator();
+        frontend.prestart_fast_resume();
+    } else {
+        frontend.prebake_boot_faces();
+    }
+    // Wait for BaseOS's framebuffer boot animation to finish before Mali EGL
+    // claims /dev/fb0; scan, fonts, dlopen, SD warm-up, app boot, and CPU
+    // texture pre-baking already ran in parallel.
+    slot::boot_intro::wait_video_done(Duration::from_secs(7));
     let Some(mut surface) = open_surface(egl_libs) else {
         return;
     };
@@ -167,17 +223,16 @@ pub fn run() {
             return;
         }
     }
-    let platform = DevicePlatform::new(root.clone());
-    eprintln!("slot: {}", platform.report());
-    platform.trace_boot();
-    slot::boot_time::mark("platform");
     // 主菜单 / 未运行游戏保持省电；进游戏与快进由主循环按状态热切换。
     // The launcher is still showing its own boot splash.  Put our copy of that
     // logo on screen as soon as the compositor exists (~1 s instead of ~2.2 s)
     // and drop the first-frame marker, so the launcher stops waiting early.
     let boot_marker = std::env::var_os("SLOT_BOOT_MARKER");
     let mut drawn = false;
-    if boot_marker.is_some() && draw_boot_splash(&mut compositor, &root, window) {
+    if boot_marker.is_some()
+        && !boot_intro_active
+        && draw_boot_splash(&mut compositor, &root, window)
+    {
         let _ = surface.swap();
         drawn = true;
         slot::boot_time::mark("first frame");
@@ -186,8 +241,6 @@ pub fn run() {
         }
         trace_first_frame();
     }
-    let mut frontend = Frontend::boot_with(Box::new(platform), sink);
-    slot::boot_time::mark("frontend");
     if !fast_resume {
         frontend.upload_boot_faces(&mut compositor);
         slot::boot_time::mark("faces");
@@ -195,8 +248,6 @@ pub fn run() {
     // Always upload bezel up front so frames 1..DEFER_FRAMES render cleanly.
     frontend.upload_bezel(&mut compositor, window);
     slot::boot_time::mark("bezel");
-    let mut input = DeviceInput::open(&root);
-    slot::boot_time::mark("input");
     slot::boot_time::mark("drive emulator");
     frontend.drive_emulator();
     slot::boot_time::mark("drive emulator done");
@@ -211,11 +262,18 @@ pub fn run() {
     // The full face ships on the card; parse it once the first frame is up so
     // the boot path only ever pays for the embedded subset.
     let mut full_face: Option<slot::font_load::FullFace> = None;
+    let mut rom_warmer = slot::rom_warm::RomWarmer::spawn();
     let (mut frames, mut missed, mut early) = (0u32, 0u32, 0u32);
     // CPU 性能联动：主菜单 Eco；进游戏用生效档；快进临时 Max。
-    // 首帧（含 first advance / first render）保持开机全速，上屏后再切 Eco。
+    // 首帧上屏后短暂保持 Max（最多 3 s，待完整字体与开机后台收尾完成再切回目标档），
+    // 避免开机第 2 帧立刻降到 Eco 拖慢字体解析、贴图上传、书架首键响应与 Fast-Resume 初期帧率。
     let mut game_mode: Option<slot_store::CpuPerformanceMode> = None;
     let mut ff_active = false;
+    let mut boot_boost_until: Option<Instant> = None;
+    let mut full_font_ready = false;
+    let mut pending_fast_resume_faces = fast_resume;
+    let mut pending_font_changed = false;
+    let fast_resume_wait_start = Instant::now();
     loop {
         pacer.wait();
         let began = Instant::now();
@@ -224,6 +282,22 @@ pub fn run() {
             first_advance = false;
             slot::boot_time::mark("first advance");
         }
+        // Fast-Resume 纯游戏画面期间不阻塞主线程做 UI 贴图上传 / 字体重建；
+        // 一旦打开游戏菜单、电源菜单、联机弹窗或退回书架，在当帧渲染前立刻补齐。
+        // HUD 也算：toast（存/读档、着色器…）和音量/亮度条在游戏里就要画，
+        // 它们等不到"打开菜单"那一步。
+        let hud_needs_faces = frontend.app().hud_needs_faces();
+        let gameplay_unobstructed = frontend.app().is_gameplay_unobstructed();
+        if pending_fast_resume_faces && (!gameplay_unobstructed || hud_needs_faces) {
+            pending_fast_resume_faces = false;
+            frontend.upload_boot_faces(&mut compositor);
+            frontend.upload_deferred_faces(&mut compositor);
+            slot::boot_time::mark("faces (fast-resume lazy)");
+        }
+        if pending_font_changed && !gameplay_unobstructed {
+            pending_font_changed = false;
+            frontend.on_font_changed(&mut compositor);
+        }
         // 游戏态 / 单游戏覆盖 / 平台默认 / 核心切换都会改变生效档位，
         // 每帧重新解析（cpufreq 层去重，未变则不写 sysfs）。
         let now_game = frontend.app().performance_mode();
@@ -231,10 +305,20 @@ pub fn run() {
             game_mode = now_game;
         }
         let now_ff = frontend.fast_forwarding();
-        let wanted = if now_ff {
+        let boot_settling = boot_boost_until.is_some_and(|until| {
+            Instant::now() < until && !(full_font_ready && frame_no >= DEFER_FRAMES)
+        });
+        if boot_boost_until.is_some() && !boot_settling {
+            boot_boost_until = None;
+        }
+        let wanted = if now_ff || boot_settling || frontend.app().is_inserting() {
             slot_store::CpuPerformanceMode::Max
+        } else if let Some(mode) = game_mode {
+            mode
+        } else if frontend.app().in_arcade_ui() {
+            slot_store::CpuPerformanceMode::Balanced
         } else {
-            game_mode.unwrap_or(slot_store::CpuPerformanceMode::Eco)
+            slot_store::CpuPerformanceMode::Eco
         };
         if now_ff != ff_active {
             ff_active = now_ff;
@@ -258,32 +342,44 @@ pub fn run() {
             game_marked = true;
             slot::boot_time::mark("first game frame");
         }
+        // On Fast-Resume after a boot animation, keep the final BIOS frame on
+        // /dev/fb0 instead of swapping an empty black frame while the emulator
+        // finishes ROM/state loading (capped at 3 s in case the core fails).
+        let hold_black_swap = !ui_frame
+            && fast_resume
+            && boot_intro_active
+            && !game_marked
+            && (frontend.app().is_inserting() || gameplay_unobstructed)
+            && fast_resume_wait_start.elapsed() < Duration::from_secs(3);
+        if hold_black_swap {
+            std::thread::sleep(Duration::from_millis(8));
+            continue;
+        }
         frontend.render(&mut compositor, window);
         if first_render {
             first_render = false;
             slot::boot_time::mark("first render");
         }
         frame_no += 1;
-        if frame_no >= DEFER_FRAMES {
+        // On Fast-Resume, wait until the first real game frame is rendered
+        // before spawning deferred font/bootlogo/logsync work so they never
+        // compete with ROM decompression or state restore.
+        if frame_no >= DEFER_FRAMES && (!fast_resume || game_marked) {
             if let Some(card) = deferred.take() {
                 spawn_fonts();
                 let logo = card;
                 let _ = std::thread::Builder::new()
                     .name("slot-bootlogo".into())
                     .spawn(move || {
+                        lower_thread_priority();
                         slot::boot_time::mark("bootlogo start");
                         slot::bootlogo::refresh(&logo);
+                        slot::boot_intro::sync_follow_mask_on_boot(&logo, window);
                         slot::boot_time::mark("bootlogo done");
                     });
                 let _ = std::thread::Builder::new()
                     .name("slot-logsync".into())
                     .spawn(sync_log_writes);
-                frontend.upload_boot_faces(&mut compositor);
-                // Fast-Resume 同样要把「菜单/联机/收藏页」那批贴图补上：同步
-                // 动画（sync_art）、传输图例、收藏覆盖和卡带铭牌都在里面。
-                // 漏掉这一步时长按 Y 的同步过程只有一个空底色。
-                frontend.upload_deferred_faces(&mut compositor);
-                slot::boot_time::mark("faces (fast-resume lazy)");
             }
         }
         // 普通启动（进书架）时按 Web 设置里的「开机自动连接」把 WiFi 拉起来；
@@ -294,6 +390,9 @@ pub fn run() {
                 let _ = slot::sync_job::WifiWarmup::start(&root);
             }
         }
+        if !ui_frame {
+            slot::boot_intro::wait_video_done(Duration::from_secs(7));
+        }
         let swap = Instant::now();
         let work = swap - began;
         if let Err(e) = surface.swap() {
@@ -303,6 +402,7 @@ pub fn run() {
         }
         if !ui_frame {
             ui_frame = true;
+            boot_boost_until = Some(Instant::now() + BOOT_BOOST_CAP);
             slot::boot_time::mark("first ui frame");
         }
         // 菜单/联机/收藏页才用得到的贴图留到首帧之后补齐：它们的光栅化
@@ -315,11 +415,18 @@ pub fn run() {
             if !fast_resume {
                 frontend.upload_deferred_faces(&mut compositor);
                 let card = root.clone();
+                let warm_core = slot_store::Core::parse(
+                    frontend.app().platform().machine().default_core,
+                )
+                .unwrap_or_default();
                 let _ = std::thread::Builder::new()
                     .name("slot-bootlogo".into())
                     .spawn(move || {
+                        lower_thread_priority();
+                        slot::core::warm_core_cache(&card, warm_core);
                         slot::boot_time::mark("bootlogo start");
                         slot::bootlogo::refresh(&card);
+                        slot::boot_intro::sync_follow_mask_on_boot(&card, window);
                         slot::boot_time::mark("bootlogo done");
                     });
                 let _ = std::thread::Builder::new()
@@ -327,11 +434,23 @@ pub fn run() {
                     .spawn(sync_log_writes);
             }
         }
-        if full_face.is_none() {
+        if full_face.is_none()
+            && ui_frame
+            && !frontend.app().is_inserting()
+            && boot_boost_until.is_none()
+        {
             full_face = Some(slot::font_load::FullFace::spawn(&root));
         }
+        if deferred_faces {
+            rom_warmer.set_focus(frontend.app().focused_shelf_rom());
+        }
         if full_face.as_ref().is_some_and(|face| face.take_done()) {
-            frontend.on_font_changed(&mut compositor);
+            full_font_ready = true;
+            if frontend.app().is_gameplay_unobstructed() {
+                pending_font_changed = true;
+            } else {
+                frontend.on_font_changed(&mut compositor);
+            }
         }
         let swap_took = swap.elapsed();
         slot::latency::swapped(swap_took.as_secs_f64() * 1000.0);
@@ -365,27 +484,25 @@ pub fn run() {
     }
 }
 
+fn lower_thread_priority() {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::nice(10);
+    }
+}
+
 fn spawn_fonts() {
     let _ = std::thread::Builder::new()
         .name("slot-fonts".into())
         .spawn(|| {
+            lower_thread_priority();
             slot_ui::warm_fonts();
             slot::boot_time::mark("fonts ready");
         });
 }
 
-fn fast_resume_wanted(root: &std::path::Path) -> bool {
-    let state = slot_store::read_slot_state(root);
-    if state.cart.is_none() {
-        return false;
-    }
-    let Some(platform) = state.cart_platform else {
-        return false;
-    };
-    state.resume(platform, slot_store::ResumeKind::Load)
-}
-
 fn sync_log_writes() {
+    lower_thread_priority();
     let mut synced = 0;
     loop {
         std::thread::sleep(LOG_SYNC);
@@ -396,7 +513,7 @@ fn sync_log_writes() {
         if st.st_size != synced {
             #[cfg(target_os = "linux")]
             unsafe {
-                libc::syncfs(2);
+                libc::fsync(2);
             }
             synced = st.st_size;
         }

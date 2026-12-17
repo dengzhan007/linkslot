@@ -14,10 +14,8 @@ use slot_input::{Action, Btn, RawEvent};
 use slot_retro::ButtonMask;
 use slot_store::{write_slot_state, Cart, Core, Platform, SlotState};
 use slot_ui::{
-    board_at, display_box, grown, lid_at, lid_from, on_board, opening, shelf_cart_at, Draw, Icon,
-    Placed, TexId, BOARD_W, CART_H, CART_W, CHIP_H, CHIP_U, CHIP_V, CHIP_W, HINT_EDGE, HINT_H,
-    LID_TURN, SLIDE_UP,
-    SOCKET_H, SOCKET_U, SOCKET_V, SOCKET_W, TURN_PAD,
+    display_box, grown, lid_at, lid_from, opening, shelf_cart_at, Draw, Icon, Placed, TexId,
+    CART_H, CART_W, HINT_EDGE, HINT_H, LID_TURN, SLIDE_UP, TURN_PAD,
 };
 
 fn play(a: &mut App) {
@@ -37,9 +35,9 @@ fn app_with_carts(stems: &[&str]) -> App {
                 code: String::new(),
                 shell: None,
                 title: stem.to_uppercase(),
-            model: Default::default(),
-            front: None,
-})
+                model: Default::default(),
+                front: None,
+            })
             .collect(),
     )
 }
@@ -321,9 +319,9 @@ fn app_with_platforms(carts: &[(Platform, &str)]) -> App {
                 code: String::new(),
                 shell: None,
                 title: stem.to_uppercase(),
-            model: Default::default(),
-            front: None,
-})
+                model: Default::default(),
+                front: None,
+            })
             .collect(),
     )
 }
@@ -546,11 +544,7 @@ fn the_switch_changes_the_name_on_the_band_and_says_nothing() {
         assert_eq!(a.toast(), None, "{btn:?} put a banner up over the carts");
     }
     a.update(5.0);
-    assert_eq!(
-        a.shelf_platform_name(),
-        Some("GBC"),
-        "the name faded"
-    );
+    assert_eq!(a.shelf_platform_name(), Some("GBC"), "the name faded");
 }
 
 #[test]
@@ -642,7 +636,7 @@ fn a_cart_in_flight_is_not_also_left_standing_on_the_shelf() {
                     && w <= CART_W as f32 + 0.01
                     && (w / h - CART_W as f32 / CART_H as f32).abs() < 0.05
             }
-            Draw::Game | Draw::Shot { .. } => false,
+            Draw::Game | Draw::Glow | Draw::Shot { .. } => false,
         })
         .count();
     assert_eq!(
@@ -694,10 +688,16 @@ fn the_shelf_navigation_title_hides_behind_the_intro() {
         !a.navigation_visible(),
         "the shelf title still draws over the intro page"
     );
-    assert!(a.rom_title().is_none(), "the game title leaked onto the card");
+    assert!(
+        a.rom_title().is_none(),
+        "the game title leaked onto the card"
+    );
     a.update(1.3);
     assert!(a.game_intro().is_some_and(|intro| intro.armed));
-    assert!(!a.navigation_visible(), "the open intro exposed the shelf title");
+    assert!(
+        !a.navigation_visible(),
+        "the open intro exposed the shelf title"
+    );
     a.apply(Action::GbaUp(Btn::B));
     a.apply(Action::GbaDown(Btn::B));
     a.update(0.5);
@@ -1045,6 +1045,15 @@ fn on_shelf_gb(stems: &[&str]) -> (tempfile::TempDir, App) {
     booted_on_shelf(common::tmp_root_with_gb_carts(stems))
 }
 
+fn on_shelf_gbc(stems: &[&str]) -> (tempfile::TempDir, App) {
+    let d = common::tmp_root_with_gb_carts(stems);
+    let gb = d.path().join("Games/GB");
+    let gbc = d.path().join("Games/GBC");
+    let _ = std::fs::remove_dir(&gbc);
+    std::fs::rename(&gb, &gbc).expect("move fixture cartridges into Games/GBC");
+    booted_on_shelf(d)
+}
+
 fn booted_on_shelf(d: tempfile::TempDir) -> (tempfile::TempDir, App) {
     write_slot_state(
         d.path(),
@@ -1144,7 +1153,9 @@ fn choosing_a_core_writes_it_and_closes() {
         Core::Mgba,
         "the choice landed on a cart the shelf was not on"
     );
-    let_it_close(&mut app);
+    app.update(0.6);
+    assert!(app.core_picker().is_some(), "the 900 ms exchange + close is still playing at 0.6 s");
+    app.update(0.7);
     assert_eq!(
         app.core_picker(),
         None,
@@ -1152,12 +1163,1266 @@ fn choosing_a_core_writes_it_and_closes() {
     );
 }
 
+#[test]
+fn gb_uses_the_single_main_model_with_gba_family_standbys_and_persists_swap() {
+    use slot::core_picker::GbaFocus;
+    // The standard fixture installs mGBA and gpSP; GB's shared companion board shows gpSP.
+    let (d, mut app) = on_shelf_gb(&["Tetris", "Zzz"]);
+    fake_picker_faces(&mut app);
+    app.apply(Action::GbaDown(Btn::Start));
+    assert_eq!(app.core_picker(), Some(Core::Mgba));
+    assert_eq!(app.core_picker_active(), Some(Core::Mgba));
+    assert_eq!(app.core_picker_standby(), vec![Core::Gpsp]);
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Main));
+
+    app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(
+        app.core_picker(),
+        Some(Core::Gpsp),
+        "focus moved to the standby chip"
+    );
+    assert_eq!(
+        app.core_picker_active(),
+        Some(Core::Mgba),
+        "arrow keys do not live-switch"
+    );
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(0)));
+
+    app.apply(Action::GbaDown(Btn::A));
+    assert_eq!(app.core_picker_active(), Some(Core::Gpsp));
+    assert_eq!(
+        app.core_picker_standby(),
+        vec![Core::Mgba],
+        "outgoing core returns to standby"
+    );
+    app.update(0.6);
+    assert!(app.core_picker().is_some(), "GB swap is still playing at 0.6 s");
+    app.update(0.7);
+    assert_eq!(app.core_picker(), None);
+    assert_eq!(slot_store::core_for(d.path(), "Tetris"), Core::Gpsp);
+
+    app.apply(Action::GbaDown(Btn::Start));
+    assert_eq!(
+        app.core_picker(),
+        Some(Core::Gpsp),
+        "GB reopens on the persisted choice"
+    );
+    assert_eq!(app.core_picker_active(), Some(Core::Gpsp));
+    assert_eq!(app.core_picker_standby(), vec![Core::Mgba]);
+}
+
+#[test]
+fn gb_shared_companion_board_lists_gpsp_and_optional_armgba_and_focus_wraps() {
+    use slot::core_picker::GbaFocus;
+    let d = common::tmp_root_with_gb_carts(&["Tetris", "Zzz"]);
+    install_armgba(d.path());
+    let (_d, mut app) = booted_on_shelf(d);
+    fake_picker_faces(&mut app);
+    app.apply(Action::GbaDown(Btn::Start));
+    assert_eq!(app.core_picker(), Some(Core::Mgba));
+    assert_eq!(app.core_picker_standby(), vec![Core::Gpsp, Core::Armgba]);
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Main));
+
+    app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(app.core_picker(), Some(Core::Gpsp));
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(0)));
+    app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(app.core_picker(), Some(Core::Armgba));
+    assert_eq!(app.core_picker_active(), Some(Core::Mgba));
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(1)));
+    app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(
+        app.core_picker(),
+        Some(Core::Mgba),
+        "focus wraps back to the main core"
+    );
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Main));
+    app.apply(Action::GbaDown(Btn::Left));
+    assert_eq!(
+        app.core_picker(),
+        Some(Core::Armgba),
+        "left wraps to the bottom standby"
+    );
+}
+
+#[test]
+fn gb_picker_draws_photographic_labels_and_restored_companion_modules_with_shared_gbc_chrome() {
+    use slot::core_picker::GbaFocus;
+    use slot_ui::gb_picker as gp;
+    let d = common::tmp_root_with_gb_carts(&["Tetris", "Zzz"]);
+    install_armgba(d.path());
+    let (_d, mut app) = booted_on_shelf(d);
+    let f = fake_picker_faces(&mut app);
+    let swap = fake_swap_faces(&mut app);
+    let highlight = TexId::from_raw(940);
+    let caret = TexId::from_raw(942);
+    let extension = TexId::from_raw(943);
+    let modules: Vec<TexId> = (0..Core::EVERY.len())
+        .map(|i| TexId::from_raw(950 + i))
+        .collect();
+    app.set_gbc_art_faces(extension, modules.clone(), highlight, caret);
+    app.apply(Action::GbaDown(Btn::Start));
+    app.update(0.5);
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Main));
+    let out = frame(&app);
+
+    // New full-size photographic GB plate, original lid and restored right-hand companion board.
+    let (_, stage) = tex_at(&out, f.board).expect("GB photographic stage drawn");
+    assert!(near(
+        stage,
+        [gp::STAGE_X, gp::STAGE_Y, gp::STAGE_W, gp::STAGE_H]
+    ));
+    let (_, ext) = tex_at(&out, extension).expect("restored sage-olive expansion board drawn");
+    assert!(near(
+        ext,
+        [
+            gp::EXTENSION_X.round(),
+            gp::EXTENSION_Y.round(),
+            gp::EXTENSION_W,
+            gp::EXTENSION_H
+        ]
+    ));
+    assert!((alpha_of(&out, extension).unwrap() - 1.0).abs() < 1e-4);
+
+    // Only the active-core label is overlaid on the baked GB motherboard. The cloud-save QFP
+    // and both core photographs are already part of the approved stage art.
+    let (_, label) = tex_at(&out, f.chips[0]).expect("active mGBA photographic label drawn");
+    assert!(near(
+        label,
+        [
+            gp::CORE_LABEL_X,
+            gp::CORE_LABEL_Y,
+            gp::CORE_LABEL_W,
+            gp::CORE_LABEL_H
+        ]
+    ));
+    // armGBA prefers the upper bay, gpSP the lower; both are installed in this fixture.
+    let (_, arm) = tex_at(&out, modules[Core::Armgba.index()]).expect("upper armGBA module drawn");
+    let (ax, ay, aw, ah) = gp::extension_bay_rect(0);
+    assert!(near(arm, [ax.round(), ay.round(), aw, ah]));
+    let (_, gpsp) = tex_at(&out, modules[Core::Gpsp.index()]).expect("lower gpSP module drawn");
+    let (gx, gy, gw, gh) = gp::extension_bay_rect(1);
+    assert!(near(gpsp, [gx.round(), gy.round(), gw, gh]));
+    assert!((alpha_of(&out, modules[Core::Armgba.index()]).unwrap() - gp::STANDBY_REST_ALPHA).abs() < 1e-4);
+    assert!((alpha_of(&out, modules[Core::Gpsp.index()]).unwrap() - gp::STANDBY_REST_ALPHA).abs() < 1e-4);
+    assert!(tex_at(&out, modules[Core::Mgba.index()]).is_none(), "mGBA lives on the GB motherboard, not the tray");
+
+    // GBC's own white rounded bracket and caret frame the photographic mGBA QFP full-size.
+    let (_, ring) = tex_at(&out, highlight).expect("shared GBC full-size bracket drawn");
+    assert!(near(
+        ring,
+        [
+            gp::CORE_FRAME_X,
+            gp::CORE_FRAME_Y,
+            gp::CORE_FRAME_W,
+            gp::CORE_FRAME_H
+        ]
+    ));
+    let (_, arrow) = tex_at(&out, caret).expect("shared downward caret drawn above mGBA");
+    assert!(near(arrow, [gp::CARET_X, gp::CARET_Y, gp::CARET_W, gp::CARET_H]));
+
+    // Right moves focus to gpSP in the physically lower bay: it lifts and brightens, its bracket
+    // is the shared rotated caret variant, and the active main label stays painted on mGBA.
+    app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(0)));
+    let out = frame(&app);
+    let (_, lower) = tex_at(&out, modules[Core::Gpsp.index()]).expect("focused gpSP module drawn");
+    assert!(near(
+        lower,
+        [
+            gpsp[0],
+            (gy - gp::STANDBY_LIFT).round(),
+            gpsp[2],
+            gpsp[3]
+        ]
+    ));
+    assert!((alpha_of(&out, modules[Core::Gpsp.index()]).unwrap() - 1.0).abs() < 1e-4);
+    let (bx, by, bw, bh) = gp::extension_bay_box(1);
+    let (_, standby_ring) = tex_at(&out, highlight).expect("GBC bracket around focused gpSP");
+    assert!(near(
+        standby_ring,
+        [bx.round(), (by - gp::STANDBY_LIFT).round(), bw, bh]
+    ));
+    let (_, _, turn) = turned_at(&out, caret).expect("turned GBC caret beside focused gpSP");
+    assert!((turn + std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+    assert!(tex_at(&out, f.chips[0]).is_some(), "focusing gpSP does not promote or relabel it yet");
+
+    // A starts the 900 ms dual-chip exchange: the baked main label is hidden under the empty
+    // socket, armGBA stays untouched on the upper bay, and both swapping sprites fly.
+    app.apply(Action::GbaDown(Btn::A));
+    app.update(0.03);
+    assert_eq!(app.core_picker_active(), Some(Core::Gpsp));
+    assert_eq!(app.core_picker_standby(), vec![Core::Mgba, Core::Armgba]);
+    let out = frame(&app);
+    assert!(
+        tex_at(&out, f.chips[Core::Gpsp.index()]).is_none(),
+        "old main label patch must be hidden during the exchange"
+    );
+    assert!(tex_at(&out, swap.socket).is_some(), "empty main QFP socket covers the baked chip");
+    assert!(
+        tex_at(&out, modules[Core::Armgba.index()]).is_some(),
+        "untouched armGBA remains on the upper bay"
+    );
+    assert!(
+        tex_at(&out, modules[Core::Mgba.index()]).is_none(),
+        "outgoing mGBA is drawn by the swap overlay instead of the idle standby texture"
+    );
+    let (_, incoming_on) = swap.pair(Platform::Gb, Core::Gpsp);
+    assert!(turned_at(&out, swap.pair(Platform::Gb, Core::Mgba).0).is_some());
+    assert!(turned_at(&out, incoming_on).is_some(), "at press the lit overlay is still fading");
+
+    // Mid-flight: incoming gpSP is on the upper lane, outgoing mGBA on the lower lane.
+    app.update(0.39);
+    let out = frame(&app);
+    let (_, in_rect, _) = turned_at(&out, swap.pair(Platform::Gb, Core::Gpsp).0)
+        .expect("incoming gpSP off-LED sprite");
+    let (_, out_rect, _) = turned_at(&out, swap.pair(Platform::Gb, Core::Mgba).0)
+        .expect("outgoing mGBA off-LED sprite");
+    let in_cy = in_rect[1] + in_rect[3] / 2.0;
+    let out_cy = out_rect[1] + out_rect[3] / 2.0;
+    assert!(in_cy < out_cy - 80.0, "upper/lower lanes too close: {in_cy} vs {out_cy}");
+
+    // Landed: lit sprites and the new main bracket lock in before the lid closes.
+    app.update(0.40);
+    let out = frame(&app);
+    assert!(turned_at(&out, incoming_on).is_some(), "promoted gpSP sits in U1 with LED on");
+    assert!(turned_at(&out, swap.pair(Platform::Gb, Core::Mgba).1).is_some());
+    let (_, promoted, _) = turned_at(&out, incoming_on).expect("landed gpSP");
+    let (mx, my) = (gp::CORE_FRAME_X, gp::CORE_FRAME_Y);
+    assert!(
+        (promoted[0] + promoted[2] / 2.0 - (mx + gp::CORE_FRAME_W / 2.0)).abs() < 2.0
+            && (promoted[1] + promoted[3] / 2.0 - (my + gp::CORE_FRAME_H / 2.0)).abs() < 12.0,
+        "promoted sprite should rest over the GB main QFP: {promoted:?}"
+    );
+    assert!(tex_at(&out, highlight).is_some(), "main white bracket locks on after landing");
+    app.update(0.6);
+    assert_eq!(app.core_picker(), None);
+}
+
+#[test]
+fn gb_single_mgba_still_shows_the_empty_expansion_board() {
+    use slot_ui::gb_picker as gp;
+    let (d, mut app) = on_shelf_gb(&["Tetris", "Zzz"]);
+    let _ = std::fs::remove_dir_all(d.path().join(slot::root::SYSTEM_CORES).join("gpsp"));
+    let f = fake_picker_faces(&mut app);
+    let highlight = TexId::from_raw(940);
+    let caret = TexId::from_raw(942);
+    let extension = TexId::from_raw(943);
+    let modules: Vec<TexId> = (0..Core::EVERY.len())
+        .map(|i| TexId::from_raw(950 + i))
+        .collect();
+    app.set_gbc_art_faces(extension, modules.clone(), highlight, caret);
+    app.apply(Action::GbaDown(Btn::Start));
+    app.update(0.5);
+    assert_eq!(app.core_picker_active(), Some(Core::Mgba));
+    assert!(app.core_picker_standby().is_empty());
+    let out = frame(&app);
+    assert!(tex_at(&out, f.board).is_some());
+    let (_, ext) = tex_at(&out, extension).expect("expansion board remains visible with only mGBA");
+    assert!(near(
+        ext,
+        [
+            gp::EXTENSION_X.round(),
+            gp::EXTENSION_Y.round(),
+            gp::EXTENSION_W,
+            gp::EXTENSION_H
+        ]
+    ));
+    assert!(modules.iter().all(|id| tex_at(&out, *id).is_none()), "bare expansion must not draw invented standby modules");
+    let (_, ring) = tex_at(&out, highlight).expect("mGBA remains selected on the main board");
+    assert!(near(
+        ring,
+        [
+            gp::CORE_FRAME_X,
+            gp::CORE_FRAME_Y,
+            gp::CORE_FRAME_W,
+            gp::CORE_FRAME_H
+        ]
+    ));
+}
+
+#[test]
+fn gbc_shared_companion_board_lists_installed_gba_family_standbys_and_persists_swap() {
+    use slot::core_picker::GbaFocus;
+    // Standard fixture: mGBA + gpSP installed; armGBA is the optional third chip.
+    let d = common::tmp_root_with_gb_carts(&["Tetris", "Zzz"]);
+    let gb = d.path().join("Games/GB");
+    let gbc = d.path().join("Games/GBC");
+    let _ = std::fs::remove_dir(&gbc);
+    std::fs::rename(&gb, &gbc).expect("move fixture cartridges into Games/GBC");
+    install_armgba(d.path());
+    let (_d, mut app) = booted_on_shelf(d);
+    fake_picker_faces(&mut app);
+    app.apply(Action::GbaDown(Btn::Start));
+    assert_eq!(app.core_picker_active(), Some(Core::Mgba));
+    assert_eq!(app.core_picker_standby(), vec![Core::Gpsp, Core::Armgba]);
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Main));
+
+    app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(app.core_picker(), Some(Core::Gpsp));
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(0)));
+    assert_eq!(
+        app.core_picker_active(),
+        Some(Core::Mgba),
+        "arrows do not live-switch"
+    );
+    app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(app.core_picker(), Some(Core::Armgba));
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(1)));
+    app.apply(Action::GbaDown(Btn::Left));
+    assert_eq!(app.core_picker(), Some(Core::Gpsp));
+
+    app.apply(Action::GbaDown(Btn::A));
+    assert_eq!(app.core_picker_active(), Some(Core::Gpsp));
+    assert_eq!(app.core_picker_standby(), vec![Core::Mgba, Core::Armgba]);
+    app.update(0.6);
+    assert!(app.core_picker().is_some(), "GBC swap is still playing at 0.6 s");
+    app.update(0.7);
+    assert_eq!(app.core_picker(), None);
+    assert_eq!(slot_store::core_for(_d.path(), "Tetris"), Core::Gpsp);
+
+    app.apply(Action::GbaDown(Btn::Start));
+    assert_eq!(
+        app.core_picker_active(),
+        Some(Core::Gpsp),
+        "GBC reopens on the persisted chip"
+    );
+    assert_eq!(app.core_picker_standby(), vec![Core::Mgba, Core::Armgba]);
+}
+
+#[test]
+fn gbc_picker_draws_photographic_extension_and_runtime_selected_cores() {
+    use slot::core_picker::GbaFocus;
+    use slot_ui::gbc_picker as gp;
+    let (_d, mut app) = on_shelf_gbc(&["Tetris", "Zzz"]);
+    let f = fake_picker_faces(&mut app);
+    let ext = TexId::from_raw(950);
+    let bracket = TexId::from_raw(951);
+    let caret = TexId::from_raw(952);
+    let standby_arm = TexId::from_raw(953);
+    let standby_gpsp = TexId::from_raw(954);
+    let standby_mgba = TexId::from_raw(955);
+    let mut standby = vec![TexId::from_raw(0); Core::EVERY.len()];
+    standby[Core::Armgba.index()] = standby_arm;
+    standby[Core::Gpsp.index()] = standby_gpsp;
+    standby[Core::Mgba.index()] = standby_mgba;
+    app.set_gbc_art_faces(ext, standby.clone(), bracket, caret);
+
+    app.apply(Action::GbaDown(Btn::Start));
+    app.update(0.5);
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Main));
+    let out = frame(&app);
+    let (_, stage) = tex_at(&out, f.board).expect("GBC photographic stage drawn");
+    assert!(near(
+        stage,
+        [gp::STAGE_X, gp::STAGE_Y, gp::STAGE_W, gp::STAGE_H]
+    ));
+    let (_, board) = tex_at(&out, ext).expect("sage GBC extension board drawn");
+    assert!(near(
+        board,
+        [
+            gp::EXTENSION_X.round(),
+            gp::EXTENSION_Y.round(),
+            gp::EXTENSION_W,
+            gp::EXTENSION_H
+        ]
+    ));
+    // mGBA keeps the photographed QFP lettering (label patch) at the approved seat.
+    let (_, active) = tex_at(&out, f.chips[0]).expect("mGBA active label patch drawn");
+    assert!(near(
+        active,
+        [
+            gp::CORE_LABEL_X,
+            gp::CORE_LABEL_Y,
+            gp::CORE_LABEL_W,
+            gp::CORE_LABEL_H
+        ]
+    ));
+    // Standard fixture installs gpSP: it occupies the lower physical QFP bay. armGBA is absent
+    // and the clean photographic base already contains its unpopulated upper footprint.
+    let (bx, by, bw, bh) = gp::extension_bay_rect(1);
+    let (_, gp_chip) = tex_at(&out, standby_gpsp).expect("standby gpSP photo sprite drawn");
+    assert!(near(gp_chip, [bx.round(), by.round(), bw, bh]));
+    assert!(
+        tex_at(&out, standby_arm).is_none(),
+        "absent armGBA must not be painted"
+    );
+    // Approved white rounded bracket frame and downward caret around the active main chip.
+    let (_, ring) = tex_at(&out, bracket).expect("white rounded frame drawn");
+    assert!(near(
+        ring,
+        [
+            gp::CORE_FRAME_X,
+            gp::CORE_FRAME_Y,
+            gp::CORE_FRAME_W,
+            gp::CORE_FRAME_H
+        ]
+    ));
+    let (_, arrow) = tex_at(&out, caret).expect("white caret drawn");
+    assert!(near(
+        arrow,
+        [gp::CARET_X, gp::CARET_Y, gp::CARET_W, gp::CARET_H]
+    ));
+
+    // Focus gpSP: lower-bay sprite lifts, bracket uses the lower QFP body and caret turns right.
+    app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(0)));
+    let out = frame(&app);
+    let (_, gp_chip) = tex_at(&out, standby_gpsp).expect("focused gpSP sprite still drawn");
+    assert!(near(
+        gp_chip,
+        [bx.round(), (by - gp::STANDBY_LIFT).round(), bw, bh]
+    ));
+    let (fx, fy, fw, fh) = gp::extension_bay_box(1);
+    let (_, ring) = tex_at(&out, bracket).expect("standby bracket drawn");
+    assert!(near(
+        ring,
+        [fx.round(), (fy - gp::STANDBY_LIFT).round(), fw, fh]
+    ));
+    let (_, _, turn) = turned_at(&out, caret).expect("standby caret turned right");
+    assert!((turn + std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+
+    // Confirm gpSP: the 900 ms dual-chip exchange runs before any close. Both baked label patches
+    // are hidden under the empty socket / swap overlay; the idle standby texture is not drawn.
+    let swap = fake_swap_faces(&mut app);
+    app.apply(Action::GbaDown(Btn::A));
+    assert_eq!(app.core_picker_active(), Some(Core::Gpsp));
+    assert_eq!(app.core_picker_standby(), vec![Core::Mgba]);
+    let out = frame(&app);
+    assert!(tex_at(&out, f.chips[0]).is_none() && tex_at(&out, f.chips[1]).is_none());
+    assert!(tex_at(&out, swap.socket).is_some(), "empty QFP socket drawn over the baked main chip");
+    assert!(tex_at(&out, ext).is_some(), "clean extension base remains visible");
+    assert!(tex_at(&out, standby_mgba).is_none(), "outgoing mGBA uses the swap sprite");
+    assert!(turned_at(&out, swap.pair(Platform::Gbc, Core::Gpsp).1).is_some());
+    assert!(turned_at(&out, swap.pair(Platform::Gbc, Core::Mgba).0).is_some());
+
+    // Crossing: incoming gpSP above, outgoing mGBA below.
+    app.update(0.39);
+    let out = frame(&app);
+    let (_, in_rect, in_turn) = turned_at(&out, swap.pair(Platform::Gbc, Core::Gpsp).0)
+        .expect("incoming gpSP off-LED sprite");
+    let (_, out_rect, out_turn) = turned_at(&out, swap.pair(Platform::Gbc, Core::Mgba).0)
+        .expect("outgoing mGBA off-LED sprite");
+    let in_cy = in_rect[1] + in_rect[3] / 2.0;
+    let out_cy = out_rect[1] + out_rect[3] / 2.0;
+    assert!(in_cy < out_cy - 75.0, "GBC arcs too close: {in_cy} vs {out_cy}");
+    assert!(in_turn < 0.0 && out_turn > 0.0, "opposite banking");
+
+    // Landed: both lit sprites at rest, white bracket locks onto the new main core.
+    app.update(0.40);
+    let out = frame(&app);
+    let (_, incoming_on) = swap.pair(Platform::Gbc, Core::Gpsp);
+    let (_, outgoing_on) = swap.pair(Platform::Gbc, Core::Mgba);
+    let (_, landed_in, _) = turned_at(&out, incoming_on).expect("promoted gpSP lit in main");
+    let (_, landed_out, _) = turned_at(&out, outgoing_on).expect("outgoing mGBA lit in lower bay");
+    assert!((landed_in[0] + landed_in[2] / 2.0 - 222.8).abs() < 2.0);
+    assert!((landed_in[1] + landed_in[3] / 2.0 - 264.5).abs() < 2.0);
+    assert!((landed_out[0] + landed_out[2] / 2.0 - 500.8).abs() < 2.0);
+    assert!((landed_out[1] + landed_out[3] / 2.0 - 301.5).abs() < 2.0);
+    assert!(tex_at(&out, bracket).is_some(), "main bracket locks after landing");
+    app.update(0.6);
+    assert_eq!(app.core_picker(), None);
+}
+
+#[test]
+fn gbc_photographic_extension_base_stays_visible_when_only_mgba_is_installed() {
+    use slot::core_picker::GbaFocus;
+    use slot_ui::gbc_picker as gp;
+    let (d, mut app) = on_shelf_gbc(&["Tetris", "Zzz"]);
+    std::fs::remove_dir_all(d.path().join(slot::root::SYSTEM_CORES).join("gpsp")).unwrap();
+    let f = fake_picker_faces(&mut app);
+    let ext = TexId::from_raw(956);
+    let bracket = TexId::from_raw(957);
+    let caret = TexId::from_raw(958);
+    let standby = vec![TexId::from_raw(959); Core::EVERY.len()];
+    app.set_gbc_art_faces(ext, standby.clone(), bracket, caret);
+    app.apply(Action::GbaDown(Btn::Start));
+    app.update(0.5);
+    assert_eq!(app.core_picker_standby(), Vec::<Core>::new());
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Main));
+    let out = frame(&app);
+    let (_, board) = tex_at(&out, ext).expect("GBC never hides its companion board");
+    assert!(near(
+        board,
+        [
+            gp::EXTENSION_X.round(),
+            gp::EXTENSION_Y.round(),
+            gp::EXTENSION_W,
+            gp::EXTENSION_H
+        ]
+    ));
+    let (_, active) = tex_at(&out, f.chips[0]).expect("mGBA remains on the GBC card");
+    assert!(near(
+        active,
+        [
+            gp::CORE_LABEL_X,
+            gp::CORE_LABEL_Y,
+            gp::CORE_LABEL_W,
+            gp::CORE_LABEL_H
+        ]
+    ));
+    assert!(
+        standby.iter().all(|id| tex_at(&out, *id).is_none()),
+        "no standby module may be painted when none is installed"
+    );
+    // Both unpopulated QFP footprints come from the clean photographic extension base itself.
+    assert!(
+        tex_at(&out, f.blank).is_none(),
+        "legacy outline socket overlay is not used"
+    );
+}
+
+#[test]
+fn gbc_photographic_art_faces_are_non_empty_and_distinct() {
+    use slot_ui::gbc_picker as gp;
+    assert_eq!(gp::extension_face().w, 392);
+    assert!(gp::core_chip_face(Core::Mgba).rgba.iter().any(|v| *v != 0));
+    assert!(gp::selection_frame_face().rgba.iter().any(|v| *v != 0));
+    assert!(gp::selection_caret_face().rgba.iter().any(|v| *v != 0));
+}
+
+#[test]
+fn gbc_runtime_overlays_stay_attached_on_standard_and_square_canvases() {
+    use slot_ui::gbc_picker as gp;
+    let ext = TexId::from_raw(960);
+    let bracket = TexId::from_raw(961);
+    let caret = TexId::from_raw(962);
+    let standby_gpsp = TexId::from_raw(963);
+    for canvas in [slot_ui::Canvas::STANDARD, slot_ui::Canvas::SQUARE] {
+        slot_ui::with_canvas(canvas, || {
+            let (_d, mut app) = on_shelf_gbc(&["Tetris", "Zzz"]);
+            let f = fake_picker_faces(&mut app);
+            let mut standby = vec![TexId::from_raw(0); Core::EVERY.len()];
+            standby[Core::Gpsp.index()] = standby_gpsp;
+            app.set_gbc_art_faces(ext, standby, bracket, caret);
+            app.apply(Action::GbaDown(Btn::Start));
+            app.update(0.5);
+            let out = frame(&app);
+            let (dx, dy) = gp::offset();
+            let (_, stage) = tex_at(&out, f.board).expect("stage on offset canvas");
+            assert!(near(
+                stage,
+                [gp::STAGE_X + dx, gp::STAGE_Y + dy, gp::STAGE_W, gp::STAGE_H]
+            ));
+            // The photographed mGBA patch must coincide with the baked QFP lettering. A missing
+            // offset here would draw a second shifted "mGBA" on the 640-wide/squared canvas.
+            let (_, label) = tex_at(&out, f.chips[0]).expect("active label on offset canvas");
+            assert!(near(
+                label,
+                [
+                    gp::CORE_LABEL_X + dx,
+                    gp::CORE_LABEL_Y + dy,
+                    gp::CORE_LABEL_W,
+                    gp::CORE_LABEL_H
+                ]
+            ));
+            let (_, ring) = tex_at(&out, bracket).expect("bracket on offset canvas");
+            assert!(near(
+                ring,
+                [
+                    gp::CORE_FRAME_X + dx,
+                    gp::CORE_FRAME_Y + dy,
+                    gp::CORE_FRAME_W,
+                    gp::CORE_FRAME_H
+                ]
+            ));
+            let (_, arrow) = tex_at(&out, caret).expect("caret on offset canvas");
+            assert!(near(
+                arrow,
+                [gp::CARET_X + dx, gp::CARET_Y + dy, gp::CARET_W, gp::CARET_H]
+            ));
+            let (_, board) = tex_at(&out, ext).expect("extension on offset canvas");
+            assert!(near(
+                board,
+                [
+                    (gp::EXTENSION_X + dx).round(),
+                    (gp::EXTENSION_Y + dy).round(),
+                    gp::EXTENSION_W,
+                    gp::EXTENSION_H
+                ]
+            ));
+            let (bx, by, bw, bh) = gp::extension_bay_rect(1);
+            let (_, chip) = tex_at(&out, standby_gpsp).expect("standby on offset canvas");
+            assert!(near(chip, [(bx + dx).round(), (by + dy).round(), bw, bh]));
+        });
+    }
+}
+
+/// The six cartridge platforms whose opened PCB used to switch cloud-save chips through
+/// platform-specific photographic zoom choosers.
+#[derive(Clone, Copy, Debug)]
+enum PopupPlatform {
+    Gba,
+    Gb,
+    Gbc,
+    Fc,
+    Sfc,
+    Md,
+}
+
+fn on_shelf_fc(stems: &[&str]) -> (tempfile::TempDir, App) {
+    let d = common::tmp_root_with_md_carts(&[]);
+    for stem in stems {
+        std::fs::write(
+            d.path().join(format!("Games/FC/{stem}.nes")),
+            vec![0u8; 0x200],
+        )
+        .expect("write fc rom");
+    }
+    booted_on_shelf(d)
+}
+
+/// Boot a real shelf/app for one platform and give the opened PCB all of its photographic
+/// art faces, so the legacy popup assertions cannot pass merely because photo art was missing.
+fn sync_popup_app(platform: PopupPlatform) -> (tempfile::TempDir, App, PickerFaces) {
+    let (_d, mut app) = match platform {
+        PopupPlatform::Gba => on_shelf(&["Emerald", "Zzz"]),
+        PopupPlatform::Gb => on_shelf_gb(&["Tetris", "Zzz"]),
+        PopupPlatform::Gbc => on_shelf_gbc(&["Tetris", "Zzz"]),
+        PopupPlatform::Fc => on_shelf_fc(&["Mario", "Zzz"]),
+        PopupPlatform::Sfc => {
+            let d = common::tmp_root_with_sfc_carts(&["STARFALL", "ZELDA"]);
+            install_core(d.path(), "supafaust");
+            booted_on_shelf(d)
+        }
+        PopupPlatform::Md => booted_on_shelf(common::tmp_root_with_md_carts(&["matcha", "oolong"])),
+    };
+    let f = fake_picker_faces(&mut app);
+    match platform {
+        PopupPlatform::Gba => app.set_gba_tray_face(TexId::from_raw(960)),
+        PopupPlatform::Gb | PopupPlatform::Gbc => app.set_gbc_art_faces(
+            TexId::from_raw(961),
+            Vec::new(),
+            TexId::from_raw(962),
+            TexId::from_raw(963),
+        ),
+        PopupPlatform::Fc => app.set_fc_tray_face(TexId::from_raw(964)),
+        PopupPlatform::Sfc => app.set_sfc_tray_face(TexId::from_raw(965)),
+        PopupPlatform::Md => {
+            app.set_md_tray_face(TexId::from_raw(966));
+            app.set_md_sync_face(TexId::from_raw(967));
+        }
+    }
+    // These were the photographic chooser's reticle/tag props; with the legacy popup they
+    // must stay unused while the centre card shows the marked/lit network-chip face.
+    app.set_core_highlight_face(TexId::from_raw(968));
+    (_d, app, f)
+}
+
+/// The legacy Y-key popup dims the whole canvas with RGB (0.01, 0.02, 0.03) and alpha 0.78.
+fn sync_popup_dim(out: &[Draw]) -> Option<(usize, f32)> {
+    let w = slot_ui::out_w() as f32;
+    let h = slot_ui::out_h() as f32;
+    out.iter().enumerate().rev().find_map(|(index, draw)| match *draw {
+        Draw::Rect {
+            x,
+            y,
+            w: rw,
+            h: rh,
+            colour,
+        } if x.abs() < 0.01
+            && y.abs() < 0.01
+            && (rw - w).abs() < 0.01
+            && (rh - h).abs() < 0.01
+            && (colour[0] - 0.01).abs() < 1e-5
+            && (colour[1] - 0.02).abs() < 1e-5
+            && (colour[2] - 0.03).abs() < 1e-5 =>
+        {
+            Some((index, colour[3]))
+        }
+        _ => None,
+    })
+}
+
+#[test]
+fn every_platform_pcb_uses_the_legacy_centred_foreground_chip_popup_for_sync_routing() {
+    let chip_plain = TexId::from_raw(973);
+    let chip_lit = TexId::from_raw(974);
+    for platform in [
+        PopupPlatform::Gba,
+        PopupPlatform::Gb,
+        PopupPlatform::Gbc,
+        PopupPlatform::Fc,
+        PopupPlatform::Sfc,
+        PopupPlatform::Md,
+    ] {
+        let (_d, mut app, f) = sync_popup_app(platform);
+        app.set_sync_picker_faces(chip_plain, None, Some(chip_lit));
+        app.apply(Action::GbaDown(Btn::Start));
+        app.update(0.5);
+        let before = frame(&app);
+        let rest_board = tex_at(&before, f.board)
+            .unwrap_or_else(|| panic!("{platform:?}: opened PCB face missing before Y"))
+            .1;
+        assert!(!app.sync_picker_open());
+        app.apply(Action::GbaDown(Btn::Y));
+        assert!(
+            app.sync_picker_open(),
+            "{platform:?}: Y in the opened PCB must open cloud-sync chip routing"
+        );
+
+        // At t=0 the legacy popup already owns the centre chip card and dim layer, but both
+        // start transparent and small; the underlying PCB is drawn only once at its rest seat.
+        let start = frame(&app);
+        let (start_chip_idx, start_chip) = tex_at(&start, chip_lit)
+            .unwrap_or_else(|| panic!("{platform:?}: foreground network-chip card missing"));
+        assert!(tex_at(&start, chip_plain).is_none(), "{platform:?}: lit card preferred");
+        let (start_dim_idx, start_dim) = sync_popup_dim(&start)
+            .unwrap_or_else(|| panic!("{platform:?}: legacy dim layer missing"));
+        let start_board_idx = tex_at(&start, f.board)
+            .unwrap_or_else(|| panic!("{platform:?}: regular PCB should remain underneath"))
+            .0;
+        assert!(start_board_idx < start_dim_idx && start_dim_idx < start_chip_idx,
+            "{platform:?}: dim layer and popup chip must sit in front of the opened PCB");
+        assert_eq!(tex_all(&start, f.board).len(), 1,
+            "{platform:?}: PCB must not be redrawn as a zoomed photo chooser");
+        assert!((alpha_of(&start, chip_lit).unwrap()).abs() < 1e-6);
+        assert!(start_dim.abs() < 1e-6);
+
+        // Legacy geometry: target card is (out_w - 180) capped at 360 wide, 60:46 aspect,
+        // centred on the canvas and vertically anchored at y=230-h/2.
+        let out_w = slot_ui::out_w() as f32;
+        let target_w = (out_w - 180.0).min(360.0);
+        let target_h = target_w * slot_ui::NETWORK_H as f32 / slot_ui::NETWORK_W as f32;
+        let start_w = target_w * 0.72;
+        let start_h = target_h * 0.72;
+        assert!(near(start_chip, [
+            ((out_w - start_w) / 2.0).round(),
+            (230.0 - start_h / 2.0).round(),
+            start_w.round(),
+            start_h.round(),
+        ]), "{platform:?}: first popup frame was not the old centred card: {start_chip:?}");
+
+        // Halfway through the 400 ms grow: the card itself is animating in the foreground.
+        app.update(0.2);
+        let mid = frame(&app);
+        let lift = slot_ui::ease(0.5);
+        let mid_w = target_w * (0.72 + 0.28 * lift);
+        let mid_h = target_h * (0.72 + 0.28 * lift);
+        let mid_chip = tex_at(&mid, chip_lit).unwrap().1;
+        assert!(near(mid_chip, [
+            ((out_w - mid_w) / 2.0).round(),
+            (230.0 - mid_h / 2.0).round(),
+            mid_w.round(),
+            mid_h.round(),
+        ]), "{platform:?}: popup chip did not grow about the centre: {mid_chip:?}");
+        assert!((alpha_of(&mid, chip_lit).unwrap() - lift).abs() < 1e-4);
+        assert!((sync_popup_dim(&mid).unwrap().1 - 0.78 * lift).abs() < 1e-4);
+
+        // Settled: the old large centred network-chip popup, not a camera push-in on a QFP.
+        app.update(0.2);
+        let done = frame(&app);
+        let (settled_chip_idx, settled_chip) = tex_at(&done, chip_lit)
+            .unwrap_or_else(|| panic!("{platform:?}: settled legacy chip popup missing"));
+        assert!(near(settled_chip, [
+            ((out_w - target_w) / 2.0).round(),
+            (230.0 - target_h / 2.0).round(),
+            target_w.round(),
+            target_h.round(),
+        ]), "{platform:?}: settled popup is not the legacy centred chip: {settled_chip:?}");
+        assert!((alpha_of(&done, chip_lit).unwrap() - 1.0).abs() < 1e-4);
+        let (settled_dim_idx, settled_dim) = sync_popup_dim(&done).expect("legacy dim layer");
+        assert!((settled_dim - 0.78).abs() < 1e-4, "{platform:?}: dim alpha {settled_dim}");
+        assert!(settled_dim_idx < settled_chip_idx);
+        assert_eq!(tex_all(&done, f.board).len(), 1,
+            "{platform:?}: legacy popup must leave the opened PCB as a single dimmed backdrop");
+        assert!(near_px(tex_at(&done, f.board).unwrap().1, rest_board),
+            "{platform:?}: popup moved the PCB instead of using a foreground card");
+        assert!(tex_at(&done, chip_plain).is_none());
+        assert!(settled_chip[0] >= 0.0 && settled_chip[0] + settled_chip[2] <= out_w);
+        assert!(settled_chip[1] > 0.0 && settled_chip[1] + settled_chip[3] < 386.0,
+            "{platform:?}: popup chip overlaps the bottom legend");
+        let (cancel_idx, cancel) = *tex_all(&done, f.legend[0].0)
+            .last()
+            .expect("legacy popup legend drawn above the dimmed picker");
+        assert!(near(cancel, [44.0, 386.0, f.legend[0].1 as f32, HINT_H as f32]));
+        let cancel_alpha = match done[cancel_idx] {
+            Draw::Tex { alpha, .. } => alpha,
+            _ => unreachable!("tex_at returned a non-text draw"),
+        };
+        assert!((cancel_alpha - 1.0).abs() < 1e-4);
+
+        // B dismisses the foreground popup and returns to the regular opened PCB.
+        app.apply(Action::GbaDown(Btn::B));
+        assert!(!app.sync_picker_open(), "{platform:?}: B must close the popup");
+        let closed = frame(&app);
+        assert!(tex_at(&closed, chip_lit).is_none());
+        assert!(sync_popup_dim(&closed).is_none());
+    }
+}
+
+#[test]
+fn legacy_sync_popup_stays_centred_on_wide_standard_and_square_canvases() {
+    for canvas in [
+        slot_ui::Canvas::WIDE,
+        slot_ui::Canvas::STANDARD,
+        slot_ui::Canvas::SQUARE,
+    ] {
+        slot_ui::with_canvas(canvas, || {
+            let chip_lit = TexId::from_raw(974);
+            let (_d, mut app, f) = sync_popup_app(PopupPlatform::Gb);
+            app.set_sync_picker_faces(TexId::from_raw(973), None, Some(chip_lit));
+            app.apply(Action::GbaDown(Btn::Start));
+            app.update(0.5);
+            app.apply(Action::GbaDown(Btn::Y));
+            app.update(0.4);
+            assert!(app.sync_picker_open());
+            let out = frame(&app);
+            let w = slot_ui::out_w() as f32;
+            let h = slot_ui::out_h() as f32;
+            let target_w = (w - 180.0).min(360.0);
+            let target_h = target_w * slot_ui::NETWORK_H as f32 / slot_ui::NETWORK_W as f32;
+            let chip = tex_at(&out, chip_lit).expect("legacy foreground chip popup").1;
+            assert!(near(chip, [
+                ((w - target_w) / 2.0).round(),
+                (230.0 - target_h / 2.0).round(),
+                target_w.round(),
+                target_h.round(),
+            ]), "{canvas:?}: popup off centre: {chip:?} on {w}x{h}");
+            let (dim_idx, dim) = sync_popup_dim(&out).expect("full-canvas legacy dim layer");
+            assert!(dim_idx < tex_at(&out, chip_lit).unwrap().0);
+            assert!((dim - 0.78).abs() < 1e-4);
+            assert_eq!(tex_all(&out, f.board).len(), 1);
+            let cancel = tex_all(&out, f.legend[0].0)
+                .last()
+                .expect("legacy popup legend")
+                .1;
+            assert!(near(cancel, [44.0, 386.0, f.legend[0].1 as f32, HINT_H as f32]));
+        });
+    }
+}
+
+#[test]
+fn legacy_sync_popup_slides_the_chip_cards_vertically_when_switching() {
+    let plain = TexId::from_raw(973);
+    let lit = TexId::from_raw(974);
+    let next_plain = TexId::from_raw(983);
+    let next_lit = TexId::from_raw(984);
+    let (_d, mut app, _f) = sync_popup_app(PopupPlatform::Gba);
+    app.set_sync_picker_faces(plain, None, Some(lit));
+    app.apply(Action::GbaDown(Btn::Start));
+    app.update(0.5);
+    app.apply(Action::GbaDown(Btn::Y));
+    app.update(0.4);
+    let settled = frame(&app);
+    assert!(near(tex_at(&settled, lit).expect("settled lit chip").1, [180.0, 92.0, 360.0, 276.0]));
+
+    // The frontend publishes the newly highlighted chip together with the one it replaces.
+    app.set_sync_picker_faces(next_plain, Some(plain), Some(next_lit));
+    let switched_at = app.now();
+    app.update(0.09);
+    let now = app.now();
+    let swap = ((now.saturating_sub(switched_at) as f32 / 1000.0) / 0.18).clamp(0.0, 1.0);
+    assert!(swap > 0.0 && swap < 1.0, "expected to sample mid-swap, got {swap}");
+    let give = slot_ui::ease(swap);
+    let slide = 26.0 * (1.0 - give);
+    let mid = frame(&app);
+    let outgoing = tex_at(&mid, plain).expect("outgoing chip sliding out");
+    let incoming = tex_at(&mid, next_plain).expect("incoming chip sliding in");
+    assert!(near(outgoing.1, [
+        180.0,
+        (92.0 - slide).round(),
+        (360.0 * (1.0 - 0.05 * give)).round(),
+        (276.0 * (1.0 - 0.05 * give)).round(),
+    ]), "outgoing chip rect {:?}", outgoing.1);
+    assert!(near(incoming.1, [
+        180.0,
+        (92.0 + slide * 0.6).round(),
+        360.0,
+        276.0,
+    ]), "incoming chip rect {:?}", incoming.1);
+    assert!(incoming.1[1] > outgoing.1[1], "up/down switching slides vertically");
+    assert!((alpha_of(&mid, plain).unwrap() - (1.0 - give)).abs() < 1e-4);
+    assert!((alpha_of(&mid, next_plain).unwrap() - give).abs() < 1e-4);
+    assert!(tex_at(&mid, lit).is_none() && tex_at(&mid, next_lit).is_none(),
+        "mid-swap should show the two sliding cards, not the settled lit card");
+
+    app.update(0.1);
+    let done = frame(&app);
+    assert!(tex_at(&done, plain).is_none() && tex_at(&done, next_plain).is_none());
+    let settled_next = tex_at(&done, next_lit).expect("new chip settled and lit");
+    assert!(near(settled_next.1, [180.0, 92.0, 360.0, 276.0]));
+    assert!((alpha_of(&done, next_lit).unwrap() - 1.0).abs() < 1e-4);
+}
+
+
+
+#[test]
+fn gb_long_press_opens_the_photo_card_and_sweeps_ice_blue_light_across_its_cloud_lens() {
+    use slot::app::ShelfSync;
+    use slot::sync_job::SYNC_HOLD_MS;
+    use slot_ui::gb_picker as gp;
+    let (_d, mut app) = on_shelf_gb(&["Tetris", "Zzz"]);
+    let f = fake_picker_faces(&mut app);
+    app.set_gbc_art_faces(
+        TexId::from_raw(980),
+        Vec::new(),
+        TexId::from_raw(981),
+        TexId::from_raw(982),
+    );
+    let leds: Vec<TexId> = (0..gp::CLOUD_LED_SWEEP_FRAMES)
+        .map(|i| TexId::from_raw(1100 + i))
+        .collect();
+    app.set_gb_cloud_led_frames(leds.clone());
+
+    app.apply(Action::GbaDown(Btn::Y));
+    assert!(matches!(app.shelf_sync(), ShelfSync::Holding { .. }));
+    // Early in the long press the photo cartridge is opening continuously. Its baked mint lens
+    // is still untouched because the animated preview window has not started yet.
+    app.update(0.2);
+    let early = frame(&app);
+    let early_board = tex_at(&early, f.board).expect("photographic GB board during hold");
+    assert!((alpha_of(&early, f.board).unwrap() - 1.0).abs() < 1e-6);
+    assert!(!near(
+        early_board.1,
+        [gp::STAGE_X, gp::STAGE_Y, gp::STAGE_W, gp::STAGE_H]
+    ));
+    assert!(leds.iter().all(|id| tex_at(&early, *id).is_none()));
+
+    // At 1.0 s the preview is active (starts at 518 ms): the ice-blue packet frame is drawn on
+    // the right QFP's lens, mapped through the settled stage rectangle, and no legacy chip opens.
+    app.update(0.8);
+    let now = 1_000u64;
+    assert!(matches!(app.shelf_sync(), ShelfSync::Holding { .. }));
+    const SYNC_PREVIEW_MS: u64 = 1_100;
+    let preview_start = SYNC_HOLD_MS - SYNC_PREVIEW_MS;
+    let activity = |elapsed_ms: u64| -> (f32, f32, f32) {
+        let q = ((elapsed_ms.saturating_sub(preview_start)) as f32 / SYNC_PREVIEW_MS as f32)
+            .clamp(0.0, 1.0);
+        let entry = (q / 0.04).clamp(0.0, 1.0);
+        let finish = slot_ui::ease(((q - 0.72) / 0.28).clamp(0.0, 1.0));
+        let cycles = q * 1_100.0 / 1_000.0 / 1.10;
+        (cycles, entry * (1.0 - finish), finish)
+    };
+    let (cycles, alpha, _) = activity(now);
+    let pos = 0.5 - 0.5 * (cycles * std::f32::consts::TAU).cos();
+    let frame_at = |cycles: f32| -> usize {
+        let pos = 0.5 - 0.5 * (cycles * std::f32::consts::TAU).cos();
+        (pos * (gp::CLOUD_LED_SWEEP_FRAMES - 1) as f32).round() as usize
+    };
+    let sweep = frame(&app);
+    let expected_index = frame_at(cycles);
+    assert_eq!((pos * 23.0).round() as usize, expected_index);
+    let (_, lens) = tex_at(&sweep, leds[expected_index]).expect("ice-blue LED frame drawn");
+    assert!(near(
+        lens,
+        [
+            gp::STAGE_X + gp::STAGE_W * gp::CLOUD_LED_TEX_X as f32 / gp::TEX_W,
+            gp::STAGE_Y + gp::STAGE_H * gp::CLOUD_LED_TEX_Y as f32 / gp::TEX_H,
+            gp::STAGE_W * gp::CLOUD_LED_TEX_W as f32 / gp::TEX_W,
+            gp::STAGE_H * gp::CLOUD_LED_TEX_H as f32 / gp::TEX_H
+        ]
+    ));
+    assert!((alpha_of(&sweep, leds[expected_index]).unwrap() - alpha).abs() < 1e-4);
+    assert!(
+        (alpha - 1.0).abs() < 1e-4,
+        "full ice-blue preview at {now} ms"
+    );
+    assert!(leds
+        .iter()
+        .enumerate()
+        .all(|(i, id)| i == expected_index || alpha_of(&sweep, *id).is_none()));
+    assert!(
+        tex_at(&sweep, f.board).is_some(),
+        "photo board stays behind LED overlay"
+    );
+
+    // Into the last 28%: the packet fades out over the original green photo as the preview
+    // prepares to accept. The envelope is shared with GBA, but GB needs no full-stage overlay
+    // because its master photo already bakes the solid mint end state.
+    app.update(0.4);
+    let fade_ms = 1_400u64;
+    assert!(matches!(app.shelf_sync(), ShelfSync::Holding { .. }));
+    let (cycles, fading, _) = activity(fade_ms);
+    let fading_index = frame_at(cycles);
+    let fading_frame = frame(&app);
+    let fading_alpha = alpha_of(&fading_frame, leds[fading_index]).expect("fading LED frame");
+    assert!((fading_alpha - fading).abs() < 1e-4);
+    assert!(
+        fading_alpha > 0.5 && fading_alpha < 0.99,
+        "alpha {fading_alpha}"
+    );
+
+    // Releasing before the threshold cancels: the frozen packet fades with the closing shell,
+    // then disappears completely back onto the original lit green photograph.
+    app.apply(Action::GbaUp(Btn::Y));
+    assert!(matches!(app.shelf_sync(), ShelfSync::Unholding { .. }));
+    app.update(0.16);
+    let closing = frame(&app);
+    let closing_alpha = alpha_of(&closing, leds[fading_index]).expect("fading during close");
+    assert!((closing_alpha - fading_alpha * 0.5).abs() < 1e-3);
+    app.update(0.2);
+    let idle = frame(&app);
+    assert!(leds.iter().all(|id| alpha_of(&idle, *id).is_none()));
+}
+
+#[test]
+fn custom_sync_qfp_art_pauses_the_opaque_gb_and_gbc_master_photo_lens_patches() {
+    // GB: its sweep frames are opaque patches cut from the baked 云存档 photo. With a mod's
+    // replacement QFP already painted into the board, drawing one would restore the old chip.
+    let (_d, mut gb) = on_shelf_gb(&["Tetris", "Zzz"]);
+    let gb_faces = fake_picker_faces(&mut gb);
+    gb.set_gbc_art_faces(
+        TexId::from_raw(2100),
+        Vec::new(),
+        TexId::from_raw(2101),
+        TexId::from_raw(2102),
+    );
+    let gb_leds: Vec<TexId> = (0..slot_ui::gb_picker::CLOUD_LED_SWEEP_FRAMES)
+        .map(|i| TexId::from_raw(2110 + i))
+        .collect();
+    gb.set_gb_cloud_led_frames(gb_leds.clone());
+    gb.set_sync_qfp_custom(true);
+    gb.apply(Action::GbaDown(Btn::Y));
+    gb.update(1.0);
+    let gb_frame = frame(&gb);
+    assert!(
+        tex_at(&gb_frame, gb_faces.board).is_some(),
+        "the custom-QFP GB photo board must stay on screen"
+    );
+    assert!(
+        gb_leds
+            .iter()
+            .all(|id| tex_at(&gb_frame, *id).is_none()),
+        "the opaque GB master-photo patch would paint over custom sync QFP artwork"
+    );
+
+    // GBC uses its own opaque patches at a different QFP seat, with the same protection.
+    let (_d, mut gbc) = on_shelf_gbc(&["Tetris", "Zzz"]);
+    let gbc_faces = fake_picker_faces(&mut gbc);
+    gbc.set_gbc_art_faces(
+        TexId::from_raw(2160),
+        Vec::new(),
+        TexId::from_raw(2161),
+        TexId::from_raw(2162),
+    );
+    let gbc_leds: Vec<TexId> = (0..slot_ui::gbc_picker::CLOUD_LED_SWEEP_FRAMES)
+        .map(|i| TexId::from_raw(2170 + i))
+        .collect();
+    gbc.set_gbc_cloud_led_frames(gbc_leds.clone());
+    gbc.set_sync_qfp_custom(true);
+    gbc.apply(Action::GbaDown(Btn::Y));
+    gbc.update(1.0);
+    let gbc_frame = frame(&gbc);
+    assert!(
+        tex_at(&gbc_frame, gbc_faces.board).is_some(),
+        "the custom-QFP GBC photo board must stay on screen"
+    );
+    assert!(
+        gbc_leds
+            .iter()
+            .all(|id| tex_at(&gbc_frame, *id).is_none()),
+        "the opaque GBC master-photo patch would paint over custom sync QFP artwork"
+    );
+}
+
+#[test]
+fn gb_long_press_photo_and_led_overlay_follow_standard_and_square_canvas_offsets() {
+    use slot_ui::gb_picker as gp;
+    for canvas in [slot_ui::Canvas::STANDARD, slot_ui::Canvas::SQUARE] {
+        slot_ui::with_canvas(canvas, || {
+            let (_d, mut app) = on_shelf_gb(&["Tetris", "Zzz"]);
+            let f = fake_picker_faces(&mut app);
+            app.set_gbc_art_faces(
+                TexId::from_raw(996),
+                Vec::new(),
+                TexId::from_raw(997),
+                TexId::from_raw(998),
+            );
+            let leds: Vec<TexId> = (0..gp::CLOUD_LED_SWEEP_FRAMES)
+                .map(|i| TexId::from_raw(1300 + i))
+                .collect();
+            app.set_gb_cloud_led_frames(leds.clone());
+            app.apply(Action::GbaDown(Btn::Y));
+            app.update(1.0);
+            let out = frame(&app);
+            let (dx, dy) = gp::offset();
+            let board = tex_at(&out, f.board).expect("opened offset photo board").1;
+            assert!(near(
+                board,
+                [gp::STAGE_X + dx, gp::STAGE_Y + dy, gp::STAGE_W, gp::STAGE_H]
+            ));
+            let led = leds
+                .iter()
+                .find_map(|id| tex_at(&out, *id).map(|(_, rect)| rect))
+                .expect("activity packet on offset canvas");
+            assert!(near(
+                led,
+                [
+                    gp::STAGE_X + dx + gp::STAGE_W * gp::CLOUD_LED_TEX_X as f32 / gp::TEX_W,
+                    gp::STAGE_Y + dy + gp::STAGE_H * gp::CLOUD_LED_TEX_Y as f32 / gp::TEX_H,
+                    gp::STAGE_W * gp::CLOUD_LED_TEX_W as f32 / gp::TEX_W,
+                    gp::STAGE_H * gp::CLOUD_LED_TEX_H as f32 / gp::TEX_H
+                ]
+            ));
+        });
+    }
+}
+
+
+
+#[test]
+fn gbc_long_press_opens_the_photo_card_and_sweeps_ice_blue_light_across_its_cloud_lens() {
+    use slot::app::ShelfSync;
+    use slot::sync_job::SYNC_HOLD_MS;
+    use slot_ui::gbc_picker as gp;
+    let (_d, mut app) = on_shelf_gbc(&["Tetris", "Zzz"]);
+    let f = fake_picker_faces(&mut app);
+    app.set_gbc_art_faces(
+        TexId::from_raw(980),
+        Vec::new(),
+        TexId::from_raw(981),
+        TexId::from_raw(982),
+    );
+    let leds: Vec<TexId> = (0..gp::CLOUD_LED_SWEEP_FRAMES)
+        .map(|i| TexId::from_raw(1100 + i))
+        .collect();
+    app.set_gbc_cloud_led_frames(leds.clone());
+
+    app.apply(Action::GbaDown(Btn::Y));
+    assert!(matches!(app.shelf_sync(), ShelfSync::Holding { .. }));
+    // Early in the long press the photo cartridge is opening continuously. Its baked mint lens
+    // is still untouched because the animated preview window has not started yet.
+    app.update(0.2);
+    let early = frame(&app);
+    let early_board = tex_at(&early, f.board).expect("photographic GBC board during hold");
+    assert!((alpha_of(&early, f.board).unwrap() - 1.0).abs() < 1e-6);
+    assert!(!near(
+        early_board.1,
+        [gp::STAGE_X, gp::STAGE_Y, gp::STAGE_W, gp::STAGE_H]
+    ));
+    assert!(leds.iter().all(|id| tex_at(&early, *id).is_none()));
+
+    // At 1.0 s the preview is active (starts at 518 ms): the ice-blue packet frame is drawn on
+    // the right QFP's lens, mapped through the settled stage rectangle, and no legacy chip opens.
+    app.update(0.8);
+    let now = 1_000u64;
+    assert!(matches!(app.shelf_sync(), ShelfSync::Holding { .. }));
+    const SYNC_PREVIEW_MS: u64 = 1_100;
+    let preview_start = SYNC_HOLD_MS - SYNC_PREVIEW_MS;
+    let activity = |elapsed_ms: u64| -> (f32, f32, f32) {
+        let q = ((elapsed_ms.saturating_sub(preview_start)) as f32 / SYNC_PREVIEW_MS as f32)
+            .clamp(0.0, 1.0);
+        let entry = (q / 0.04).clamp(0.0, 1.0);
+        let finish = slot_ui::ease(((q - 0.72) / 0.28).clamp(0.0, 1.0));
+        let cycles = q * 1_100.0 / 1_000.0 / 1.10;
+        (cycles, entry * (1.0 - finish), finish)
+    };
+    let (cycles, alpha, _) = activity(now);
+    let pos = 0.5 - 0.5 * (cycles * std::f32::consts::TAU).cos();
+    let frame_at = |cycles: f32| -> usize {
+        let pos = 0.5 - 0.5 * (cycles * std::f32::consts::TAU).cos();
+        (pos * (gp::CLOUD_LED_SWEEP_FRAMES - 1) as f32).round() as usize
+    };
+    let sweep = frame(&app);
+    let expected_index = frame_at(cycles);
+    assert_eq!((pos * 23.0).round() as usize, expected_index);
+    let (_, lens) = tex_at(&sweep, leds[expected_index]).expect("ice-blue LED frame drawn");
+    assert!(near(
+        lens,
+        [
+            gp::STAGE_X + gp::STAGE_W * gp::CLOUD_LED_TEX_X as f32 / gp::TEX_W,
+            gp::STAGE_Y + gp::STAGE_H * gp::CLOUD_LED_TEX_Y as f32 / gp::TEX_H,
+            gp::STAGE_W * gp::CLOUD_LED_TEX_W as f32 / gp::TEX_W,
+            gp::STAGE_H * gp::CLOUD_LED_TEX_H as f32 / gp::TEX_H
+        ]
+    ));
+    assert!((alpha_of(&sweep, leds[expected_index]).unwrap() - alpha).abs() < 1e-4);
+    assert!(
+        (alpha - 1.0).abs() < 1e-4,
+        "full ice-blue preview at {now} ms"
+    );
+    assert!(leds
+        .iter()
+        .enumerate()
+        .all(|(i, id)| i == expected_index || alpha_of(&sweep, *id).is_none()));
+    assert!(
+        tex_at(&sweep, f.board).is_some(),
+        "photo board stays behind LED overlay"
+    );
+
+    // Into the last 28%: the packet fades out over the original green photo as the preview
+    // prepares to accept. The envelope is shared with GBA, but GBC needs no full-stage overlay
+    // because its master photo already bakes the solid mint end state.
+    app.update(0.4);
+    let fade_ms = 1_400u64;
+    assert!(matches!(app.shelf_sync(), ShelfSync::Holding { .. }));
+    let (cycles, fading, _) = activity(fade_ms);
+    let fading_index = frame_at(cycles);
+    let fading_frame = frame(&app);
+    let fading_alpha = alpha_of(&fading_frame, leds[fading_index]).expect("fading LED frame");
+    assert!((fading_alpha - fading).abs() < 1e-4);
+    assert!(
+        fading_alpha > 0.5 && fading_alpha < 0.99,
+        "alpha {fading_alpha}"
+    );
+
+    // Releasing before the threshold cancels: the frozen packet fades with the closing shell,
+    // then disappears completely back onto the original lit green photograph.
+    app.apply(Action::GbaUp(Btn::Y));
+    assert!(matches!(app.shelf_sync(), ShelfSync::Unholding { .. }));
+    app.update(0.16);
+    let closing = frame(&app);
+    let closing_alpha = alpha_of(&closing, leds[fading_index]).expect("fading during close");
+    assert!((closing_alpha - fading_alpha * 0.5).abs() < 1e-3);
+    app.update(0.2);
+    let idle = frame(&app);
+    assert!(leds.iter().all(|id| alpha_of(&idle, *id).is_none()));
+}
+
+#[test]
+fn gbc_long_press_photo_and_led_overlay_follow_standard_and_square_canvas_offsets() {
+    use slot_ui::gbc_picker as gp;
+    for canvas in [slot_ui::Canvas::STANDARD, slot_ui::Canvas::SQUARE] {
+        slot_ui::with_canvas(canvas, || {
+            let (_d, mut app) = on_shelf_gbc(&["Tetris", "Zzz"]);
+            let f = fake_picker_faces(&mut app);
+            app.set_gbc_art_faces(
+                TexId::from_raw(996),
+                Vec::new(),
+                TexId::from_raw(997),
+                TexId::from_raw(998),
+            );
+            let leds: Vec<TexId> = (0..gp::CLOUD_LED_SWEEP_FRAMES)
+                .map(|i| TexId::from_raw(1300 + i))
+                .collect();
+            app.set_gbc_cloud_led_frames(leds.clone());
+            app.apply(Action::GbaDown(Btn::Y));
+            app.update(1.0);
+            let out = frame(&app);
+            let (dx, dy) = gp::offset();
+            let board = tex_at(&out, f.board).expect("opened offset photo board").1;
+            assert!(near(
+                board,
+                [gp::STAGE_X + dx, gp::STAGE_Y + dy, gp::STAGE_W, gp::STAGE_H]
+            ));
+            let led = leds
+                .iter()
+                .find_map(|id| tex_at(&out, *id).map(|(_, rect)| rect))
+                .expect("activity packet on offset canvas");
+            assert!(near(
+                led,
+                [
+                    gp::STAGE_X + dx + gp::STAGE_W * gp::CLOUD_LED_TEX_X as f32 / gp::TEX_W,
+                    gp::STAGE_Y + dy + gp::STAGE_H * gp::CLOUD_LED_TEX_Y as f32 / gp::TEX_H,
+                    gp::STAGE_W * gp::CLOUD_LED_TEX_W as f32 / gp::TEX_W,
+                    gp::STAGE_H * gp::CLOUD_LED_TEX_H as f32 / gp::TEX_H
+                ]
+            ));
+        });
+    }
+}
+
 fn install_armgba(root: &Path) {
-    let core_dir = root.join(slot::root::SYSTEM_CORES).join("armgba");
+    install_core(root, "armgba");
+}
+
+fn install_core(root: &Path, name: &str) {
+    let core_dir = root.join(slot::root::SYSTEM_CORES).join(name);
     std::fs::create_dir_all(&core_dir).unwrap();
     std::fs::write(
         core_dir.join(format!(
-            "armgba_libretro.{}",
+            "{name}_libretro.{}",
             std::env::consts::DLL_EXTENSION
         )),
         b"",
@@ -1174,38 +2439,52 @@ fn a_third_gba_core_is_selectable_and_written() {
     fake_picker_faces(&mut app);
     app.apply(Action::GbaDown(Btn::Start));
     assert_eq!(app.core_picker(), Some(Core::Mgba));
-    let layout = app.core_picker_layout().expect("no three-core layout");
-    assert_eq!(
-        (layout.slot1, layout.slot2, layout.tray),
-        (Core::Mgba, Core::Gpsp, Core::Armgba)
-    );
+    assert_eq!(app.core_picker_standby(), vec![Core::Gpsp, Core::Armgba]);
     assert_eq!(app.core_picker_active(), Some(Core::Mgba));
+    assert_eq!(
+        app.core_picker_gba_focus(),
+        Some(slot::core_picker::GbaFocus::Main)
+    );
 
     app.apply(Action::GbaDown(Btn::Right));
     assert_eq!(app.core_picker(), Some(Core::Gpsp));
     assert_eq!(app.core_picker_active(), Some(Core::Mgba));
+    assert_eq!(
+        app.core_picker_gba_focus(),
+        Some(slot::core_picker::GbaFocus::Standby(0))
+    );
     app.apply(Action::GbaDown(Btn::Right));
     assert_eq!(app.core_picker(), Some(Core::Armgba));
     assert_eq!(app.core_picker_active(), Some(Core::Mgba));
+    assert_eq!(
+        app.core_picker_gba_focus(),
+        Some(slot::core_picker::GbaFocus::Standby(1))
+    );
 
     app.apply(Action::GbaDown(Btn::A));
     assert_eq!(
         slot_store::core_for(d.path(), "Emerald"),
         Core::Armgba,
-        "the third GBA core was not written"
+        "confirming armGBA did not make it the cart's core"
     );
-    let layout = app.core_picker_layout().expect("the swap lost the layout");
     assert_eq!(
-        (layout.slot1, layout.slot2, layout.tray),
-        (Core::Mgba, Core::Armgba, Core::Gpsp),
-        "armGBA did not swap into slot 2"
-    );
-    assert_eq!(app.core_picker_active(), Some(Core::Armgba));
-    assert_eq!(
-        slot_store::tray_alt(d.path(), Platform::Gba),
+        app.core_picker_active(),
         Some(Core::Armgba),
-        "the hot socket's last alternative was not remembered"
+        "armGBA did not move into the single running-core seat U1"
     );
+    assert_eq!(
+        app.core_picker_standby(),
+        vec![Core::Mgba, Core::Gpsp],
+        "mGBA did not return to the expansion board as a standby"
+    );
+    app.update(0.7);
+    assert!(app.core_picker().is_some(), "the swap is still in flight at 0.7 s");
+    app.update(0.6);
+    assert_eq!(app.core_picker(), None);
+    app.apply(Action::GbaDown(Btn::Start));
+    assert_eq!(app.core_picker(), Some(Core::Armgba));
+    assert_eq!(app.core_picker_active(), Some(Core::Armgba));
+    assert_eq!(app.core_picker_standby(), vec![Core::Mgba, Core::Gpsp]);
 }
 
 #[test]
@@ -1224,8 +2503,430 @@ fn the_three_core_picker_draws_through_the_swap() {
     let _ = frame(&app);
 }
 
+struct BrightPickerFaces {
+    base: TexId,
+    variants: Vec<TexId>,
+    white_frame: TexId,
+    white_caret: TexId,
+    legacy_ring: TexId,
+    legacy_glow: TexId,
+    legacy_caret: TexId,
+}
+
+/// Wire the production bright-emerald GBA picker textures (fake GPU ids) into a test app.
+fn fake_bright_picker_faces(app: &mut App) -> BrightPickerFaces {
+    use slot_ui::gba_picker as gp;
+    fake_picker_faces(app);
+    let variants: Vec<TexId> = (0..gp::BRIGHT_TRAY_LAYOUTS.len())
+        .map(|index| TexId::from_raw(970 + index))
+        .collect();
+    let white_frame = TexId::from_raw(980);
+    let white_caret = TexId::from_raw(981);
+    app.set_gbc_art_faces(TexId::from_raw(982), Vec::new(), white_frame, white_caret);
+    // Distinct legacy textures prove the bright picker never draws the old mint rim,
+    // teal underglow or teal-filled caret.
+    let legacy_ring = TexId::from_raw(983);
+    let legacy_glow = TexId::from_raw(984);
+    let legacy_caret = TexId::from_raw(985);
+    app.set_core_highlight_face(legacy_ring);
+    app.set_core_selection_glow(legacy_glow);
+    app.set_core_selection_caret(legacy_caret);
+    app.set_gba_tray_face(TexId::from_raw(960));
+    app.set_gba_tray_variants(variants.clone());
+    BrightPickerFaces {
+        base: TexId::from_raw(960),
+        variants: variants.clone(),
+        white_frame,
+        white_caret,
+        legacy_ring,
+        legacy_glow,
+        legacy_caret,
+    }
+}
+
 #[test]
-fn the_selected_chip_is_lifted_dimmed_and_marked() {
+fn gba_bright_picker_swaps_labels_and_keeps_every_standby_bay_focusable() {
+    use slot::core_picker::GbaFocus;
+    use slot_ui::gba_picker as gp;
+    let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
+    install_armgba(d.path());
+    let mut app = App::boot(d.path());
+    let f = fake_bright_picker_faces(&mut app);
+    let swap = fake_swap_faces(&mut app);
+    let (dx, dy) = gp::offset();
+    let ex_cx = gp::BRIGHT_EXPANSION_CENTER_X + dx;
+    let expected_standby_ring = |bay: usize| -> [f32; 4] {
+        let cy = gp::BRIGHT_BAY_CENTERS_Y[bay] + dy - gp::STANDBY_LIFT;
+        [
+            (ex_cx - gp::WHITE_FRAME_STANDBY_W / 2.0).round(),
+            (cy - gp::WHITE_FRAME_STANDBY_H / 2.0).round(),
+            gp::WHITE_FRAME_STANDBY_W,
+            gp::WHITE_FRAME_STANDBY_H,
+        ]
+    };
+    let ring = |out: &[Draw]| -> [f32; 4] {
+        tex_at(out, f.white_frame).expect("focused module has a white selection frame").1
+    };
+
+    app.apply(Action::GbaDown(Btn::Start));
+    app.update(0.5);
+    assert_eq!(app.core_picker_active(), Some(Core::Mgba));
+    let out = frame(&app);
+    assert!(tex_at(&out, f.variants[0]).is_some(), "default: armGBA upper + gpSP lower");
+    assert!(tex_at(&out, f.base).is_none(), "live state selects a dedicated variant texture");
+    let expected_main = [
+        gp::BRIGHT_U1_CENTER_X + dx - gp::WHITE_FRAME_MAIN_W / 2.0,
+        gp::BRIGHT_U1_CENTER_Y + dy - gp::WHITE_FRAME_MAIN_H / 2.0,
+        gp::WHITE_FRAME_MAIN_W,
+        gp::WHITE_FRAME_MAIN_H,
+    ];
+    assert!(
+        near(ring(&out), expected_main),
+        "the bright GBA picker must frame U1 with the shared GB/GBC white bracket texture"
+    );
+    assert!(tex_at(&out, f.white_caret).is_some(), "white downward caret sits above main U1");
+    assert!(turned_at(&out, f.white_caret).is_none(), "main caret is not rotated");
+    assert!(tex_at(&out, f.legacy_ring).is_none(), "old mint rounded outline must not be drawn");
+    assert!(tex_at(&out, f.legacy_glow).is_none(), "old teal underglow must not be drawn");
+    assert!(tex_at(&out, f.legacy_caret).is_none(), "old teal-filled caret must not be drawn");
+    assert!(turned_at(&out, f.legacy_caret).is_none());
+
+    // Focus order is the picker's stable installed order: gpSP (lower), armGBA (upper), U1.
+    app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(app.core_picker(), Some(Core::Gpsp));
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(0)));
+    let out = frame(&app);
+    assert!(
+        near(ring(&out), expected_standby_ring(1)),
+        "gpSP white bracket must sit on the physically lower bay"
+    );
+    let (_, _, turn) = turned_at(&out, f.white_caret).expect("focused standby gets the white caret");
+    assert!((turn + std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+    assert!(tex_at(&out, f.white_caret).is_none(), "standby caret is turned, not drawn downward");
+    assert!(tex_at(&out, f.legacy_ring).is_none() && tex_at(&out, f.legacy_glow).is_none());
+    assert!(tex_at(&out, f.legacy_caret).is_none() && turned_at(&out, f.legacy_caret).is_none());
+    app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(app.core_picker(), Some(Core::Armgba));
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(1)));
+    assert!(
+        near(ring(&frame(&app)), expected_standby_ring(0)),
+        "armGBA white bracket must sit on the physically upper bay"
+    );
+
+    // A confirms armGBA into U1. The outgoing mGBA takes the upper bay armGBA vacated;
+    // the second standby keeps its lower gpSP module instead of duplicating armGBA.
+    app.apply(Action::GbaDown(Btn::A));
+    assert_eq!(app.core_picker_active(), Some(Core::Armgba));
+    assert_eq!(app.core_picker_standby(), vec![Core::Mgba, Core::Gpsp]);
+    assert_eq!(slot_store::core_for(d.path(), "Emerald"), Core::Armgba);
+    let out = frame(&app);
+    assert!(
+        tex_at(&out, swap.bare_gba).is_some(),
+        "swap uses the bare emerald companion board, not a baked variant"
+    );
+    assert!(tex_at(&out, f.variants[0]).is_none() && tex_at(&out, f.variants[2]).is_none());
+    assert!(tex_at(&out, swap.socket).is_some(), "empty socket covers baked U1");
+    let (_, arm_on) = swap.pair(Platform::Gba, Core::Armgba);
+    let (arm_off, _) = swap.pair(Platform::Gba, Core::Armgba);
+    let (m_out_off, m_out_on) = swap.pair(Platform::Gba, Core::Mgba);
+    let (_, gpsp_on) = swap.pair(Platform::Gba, Core::Gpsp);
+    assert!(
+        tex_at(&out, gpsp_on).is_some(),
+        "untouched gpSP stays on the lower bay as a static sprite"
+    );
+    assert!(turned_at(&out, m_out_off).is_some(), "outgoing mGBA is a flying sprite");
+    assert!(turned_at(&out, arm_on).is_some(), "incoming armGBA starts lit while the LED fades out");
+
+    // Crossing: incoming armGBA (upper arc, foreground) above outgoing mGBA (lower arc, background).
+    app.update(0.42);
+    let out = frame(&app);
+    let (_, in_rect, in_turn) = turned_at(&out, arm_off).expect("incoming armGBA off-LED sprite");
+    let (_, out_rect, out_turn) = turned_at(&out, m_out_off).expect("outgoing mGBA off-LED sprite");
+    let in_cy = in_rect[1] + in_rect[3] / 2.0;
+    let out_cy = out_rect[1] + out_rect[3] / 2.0;
+    assert!(in_cy < out_cy - 100.0, "GBA arcs need clear separation: {in_cy} vs {out_cy}");
+    assert!(in_turn < 0.0 && out_turn > 0.0, "two chips bank in opposite directions");
+    assert!(tex_at(&out, swap.socket).is_some());
+    assert!(tex_at(&out, swap.shadow).is_some(), "airborne chips cast soft shadows");
+    assert!(tex_at(&out, swap.bare_gba).is_some());
+
+    // Touchdown (~720 ms): lit sprites at rest, mint bloom pulses, bracket has not locked yet.
+    app.update(0.30);
+    let out = frame(&app);
+    assert!(turned_at(&out, arm_on).is_some() && turned_at(&out, m_out_on).is_some());
+    assert!(turned_at(&out, m_out_off).is_none(), "outgoing LED is lit after touchdown");
+    assert!(tex_at(&out, swap.glow).is_some(), "main LED bloom pulses after touchdown");
+    assert!(tex_at(&out, f.white_frame).is_none(), "bracket returns only at lock-in");
+
+    // Locked (~820 ms): both lit sprites at rest, white bracket frames the new main core.
+    app.update(0.10);
+    let out = frame(&app);
+    assert!(near(ring(&out), expected_main), "bracket locks onto U1 after landing");
+    assert!(tex_at(&out, f.variants[2]).is_none(), "bare board stays through the swap");
+    app.update(0.5);
+    assert_eq!(app.core_picker(), None, "swap 900 ms + close 320 ms finished");
+
+    // Reopen: the panel is the dynamic mGBA/gpSP board, and both bays are reachable.
+    app.apply(Action::GbaDown(Btn::Start));
+    app.update(0.5);
+    assert_eq!(app.core_picker_active(), Some(Core::Armgba));
+    let out = frame(&app);
+    assert!(tex_at(&out, f.variants[2]).is_some());
+    assert!(near(ring(&out), expected_main), "reopened picker frames the new main core");
+    app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(app.core_picker(), Some(Core::Mgba));
+    assert_eq!(app.core_picker_active(), Some(Core::Armgba), "arrows never live-switch");
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(0)));
+    assert!(
+        near(ring(&frame(&app)), expected_standby_ring(0)),
+        "mGBA standby must be focusable in the upper bay that armGBA vacated"
+    );
+    app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(app.core_picker(), Some(Core::Gpsp));
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(1)));
+    assert!(
+        near(ring(&frame(&app)), expected_standby_ring(1)),
+        "gpSP keeps the lower bay"
+    );
+    app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Main), "focus wraps to U1");
+    app.apply(Action::GbaDown(Btn::B));
+}
+
+#[test]
+fn gba_bright_picker_shows_only_installed_two_core_standby_after_gpsp_is_active() {
+    use slot::core_picker::GbaFocus;
+    use slot_ui::gba_picker as gp;
+    // Standard two-core fixture: mGBA + gpSP, no optional armGBA pack installed.
+    let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
+    slot_store::write_selected_core(d.path(), "Emerald", Core::Gpsp).unwrap();
+    let mut app = App::boot(d.path());
+    let f = fake_bright_picker_faces(&mut app);
+    app.apply(Action::GbaDown(Btn::Start));
+    app.update(0.5);
+    assert_eq!(app.core_picker_active(), Some(Core::Gpsp));
+    assert_eq!(app.core_picker_standby(), vec![Core::Mgba]);
+    let out = frame(&app);
+    assert!(
+        tex_at(&out, f.variants[6]).is_some(),
+        "gpSP active with only mGBA installed: lower mGBA module, upper bay empty"
+    );
+    assert!(tex_at(&out, f.variants[0]).is_none(), "uninstalled armGBA must not be displayed");
+    app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(app.core_picker(), Some(Core::Mgba));
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(0)));
+    let (dx, dy) = gp::offset();
+    let cy = gp::BRIGHT_BAY_CENTERS_Y[1] + dy - gp::STANDBY_LIFT;
+    let expected = [
+        (gp::BRIGHT_EXPANSION_CENTER_X + dx - gp::WHITE_FRAME_STANDBY_W / 2.0).round(),
+        (cy - gp::WHITE_FRAME_STANDBY_H / 2.0).round(),
+        gp::WHITE_FRAME_STANDBY_W,
+        gp::WHITE_FRAME_STANDBY_H,
+    ];
+    let out = frame(&app);
+    assert!(near(tex_at(&out, f.white_frame).expect("white standby bracket").1, expected));
+    assert!(turned_at(&out, f.white_caret).is_some(), "standby uses the rotated white caret");
+    assert!(tex_at(&out, f.legacy_ring).is_none() && tex_at(&out, f.legacy_glow).is_none());
+    assert!(tex_at(&out, f.legacy_caret).is_none() && turned_at(&out, f.legacy_caret).is_none());
+    app.apply(Action::GbaDown(Btn::B));
+}
+
+#[test]
+fn sfc_picker_uses_gbc_white_brackets_and_caret_on_main_and_standby() {
+    use slot::core_picker::GbaFocus;
+    use slot_ui::sfc_picker as sp;
+    let d = common::tmp_root_with_sfc_carts(&["STARFALL", "ZELDA"]);
+    install_core(d.path(), "supafaust");
+    let (_d, mut app) = booted_on_shelf(d);
+    fake_picker_faces(&mut app);
+    let white_frame = TexId::from_raw(980);
+    let white_caret = TexId::from_raw(981);
+    app.set_gbc_art_faces(TexId::from_raw(982), Vec::new(), white_frame, white_caret);
+    // Distinct legacy textures must never be drawn by the SFC photographic picker.
+    let legacy_ring = TexId::from_raw(983);
+    let legacy_glow = TexId::from_raw(984);
+    let legacy_caret = TexId::from_raw(985);
+    app.set_core_highlight_face(legacy_ring);
+    app.set_core_selection_glow(legacy_glow);
+    app.set_core_selection_caret(legacy_caret);
+
+    app.apply(Action::GbaDown(Btn::Start));
+    app.update(0.5);
+    assert_eq!(app.core_picker_active(), Some(Core::Snes9x));
+    assert_eq!(app.core_picker_standby(), vec![Core::Snes]);
+    let out = frame(&app);
+    let (dx, dy) = sp::offset();
+    let expected_main = [
+        sp::CORE_CENTER_X + dx - sp::WHITE_FRAME_MAIN_W / 2.0,
+        sp::CORE_CENTER_Y + dy - sp::WHITE_FRAME_MAIN_H / 2.0,
+        sp::WHITE_FRAME_MAIN_W,
+        sp::WHITE_FRAME_MAIN_H,
+    ];
+    let (_, main_frame) = tex_at(&out, white_frame).expect("GBC white frame on focused SFC main QFP");
+    assert!(near(main_frame, expected_main), "main frame {main_frame:?} vs {expected_main:?}");
+    assert!(tex_at(&out, white_caret).is_some(), "white downward caret above SFC main QFP");
+    assert!(turned_at(&out, white_caret).is_none());
+    assert!(tex_at(&out, legacy_ring).is_none(), "old mint rounded outline must not be drawn");
+    assert!(tex_at(&out, legacy_glow).is_none(), "old teal underglow must not be drawn");
+    assert!(tex_at(&out, legacy_caret).is_none() && turned_at(&out, legacy_caret).is_none());
+
+    app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(app.core_picker(), Some(Core::Snes));
+    assert_eq!(app.core_picker_active(), Some(Core::Snes9x));
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(0)));
+    let out = frame(&app);
+    let ex_cx = sp::EXPANSION_CENTER_X + dx;
+    let cy = sp::BAY_CENTERS_Y[0] + dy - sp::STANDBY_LIFT;
+    let expected_standby = [
+        (ex_cx - sp::WHITE_FRAME_STANDBY_W / 2.0).round(),
+        (cy - sp::WHITE_FRAME_STANDBY_H / 2.0).round(),
+        sp::WHITE_FRAME_STANDBY_W,
+        sp::WHITE_FRAME_STANDBY_H,
+    ];
+    let (_, standby_frame) =
+        tex_at(&out, white_frame).expect("GBC white frame on focused SFC standby QFP");
+    assert!(
+        near(standby_frame, expected_standby),
+        "standby frame {standby_frame:?} vs {expected_standby:?}"
+    );
+    let (_, _, turn) = turned_at(&out, white_caret).expect("standby uses the rotated white caret");
+    assert!((turn + std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+    assert!(tex_at(&out, white_caret).is_none(), "main downward caret must not remain on standby focus");
+    assert!(tex_at(&out, legacy_ring).is_none() && tex_at(&out, legacy_glow).is_none());
+    assert!(tex_at(&out, legacy_caret).is_none() && turned_at(&out, legacy_caret).is_none());
+    app.apply(Action::GbaDown(Btn::B));
+}
+
+#[test]
+fn fc_picker_uses_white_gbc_brackets_and_caret_on_dip_and_standby_qfp() {
+    use slot::core_picker::GbaFocus;
+    use slot_ui::fc_picker as fp;
+    let d = common::tmp_root_with_carts(&[]);
+    let fc_dir = d.path().join("Games/FC");
+    std::fs::create_dir_all(&fc_dir).unwrap();
+    std::fs::write(fc_dir.join("MATCHA.nes"), vec![0u8; 0x200]).unwrap();
+    std::fs::write(fc_dir.join("SECOND.nes"), vec![0u8; 0x200]).unwrap();
+    install_core(d.path(), "nestopia");
+    let (_d, mut app) = booted_on_shelf(d);
+    fake_picker_faces(&mut app);
+    let white_frame = TexId::from_raw(980);
+    let white_caret = TexId::from_raw(981);
+    let fc_frame = TexId::from_raw(986);
+    app.set_gbc_art_faces(TexId::from_raw(982), Vec::new(), white_frame, white_caret);
+    app.set_fc_highlight_face(fc_frame);
+    let legacy_ring = TexId::from_raw(983);
+    let legacy_glow = TexId::from_raw(984);
+    let legacy_caret = TexId::from_raw(985);
+    app.set_core_highlight_face(legacy_ring);
+    app.set_core_selection_glow(legacy_glow);
+    app.set_core_selection_caret(legacy_caret);
+
+    app.apply(Action::GbaDown(Btn::Start));
+    app.update(0.5);
+    assert_eq!(app.core_picker_active(), Some(Core::Nes));
+    assert_eq!(app.core_picker_standby(), vec![Core::Nestopia]);
+    let out = frame(&app);
+    let (dx, dy) = fp::offset();
+    let expected_main = [
+        fp::CORE_CX + dx - fp::FOCUS_W / 2.0,
+        fp::CORE_CY + dy - fp::FOCUS_H / 2.0,
+        fp::FOCUS_W,
+        fp::FOCUS_H,
+    ];
+    let (_, main_frame) = tex_at(&out, fc_frame).expect("white FC bracket texture on focused DIP");
+    assert!(
+        near(main_frame, expected_main),
+        "main frame {main_frame:?} vs {expected_main:?}"
+    );
+    assert!(tex_at(&out, white_frame).is_none(), "standby GBC frame must not appear on main focus");
+    assert!(tex_at(&out, white_caret).is_some(), "white downward caret above FC DIP");
+    assert!(turned_at(&out, white_caret).is_none());
+    assert!(tex_at(&out, legacy_ring).is_none(), "old double mint rim must not be drawn");
+    assert!(tex_at(&out, legacy_glow).is_none(), "old teal underglow must not be drawn");
+    assert!(tex_at(&out, legacy_caret).is_none() && turned_at(&out, legacy_caret).is_none());
+
+    app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(app.core_picker(), Some(Core::Nestopia));
+    assert_eq!(app.core_picker_active(), Some(Core::Nes));
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(0)));
+    let out = frame(&app);
+    let cy = fp::STANDBY_CY + dy - fp::STANDBY_LIFT;
+    let expected_standby = [
+        (fp::STANDBY_CX + dx - fp::STANDBY_FRAME_W / 2.0).round(),
+        (cy - fp::STANDBY_FRAME_H / 2.0).round(),
+        fp::STANDBY_FRAME_W,
+        fp::STANDBY_FRAME_H,
+    ];
+    let (_, standby_frame) =
+        tex_at(&out, white_frame).expect("native GBC white frame around focused FC standby QFP");
+    assert!(
+        near(standby_frame, expected_standby),
+        "standby frame {standby_frame:?} vs {expected_standby:?}"
+    );
+    assert!(tex_at(&out, fc_frame).is_none(), "wide DIP frame must not remain on standby focus");
+    let (_, _, turn) = turned_at(&out, white_caret).expect("standby uses rotated white caret");
+    assert!((turn + std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+    assert!(tex_at(&out, white_caret).is_none());
+    assert!(tex_at(&out, legacy_ring).is_none() && tex_at(&out, legacy_glow).is_none());
+    assert!(tex_at(&out, legacy_caret).is_none() && turned_at(&out, legacy_caret).is_none());
+
+    app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Main), "single standby wraps to U1");
+    assert!(tex_at(&frame(&app), fc_frame).is_some());
+    app.apply(Action::GbaDown(Btn::B));
+}
+
+#[test]
+fn md_picker_uses_gbc_style_white_brackets_and_caret_on_active_qfp() {
+    use slot::core_picker::GbaFocus;
+    use slot_ui::md_picker as mp;
+    let d = common::tmp_root_with_md_carts(&["matcha", "oolong"]);
+    let (_d, mut app) = booted_on_shelf(d);
+    fake_picker_faces(&mut app);
+    let white_frame = TexId::from_raw(980);
+    let white_caret = TexId::from_raw(981);
+    let md_frame = TexId::from_raw(986);
+    app.set_gbc_art_faces(TexId::from_raw(982), Vec::new(), white_frame, white_caret);
+    app.set_md_highlight_face(md_frame);
+    // Distinct legacy textures must never be drawn by MD any more.
+    let legacy_ring = TexId::from_raw(983);
+    let legacy_glow = TexId::from_raw(984);
+    let legacy_caret = TexId::from_raw(985);
+    app.set_core_highlight_face(legacy_ring);
+    app.set_core_selection_glow(legacy_glow);
+    app.set_core_selection_caret(legacy_caret);
+
+    app.apply(Action::GbaDown(Btn::Start));
+    app.update(0.5);
+    assert_eq!(app.core_picker_active(), Some(Core::Gpgx));
+    assert!(app.core_picker_standby().is_empty(), "MD still exposes only GPGX");
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Main));
+    let out = frame(&app);
+    let (dx, dy) = mp::offset();
+    let expected_main = [
+        mp::U1_CENTER_X + dx - mp::FOCUS_W / 2.0,
+        mp::U1_CENTER_Y + dy - mp::FOCUS_H / 2.0,
+        mp::FOCUS_W,
+        mp::FOCUS_H,
+    ];
+    let (_, main_frame) =
+        tex_at(&out, md_frame).expect("MD GBC-style white bracket texture on focused QFP");
+    assert!(
+        near(main_frame, expected_main),
+        "MD frame {main_frame:?} vs {expected_main:?}"
+    );
+    assert!(tex_at(&out, white_frame).is_none(), "native GBC portrait frame is not stretched onto MD");
+    assert!(tex_at(&out, white_caret).is_some(), "white downward caret above focused MD QFP");
+    assert!(turned_at(&out, white_caret).is_none());
+    assert!(tex_at(&out, legacy_ring).is_none(), "old mint rounded outline must not be drawn");
+    assert!(tex_at(&out, legacy_glow).is_none(), "old teal underglow must not be drawn");
+    assert!(tex_at(&out, legacy_caret).is_none(), "old teal-filled caret must not be drawn");
+    assert!(turned_at(&out, legacy_caret).is_none());
+    app.apply(Action::GbaDown(Btn::B));
+}
+
+#[test]
+fn the_selected_module_is_lifted_and_marked_while_u1_keeps_running() {
     let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
     install_armgba(d.path());
     let mut app = App::boot(d.path());
@@ -1239,31 +2940,40 @@ fn the_selected_chip_is_lifted_dimmed_and_marked() {
     app.set_core_selection_caret(caret);
     app.set_core_running_face((running, 34, 12));
     app.apply(Action::GbaDown(Btn::Start));
+    let_it_open(&mut app);
 
     let out = frame(&app);
     let chip = |tex: TexId| {
         out.iter().find_map(|draw| match *draw {
-            Draw::Turned { y, alpha, tex: t, .. } if t == tex => Some((y, alpha)),
+            Draw::Tex {
+                x,
+                y,
+                w,
+                h,
+                alpha,
+                tex: t,
+            } if t == tex => Some((x, y, w, h, alpha)),
             _ => None,
         })
     };
     let selected = chip(f.chips[0]).expect("the selected mGBA chip is not drawn");
     let unselected = chip(f.chips[1]).expect("the unselected gpSP chip is not drawn");
+    assert_eq!((selected.2, selected.3), (59.0, 41.0));
+    assert_eq!((unselected.2, unselected.3), (59.0, 41.0));
     assert!(
-        selected.0 < unselected.0,
-        "the selected chip is not lifted: {} vs {}",
-        selected.0,
-        unselected.0
+        selected.0 < 360.0 && unselected.0 > 560.0,
+        "U1 stays on the main board; gpSP waits on the independent sidecar"
     );
-    assert!((selected.1 - 1.0).abs() < 1e-4);
-    assert!((unselected.1 - 0.45).abs() < 1e-4);
+    assert!(
+        (selected.4 - 1.0).abs() < 1e-4,
+        "mGBA is the running core in U1"
+    );
+    assert!(
+        (unselected.4 - 0.86).abs() < 1e-4,
+        "a resting standby is shown at 86%"
+    );
 
-    for (name, tex) in [
-        ("highlight", highlight),
-        ("glow", glow),
-        ("caret", caret),
-        ("running badge", running),
-    ] {
+    for (name, tex) in [("highlight", highlight), ("glow", glow), ("caret", caret)] {
         assert!(
             out.iter().any(|draw| matches!(
                 *draw,
@@ -1272,6 +2982,37 @@ fn the_selected_chip_is_lifted_dimmed_and_marked() {
             "the {name} texture is missing"
         );
     }
+    assert!(
+        !out.iter()
+            .any(|draw| matches!(*draw, Draw::Tex { tex: t, .. } if t == running)),
+        "legacy running badge drew over the baked neutral RUN lamp"
+    );
+
+    app.apply(Action::GbaDown(Btn::Right));
+    let moved = frame(&app);
+    let tex_y = |out: &[Draw], tex: TexId| {
+        out.iter().find_map(|draw| match *draw {
+            Draw::Tex {
+                y, alpha, tex: t, ..
+            } if t == tex => Some((y, alpha)),
+            _ => None,
+        })
+    };
+    let (gy, ga) = tex_y(&moved, f.chips[1]).expect("focused gpSP missing");
+    let (my, ma) = tex_y(&moved, f.chips[0]).expect("running mGBA missing while focus is on gpSP");
+    assert!(
+        gy < unselected.1,
+        "the focused standby did not lift: {gy} vs {}",
+        unselected.1
+    );
+    assert!(
+        (ga - 1.0).abs() < 1e-4,
+        "focused standby should be fully lit"
+    );
+    assert!(
+        (my - selected.1).abs() < 1e-4 && (ma - 1.0).abs() < 1e-4,
+        "U1 must keep running, lit, in place"
+    );
 }
 
 #[test]
@@ -1290,7 +3031,10 @@ fn removing_the_extension_pack_closes_the_core_picker() {
     assert_eq!(app.toast(), Some(slot_ui::Toast::PacksChanged));
     app.apply(Action::GbaDown(Btn::Start));
     assert_eq!(app.core_picker(), Some(Core::Mgba));
-    assert!(app.core_picker_layout().is_none(), "the 2-core board grew a tray");
+    assert!(
+        app.core_picker_layout().is_none(),
+        "the 2-core board grew a tray"
+    );
 }
 
 #[test]
@@ -1306,7 +3050,11 @@ fn confirming_a_removed_core_does_not_write_it() {
     std::fs::remove_dir_all(d.path().join(slot::root::SYSTEM_CORES).join("armgba")).unwrap();
     app.apply(Action::GbaDown(Btn::A));
 
-    assert_eq!(app.core_picker(), None, "the picker stayed on a removed core");
+    assert_eq!(
+        app.core_picker(),
+        None,
+        "the picker stayed on a removed core"
+    );
     assert_eq!(app.toast(), Some(slot_ui::Toast::CoreMissing));
     assert_eq!(
         slot_store::core_for(d.path(), "Emerald"),
@@ -1333,37 +3081,41 @@ fn b_closes_the_picker_without_writing() {
 }
 
 #[test]
-fn the_chip_goes_where_the_arrow_points_and_does_not_wrap() {
-    let (_d, mut app) = on_shelf(&["Emerald", "Zzz"]);
+fn arrows_cycle_focus_without_hopping_or_live_switching() {
+    let (d, mut app) = on_shelf(&["Emerald", "Zzz"]);
     fake_picker_faces(&mut app);
     app.apply(Action::GbaDown(Btn::Start));
+    let_it_open(&mut app);
 
     app.apply(Action::GbaDown(Btn::Left));
     assert_eq!(
         app.core_picker(),
-        Some(Core::Mgba),
-        "left from mGBA wrapped round"
-    );
-    assert_ne!(
-        app.core_picker_chip().unwrap().shake,
-        0.0,
-        "a press toward the chip's own socket went unanswered"
+        Some(Core::Gpsp),
+        "left from U1 should wrap to the last standby module on the expansion board"
     );
     assert_eq!(
-        app.shelf_shake(),
-        0.0,
-        "the shelf shook as well as the chip"
+        app.core_picker_active(),
+        Some(Core::Mgba),
+        "merely moving the caret must not change the running core"
     );
+    assert_eq!(
+        (app.core_picker_chip().unwrap().shake, app.shelf_shake()),
+        (0.0, 0.0)
+    );
+    assert_eq!(slot_store::core_for(d.path(), "Emerald"), Core::Mgba);
 
     app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(app.core_picker(), Some(Core::Mgba));
+    app.apply(Action::GbaDown(Btn::Right));
     assert_eq!(app.core_picker(), Some(Core::Gpsp));
-    let_it_hop(&mut app);
+    assert_eq!(app.core_picker_active(), Some(Core::Mgba));
     app.apply(Action::GbaDown(Btn::Right));
     assert_eq!(
         app.core_picker(),
-        Some(Core::Gpsp),
-        "right from gpSP wrapped round"
+        Some(Core::Mgba),
+        "right from gpSP should wrap back to U1"
     );
+    assert_eq!(slot_store::core_for(d.path(), "Emerald"), Core::Mgba);
 }
 
 #[test]
@@ -1379,27 +3131,34 @@ fn a_shelf_refusal_does_not_shake_once_the_picker_takes_over() {
 }
 
 #[test]
-fn back_mid_hop_turns_round_and_onward_does_nothing() {
+fn repeated_arrows_and_small_time_steps_never_leave_the_running_core_behind() {
     let (_d, mut app) = on_shelf(&["Emerald", "Zzz"]);
     fake_picker_faces(&mut app);
     app.apply(Action::GbaDown(Btn::Start));
+    let_it_open(&mut app);
     app.apply(Action::GbaDown(Btn::Right));
     app.update(0.05);
 
     app.apply(Action::GbaDown(Btn::Right));
-    assert_eq!(app.core_picker(), Some(Core::Gpsp));
+    assert_eq!(
+        app.core_picker(),
+        Some(Core::Mgba),
+        "right wrapped from the only standby back to U1"
+    );
+    assert_eq!(app.core_picker_active(), Some(Core::Mgba));
     assert_eq!(
         app.core_picker_chip().unwrap().shake,
         0.0,
-        "onward mid-hop was refused"
+        "cyclic focus must not refuse at an edge"
     );
 
     app.apply(Action::GbaDown(Btn::Left));
     assert_eq!(
         app.core_picker(),
-        Some(Core::Mgba),
-        "back mid-hop did not turn the chip round"
+        Some(Core::Gpsp),
+        "left should select the standby again immediately"
     );
+    assert_eq!(app.core_picker_active(), Some(Core::Mgba));
 }
 
 #[test]
@@ -1536,6 +3295,59 @@ struct PickerFaces {
     legend: [(TexId, u32); 3],
 }
 
+#[derive(Clone)]
+struct SwapFakeFaces {
+    chips: Vec<Vec<Option<(TexId, TexId)>>>,
+    bare_gba: TexId,
+    bare_sfc: TexId,
+    socket: TexId,
+    shadow: TexId,
+    glow: TexId,
+}
+
+impl SwapFakeFaces {
+    /// `(off_led, on_led)` fake swap textures for a platform/core.
+    fn pair(&self, platform: Platform, core: Core) -> (TexId, TexId) {
+        self.chips[platform.index()][core.index()].expect("fake swap pair")
+    }
+}
+
+fn fake_swap_faces(app: &mut App) -> SwapFakeFaces {
+    let id = TexId::from_raw;
+    let platforms = Platform::ALL.len();
+    let cores = Core::EVERY.len();
+    let mut chips = vec![vec![None; cores]; platforms];
+    let mut list = Vec::new();
+    for platform in [Platform::Gba, Platform::Gb, Platform::Gbc, Platform::Sfc] {
+        for core in Core::EVERY {
+            let off = id(4000 + platform.index() * 100 + core.index() * 2);
+            let on = id(4001 + platform.index() * 100 + core.index() * 2);
+            chips[platform.index()][core.index()] = Some((off, on));
+            list.push((platform, core, off, on));
+        }
+    }
+    let bare_gba = id(4900);
+    let bare_sfc = id(4901);
+    let socket = id(4902);
+    let shadow = id(4903);
+    let glow = id(4904);
+    app.set_core_swap_faces(
+        list,
+        vec![(Platform::Gba, bare_gba), (Platform::Sfc, bare_sfc)],
+        socket,
+        shadow,
+        glow,
+    );
+    SwapFakeFaces {
+        chips,
+        bare_gba,
+        bare_sfc,
+        socket,
+        shadow,
+        glow,
+    }
+}
+
 fn fake_boot_faces(app: &mut App) -> PickerFaces {
     let id = TexId::from_raw;
     let f = PickerFaces {
@@ -1554,6 +3366,7 @@ fn fake_boot_faces(app: &mut App) -> PickerFaces {
         f.shadow,
     );
     app.set_core_legend_faces(f.legend.to_vec());
+    fake_swap_faces(app);
     f
 }
 
@@ -1631,48 +3444,11 @@ fn alpha_of(out: &[Draw], want: TexId) -> Option<f32> {
     })
 }
 
-fn assert_parts_on_board(out: &[Draw], f: &PickerFaces, board: Placed, when: &str) {
-    let zoom = board.w / BOARD_W as f32;
-    for (i, socket) in f.sockets.iter().take(2).enumerate() {
-        let (x, y) = on_board(board, SOCKET_U[i], SOCKET_V);
-        let (_, at) = tex_at(out, *socket).unwrap_or_else(|| panic!("a socket is missing {when}"));
-        assert!(
-            near(
-                at,
-                [
-                    x.round(),
-                    y.round(),
-                    SOCKET_W as f32 * zoom,
-                    SOCKET_H as f32 * zoom
-                ]
-            ),
-            "socket {i} at {at:?} {when}"
-        );
-    }
-    let (cx, cy) = on_board(board, CHIP_U[0], CHIP_V);
-    let want_chip = grown(
-        Placed {
-            x: cx,
-            y: cy,
-            w: CHIP_W as f32 * zoom,
-            h: CHIP_H as f32 * zoom,
-        },
-        TURN_PAD as f32 * zoom,
-    );
-    let (_, chip, _) =
-        turned_at(out, f.chips[0]).unwrap_or_else(|| panic!("no seated chip {when}"));
-    assert!(
-        near(
-            chip,
-            [
-                want_chip.x.round(),
-                want_chip.y.round(),
-                want_chip.w,
-                want_chip.h
-            ]
-        ),
-        "the chip is not riding the board {when}: {chip:?}"
-    );
+fn turned_alpha_of(out: &[Draw], want: TexId) -> Option<f32> {
+    out.iter().find_map(|d| match *d {
+        Draw::Turned { tex, alpha, .. } if tex == want => Some(alpha),
+        _ => None,
+    })
 }
 
 fn carts_standing(out: &[Draw], board: TexId) -> usize {
@@ -1732,53 +3508,53 @@ fn the_open_cart_rests_over_the_shelf_with_its_lid_turned() {
     let_it_open(&mut app);
     let out = frame(&app);
 
-    let rest = board_at(1.0);
-    let (board_i, board) = tex_at(&out, f.board).expect("no board");
-    assert!(
-        near(board, [rest.x, rest.y, rest.w, rest.h]),
-        "board at {board:?}"
-    );
+    // v4 GBA picker: one baked upstream-PCB stage replaces the old vector two-socket board.
+    let (board_i, board, board_alpha) = out
+        .iter()
+        .enumerate()
+        .find_map(|(i, d)| match *d {
+            Draw::Tex {
+                x,
+                y,
+                w,
+                h,
+                tex,
+                alpha,
+            } if tex == f.board => Some((i, [x, y, w, h], alpha)),
+            _ => None,
+        })
+        .expect("no main PCB stage");
+    assert_eq!(board, [148.0, 132.0, 424.0, 260.0]);
+    assert_eq!(board_alpha, 1.0);
     let mouth = out
         .iter()
         .rposition(is_mouth)
         .expect("no slot on the shelf");
     assert!(board_i > mouth, "the board is drawn under the shelf");
 
-    for (i, socket) in f.sockets.iter().take(2).enumerate() {
-        let (x, y) = on_board(rest, SOCKET_U[i], SOCKET_V);
-        let (_, at) = tex_at(&out, *socket).expect("a socket is missing");
+    // U1 is the one active core; gpSP is a real upstream chip on the independent expansion board.
+    let u1 = tex_at(&out, f.chips[0]).expect("mGBA is not drawn in U1");
+    assert!(near(u1.1, [331.5, 245.16, 59.0, 41.0]), "U1 at {:?}", u1.1);
+    assert_eq!(alpha_of(&out, f.chips[0]), Some(1.0));
+    let gp = tex_at(&out, f.chips[1]).expect("gpSP is not drawn as a standby module");
+    assert_eq!(gp.1, [596.0, 198.0, 59.0, 41.0]);
+    assert!((alpha_of(&out, f.chips[1]).unwrap() - 0.86).abs() < 1e-4);
+    // A two-core install has one empty bay: the real upstream outline socket sits below gpSP.
+    let empty = tex_at(&out, f.blank).expect("the empty expansion bay is missing");
+    assert_eq!(empty.1, [593.0, 253.0, 64.0, 46.0]);
+    assert!((alpha_of(&out, f.blank).unwrap() - 0.92).abs() < 1e-4);
+    // No legacy main-board sockets are reused by the new art.
+    for socket in &f.sockets {
         assert!(
-            near(at, [x.round(), y.round(), SOCKET_W as f32, SOCKET_H as f32]),
-            "socket {i} at {at:?}"
+            tex_at(&out, *socket).is_none(),
+            "legacy vector socket drew over upstream PCB art"
         );
     }
-
-    let (chip_i, chip, chip_turn) =
-        turned_at(&out, f.chips[0]).expect("the chip is not seated in mGBA");
-    assert_eq!(chip_turn, 0.0, "a seated chip is tipped");
-    let (cx, cy) = on_board(rest, CHIP_U[0], CHIP_V);
-    let want_chip = grown(
-        Placed {
-            x: cx,
-            y: cy,
-            w: CHIP_W as f32,
-            h: CHIP_H as f32,
-        },
-        TURN_PAD as f32,
-    );
     assert!(
-        near(
-            chip,
-            [
-                want_chip.x.round(),
-                want_chip.y.round(),
-                want_chip.w,
-                want_chip.h
-            ]
-        ),
-        "the seated chip is not in mGBA's socket: {chip:?}"
+        turned_at(&out, f.chips[0]).is_none(),
+        "new chip art is drawn upright as a plain texture"
     );
-    assert!(turned_at(&out, f.blank).is_none(), "a blank chip at rest");
+    let chip_i = u1.0;
 
     let (lid_rest, turn) = lid_at(1.0);
     let want = grown(lid_rest, TURN_PAD as f32 * lid_rest.w / CART_W as f32);
@@ -1821,23 +3597,45 @@ fn the_open_cart_rests_over_the_shelf_with_its_lid_turned() {
 }
 
 #[test]
-fn the_sockets_and_the_seated_chip_rest_on_whole_pixels() {
+fn gba_active_and_sync_chips_stay_bolted_to_the_moving_pcb() {
     let (_d, mut app) = on_shelf(&["Emerald", "Zzz"]);
     let f = fake_picker_faces(&mut app);
+    let sync = TexId::from_raw(944);
+    app.set_gba_sync_face(sync);
     app.apply(Action::GbaDown(Btn::Start));
-    let_it_open(&mut app);
+    app.update(0.0805);
+    app.update(0.21);
     let out = frame(&app);
 
-    let whole = |r: [f32; 4]| r[0].fract() == 0.0 && r[1].fract() == 0.0;
-    for (i, socket) in f.sockets.iter().take(2).enumerate() {
-        let (_, at) = tex_at(&out, *socket).expect("a socket is missing");
-        assert!(whole(at), "socket {i} is off the pixel grid at {at:?}");
-    }
-    let (_, chip, _) = turned_at(&out, f.chips[0]).expect("the chip is not seated in mGBA");
+    let (_, stage) = tex_at(&out, f.board).expect("stage missing mid-lift");
     assert!(
-        whole(chip),
-        "the seated chip is off the pixel grid at {chip:?}"
+        !near(stage, [148.0, 132.0, 424.0, 260.0]),
+        "fixture must be mid-morph"
     );
+    let sx = stage[2] / 424.0;
+    let sy = stage[3] / 260.0;
+    // Rest rects in stage-local logical coordinates: U1 mGBA and the soldered cloud-sync chip.
+    for (name, tex, rest) in [
+        ("U1 mGBA", f.chips[0], [331.5, 245.16, 59.0, 41.0]),
+        ("U2 cloud sync", sync, [439.5, 245.16, 59.0, 41.0]),
+    ] {
+        let (_, actual) = tex_at(&out, tex).unwrap_or_else(|| panic!("{name} is missing mid-lift"));
+        let expected = [
+            stage[0] + (rest[0] - 148.0) * sx,
+            stage[1] + (rest[1] - 132.0) * sy,
+            rest[2] * sx,
+            rest[3] * sy,
+        ];
+        assert!(
+            near(actual, expected),
+            "{name} detached from PCB: {actual:?} vs {expected:?}"
+        );
+        assert_eq!(
+            alpha_of(&out, tex),
+            Some(1.0),
+            "{name} must be opaque while its PCB moves"
+        );
+    }
 }
 
 #[test]
@@ -1864,34 +3662,62 @@ fn the_neighbours_dim_to_a_quarter_while_a_cart_is_open() {
 }
 
 #[test]
-fn the_seated_chip_moves_to_the_socket_it_hopped_to() {
-    let (_d, mut app) = on_shelf(&["Emerald", "Zzz"]);
+fn confirming_a_standby_core_promotes_it_to_u1_and_demotes_mgba_to_the_sidecar() {
+    let (d, mut app) = on_shelf(&["Emerald", "Zzz"]);
     let f = fake_picker_faces(&mut app);
+    let swap = fake_swap_faces(&mut app);
     app.apply(Action::GbaDown(Btn::Start));
     let_it_open(&mut app);
     app.apply(Action::GbaDown(Btn::Right));
-    let_it_hop(&mut app);
-    let out = frame(&app);
+    assert_eq!(
+        app.core_picker(),
+        Some(Core::Gpsp),
+        "the caret should be on gpSP"
+    );
+    assert_eq!(
+        app.core_picker_active(),
+        Some(Core::Mgba),
+        "caret move alone still leaves mGBA running"
+    );
 
-    let (x, y) = on_board(board_at(1.0), CHIP_U[1], CHIP_V);
-    let want = grown(
-        Placed {
-            x,
-            y,
-            w: CHIP_W as f32,
-            h: CHIP_H as f32,
-        },
-        TURN_PAD as f32,
+    app.apply(Action::GbaDown(Btn::A));
+    assert_eq!(slot_store::core_for(d.path(), "Emerald"), Core::Gpsp);
+    assert_eq!(app.core_picker_active(), Some(Core::Gpsp));
+    assert_eq!(app.core_picker_standby(), vec![Core::Mgba]);
+    let out = frame(&app);
+    assert!(tex_at(&out, f.chips[1]).is_none(), "old U1 label must be hidden during the swap");
+    assert!(tex_at(&out, swap.socket).is_some());
+    assert!(tex_at(&out, swap.bare_gba).is_some());
+    let (gpsp_off, gpsp_on) = swap.pair(Platform::Gba, Core::Gpsp);
+    let (mgba_off, mgba_on) = swap.pair(Platform::Gba, Core::Mgba);
+    assert!(turned_at(&out, gpsp_off).is_some() && turned_at(&out, mgba_off).is_some());
+
+    app.update(0.42);
+    let out = frame(&app);
+    let (_, in_rect, _) = turned_at(&out, gpsp_off).expect("incoming gpSP in flight");
+    let (_, out_rect, _) = turned_at(&out, mgba_off).expect("outgoing mGBA in flight");
+    let in_cy = in_rect[1] + in_rect[3] / 2.0;
+    let out_cy = out_rect[1] + out_rect[3] / 2.0;
+    assert!(in_cy < out_cy - 100.0, "two-core GBA exchange must also separate the arcs");
+
+    app.update(0.38);
+    let out = frame(&app);
+    let (_, landed_in, _) = turned_at(&out, gpsp_on).expect("gpSP landed in U1 with LED on");
+    let (_, landed_out, _) = turned_at(&out, mgba_on).expect("mGBA landed on the lower bay");
+    let (dx, dy) = slot_ui::gba_picker::offset();
+    let main = (
+        slot_ui::gba_picker::BRIGHT_U1_CENTER_X + dx,
+        slot_ui::gba_picker::BRIGHT_U1_CENTER_Y + dy,
     );
-    let (_, chip, _) = turned_at(&out, f.chips[1]).expect("the chip did not land in gpSP");
-    assert!(
-        near(chip, [want.x.round(), want.y.round(), want.w, want.h]),
-        "the gpSP chip is not in gpSP's socket: {chip:?}"
-    );
-    assert!(
-        turned_at(&out, f.chips[0]).is_none(),
-        "mGBA's chip is still drawn once the hop lands in gpSP"
-    );
+    assert!((landed_in[0] + landed_in[2] / 2.0 - main.0).abs() < 1.0);
+    assert!((landed_in[1] + landed_in[3] / 2.0 - main.1).abs() < 1.0);
+    let bay_y = slot_ui::gba_picker::BRIGHT_BAY_CENTERS_Y[1] + dy;
+    assert!((landed_out[1] + landed_out[3] / 2.0 - bay_y).abs() < 1.0);
+    app.update(0.5);
+    assert_eq!(app.core_picker(), None, "900 ms swap + 320 ms close finished");
+    app.apply(Action::GbaDown(Btn::Start));
+    assert_eq!(app.core_picker(), Some(Core::Gpsp));
+    assert_eq!(app.core_picker_standby(), vec![Core::Mgba]);
 }
 
 #[test]
@@ -1901,6 +3727,31 @@ fn the_highlighted_cart_becomes_the_lid_rather_than_a_second_cart() {
     let rest = resting_cart(&frame(&app));
     app.apply(Action::GbaDown(Btn::Start));
     let out = frame(&app);
+    let shelf = shelf_cart_at(rest, 1.0);
+    let start_sx = shelf.w / slot_ui::gba_picker::SHELL_REST_W;
+    let start_sy = shelf.h / slot_ui::gba_picker::SHELL_REST_H;
+    let start_stage = [
+        shelf.x - (slot_ui::gba_picker::SHELL_REST_X - slot_ui::gba_picker::STAGE_X) * start_sx,
+        shelf.y - (slot_ui::gba_picker::SHELL_REST_Y - slot_ui::gba_picker::STAGE_Y) * start_sy,
+        slot_ui::gba_picker::STAGE_W * start_sx,
+        slot_ui::gba_picker::STAGE_H * start_sy,
+    ];
+    let (_, stage_start) =
+        tex_at(&out, f.board).expect("the opened shell stage is missing on frame zero");
+    assert!(
+        near(stage_start, start_stage),
+        "stage should start exactly over the shelf cart: {stage_start:?} vs {start_stage:?}"
+    );
+    assert_eq!(
+        alpha_of(&out, f.board),
+        Some(1.0),
+        "the back shell is opaque from the first frame"
+    );
+    assert_eq!(
+        turned_alpha_of(&out, f.lid),
+        Some(1.0),
+        "the lid must not start transparent"
+    );
 
     let standing = out
         .iter()
@@ -1927,7 +3778,6 @@ fn the_highlighted_cart_becomes_the_lid_rather_than_a_second_cart() {
     let slid = frame(&app);
     let (_, lid, turn) = turned_at(&slid, f.lid).expect("the lid vanished mid-slide");
     assert_eq!(turn, 0.0, "the lid turned while it slid");
-    let shelf = shelf_cart_at(rest, 1.0);
     let want = grown(
         Placed {
             y: shelf.y - SLIDE_UP * 0.5,
@@ -1939,18 +3789,21 @@ fn the_highlighted_cart_becomes_the_lid_rather_than_a_second_cart() {
         near_px(lid, [want.x, want.y, want.w, want.h]),
         "the lid is not half way up its slide: {lid:?}"
     );
-    let (_, board) = tex_at(&slid, f.board).expect("no board mid-slide");
-    assert_eq!(
-        board,
-        [shelf.x, shelf.y, shelf.w, shelf.h],
-        "the back half moved while the front slid"
+    let (_, stage_slid) = tex_at(&slid, f.board).expect("no shell/PCB stage mid-slide");
+    assert!(
+        near(stage_slid, start_stage),
+        "during the slide the opaque back shell should stay seated under its moving lid: {stage_slid:?} vs {start_stage:?}"
     );
     assert_eq!(
         alpha_of(&slid, f.board),
         Some(1.0),
-        "the back half is not opaque under the front"
+        "the first slide must never fade to a blank screen"
     );
-    assert_parts_on_board(&slid, &f, shelf, "mid-slide");
+    assert_eq!(
+        turned_alpha_of(&slid, f.lid),
+        Some(1.0),
+        "the lid faded while sliding"
+    );
 
     app.update(0.21);
     let lifting = frame(&app);
@@ -1963,89 +3816,88 @@ fn the_highlighted_cart_becomes_the_lid_rather_than_a_second_cart() {
         lid[1] < lid_at(0.0).0.y && lid[1] > lid_at(1.0).0.y,
         "the lid is not on its way up: {lid:?}"
     );
-    let (_, [bx, by, bw, bh]) = tex_at(&lifting, f.board).expect("no board mid-lift");
-    assert!(
-        bw > board_at(0.0).w && bw < board_at(1.0).w,
-        "the board is not growing: {bw}"
-    );
+    let (_, stage_lift) = tex_at(&lifting, f.board).expect("no shell/PCB stage mid-lift");
     assert_eq!(
         alpha_of(&lifting, f.board),
         Some(1.0),
-        "the back half faded mid-lift"
-    );
-    assert_parts_on_board(
-        &lifting,
-        &f,
-        Placed {
-            x: bx,
-            y: by,
-            w: bw,
-            h: bh,
-        },
-        "mid-lift",
-    );
-}
-
-#[test]
-fn mid_hop_the_chip_is_blank_tipped_and_off_the_board() {
-    let (_d, mut app) = on_shelf(&["Emerald", "Zzz"]);
-    let f = fake_picker_faces(&mut app);
-    app.apply(Action::GbaDown(Btn::Start));
-    let_it_open(&mut app);
-    let (_, seated, _) = turned_at(&frame(&app), f.chips[0]).expect("no seated chip");
-
-    app.apply(Action::GbaDown(Btn::Right));
-    app.update(0.09);
-    let out = frame(&app);
-    let (_, flying, tip) = turned_at(&out, f.blank).expect("no chip in flight");
-    assert!(tip > 0.0, "a chip heading right does not lean right");
-    assert!(flying[1] < seated[1], "the chip is not off the board");
-    let board = board_at(1.0);
-    let left = on_board(board, CHIP_U[0], CHIP_V).0 + CHIP_W as f32 / 2.0;
-    let right = on_board(board, CHIP_U[1], CHIP_V).0 + CHIP_W as f32 / 2.0;
-    let mid = flying[0] + flying[2] / 2.0;
-    assert!(
-        mid > left && mid < right,
-        "the flying chip is not between the sockets: {mid} not in ({left}, {right})"
+        "the stage must stay opaque while morphing"
     );
     assert_eq!(
-        tex_all(&out, f.shadow).len(),
-        2,
-        "nothing under the chip in flight, beside the lid's own shadow"
+        turned_alpha_of(&lifting, f.lid),
+        Some(1.0),
+        "the lid faded mid-lift"
     );
     assert!(
-        f.chips.iter().all(|c| turned_at(&out, *c).is_none()),
-        "a named chip is drawn mid-hop"
+        stage_lift[1] > start_stage[1] && stage_lift[1] < 132.0,
+        "stage is not travelling smoothly toward its enlarged rest y: {stage_lift:?}"
     );
-    for socket in f.sockets.iter().take(2) {
-        assert!(tex_at(&out, *socket).is_some(), "a socket is hidden mid-hop");
-    }
+    assert!(
+        stage_lift[3] > start_stage[3] && stage_lift[3] < 260.0,
+        "stage is not growing smoothly toward its rest height: {stage_lift:?}"
+    );
 }
 
 #[test]
-fn the_chip_alone_shakes_when_refused() {
-    let (_d, mut app) = on_shelf(&["Emerald", "Metroid Fusion", "Zzz"]);
+fn a_gba_with_only_mgba_hides_the_sidecar_and_empty_bays() {
+    // With only mGBA available there is no standby core, so the independent expansion board is not drawn.
+    let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
+    std::fs::remove_dir_all(d.path().join(slot::root::SYSTEM_CORES).join("gpsp")).unwrap();
+    let mut app = App::boot(d.path());
+    let f = fake_picker_faces(&mut app);
+    let tile = TexId::from_raw(942);
+    app.set_core_tray_face(tile);
+    app.apply(Action::GbaDown(Btn::Start));
+    let_it_open(&mut app);
+    let out = frame(&app);
+    assert_eq!(app.core_picker(), Some(Core::Mgba));
+    assert_eq!(app.core_picker_active(), Some(Core::Mgba));
+    assert!(app.core_picker_standby().is_empty());
+    assert!(
+        tex_at(&out, f.chips[0]).is_some(),
+        "the single installed core must still sit in U1"
+    );
+    assert!(
+        tex_at(&out, tile).is_none(),
+        "no expansion board should appear without a standby core"
+    );
+    assert!(tex_at(&out, f.chips[1]).is_none());
+    assert!(
+        tex_at(&out, f.blank).is_none(),
+        "no empty bay is shown when the sidecar is absent"
+    );
+    app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(
+        app.core_picker(),
+        Some(Core::Mgba),
+        "a single-core board has nowhere to move focus"
+    );
+    assert_eq!(app.core_picker_chip().unwrap().shake, 0.0);
+}
+
+#[test]
+fn arrow_focus_wrap_never_shakes_or_moves_the_running_chip() {
+    let d = common::tmp_root_with_carts(&["Emerald", "Metroid Fusion", "Zzz"]);
+    install_armgba(d.path());
+    let mut app = App::boot(d.path());
     let f = fake_picker_faces(&mut app);
     app.apply(Action::GbaDown(Btn::Start));
     let_it_open(&mut app);
     let before = frame(&app);
     app.apply(Action::GbaDown(Btn::Left));
     let after = frame(&app);
-
-    let (_, still, _) = turned_at(&before, f.chips[0]).unwrap();
-    let (_, shaken, _) = turned_at(&after, f.chips[0]).unwrap();
-    assert_ne!(still[0], shaken[0], "the chip did not move");
-    let rest = |out: &[Draw]| -> Vec<Draw> {
-        out.iter()
-            .filter(|d| !matches!(d, Draw::Turned { tex, .. } if *tex == f.chips[0]))
-            .copied()
-            .collect()
-    };
+    assert_eq!(app.core_picker_active(), Some(Core::Mgba));
     assert_eq!(
-        rest(&before),
-        rest(&after),
-        "something besides the chip moved"
+        app.core_picker(),
+        Some(Core::Armgba),
+        "left from U1 wraps to the last standby slot"
     );
+    assert_eq!(app.core_picker_chip().unwrap().shake, 0.0);
+    assert_eq!(
+        tex_at(&before, f.chips[0]),
+        tex_at(&after, f.chips[0]),
+        "the running mGBA chip moved or dimmed"
+    );
+    assert_eq!(alpha_of(&after, f.chips[0]), Some(1.0));
 }
 
 #[test]
@@ -2064,27 +3916,24 @@ fn closing_puts_the_cart_back_on_the_shelf() {
         "the lid is not turning level: {turn}"
     );
     assert!(lid[1] > lid_at(1.0).0.y, "the lid is not coming back down");
-    let (_, [bx, by, bw, bh]) = tex_at(&partway, f.board).expect("the board vanished mid-close");
-    assert!(
-        bw < board_at(1.0).w && bw > board_at(0.0).w,
-        "the board is not shrinking: {bw}"
+    assert_eq!(
+        turned_alpha_of(&partway, f.lid),
+        Some(1.0),
+        "the lid faded during close"
     );
+    let (_, board_mid) = tex_at(&partway, f.board).expect("the board vanished mid-close");
     assert_eq!(
         alpha_of(&partway, f.board),
         Some(1.0),
-        "the back half faded mid-close"
+        "the closing stage must stay opaque"
     );
-
-    assert_parts_on_board(
-        &partway,
-        &f,
-        Placed {
-            x: bx,
-            y: by,
-            w: bw,
-            h: bh,
-        },
-        "mid-close",
+    assert!(
+        board_mid[1] < 132.0 && board_mid[1] > 121.0,
+        "the back shell should be travelling smoothly back toward the shelf: {board_mid:?}"
+    );
+    assert!(
+        board_mid[3] < 260.0 && board_mid[3] > 247.0,
+        "the back shell should be shrinking smoothly back into the closed cart: {board_mid:?}"
     );
 
     let_it_close(&mut app);
@@ -2240,13 +4089,21 @@ fn arrows_pressed_while_the_cart_waits_move_nothing() {
 
     let_it_open(&mut app);
     let out = frame(&app);
-    assert!(
-        turned_at(&out, f.chips[0]).is_some(),
-        "the chip is not seated in mGBA once the cart is open"
+    assert_eq!(
+        tex_at(&out, f.chips[0]).map(|(_, r)| r),
+        Some([331.5, 245.16, 59.0, 41.0]),
+        "mGBA should still be the active module in U1 once the cart opens"
     );
+    assert_eq!(app.core_picker_active(), Some(Core::Mgba));
+    assert_eq!(
+        app.core_picker_gba_focus(),
+        Some(slot::core_picker::GbaFocus::Main)
+    );
+    let gp = tex_at(&out, f.chips[1])
+        .expect("gpSP should be present as a standby module on the sidecar");
     assert!(
-        turned_at(&out, f.chips[1]).is_none(),
-        "the chip opened in gpSP"
+        gp.1[0] > 560.0,
+        "gpSP belongs on the expansion board, not in U1"
     );
 }
 
@@ -2870,17 +4727,11 @@ fn a_letter_jump_names_the_shelf_plate() {
     );
 
     a.apply(Action::GbaDown(Btn::Down));
-    assert_eq!(
-        a.shelf_plate_text().map(|p| p.0).as_deref(),
-        Some("B")
-    );
+    assert_eq!(a.shelf_plate_text().map(|p| p.0).as_deref(), Some("B"));
 
     a.apply(Action::GbaDown(Btn::Left));
     a.apply(Action::GbaDown(Btn::Down));
-    assert_eq!(
-        a.shelf_plate_text().map(|p| p.0).as_deref(),
-        Some("B")
-    );
+    assert_eq!(a.shelf_plate_text().map(|p| p.0).as_deref(), Some("B"));
 }
 
 #[test]
@@ -2902,6 +4753,16 @@ fn the_shader_shortcut_steps_the_seated_carts_shader_both_ways_and_names_it() {
         ),
         (
             slot_input::Action::ShaderNext,
+            Shader::FourPass,
+            slot_ui::Toast::ShaderFourPass,
+        ),
+        (
+            slot_input::Action::ShaderNext,
+            Shader::Reflective,
+            slot_ui::Toast::ShaderReflective,
+        ),
+        (
+            slot_input::Action::ShaderPrev,
             Shader::FourPass,
             slot_ui::Toast::ShaderFourPass,
         ),
@@ -2970,7 +4831,6 @@ fn the_shader_shortcut_does_nothing_in_the_save_state_switcher() {
     assert_eq!(slot_store::read_slot_state(d.path()).shader_gba, before);
     assert_eq!(a.toast(), None);
 }
-
 
 #[test]
 fn the_front_deck_shows_the_default_shell_even_without_custom_fronts() {
@@ -3151,4 +5011,201 @@ fn a_restocked_shelf_keeps_the_cart_shadow() {
         drawn(&mut a),
         "the restocked favourites rack lost the shelf shadow"
     );
+}
+
+
+
+#[test]
+fn sfc_and_md_long_press_use_photo_hold_led_sweep_without_legacy_floating_chip() {
+    use slot::app::ShelfSync;
+    let leds: Vec<TexId> = (0..24).map(|i| TexId::from_raw(1100 + i)).collect();
+    let solid = TexId::from_raw(1199);
+    let preview_index = |elapsed_ms: u64| -> usize {
+        let q = ((elapsed_ms.saturating_sub(518)) as f32 / 1100.0).clamp(0.0, 1.0);
+        let cycles = q * 1.1 / 1.1;
+        let pos = 0.5 - 0.5 * (cycles * std::f32::consts::TAU).cos();
+        (pos * 23.0_f32).round() as usize
+    };
+
+    // SFC: opened tinted board stays in place, ice-blue packet maps onto its photographed QFP.
+    {
+        let d = common::tmp_root_with_sfc_carts(&["STARFALL", "ZELDA"]);
+        install_core(d.path(), "supafaust");
+        let (_d, mut app) = booted_on_shelf(d);
+        let f = fake_picker_faces(&mut app);
+        app.set_sfc_tray_face(TexId::from_raw(970));
+        let tag = TexId::from_raw(973);
+        let tag_lit = TexId::from_raw(974);
+        app.set_sync_picker_faces(tag, None, Some(tag_lit));
+        app.set_gba_cloud_led_faces(leds.clone(), solid);
+        app.apply(Action::GbaDown(Btn::Y));
+        assert!(matches!(app.shelf_sync(), ShelfSync::Holding { .. }));
+        app.update(0.2);
+        let early = frame(&app);
+        assert!(tex_at(&early, f.board).is_some(), "photographic SFC board opens during hold");
+        assert!(tex_at(&early, tag).is_none() && tex_at(&early, tag_lit).is_none());
+        assert!(leds.iter().all(|id| tex_at(&early, *id).is_none()));
+        app.update(0.8);
+        let sweep = frame(&app);
+        let idx = preview_index(1000);
+        let (_, lens) = tex_at(&sweep, leds[idx]).expect("SFC ice-blue LED sweep frame during hold");
+        assert!(near(lens, [381.81, 256.33, 41.32, 18.15]));
+        assert!(tex_at(&sweep, tag).is_none() && tex_at(&sweep, tag_lit).is_none(),
+            "no legacy floating navy chip/tag over SFC photo hold");
+        assert!(tex_at(&sweep, solid).is_none(), "early preview should still be sweeping, not solid lit");
+    }
+
+    // MD: opened tinted board stays in place, ice-blue packet maps onto the photographed cloud QFP.
+    {
+        use slot_ui::gba_picker as gp;
+        use slot_ui::md_picker as mp;
+        let d = common::tmp_root_with_md_carts(&["matcha", "oolong"]);
+        let (_d, mut app) = booted_on_shelf(d);
+        let f = fake_picker_faces(&mut app);
+        app.set_md_tray_face(TexId::from_raw(970));
+        app.set_md_sync_face(TexId::from_raw(971));
+        let tag = TexId::from_raw(973);
+        let tag_lit = TexId::from_raw(974);
+        app.set_sync_picker_faces(tag, None, Some(tag_lit));
+        app.set_gba_cloud_led_faces(leds.clone(), solid);
+        app.apply(Action::GbaDown(Btn::Y));
+        assert!(matches!(app.shelf_sync(), ShelfSync::Holding { .. }));
+        app.update(0.2);
+        let early = frame(&app);
+        assert!(tex_at(&early, f.board).is_some(), "photographic MD board opens during hold");
+        assert!(tex_at(&early, tag).is_none() && tex_at(&early, tag_lit).is_none());
+        assert!(leds.iter().all(|id| tex_at(&early, *id).is_none()));
+        app.update(0.8);
+        let sweep = frame(&app);
+        let idx = preview_index(1000);
+        let (_, lens) = tex_at(&sweep, leds[idx]).expect("MD ice-blue LED sweep frame during hold");
+        let ux = mp::SYNC_W / 168.0;
+        let uy = mp::SYNC_H / 158.0;
+        let cx = mp::U2_CENTER_X - mp::SYNC_W / 2.0;
+        let cy = mp::U2_CENTER_Y - mp::SYNC_H / 2.0;
+        assert!(near(
+            lens,
+            [
+                cx + (gp::CLOUD_LED_TEX_X as f32 - 412.0) * ux,
+                cy + (gp::CLOUD_LED_TEX_Y as f32 - 93.0) * uy,
+                gp::CLOUD_LED_TEX_W as f32 * ux,
+                gp::CLOUD_LED_TEX_H as f32 * uy
+            ]
+        ));
+        assert!(tex_at(&sweep, tag).is_none() && tex_at(&sweep, tag_lit).is_none(),
+            "no legacy floating navy chip/tag over MD photo hold");
+        assert!(tex_at(&sweep, solid).is_none(), "early preview should still be sweeping, not solid lit");
+    }
+}
+
+#[test]
+fn sfc_single_main_exchange_flies_both_qfps_and_locks_before_closing() {
+    use slot::core_picker::GbaFocus;
+    use slot_ui::sfc_picker as sp;
+    let d = common::tmp_root_with_sfc_carts(&["STARFALL", "ZELDA"]);
+    install_core(d.path(), "supafaust");
+    let (d, mut app) = booted_on_shelf(d);
+    fake_picker_faces(&mut app);
+    let swap = fake_swap_faces(&mut app);
+    let white_frame = TexId::from_raw(980);
+    let white_caret = TexId::from_raw(981);
+    app.set_gbc_art_faces(TexId::from_raw(982), Vec::new(), white_frame, white_caret);
+
+    app.apply(Action::GbaDown(Btn::Start));
+    app.update(0.5);
+    assert_eq!(app.core_picker_active(), Some(Core::Snes9x));
+    assert_eq!(app.core_picker_standby(), vec![Core::Snes]);
+    app.apply(Action::GbaDown(Btn::Right));
+    assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(0)));
+    app.apply(Action::GbaDown(Btn::A));
+    assert_eq!(app.core_picker_active(), Some(Core::Snes));
+    assert_eq!(app.core_picker_standby(), vec![Core::Snes9x]);
+    assert_eq!(slot_store::core_for(d.path(), "STARFALL"), Core::Snes);
+
+    let (out_off, out_on) = swap.pair(Platform::Sfc, Core::Snes9x);
+    let (in_off, in_on) = swap.pair(Platform::Sfc, Core::Snes);
+    let out = frame(&app);
+    assert!(tex_at(&out, swap.socket).is_some(), "SFC main socket covers the baked QFP");
+    assert!(tex_at(&out, swap.bare_sfc).is_some(), "SFC swap uses the bare companion plate");
+    assert!(turned_at(&out, out_off).is_some() && turned_at(&out, in_on).is_some());
+
+    // Crossing at ~420 ms: supafaust on the upper arc, snes9x on the lower arc.
+    app.update(0.42);
+    let out = frame(&app);
+    let (_, in_rect, in_turn) = turned_at(&out, in_off).expect("incoming supafaust off LED");
+    let (_, out_rect, out_turn) = turned_at(&out, out_off).expect("outgoing snes9x off LED");
+    let in_cy = in_rect[1] + in_rect[3] / 2.0;
+    let out_cy = out_rect[1] + out_rect[3] / 2.0;
+    assert!(in_cy < out_cy - 90.0, "SFC arcs need clear separation: {in_cy} vs {out_cy}");
+    assert!(in_turn < 0.0 && out_turn > 0.0, "opposite banking on SFC");
+
+    // Locked (~820 ms): lit sprites at their destination sockets + main white bracket.
+    app.update(0.40);
+    let out = frame(&app);
+    let (_, landed_in, _) = turned_at(&out, in_on).expect("supafaust lit in the SFC main socket");
+    let (_, landed_out, _) = turned_at(&out, out_on).expect("snes9x lit in the expansion bay");
+    let (dx, dy) = sp::offset();
+    assert!((landed_in[0] + landed_in[2] / 2.0 - (266.0 + dx)).abs() < 1.5);
+    assert!((landed_in[1] + landed_in[3] / 2.0 - (242.0 + dy)).abs() < 1.5);
+    assert!((landed_out[0] + landed_out[2] / 2.0 - (624.5 + dx)).abs() < 1.5);
+    assert!((landed_out[1] + landed_out[3] / 2.0 - (207.0 + dy)).abs() < 1.5);
+    let expected_main = [
+        sp::CORE_CENTER_X + dx - sp::WHITE_FRAME_MAIN_W / 2.0,
+        sp::CORE_CENTER_Y + dy - sp::WHITE_FRAME_MAIN_H / 2.0,
+        sp::WHITE_FRAME_MAIN_W,
+        sp::WHITE_FRAME_MAIN_H,
+    ];
+    let (_, main_frame) = tex_at(&out, white_frame).expect("SFC bracket locked on new main core");
+    assert!(near(main_frame, expected_main));
+    assert!(tex_at(&out, swap.bare_sfc).is_some(), "bare plate stays through the settle");
+
+    app.update(0.5);
+    assert_eq!(app.core_picker(), None, "SFC swap 900 ms + close 320 ms finished");
+}
+
+#[test]
+fn gbc_promoting_armgba_returns_outgoing_mgba_to_the_upper_bay_and_keeps_gpsp_lower() {
+    let d = common::tmp_root_with_gb_carts(&["Tetris", "Zzz"]);
+    let gb = d.path().join("Games/GB");
+    let gbc = d.path().join("Games/GBC");
+    let _ = std::fs::remove_dir(&gbc);
+    std::fs::rename(&gb, &gbc).expect("move fixture cartridges into Games/GBC");
+    install_armgba(d.path());
+    let (_d, mut app) = booted_on_shelf(d);
+    fake_picker_faces(&mut app);
+    let swap = fake_swap_faces(&mut app);
+    let ext = TexId::from_raw(950);
+    let bracket = TexId::from_raw(951);
+    let caret = TexId::from_raw(952);
+    let standby_arm = TexId::from_raw(953);
+    let standby_gpsp = TexId::from_raw(954);
+    let standby_mgba = TexId::from_raw(955);
+    let mut standby = vec![TexId::from_raw(0); Core::EVERY.len()];
+    standby[Core::Armgba.index()] = standby_arm;
+    standby[Core::Gpsp.index()] = standby_gpsp;
+    standby[Core::Mgba.index()] = standby_mgba;
+    app.set_gbc_art_faces(ext, standby, bracket, caret);
+
+    app.apply(Action::GbaDown(Btn::Start));
+    app.update(0.5);
+    app.apply(Action::GbaDown(Btn::Right)); // gpSP, standby index 0 (lower bay)
+    app.apply(Action::GbaDown(Btn::Right)); // armGBA, standby index 1 (upper bay)
+    assert_eq!(app.core_picker(), Some(Core::Armgba));
+    app.apply(Action::GbaDown(Btn::A));
+    assert_eq!(app.core_picker_active(), Some(Core::Armgba));
+    assert_eq!(app.core_picker_standby(), vec![Core::Mgba, Core::Gpsp]);
+
+    // Lands ~820 ms after the press: outgoing mGBA fills the upper bay armGBA vacated;
+    // untouched gpSP stays on its lower-bay idle texture instead of being shuffled up.
+    app.update(0.82);
+    let out = frame(&app);
+    let (_, out_on) = swap.pair(Platform::Gbc, Core::Mgba);
+    let (_, landed_out, _) = turned_at(&out, out_on).expect("outgoing mGBA lit on companion board");
+    assert!((landed_out[0] + landed_out[2] / 2.0 - 500.8).abs() < 1.5, "mGBA center x {:?}", landed_out);
+    assert!((landed_out[1] + landed_out[3] / 2.0 - 212.4).abs() < 1.5, "mGBA must land in the upper bay");
+    let (bx, by, bw, bh) = slot_ui::gbc_picker::extension_bay_rect(1);
+    let (_, gpsp_rect) = tex_at(&out, standby_gpsp).expect("untouched gpSP stays drawn");
+    assert!(near(gpsp_rect, [bx.round(), by.round(), bw, bh]), "gpSP must keep the lower bay: {gpsp_rect:?}");
+    assert!(turned_at(&out, swap.pair(Platform::Gbc, Core::Armgba).1).is_some());
+    assert!(tex_at(&out, swap.socket).is_some());
 }

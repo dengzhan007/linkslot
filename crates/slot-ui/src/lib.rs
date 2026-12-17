@@ -9,14 +9,25 @@ pub mod arcade_filter_modal;
 mod barcode;
 mod battery;
 mod board;
+pub mod bluetooth;
 #[cfg(test)]
 mod cabinet_qa;
 mod cart;
 mod clock;
 pub mod collection_style;
 pub mod conflict;
+pub mod controllers_page;
 mod draw;
 mod footer;
+pub mod gba_picker;
+pub mod gb_picker;
+pub mod gbc_picker;
+pub mod core_swap;
+pub mod fc_picker;
+pub mod md_picker;
+pub mod sfc_picker;
+pub mod swap_art;
+pub mod pcb_mark;
 pub mod guide;
 mod hud;
 mod icon;
@@ -38,6 +49,7 @@ pub use net_slot::{
     net_slot_face_with_sticker, NetSlotSticker,
 };
 mod plate;
+mod picker_shell;
 mod polaroids;
 mod power_menu;
 mod quick_menu;
@@ -64,9 +76,10 @@ mod toast;
 pub mod transfer_docket;
 
 pub use backdrop::{
-    bezel_face, collection_overlay_face, collection_plate_face, draw_backdrop, favorite_star_face,
-    favorite_stars_face, shelf_backdrop_face, slot_plate_from_art, slot_plate_from_art_inset,
-    wallpaper_face, CollectionKind, FAVORITE_STAR_INK_RATIO, SLOT_PLATE_H, SLOT_PLATE_W,
+    bezel_face, cabinet_wallpaper_face, collection_overlay_face, collection_plate_face, draw_backdrop,
+    draw_backdrop_parallax, favorite_star_face, favorite_stars_face, shelf_backdrop_face, wallpaper_vignette_face,
+    slot_plate_from_art, slot_plate_from_art_inset, wallpaper_face, CollectionKind, FAVORITE_STAR_INK_RATIO,
+    SLOT_PLATE_H, SLOT_PLATE_W,
 };
 pub use barcode::{code39, CODE39_NARROW, CODE39_WIDE};
 pub use battery::{draw_gauge, gauge_width, BOLT_PX, GAUGE_H, GAUGE_W, WALL};
@@ -85,10 +98,11 @@ pub use board::{
     TRAY_PLATE_W, TRAY_SOCKET_U, TRAY_SOCKET_V, TURN_PAD,
 };
 pub use cart::{
-    arcade_default_cover, cart_art_box, cart_box, cart_face, cart_face_with, cart_shadow,
+    arcade_default_cover, cart_art_box, cart_box, cart_face, cart_face_with, cart_shadow, cart_shadow_for,
     clean_label, fc_label_panel, fit_front, front_size, gb_cart_shadow, gb_label_panel,
     gb_shell_of, label_colour, label_panel, label_rect, label_size, label_tags, label_text,
     labelled_cart_face, labelled_cart_face_with_sticker, labelled_cart_shadow, seated_box,
+    original_shell_face,
     sync_cart_face_with_sticker, CartFace, CartSticker, CART_H, CART_W, FC_BASE_H, FC_BASE_W,
     FC_CART_H, FC_CART_W, FC_LABEL_H, FC_LABEL_W, FC_LABEL_X, FC_LABEL_Y, GB_CART_H, GB_CART_W,
     GB_LABEL_H, GB_LABEL_W, GB_LABEL_X, GB_LABEL_Y, LABEL_H, LABEL_W, LABEL_X, LABEL_Y, SYNC_SHELL,
@@ -127,6 +141,7 @@ pub use quick_menu::{
     quick_background_face, quick_card_face, quick_caret_face, quick_caret_face_state,
     quick_icon_face, quick_icon_face_at, quick_label_face, quick_label_face_state,
     quick_legend_faces, quick_number_face, quick_page_meta_face, quick_title_face,
+    quick_title_text_face,
     quick_value_face, row_top, QuickMenu, QuickMenuFaces, QuickRow, QuickValue, QUICK_CARD_H,
     quick_card_h, quick_card_w, quick_pitch, QUICK_EDGE, QUICK_PITCH, QUICK_SPLIT, QUICK_TOP,
 };
@@ -134,8 +149,8 @@ pub use rebuild::{rebuild_count_face, rebuild_title_face, RebuildScreen};
 pub use refusal::Refusal;
 pub use search::{candidate_bar, results_face, CANDIDATE_POS};
 pub use shelf::{
-    display_box, drop_to_clear, foot_y, playtime_plate, rest_y, set_shelf_slack, shelf_cart_foot,
-    Shelf,
+    cart_line, display_box, drop_to_clear, foot_y, playtime_plate, rest_y, set_shelf_slack,
+    shelf_cart_foot, Shelf,
 };
 pub use shelf_header::{
     design_plate_face, game_title as shelf_game_title_face,
@@ -158,7 +173,7 @@ pub use slot_gfx::{OUT_H, OUT_W};
 /// Re-exported so callers of the quick-menu builders and the integration tests
 /// can name the language without depending on `slot-i18n` themselves.
 pub use slot_i18n::Language;
-pub use status_bar::{draw_shelf_legend, wifi_face, StatusBar, STATUS_H, STATUS_MARGIN, WIFI_PX};
+pub use status_bar::{bt_face, draw_shelf_legend, wifi_face, StatusBar, BT_PX, STATUS_H, STATUS_MARGIN, WIFI_PX};
 pub use sticker::{
     about_face, about_h, about_lines, about_thanks_face, about_w, draw_about, thanks_lines,
     AboutFields, AboutPage, AUTHOR, CONTRIBUTOR, CRAZY_SIX, FREE_USE, PROJECT_URL, PROJECT_VERSION,

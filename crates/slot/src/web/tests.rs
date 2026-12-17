@@ -409,6 +409,8 @@ fn renames_a_rom_and_moves_its_sidecars() {
     write_file(root, "Info/GBA/OldGame.txt", b"intro");
     write_file(root, "Guides/GBA/OldGame.txt", b"guide");
     write_file(root, "Cheats/GBA/mgba/OldGame.cht", b"cheat");
+    write_file(root, "BoxFronts/GBA/OldGame.png", b"box front");
+    write_file(root, "BoxFronts/GBA/OldGame.webp", b"hand-copied box front");
     let shared = test_support::test_shared(root.to_path_buf());
 
     let response = post(
@@ -428,6 +430,17 @@ fn renames_a_rom_and_moves_its_sidecars() {
     assert!(root.join("Info/GBA/New Game.txt").is_file());
     assert!(root.join("Guides/GBA/New Game.txt").is_file());
     assert!(root.join("Cheats/GBA/mgba/New Game.cht").is_file());
+    assert_eq!(
+        std::fs::read(root.join("BoxFronts/GBA/New Game.png")).unwrap(),
+        b"box front",
+        "the square box front did not follow the rename"
+    );
+    assert_eq!(
+        std::fs::read(root.join("BoxFronts/GBA/New Game.webp")).unwrap(),
+        b"hand-copied box front"
+    );
+    assert!(!root.join("BoxFronts/GBA/OldGame.png").exists());
+    assert!(!root.join("BoxFronts/GBA/OldGame.webp").exists());
 
     let body = body_json(&response);
     assert_eq!(body["stem"], "New Game");
@@ -453,6 +466,8 @@ fn renames_a_rom_and_moves_its_sidecars() {
     );
     assert_eq!(collision.status, 409, "{}", body_text(&collision));
     assert!(root.join("Games/GBA/New Game.gba").is_file());
+    assert!(root.join("BoxFronts/GBA/New Game.png").is_file());
+    assert!(!root.join("BoxFronts/GBA/Taken.png").exists());
 }
 
 #[test]
@@ -488,6 +503,64 @@ fn fc_games_can_switch_between_famicom_and_nes_models() {
         serde_json::json!({ "model": "nes" }),
     );
     assert_eq!(rejected.status, 400, "{}", body_text(&rejected));
+}
+
+#[test]
+fn every_cartridge_platform_can_pick_the_66slot_shell() {
+    let dir = rom_fixture();
+    let root = dir.path();
+    write_file(root, "Games/FC/Test.nes", b"nes-rom");
+    let shared = test_support::test_shared(root.to_path_buf());
+
+    // FC exposes both models inside the 66SLOT set.
+    let response = put_json(
+        &shared,
+        "/api/rom/model",
+        &rom_query("Games/FC/Test.nes"),
+        serde_json::json!({ "model": "66slot-nes" }),
+    );
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    assert_eq!(body_json(&response)["model"], "66slot-nes");
+
+    // Every cartridge platform can opt into the 66SLOT set; the classic
+    // shells stay the default when no model is recorded.
+    let response = put_json(
+        &shared,
+        "/api/rom/model",
+        &rom_query("Games/GB/Tetris.gb"),
+        serde_json::json!({ "model": "66slot" }),
+    );
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    assert_eq!(body_json(&response)["model"], "66slot");
+
+    let games = response_json(&get(&shared, "/api/roms", ""));
+    let game = games["games"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|game| game["rom"] == "Games/GB/Tetris.gb")
+        .expect("the GB game disappeared");
+    assert_eq!(game["model"], "66slot");
+
+    // A model that does not exist for the platform is refused.
+    let rejected = put_json(
+        &shared,
+        "/api/rom/model",
+        &rom_query("Games/FC/Test.nes"),
+        serde_json::json!({ "model": "66slot-snes" }),
+    );
+    assert_eq!(rejected.status, 400, "{}", body_text(&rejected));
+
+    // Back to the classic default: the record is cleared, so the card uses
+    // the old shells again.
+    let response = put_json(
+        &shared,
+        "/api/rom/model",
+        &rom_query("Games/GB/Tetris.gb"),
+        serde_json::json!({ "model": "famicom" }),
+    );
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    assert_eq!(body_json(&response)["model"], "famicom");
 }
 
 #[test]
@@ -574,6 +647,48 @@ fn fronts_can_be_uploaded_selected_and_deleted() {
     let list = response_json(&get(&shared, "/api/rom/fronts", &rom_query(rom)));
     assert_eq!(list["faces"].as_array().unwrap().len(), 4);
     assert!(root.join("linkSlot/Fronts/FC/Test").is_dir());
+}
+
+#[test]
+fn the_default_front_can_be_switched_back_on() {
+    let dir = rom_fixture();
+    let root = dir.path();
+    write_file(root, "Games/FC/Test.nes", b"nes-rom");
+    let shared = test_support::test_shared(root.to_path_buf());
+    let png = png_bytes(4, 4, [90, 20, 30, 255]);
+    let rom = "Games/FC/Test.nes";
+    let uploaded = post_bytes(
+        &shared,
+        "/api/rom/fronts",
+        &format!("{}&name=One&model=any", rom_query(rom)),
+        &png,
+        true,
+    );
+    assert_eq!(uploaded.status, 200, "{}", body_text(&uploaded));
+    let id = body_json(&uploaded)["id"].as_str().unwrap().to_string();
+    let selected = put(
+        &shared,
+        "/api/rom/fronts/select",
+        &format!("{}&id={id}", rom_query(rom)),
+        b"",
+        true,
+    );
+    assert_eq!(selected.status, 200, "{}", body_text(&selected));
+
+    // No `id` (the Web "默认外壳" card) clears the selection and puts the
+    // cartridge back on its own shell.
+    let cleared = put(&shared, "/api/rom/fronts/select", &rom_query(rom), b"", true);
+    assert_eq!(cleared.status, 200, "{}", body_text(&cleared));
+    assert!(body_json(&cleared)["id"].is_null());
+    let list = response_json(&get(&shared, "/api/rom/fronts", &rom_query(rom)));
+    assert!(list["selected"].is_null());
+    let carts = slot_store::scan_quiet(root).unwrap();
+    assert!(
+        carts.iter().all(|cart| cart.front.is_none()),
+        "the old front is still applied after switching back to default"
+    );
+    // The front itself is not deleted by switching away.
+    assert_eq!(list["faces"].as_array().unwrap().len(), 1);
 }
 
 #[test]
@@ -702,6 +817,27 @@ fn front_template_exposes_the_real_cart_shape() {
     let response = get(
         &shared,
         "/api/rom/front/template",
+        &rom_query("Games/FC/Test.nes"),
+    );
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    assert_eq!(response.content_type, "image/png");
+    let decoder = png::Decoder::new(response.body.as_slice());
+    let reader = decoder.read_info().unwrap();
+    assert_eq!(
+        (reader.info().width, reader.info().height),
+        slot_ui::front_size(slot_store::Platform::Fc, slot_store::CartModel::Famicom)
+    );
+}
+
+#[test]
+fn the_default_front_endpoint_draws_the_cart_as_shipped() {
+    let dir = rom_fixture();
+    let root = dir.path();
+    write_file(root, "Games/FC/Test.nes", b"nes-rom");
+    let shared = test_support::test_shared(root.to_path_buf());
+    let response = get(
+        &shared,
+        "/api/rom/front/default",
         &rom_query("Games/FC/Test.nes"),
     );
     assert_eq!(response.status, 200, "{}", body_text(&response));
@@ -1446,6 +1582,11 @@ fn status_json_shape() {
     assert!(value["uptime_secs"].as_u64().is_some());
     assert_eq!(value["web"]["port"], 18080);
     assert!(value["web"]["url"].as_str().unwrap().starts_with("http://"));
+    assert_eq!(
+        value["web"]["asset_version"],
+        crate::web::assets::asset_version(),
+        "status must identify the embedded manager build so open pages can prompt for refresh"
+    );
     assert_eq!(value["network"]["connected"], false);
     assert_eq!(value["storage"]["games"], 2);
     assert_eq!(value["storage"]["states"], 3);
@@ -3422,8 +3563,8 @@ fn rom_library_lists_relative_paths_and_label_geometry() {
     assert_eq!(emerald["file"], "宝可梦.gba");
     assert_eq!(emerald["size"], 11);
     assert_eq!(emerald["has_cover"], true);
-    assert_eq!(emerald["cover_width"], 492);
-    assert_eq!(emerald["cover_height"], 258);
+    assert_eq!(emerald["cover_width"], u64::from(slot_ui::LABEL_W) * 2);
+    assert_eq!(emerald["cover_height"], u64::from(slot_ui::LABEL_H) * 2);
     assert!(emerald["cover"]
         .as_str()
         .unwrap()
@@ -3962,7 +4103,10 @@ fn replacing_a_cover_writes_a_normalized_png_and_drops_the_cache() {
         "the old label cache survived a replacement"
     );
     let stored = std::fs::read(root.join("Labels/GBA/宝可梦.png")).unwrap();
-    assert_eq!(png_dimensions(&stored), (492, 258));
+    assert_eq!(
+        png_dimensions(&stored),
+        (slot_ui::LABEL_W * 2, slot_ui::LABEL_H * 2)
+    );
     assert!(shared.library_changed.load(Ordering::Acquire));
 
     let before = stored;
@@ -3991,7 +4135,10 @@ fn adding_a_cover_to_a_game_without_one_creates_the_label_file() {
     let label = root.join("Labels/GB/Tetris.png");
     assert!(label.is_file(), "the first cover was not created");
     let stored = std::fs::read(label).unwrap();
-    assert_eq!(png_dimensions(&stored), (372, 332));
+    assert_eq!(
+        png_dimensions(&stored),
+        (slot_ui::GB_LABEL_W * 2, slot_ui::GB_LABEL_H * 2)
+    );
     let value = body_json(&get(&shared, "/api/roms", ""));
     let tetris = value["games"]
         .as_array()
@@ -4000,6 +4147,137 @@ fn adding_a_cover_to_a_game_without_one_creates_the_label_file() {
         .find(|game| game["rom"] == "Games/GB/Tetris.gb")
         .unwrap();
     assert_eq!(tetris["has_cover"], true);
+}
+
+#[test]
+fn a_box_front_is_separate_from_the_cartridge_cover_and_served_in_its_own_format() {
+    let dir = rom_fixture();
+    let root = dir.path();
+    let art = b"hand-copied-square-jpeg".to_vec();
+    write_file(root, "BoxFronts/GBA/宝可梦.jpg", &art);
+    let shared = test_support::test_shared(root.to_path_buf());
+    let query = rom_query("Games/GBA/宝可梦.gba");
+
+    let response = get(&shared, "/api/rom/box-front", &query);
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    assert_eq!(response.content_type, "image/jpeg");
+    assert_eq!(response.body, art);
+    let missing = get(
+        &shared,
+        "/api/rom/box-front",
+        &rom_query("Games/GB/Tetris.gb"),
+    );
+    assert_eq!(missing.status, 404);
+
+    let games = response_json(&get(&shared, "/api/roms", ""));
+    let list = games["games"].as_array().unwrap();
+    let pokemon = list
+        .iter()
+        .find(|game| game["rom"] == "Games/GBA/宝可梦.gba")
+        .unwrap();
+    assert_eq!(pokemon["has_box_front"], true);
+    assert_eq!(pokemon["has_cover"], true, "the cartridge label is still present");
+    assert!(pokemon["box_front"]
+        .as_str()
+        .unwrap()
+        .starts_with("/api/rom/box-front?rom="));
+    assert!(pokemon["box_front_mtime"].as_u64().unwrap() > 0);
+    assert!(pokemon["cover"]
+        .as_str()
+        .unwrap()
+        .starts_with("/api/rom/cover?rom="));
+    let tetris = list
+        .iter()
+        .find(|game| game["rom"] == "Games/GB/Tetris.gb")
+        .unwrap();
+    assert_eq!(tetris["has_box_front"], false);
+    assert_eq!(tetris["box_front_mtime"], 0);
+
+    // The picture is revalidated with its ETag like the cartridge cover.
+    let etag = response
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("etag"))
+        .map(|(_, value)| value.clone())
+        .expect("the box front reply carries no ETag");
+    let mut conditional = request(Method::Get, "/api/rom/box-front", &query);
+    conditional.headers.insert("if-none-match".into(), etag);
+    let not_modified = route(&shared, &conditional);
+    assert_eq!(not_modified.status, 304, "{}", body_text(&not_modified));
+    assert!(not_modified.body.is_empty());
+}
+
+#[test]
+fn uploading_a_box_front_stores_a_square_png_and_removal_keeps_the_label() {
+    let dir = rom_fixture();
+    let root = dir.path();
+    // A hand-copied JPEG is replaced by the canonical PNG after an upload.
+    write_file(root, "BoxFronts/GBA/宝可梦.jpg", b"old hand-copied jpeg");
+    let shared = test_support::test_shared(root.to_path_buf());
+    let query = rom_query("Games/GBA/宝可梦.gba");
+    let label = std::fs::read(root.join("Labels/GBA/宝可梦.png")).unwrap();
+
+    // 8x4 is deliberately not square: the server centre-crops it to 1:1.
+    let upload = png_bytes(8, 4, [10, 20, 30, 255]);
+    let response = put(&shared, "/api/rom/box-front", &query, &upload, false);
+    assert_eq!(response.status, 403);
+    let response = put(&shared, "/api/rom/box-front", &query, b"not a png", true);
+    assert_eq!(response.status, 400);
+    assert!(root.join("BoxFronts/GBA/宝可梦.jpg").is_file());
+    shared.writable.store(false, Ordering::Relaxed);
+    let response = put(&shared, "/api/rom/box-front", &query, &upload, true);
+    assert_eq!(response.status, 409);
+    shared.writable.store(true, Ordering::Relaxed);
+
+    let response = put(&shared, "/api/rom/box-front", &query, &upload, true);
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    let value = response_json(&response);
+    assert_eq!(value["width"], 512);
+    assert_eq!(value["height"], 512);
+    let stored = root.join("BoxFronts/GBA/宝可梦.png");
+    let bytes = std::fs::read(&stored).unwrap();
+    assert_eq!(png_dimensions(&bytes), (512, 512));
+    assert!(!root.join("BoxFronts/GBA/宝可梦.jpg").exists());
+    assert!(shared.library_changed.load(Ordering::Acquire));
+    assert_eq!(
+        std::fs::read(root.join("Labels/GBA/宝可梦.png")).unwrap(),
+        label,
+        "uploading a box front changed the cartridge label"
+    );
+    let served = get(&shared, "/api/rom/box-front", &query);
+    assert_eq!(served.status, 200);
+    assert_eq!(served.content_type, "image/png");
+    assert_eq!(served.body, bytes);
+    let games = response_json(&get(&shared, "/api/roms", ""));
+    let pokemon = games["games"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|game| game["rom"] == "Games/GBA/宝可梦.gba")
+        .unwrap();
+    assert_eq!(pokemon["has_box_front"], true);
+
+    // Removal is guarded and leaves the cartridge label alone.
+    let response = post_query(&shared, "/api/rom/box-front/delete", &query, false);
+    assert_eq!(response.status, 403);
+    assert!(stored.is_file());
+    let response = post_query(&shared, "/api/rom/box-front/delete", &query, true);
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    assert_eq!(response_json(&response)["removed"], true);
+    assert!(!stored.exists());
+    assert_eq!(
+        std::fs::read(root.join("Labels/GBA/宝可梦.png")).unwrap(),
+        label
+    );
+    assert_eq!(get(&shared, "/api/rom/box-front", &query).status, 404);
+    let games = response_json(&get(&shared, "/api/roms", ""));
+    let pokemon = games["games"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|game| game["rom"] == "Games/GBA/宝可梦.gba")
+        .unwrap();
+    assert_eq!(pokemon["has_box_front"], false);
 }
 
 #[test]
@@ -5365,4 +5643,212 @@ fn clearing_logs_requires_the_header_and_a_writable_device() {
         "keep\n",
         "a file outside Logs/ was touched"
     );
+}
+
+// ------------------------------------------------------------ 截图
+
+/// 一张截图 + 它的缩略图缓存，路径对齐设备侧 `crate::shot` 的布局。
+fn shot_fixture(root: &Path, platform: &str, game: &str, stamp: &str, bytes: &[u8]) -> String {
+    let rel = format!("Screenshots/{platform}/{game}/{stamp}.png");
+    write_file(root, &rel, bytes);
+    write_file(
+        root,
+        &format!("linkSlot/Metadata/shots/{platform}/{game}/{stamp}.png"),
+        bytes,
+    );
+    rel
+}
+
+fn shot_query(rel: &str) -> String {
+    format!("path={}", util::encode_query(rel))
+}
+
+#[test]
+fn the_shot_list_groups_by_game_and_carries_urls() {
+    let dir = temp_root();
+    let root = dir.path();
+    shot_fixture(root, "GBA", "Emerald", "2026-12-13_22-31-05", b"one");
+    shot_fixture(root, "GBA", "Emerald", "2026-12-13_22-35-05", b"two");
+    shot_fixture(root, "FC", "Contra", "2026-12-12_10-00-00", b"three");
+    let shared = test_support::test_shared(root.to_path_buf());
+
+    let response = get(&shared, "/api/shots", "");
+    assert_eq!(response.status, 200);
+    let body = body_json(&response);
+    assert_eq!(body["total"], 3);
+    assert_eq!(body["truncated"], false);
+    let groups = body["groups"].as_array().expect("groups");
+    assert_eq!(groups.len(), 2);
+    // 最新的游戏在最前面。
+    assert_eq!(groups[0]["platform"], "GBA");
+    assert_eq!(groups[0]["game"], "Emerald");
+    assert_eq!(groups[0]["count"], 2);
+    assert_eq!(groups[0]["latest"], "2026-12-13_22-35-05");
+    let first = &groups[0]["shots"][0];
+    assert_eq!(first["stamp"], "2026-12-13_22-35-05");
+    assert_eq!(
+        first["path"],
+        "Screenshots/GBA/Emerald/2026-12-13_22-35-05.png"
+    );
+    assert!(first["url"]
+        .as_str()
+        .unwrap()
+        .starts_with("/api/shots/file?path=Screenshots%2FGBA%2FEmerald%2F"));
+    assert!(first["thumb"]
+        .as_str()
+        .unwrap()
+        .starts_with("/api/shots/thumb?path=Screenshots%2FGBA%2F"));
+}
+
+#[test]
+fn an_empty_card_lists_no_shots() {
+    let dir = temp_root();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let response = get(&shared, "/api/shots", "");
+    assert_eq!(response.status, 200);
+    let body = body_json(&response);
+    assert_eq!(body["total"], 0);
+    assert_eq!(body["bytes"], 0);
+    assert!(body["groups"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn a_shot_is_served_as_png_and_revalidates_with_an_etag() {
+    let dir = temp_root();
+    let rel = shot_fixture(dir.path(), "GBA", "Emerald", "2026-12-13_22-31-05", b"png-bytes");
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+
+    let response = get(&shared, "/api/shots/file", &shot_query(&rel));
+    assert_eq!(response.status, 200);
+    assert_eq!(response.content_type, "image/png");
+    assert_eq!(response.body, b"png-bytes");
+    let etag = response
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("etag"))
+        .map(|(_, value)| value.clone())
+        .expect("a shot reply carries no ETag");
+
+    let mut conditional = request(Method::Get, "/api/shots/file", &shot_query(&rel));
+    conditional.headers.insert("if-none-match".to_string(), etag);
+    let revalidated = route(&shared, &conditional);
+    assert_eq!(revalidated.status, 304, "the ETag did not revalidate");
+    assert!(revalidated.body.is_empty());
+}
+
+#[test]
+fn the_shot_thumbnail_comes_from_the_private_cache() {
+    let dir = temp_root();
+    let rel = shot_fixture(dir.path(), "GBA", "Emerald", "2026-12-13_22-31-05", b"big");
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+
+    let response = get(&shared, "/api/shots/thumb", &shot_query(&rel));
+    assert_eq!(response.status, 200);
+    assert_eq!(response.content_type, "image/png");
+
+    // 缓存删掉就是 404：页面会回退加载原图，截图本身不动。
+    std::fs::remove_file(
+        dir.path()
+            .join("linkSlot/Metadata/shots/GBA/Emerald/2026-12-13_22-31-05.png"),
+    )
+    .unwrap();
+    let missing = get(&shared, "/api/shots/thumb", &shot_query(&rel));
+    assert_eq!(missing.status, 404);
+    let original = get(&shared, "/api/shots/file", &shot_query(&rel));
+    assert_eq!(original.status, 200, "缩略图缺失不该影响原图");
+}
+
+#[test]
+fn a_shot_path_outside_the_screenshots_root_is_refused() {
+    let dir = temp_root();
+    write_file(dir.path(), "States/GBA/mgba/Emerald/resume.png", b"png");
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+
+    for raw in [
+        "States/GBA/mgba/Emerald/resume.png",
+        "Screenshots/../States/GBA/x.png",
+        "/etc/passwd",
+        "Screenshots/GBA/Emerald/note.txt",
+    ] {
+        let response = get(&shared, "/api/shots/file", &shot_query(raw));
+        assert!(
+            response.status == 400 || response.status == 403,
+            "{raw} was not refused: {}",
+            response.status
+        );
+    }
+}
+
+#[test]
+fn deleting_a_shot_needs_the_header_the_writable_card_and_cleans_up() {
+    let dir = temp_root();
+    let rel = shot_fixture(dir.path(), "GBA", "Emerald", "2026-12-13_22-31-05", b"big");
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+
+    let no_header = post(
+        &shared,
+        "/api/shots/delete",
+        serde_json::json!({ "paths": [rel] }),
+        false,
+    );
+    assert_eq!(no_header.status, 403, "the write guard was skipped");
+
+    shared
+        .writable
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    let readonly = post(
+        &shared,
+        "/api/shots/delete",
+        serde_json::json!({ "paths": [rel] }),
+        true,
+    );
+    assert_eq!(readonly.status, 409, "a read-only card accepted a delete");
+    shared
+        .writable
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+
+    let response = post(
+        &shared,
+        "/api/shots/delete",
+        serde_json::json!({ "paths": [rel] }),
+        true,
+    );
+    assert_eq!(response.status, 200);
+    let body = body_json(&response);
+    assert_eq!(body["deleted"], 1);
+    assert!(body["failed"].as_array().unwrap().is_empty());
+    assert!(!dir.path().join(&rel).exists(), "截图没被删掉");
+    assert!(
+        !dir.path().join("Screenshots/GBA/Emerald").exists(),
+        "删空的游戏目录没有收走"
+    );
+    assert!(
+        !dir.path()
+            .join("linkSlot/Metadata/shots/GBA/Emerald")
+            .exists(),
+        "缩略图缓存没有跟着清"
+    );
+}
+
+#[test]
+fn one_bad_path_does_not_stop_the_other_deletes() {
+    let dir = temp_root();
+    let rel = shot_fixture(dir.path(), "GBA", "Emerald", "2026-12-13_22-31-05", b"big");
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+
+    let response = post(
+        &shared,
+        "/api/shots/delete",
+        serde_json::json!({
+            "paths": ["Screenshots/GBA/Emerald/nope.png", rel],
+        }),
+        true,
+    );
+    assert_eq!(response.status, 200);
+    let body = body_json(&response);
+    assert_eq!(body["deleted"], 1);
+    let failed = body["failed"].as_array().unwrap();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0]["path"], "Screenshots/GBA/Emerald/nope.png");
+    assert!(!dir.path().join(&rel).exists());
 }

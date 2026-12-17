@@ -86,7 +86,7 @@ fn the_fast_forward_row_offers_off_and_four_ceilings() {
 fn the_rows_run_in_the_order_the_user_chose() {
     assert_eq!(
         QuickRow::MAIN.map(|row| row.label(Language::ZhCn)),
-        ["画面", "主界面", "游戏", "按键与快捷键", "网络", "系统"]
+        ["画面", "主界面", "游戏", "按键与手柄", "网络", "系统"]
     );
     assert_eq!(
         QuickRow::DISPLAY.map(|row| row.label(Language::ZhCn)),
@@ -120,7 +120,13 @@ fn the_rows_run_in_the_order_the_user_chose() {
     );
     assert_eq!(
         QuickRow::SHELF.map(|row| row.label(Language::ZhCn)),
-        ["外观与显示", "主界面按键"]
+        [
+            "外观与显示",
+            "主界面按键",
+            "背景音乐",
+            "平台切换音效",
+            "切换卡带音效",
+        ]
     );
     assert_eq!(
         QuickRow::SHELF_LOOK.map(|row| row.label(Language::ZhCn)),
@@ -128,11 +134,17 @@ fn the_rows_run_in_the_order_the_user_chose() {
     );
     assert_eq!(
         QuickRow::GAME.map(|row| row.label(Language::ZhCn)),
-        ["快进", "快进声音", "倒带", "震动", "存档设置"]
+        ["快进", "快进声音", "倒带", "震动", "GBA BIOS 动画", "存档设置"]
     );
     assert_eq!(
         QuickRow::BUTTON_SETTINGS.map(|row| row.label(Language::ZhCn)),
-        ["快捷键一览", "快捷键映射", "按键映射", "连发按键（GBA）"]
+        [
+            "手柄管理",
+            "内置手柄快捷键",
+            "内置手柄快捷键映射",
+            "连发按键",
+            "十字键防串键",
+        ]
     );
     assert_eq!(
         QuickRow::SYSTEM_SETTINGS.map(|row| row.label(Language::ZhCn)),
@@ -144,7 +156,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
             "游戏内长按电源关机",
             "导入整合包",
             "重新扫描游戏库",
-            "mod 管理",
+            "插件管理",
             "安装更新",
             "关于",
         ],
@@ -154,6 +166,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
         QuickRow::NETWORK.map(|row| row.label(Language::ZhCn)),
         [
             "WiFi 连接",
+            "蓝牙",
             "启动网络服务器",
             "同步方式",
             "云同步内容",
@@ -185,7 +198,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
             QuickRow::SystemUpgrade,
             QuickRow::Game,
             QuickRow::SaveSettings,
-            QuickRow::ButtonLayout,
+            QuickRow::Turbo,
             QuickRow::ButtonSettings,
             QuickRow::SystemSettings,
             QuickRow::Shortcuts,
@@ -202,6 +215,9 @@ fn the_rows_run_in_the_order_the_user_chose() {
             QuickRow::ShelfLook,
             QuickRow::Masks,
             QuickRow::Theme,
+            QuickRow::ShelfBgm,
+            QuickRow::Bluetooth,
+            QuickRow::Controllers,
         ]
     );
     let pages = [
@@ -223,6 +239,8 @@ fn the_rows_run_in_the_order_the_user_chose() {
         &QuickRow::BUTTON_SETTINGS[..],
         &QuickRow::SYSTEM_SETTINGS[..],
         &QuickRow::CPU_PERF[..],
+        &QuickRow::TURBO_PLATFORMS[..],
+        &QuickRow::SHELF_BGM[..],
     ];
     for page in pages {
         for &row in page {
@@ -255,6 +273,8 @@ fn the_pages_partition_the_rows_without_overlap() {
         &QuickRow::BUTTON_SETTINGS[..],
         &QuickRow::SYSTEM_SETTINGS[..],
         &QuickRow::CPU_PERF[..],
+        &QuickRow::TURBO_PLATFORMS[..],
+        &QuickRow::SHELF_BGM[..],
     ];
     for page in pages {
         for &row in page {
@@ -286,7 +306,7 @@ fn the_pages_partition_the_rows_without_overlap() {
 }
 
 #[test]
-fn the_shortcut_map_page_hangs_the_thirteen_shortcuts_off_the_main_menu() {
+fn the_shortcut_map_page_hangs_every_shortcut_off_the_main_menu() {
     assert_eq!(
         QuickRow::SHORTCUTS.len(),
         Shortcut::ALL.len() + 1,
@@ -308,6 +328,7 @@ fn the_shortcut_map_page_hangs_the_thirteen_shortcuts_off_the_main_menu() {
             "上一个着色器",
             "按住快进",
             "按住倒带",
+            "截图",
             "重置快捷键",
         ]
     );
@@ -366,12 +387,12 @@ fn the_network_page_starts_at_the_same_top_as_every_other_page() {
         "the network page does not start level with the main menu"
     );
     assert_eq!(
-        row_top(QuickRow::Web) - row_top(QuickRow::Wifi),
+        row_top(QuickRow::Bluetooth) - row_top(QuickRow::Wifi),
         QUICK_PITCH,
         "the two network rows are not one pitch apart"
     );
     assert_eq!(QUICK_TOP, row_top(QuickRow::Screen));
-    assert_eq!(row_top(QuickRow::Web), QUICK_TOP + QUICK_PITCH);
+    assert_eq!(row_top(QuickRow::Web), QUICK_TOP + 2.0 * QUICK_PITCH);
     assert_eq!(row_top(QuickRow::GbaShader), QUICK_TOP);
 }
 
@@ -452,6 +473,11 @@ fn the_values_read_in_both_languages() {
     assert_eq!(QuickValue::Off.text(Language::EnUs), "Off");
     assert_eq!(QuickValue::Never.text(Language::EnUs), "Never");
     assert_eq!(QuickValue::SyncState.text(Language::EnUs), "States only");
+    assert_eq!(QuickValue::Reflective.text(Language::ZhCn), "反射");
+    assert_eq!(QuickValue::Reflective.text(Language::EnUs), "Reflective");
+    for value in [QuickValue::Halftone, QuickValue::Reflective] {
+        assert_eq!(QuickValue::ALL[value.index()], value, "{value:?} 缺少贴图槽");
+    }
     assert_ne!(
         QuickValue::On.text(Language::ZhCn),
         QuickValue::On.text(Language::EnUs)
@@ -548,8 +574,10 @@ fn the_values_read_as_the_menu_prints_them() {
             "LCD3x",
             "网格",
             "点阵",
+            "网点",
             "纸感",
             "四级 LCD",
+            "反射",
             "交换R1L1和R2L2",
             "XY替代LR",
             "同时启用",
@@ -567,12 +595,21 @@ fn the_values_read_as_the_menu_prints_them() {
             "无",
             "省电",
             "均衡",
+            "去抖·轻",
+            "去抖·强",
+            "4向·先按",
+            "4向·后按",
+            "文件夹循环",
+            "单曲循环",
+            "随机播放",
+            "跟随系统",
             "性能",
             "满血",
             "当前",
             "选择",
             "中文",
             "English",
+            "P1–P4",
         ]
     );
     assert_eq!(QuickValue::flag(true), QuickValue::On);
@@ -580,11 +617,12 @@ fn the_values_read_as_the_menu_prints_them() {
 }
 
 #[test]
-fn sync_content_is_the_fourth_network_row_and_cycles_three_modes() {
+fn sync_content_is_the_fifth_network_row_and_cycles_three_modes() {
     assert_eq!(
         QuickRow::NETWORK.map(|row| row.label(Language::ZhCn)),
         [
             "WiFi 连接",
+            "蓝牙",
             "启动网络服务器",
             "同步方式",
             "云同步内容",
@@ -594,7 +632,7 @@ fn sync_content_is_the_fourth_network_row_and_cycles_three_modes() {
     );
     let row = QuickRow::SyncContent;
     assert_eq!(row.page(), &QuickRow::NETWORK[..]);
-    assert_eq!(row.position(), 3, "云同步内容 should be the 4th network row");
+    assert_eq!(row.position(), 4, "云同步内容 should be the 5th network row");
     assert_eq!(row.parent(), Some(QuickRow::Network));
     assert_eq!(row.child(), None);
     assert!(
@@ -705,6 +743,32 @@ fn the_save_page_hangs_off_the_game_page() {
     );
 }
 
+/// 连发从一行全局开关拆成「按键 → 连发 → 机种」：一台机器一行，A 只负责
+/// 打开这个子页面，左右键改各自机种。
+#[test]
+fn the_turbo_page_hangs_off_the_button_page_one_row_per_machine() {
+    assert_eq!(QuickRow::Turbo.page(), &QuickRow::BUTTON_SETTINGS[..]);
+    assert_eq!(QuickRow::Turbo.parent(), Some(QuickRow::ButtonSettings));
+    assert!(QuickRow::Turbo.opens());
+    assert_eq!(QuickRow::Turbo.child(), Some(QuickRow::TurboGba));
+    assert!(
+        !QuickRow::Turbo.is_adjust_only(),
+        "the parent row must open the page instead of toggling a switch"
+    );
+
+    assert_eq!(
+        QuickRow::TURBO_PLATFORMS.map(|row| row.label(Language::ZhCn)),
+        ["GBA", "GB", "GBC", "FC"]
+    );
+    for row in QuickRow::TURBO_PLATFORMS {
+        assert_eq!(row.page(), &QuickRow::TURBO_PLATFORMS[..], "{row:?}");
+        assert_eq!(row.parent(), Some(QuickRow::Turbo), "{row:?}");
+        assert!(row.is_adjust_only(), "{row:?}");
+        assert!(!row.opens(), "{row:?}");
+        assert_eq!(row.child(), None, "{row:?}");
+    }
+}
+
 #[test]
 fn every_page_has_its_own_title_and_index() {
     // Order must match `page_index`; the old 6-title array had three pages
@@ -728,6 +792,8 @@ fn every_page_has_its_own_title_and_index() {
         &QuickRow::THEMES[..],
         &QuickRow::CONTROL_PLATFORMS[..],
         &QuickRow::CPU_PERF[..],
+        &QuickRow::TURBO_PLATFORMS[..],
+        &QuickRow::SHELF_BGM[..],
     ];
     assert_eq!(pages.len(), QuickRow::QUICK_PAGES);
     for (i, page) in pages.iter().enumerate() {

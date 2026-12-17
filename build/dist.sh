@@ -242,6 +242,10 @@ if [ "$DRY" = 0 ]; then
 	# 回退到引擎默认的私有 lane（同 profile 设备共享），同步仍可用。
 	grep -qa -- 'state-format' "$SYNC_BIN" ||
 		warn "同步引擎不含 state-format（LinkSave < 0.0.6）：即时存档不按核心构建分 lane，走默认私有 lane"
+	# 0.0.9 起 `kind = "s3"` 走 S3 兼容对象存储；缺特性只提示、不阻断：
+	# 现有 WebDAV / HTTP 仍可同步（linkSlot 设置页目前也只编辑这两种类型）。
+	grep -qa -- 's3-backend' "$SYNC_BIN" ||
+		warn "同步引擎不含 s3-backend（LinkSave < 0.0.9）：无法使用 S3 兼容对象存储同步"
 fi
 
 
@@ -278,7 +282,7 @@ run cp "$ROOT/crates/slot-ui/assets/SlotSimplifiedChinese.ttf" \
 [ -d "$ROOT/card/linkSlot" ] && run cp -R "$ROOT/card/linkSlot/." "$OUT/linkSlot/"
 [ -d "$ROOT/card/Overlay" ] && run cp -R "$ROOT/card/Overlay/." "$OUT/Overlay/"
 run cp "$ROOT/card/Labels/README.txt" "$OUT/Labels/README.txt"
-run cp "$ROOT/card/Wallpapers/README.txt" "$OUT/Wallpapers/README.txt"
+[ -d "$ROOT/card/Wallpapers" ] && run cp -R "$ROOT/card/Wallpapers/." "$OUT/Wallpapers/"
 run cp "$ROOT/card/linkSlot/mods/README.txt" "$OUT/linkSlot/mods/README.txt"
 run cp "$ROOT/README-ZH-CN.md" "$OUT/README-ZH-CN.md"
 # 水版更新日志随卡分发，方便用户直接看这一版改了什么。

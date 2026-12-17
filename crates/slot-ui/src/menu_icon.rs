@@ -677,6 +677,13 @@ fn draw_glyph(c: &mut Ink, icon: MenuIcon) {
             c.arc(17.0, 27.0, 13.5, 215.0, 325.0, w);
             c.disc(17.0, 26.5, 1.7);
         }
+        MenuIcon::Bluetooth => {
+            // The Bluetooth rune: a vertical stem with the two crossed
+            // diagonals.  Drawn as strokes so it stays legible at 30 px.
+            c.line((17.0, 5.0), (17.0, 29.0), w);
+            c.stroke(&[(17.0, 5.0), (25.0, 11.0), (9.0, 23.0)], w);
+            c.stroke(&[(17.0, 29.0), (25.0, 23.0), (9.0, 11.0)], w);
+        }
         MenuIcon::Web => {
             c.rrect(4.0, 6.0, 26.0, 22.0, 3.5, w);
             c.line((4.0, 12.5), (30.0, 12.5), w);

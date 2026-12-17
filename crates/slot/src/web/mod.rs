@@ -25,11 +25,14 @@ mod files;
 mod gbastation;
 mod http;
 mod i18n;
+mod led;
 mod link_trust;
 mod logs;
 mod masks;
 mod backdrops;
 mod bezels;
+mod boot_intro;
+mod sfx;
 mod mod_docs;
 mod mods;
 mod modui;
@@ -39,7 +42,8 @@ mod play;
 pub(crate) mod roms;
 mod saves;
 mod save_upload;
-mod settings;
+mod shots;
+pub(crate) mod settings;
 mod upgrade;
 pub(crate) mod util;
 mod zip_import;
@@ -102,6 +106,12 @@ pub(crate) struct Shared {
     pub(crate) collection_upload: Arc<Mutex<Option<crate::collection::Upload>>>,
     /// Largest request body accepted by the HTTP layer, in bytes.
     pub(crate) upload_limit: AtomicUsize,
+    pub(crate) wallpaper_parallax: AtomicBool,
+    pub(crate) wallpaper_vignette: AtomicBool,
+    pub(crate) led_generation: AtomicU64,
+    pub(crate) sfx_generation: AtomicU64,
+    pub(crate) led_preview: Mutex<Option<crate::led::PreviewRequest>>,
+    pub(crate) led_runtime: Mutex<crate::led::LedRuntimeSnapshot>,
     /// Bumped whenever the Web page changes the library, so the browser's
     /// game list can be reused instead of rescanning the card per request.
     pub(crate) library_generation: Arc<AtomicU64>,
@@ -126,6 +136,7 @@ pub(crate) struct Shared {
 impl Shared {
     fn new(root: PathBuf, ip: &str, port: u16, canvas: (u32, u32)) -> Arc<Shared> {
         let upload_limit = settings::upload_bytes(&root);
+        let wp_effects = settings::wallpaper_effects(&root);
         Arc::new(Shared {
             root,
             writable: AtomicBool::new(true),
@@ -146,6 +157,12 @@ impl Shared {
             collection_cancel: Arc::new(AtomicBool::new(false)),
             collection_upload: Arc::new(Mutex::new(None)),
             upload_limit: AtomicUsize::new(upload_limit),
+            wallpaper_parallax: AtomicBool::new(wp_effects.parallax),
+            wallpaper_vignette: AtomicBool::new(wp_effects.vignette),
+            led_generation: AtomicU64::new(0),
+            sfx_generation: AtomicU64::new(0),
+            led_preview: Mutex::new(None),
+            led_runtime: Mutex::new(crate::led::LedRuntimeSnapshot::default()),
             library_generation: Arc::new(AtomicU64::new(1)),
             library_cache: Mutex::new(None),
             network_cache: Mutex::new(None),
@@ -183,6 +200,18 @@ impl Shared {
 
     pub(crate) fn set_upload_limit(&self, bytes: usize) {
         self.upload_limit.store(bytes, Ordering::Relaxed);
+    }
+
+    pub(crate) fn wallpaper_effects(&self) -> settings::WallpaperEffects {
+        settings::WallpaperEffects {
+            parallax: self.wallpaper_parallax.load(Ordering::Relaxed),
+            vignette: self.wallpaper_vignette.load(Ordering::Relaxed),
+        }
+    }
+
+    pub(crate) fn set_wallpaper_effects(&self, effects: settings::WallpaperEffects) {
+        self.wallpaper_parallax.store(effects.parallax, Ordering::Relaxed);
+        self.wallpaper_vignette.store(effects.vignette, Ordering::Relaxed);
     }
 }
 
@@ -313,6 +342,32 @@ impl WebServer {
 
     /// Take a pending `POST /api/clock` request.  The app applies it with its
     /// live `Power` and `SlotState`, then persists the offset itself.
+    pub fn wallpaper_effects(&self) -> settings::WallpaperEffects {
+        self.shared.wallpaper_effects()
+    }
+
+    pub fn led_generation(&self) -> u64 {
+        self.shared.led_generation.load(Ordering::Acquire)
+    }
+
+    pub fn sfx_generation(&self) -> u64 {
+        self.shared.sfx_generation.load(Ordering::Acquire)
+    }
+
+    pub fn take_led_preview(&self) -> Option<crate::led::PreviewRequest> {
+        self.shared
+            .led_preview
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take()
+    }
+
+    pub fn set_led_runtime(&self, snapshot: crate::led::LedRuntimeSnapshot) {
+        if let Ok(mut guard) = self.shared.led_runtime.lock() {
+            *guard = snapshot;
+        }
+    }
+
     pub fn take_clock_request(&self) -> Option<(i64, i16)> {
         self.shared
             .clock_request

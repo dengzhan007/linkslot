@@ -30,11 +30,23 @@ pub fn fc_sprite_limit_value(on: bool) -> &'static str {
 /// 现在只有 FC：其它机种没有这类 hack，`Core::Nes` 之外的调用直接返回，
 /// 免得把 fceumm 的键塞给不认识它的核心。
 pub fn apply_card_options(core: &mut LibretroCore, which: Core, root: &Path) {
-    if which != Core::Nes {
-        return;
+    match which {
+        Core::Nes => {
+            let on = slot_store::fc_no_sprite_limit(root);
+            core.set_option(FC_NO_SPRITE_LIMIT_OPTION, fc_sprite_limit_value(on));
+        }
+        Core::Mgba => {
+            if !slot_store::read_slot_state(root).gba_bios_intro {
+                core.set_option("mgba_skip_bios", "ON");
+            }
+        }
+        Core::Gpsp => {
+            if !slot_store::read_slot_state(root).gba_bios_intro {
+                core.set_option("gpsp_boot_mode", "game_rom");
+            }
+        }
+        _ => {}
     }
-    let on = slot_store::fc_no_sprite_limit(root);
-    core.set_option(FC_NO_SPRITE_LIMIT_OPTION, fc_sprite_limit_value(on));
 }
 
 pub fn dylib_name(core: Core) -> String {
@@ -45,7 +57,7 @@ pub fn dylib_name(core: Core) -> String {
     )
 }
 
-fn candidates(root: &Path, core: Core) -> Vec<PathBuf> {
+pub(crate) fn candidates(root: &Path, core: Core) -> Vec<PathBuf> {
     if let Some(named) = std::env::var_os(CORE_ENV) {
         return vec![PathBuf::from(named)];
     }
@@ -63,6 +75,18 @@ fn candidates(root: &Path, core: Core) -> Vec<PathBuf> {
     }
     paths.push(Path::new("vendor").join(&name));
     paths
+}
+
+/// Pre-read the first existing core shared library into the OS page cache
+/// (called from a low-priority background thread after the first frame) so
+/// the first game launch's `dlopen` hits RAM instead of cold SD I/O.
+pub fn warm_core_cache(root: &Path, core: Core) {
+    for path in candidates(root, core) {
+        if path.is_file() {
+            let _ = std::fs::read(&path);
+            break;
+        }
+    }
 }
 
 pub struct Opened {
@@ -189,11 +213,12 @@ fn open_named(
                 let (frame_w, frame_h) = platform.frame();
                 opened.set_canvas(frame_w, frame_h);
                 opened.set_six_button_pads(six_button_pads(platform));
+                let bios_intro = slot_store::read_slot_state(root).gba_bios_intro;
                 apply_core_options(
                     &mut opened,
                     core,
                     serial,
-                    root::has_real_bios(root),
+                    root::has_real_bios(root) && bios_intro,
                     colour,
                     palette,
                 );

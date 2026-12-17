@@ -189,6 +189,10 @@ impl Ring {
         self.idle.store(idle, Ordering::Relaxed);
     }
 
+    pub fn clear_priming(&self) {
+        self.priming.store(false, Ordering::Relaxed);
+    }
+
     pub fn set_muted(&self, muted: bool) {
         self.muted.store(muted, Ordering::Relaxed);
         self.room.notify_all();

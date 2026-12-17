@@ -1,0 +1,38 @@
+GBC cartridge picker artwork
+============================
+
+Copyright (C) 2026 the linkSlot project contributors.
+
+The photographic-style GBC picker artwork shipped in crates/slot-ui/assets/gbc/
+was created for linkSlot's multicore GBC cartridge redesign. It is based on the
+project's supplied GBC reference and approved editorial layout; it is not a copy
+of the upstream slot `gb_board.png`, `gbc_interior.png`, `board.png` or
+`extension.png` files. The earlier upstream-derived GBC proof assets were
+retired and removed from the product tree.
+
+Shipped files:
+
+  stage.png             1443x1634 RGBA photographic opened transparent-shell GBC
+                        cartridge. White studio matte removed; anti-aliased
+                        silhouette edges decontaminated; baked game-title ink
+                        cleaned out of the bottom silkscreen capsule so runtime
+                        can engrave the real selected cart stem.
+  stage_shell_mask.png  1443x1634 alpha mask identifying the clear polycarbonate
+                        shell pixels for per-cart tinting; PCB pixels excluded.
+  extension.png         392x856 RGBA sage-olive companion PCB with two bare QFP
+                        footprints.
+  ext_armgba.png        292x280 RGBA populated armGBA module crop (upper bay).
+  ext_gpsp.png          284x280 RGBA populated gpSP module crop (lower bay).
+  ext_gpsp_blank.png    284x280 RGBA cleaned lower module for rare stamped labels.
+  chip_label_mgba.png   248x112 RGBA photographed mGBA label patch.
+  chip_label_blank.png  248x112 RGBA cleaned epoxy patch for alternate active
+                        core labels (gpSP / armGBA) stamped at runtime.
+
+At runtime `crates/slot-ui/src/gbc_picker.rs` composites these textures, dyes the
+masked clear shell for custom coloured cartridges while keeping Clear shells
+photographic grey-white, stamps neutral core labels and engraves the selected
+game title in warm silkscreen MARK_INK. `crates/slot/src/frontend.rs` uploads the
+GBC extension/module/selection textures; `crates/slot/src/app.rs` draws them.
+
+The artwork is part of the linkSlot project and is distributed under the same
+GPL-3.0-or-later terms as the combined work; see the repository LICENSE.
