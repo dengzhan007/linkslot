@@ -1,7 +1,6 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use slot_gfx::Compositor;
@@ -119,9 +118,6 @@ pub struct Session {
     /// Definitions for the running game (phase 2); unlocks are recorded by
     /// `collect_cheevos` when the emu thread reports a triggered id.
     cheevos: Option<crate::cheevos::GameSet>,
-    /// Host-side request for a still picture to show joiners while they sit in
-    /// the room page, before the live room runtime starts.
-    room_preview_rx: Option<Receiver<Vec<u8>>>,
 
 
 
@@ -159,7 +155,6 @@ pub struct Session {
     /// A requested in-place restart has dropped the old core and is waiting for
     /// the replacement to finish loading.
     restart_in_place: bool,
-    reloading: bool,
     driven: bool,
 }
 
@@ -199,7 +194,6 @@ impl Session {
             emu: None,
             emu_stem: None,
             cheevos: None,
-            room_preview_rx: None,
             link_session: linkplay::session::Session::new(Instant::now()),
             run_marker: None,
 
@@ -222,7 +216,6 @@ impl Session {
             pulse: None,
             prefetch: Prefetch::default(),
             restart_in_place: false,
-            reloading: false,
             driven: false,
         }
     }
@@ -2998,17 +2991,17 @@ impl Session {
             // host's current picture.  The 2P cable does this at attach; the
             // 4P room otherwise left joiners looking at their own game until
             // the host pressed start.
-            if self.room_preview_rx.is_none()
+            if self.link_session.room_preview_rx.is_none()
                 && self
                     .link_session
                     .preview
                     .any_unsent(self.link_session.room_wires.iter().map(|(seat, _)| *seat))
             {
                 if let Some(emu) = &self.emu {
-                    self.room_preview_rx = Some(emu.request_state());
+                    self.link_session.room_preview_rx = Some(emu.request_state());
                 }
             }
-            if let Some(rx) = self.room_preview_rx.take() {
+            if let Some(rx) = self.link_session.room_preview_rx.take() {
                 match rx.try_recv() {
                     Ok(state) => {
                         let packet = crate::cable::room_preview_packet(&state);
@@ -3025,7 +3018,7 @@ impl Session {
                         ));
                     }
                     Err(std::sync::mpsc::TryRecvError::Empty) => {
-                        self.room_preview_rx = Some(rx);
+                        self.link_session.room_preview_rx = Some(rx);
                     }
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
                 }
@@ -3255,7 +3248,7 @@ impl Session {
         self.link_session.room.remote_start = false;
         self.link_session.room.join_frame = None;
         self.link_session.room.join_pending = false;
-        self.room_preview_rx = None;
+        self.link_session.room_preview_rx = None;
         self.link_session.preview.reset();
         crate::link_log::debug("room: runtime stopped");
     }
@@ -3859,21 +3852,21 @@ impl Session {
         self.drop_core();
         self.spawn_core(stem, serial);
         self.emu_stem = Some(stem.to_string());
-        self.reloading = true;
+        self.link_session.reloading = true;
     }
 
     fn sync_reload(&mut self) {
-        if !self.reloading {
+        if !self.link_session.reloading {
             return;
         }
         match self.emu.as_ref().map(EmuHandle::state) {
             Some(CoreState::Loading) => {}
             Some(CoreState::Ready) => {
-                self.reloading = false;
+                self.link_session.reloading = false;
                 self.app.link_reload_done();
             }
             Some(CoreState::Failed) | None => {
-                self.reloading = false;
+                self.link_session.reloading = false;
                 self.drop_core();
                 self.app.link_reload_failed();
                 if let Some((stem, serial)) = self.app.take_link_reload() {

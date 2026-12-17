@@ -75,6 +75,13 @@ pub struct Session {
     pub waiting_noted: Option<[u8; 32]>,
     /// The pause reason last logged, so pacing logs only on change.
     pub speed_note: Option<&'static str>,
+    /// Host-side request for a still picture to show joiners while they sit in
+    /// the room page, before the live room runtime starts: the receiver half of
+    /// the channel the emulator worker answers `request_state` on.
+    pub room_preview_rx: Option<std::sync::mpsc::Receiver<Vec<u8>>>,
+    /// A link-driven core reload dropped the old core and is waiting for the
+    /// replacement to finish loading.
+    pub reloading: bool,
     /// A just-connected joiner's socket waiting for the host's LINK_MODE.
     pub pending_mode: Option<PendingMode>,
     /// Host-side accepted sockets waiting for the joiner's LINK_JOIN before
@@ -129,6 +136,8 @@ impl Session {
             solo_noted: None,
             waiting_noted: None,
             speed_note: None,
+            room_preview_rx: None,
+            reloading: false,
             pending_mode: None,
             pending_joins: Vec::new(),
             pending_seat: None,
@@ -192,6 +201,9 @@ mod tests {
         assert!(session.link_handshake.is_none() && session.attached_at.is_none());
         assert!(session.solo_noted.is_none() && session.waiting_noted.is_none());
         assert!(session.speed_note.is_none());
+        // No preview request in flight and no core reload under way.
+        assert!(session.room_preview_rx.is_none());
+        assert!(!session.reloading);
         // No socket is waiting for a handshake announcement yet.
         assert!(session.pending_mode.is_none());
         assert!(session.pending_joins.is_empty());
@@ -235,6 +247,22 @@ mod tests {
         session.room_wires.clear();
         session.link_wire = None;
         assert!(session.link_wire.is_none() && session.room_wires.is_empty());
+    }
+
+    #[test]
+    fn a_session_holds_the_preview_request_receiver_and_reload_flag() {
+        let now = Instant::now();
+        let mut session = Session::new(now);
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        tx.send(vec![1, 2, 3]).unwrap();
+        session.room_preview_rx = Some(rx);
+        let state = session.room_preview_rx.take().unwrap().try_recv().unwrap();
+        assert_eq!(state, vec![1, 2, 3]);
+        assert!(session.room_preview_rx.is_none());
+        session.reloading = true;
+        assert!(session.reloading);
+        session.reloading = false;
+        assert!(!session.reloading);
     }
 
     #[test]
