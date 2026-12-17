@@ -14,6 +14,35 @@ pub fn pair_arm_expired(total: Duration, stalled: Duration) -> bool {
     stalled >= Duration::from_secs(3) || total >= PAIR_ARM_CAP
 }
 
+/// How long a single-machine / arcade pair waits for the peer's HELLO before
+/// handing the socket back and retrying.
+pub const HELLO_WAIT: Duration = Duration::from_secs(2);
+/// How long a four-pad room joiner waits for its SEAT/HELLO: the host may still
+/// be wiring seats, so two seconds made the fourth joiner re-attach repeatedly.
+pub const ROOM_HELLO_WAIT: Duration = Duration::from_secs(8);
+/// How long a pair-shaped attach waits to arm before dropping back to solo.
+pub const ROOM_ARM_WAIT: Duration = Duration::from_secs(3);
+/// How long a four-pad room joiner waits for the host to start the room (it
+/// cannot start until every seat is ready).
+pub const ROOM_ARM_WAIT_FOUR: Duration = Duration::from_secs(20);
+
+/// Hello wait for a single-machine/arcade pair or a four-pad-capable game.
+pub fn hello_wait(four_pad_capable: bool) -> Duration {
+    if four_pad_capable {
+        ROOM_HELLO_WAIT
+    } else {
+        HELLO_WAIT
+    }
+}
+
+/// Wait-for-arm duration for a four-pad room joiner or a pair-shaped attach.
+pub fn room_arm_wait(four_pad_capable: bool) -> Duration {
+    if four_pad_capable {
+        ROOM_ARM_WAIT_FOUR
+    } else {
+        ROOM_ARM_WAIT
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -41,5 +70,13 @@ mod tests {
             Duration::from_secs(4),
             Duration::from_secs(3)
         ));
+    }
+
+    #[test]
+    fn hello_and_arm_waits_follow_the_capability_width() {
+        assert_eq!(hello_wait(false), Duration::from_secs(2));
+        assert_eq!(hello_wait(true), Duration::from_secs(8));
+        assert_eq!(room_arm_wait(false), Duration::from_secs(3));
+        assert_eq!(room_arm_wait(true), Duration::from_secs(20));
     }
 }

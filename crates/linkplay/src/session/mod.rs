@@ -7,6 +7,7 @@
 //! control-frame classification and `timing` the arming policy.
 
 pub mod control;
+pub mod keepalive;
 pub mod starter;
 pub mod timing;
 

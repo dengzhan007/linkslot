@@ -207,9 +207,8 @@ pub struct Session {
     /// The last game identity this side sent.  The core is part of it: a
     /// joiner that switches cores for the same cart must re-announce.
     announced: Option<(Digest, u8)>,
-    /// Keepalive: when anything was last heard, and when we last pinged.
-    last_heard: Instant,
-    pinged: Instant,
+    /// Keepalive clock of the session window (LinkPlay timing policy).
+    keepalive: linkplay::session::keepalive::KeepaliveClock,
     /// When the session took the socket back, so an older peer that never
     /// announces still gets the old "attach and let the hello decide" path.
     wire_since: Option<Instant>,
@@ -357,8 +356,7 @@ impl Session {
             peer_game: None,
             core_noted: None,
             announced: None,
-            last_heard: Instant::now(),
-            pinged: Instant::now(),
+            keepalive: linkplay::session::keepalive::KeepaliveClock::new(Instant::now()),
             wire_since: None,
             refused_rom: None,
             cross: None,
@@ -1621,8 +1619,7 @@ impl Session {
         // The keepalive clock starts when there is a socket to keep alive, not
         // when the app booted: a device that has been on the shelf for a minute
         // must not call a fresh peer silent.
-        self.last_heard = Instant::now();
-        self.pinged = Instant::now();
+        self.keepalive.restart(Instant::now());
         self.refused_rom = None;
         crate::link_log::debug(format!(
             "link: session socket open ({} client_id {client_id} platform={:?} core={:?} seated={:?} phase={:?})",
@@ -3575,7 +3572,7 @@ impl Session {
         crate::link_log::warn(format!(
             "link: the peer never announced, attaching anyway (grace {} ms, last frame {} ms ago, wire {} ms, phase {:?}, client {})",
             since.elapsed().as_millis(),
-            self.last_heard.elapsed().as_millis(),
+            self.keepalive.quiet_for(Instant::now()).as_millis(),
             self.wire_since.map(|at| at.elapsed().as_millis()).unwrap_or(0),
             self.app.phase(),
             self.app.link_client_id().unwrap_or(0),
@@ -3735,36 +3732,31 @@ impl Session {
     /// One ping a second while no game holds the socket; five seconds of
     /// silence means the peer is gone even though no frame was ever owed.
     fn keepalive(&mut self) {
-        const PING_EVERY: Duration = Duration::from_secs(1);
-        const QUIET: Duration = Duration::from_secs(5);
-        if self.link_attached {
-            return;
-        }
-        // Nothing to keep alive: no socket yet, or one the app already gave
-        // up on. Without this the quiet check would fire every frame forever.
-        if self.link_wire.is_none() {
-            return;
-        }
-        if self.last_heard.elapsed() >= QUIET {
-            crate::link_log::warn(format!(
-                "link: the peer went quiet after {} ms",
-                self.last_heard.elapsed().as_millis()
-            ));
-            self.link_wire = None;
-            self.peer_game = None;
-            self.announced = None;
-            self.app.peer_lost();
-            return;
-        }
-        if self.pinged.elapsed() < PING_EVERY {
-            return;
-        }
-        if let Some(wire) = self.link_wire.as_mut() {
-            wire.send(NETPACKET_RELIABLE, &crate::cable::ping_packet());
-            self.pinged = Instant::now();
+        use linkplay::session::keepalive::Keepalive;
+        let now = Instant::now();
+        match self
+            .keepalive
+            .tick(now, self.link_attached, self.link_wire.is_some())
+        {
+            Keepalive::Quiet => {
+                crate::link_log::warn(format!(
+                    "link: the peer went quiet after {} ms",
+                    self.keepalive.quiet_for(now).as_millis()
+                ));
+                self.link_wire = None;
+                self.peer_game = None;
+                self.announced = None;
+                self.app.peer_lost();
+            }
+            Keepalive::Ping => {
+                if let Some(wire) = self.link_wire.as_mut() {
+                    wire.send(NETPACKET_RELIABLE, &crate::cable::ping_packet());
+                    self.keepalive.ping_sent(now);
+                }
+            }
+            Keepalive::Idle | Keepalive::Wait => {}
         }
     }
-
     /// Tell the peer which cart this side is running.
     fn announce(&mut self, game: &crate::cable::GameStart) {
         let Some(wire) = self.link_wire.as_mut() else {
@@ -3910,7 +3902,7 @@ impl Session {
             closed = wire.is_closed();
         }
         if !frames.is_empty() {
-            self.last_heard = Instant::now();
+            self.keepalive.heard(Instant::now());
         }
         for frame in &frames {
             if crate::cable::is_control(frame) {
@@ -3955,7 +3947,7 @@ impl Session {
     }
 
     fn link_control(&mut self, frame: &[u8]) {
-        self.last_heard = Instant::now();
+        self.keepalive.heard(Instant::now());
         if !self.peer_alive {
             self.peer_alive = true;
             crate::link_log::debug(format!(
@@ -4042,16 +4034,7 @@ impl Session {
     /// cable has been attached for a while and no hello arrived, hand it back
     /// and retry.
     fn hello_overdue(&self) -> bool {
-        const HELLO_WAIT: Duration = Duration::from_secs(2);
-        // A room joiner cannot know its seat until the host sends SEAT, and the
-        // host may still be wiring the seats before it.  Two seconds made a
-        // fourth joiner tear the socket down and re-attach several times.
-        const ROOM_HELLO_WAIT: Duration = Duration::from_secs(8);
-        let wait = if self.app.four_pad_capable() {
-            ROOM_HELLO_WAIT
-        } else {
-            HELLO_WAIT
-        };
+        let wait = linkplay::session::timing::hello_wait(self.app.four_pad_capable());
         if !(self.app.single_machine_link() || self.app.arcade_link()) {
             return false;
         }
@@ -4086,11 +4069,7 @@ impl Session {
             // cannot happen until every seat has readied up; three seconds is a
             // pair-shaped expectation and made joiners drop back to solo while
             // the host was still collecting seats.
-            let wait = if self.app.four_pad_capable() {
-                Duration::from_secs(20)
-            } else {
-                Duration::from_secs(3)
-            };
+            let wait = linkplay::session::timing::room_arm_wait(self.app.four_pad_capable());
             if since.elapsed() >= wait {
                 crate::link_log::warn(format!(
                     "link: the room never armed after {} ms, back to solo",
