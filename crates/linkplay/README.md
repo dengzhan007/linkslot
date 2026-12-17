@@ -23,7 +23,7 @@ No UI, no frontend crate dependencies (only `serde` + `toml`, and `libc` on Linu
 | `room` | Four-pad `RoomHost`/`RoomClient`; talks to a core through the minimal `FrameCore` trait | `slot/src/room.rs` (P2) |
 | `session::starter` | Background link/room starters (`LinkStarter`, `RoomStarter`, progress/step/fail types, `link_port`) | `slot/src/link_start.rs` (P4 slice 1) |
 | `engine` | Host boundary vocabulary: `Host` trait, `Engine` trait, `Step`/`FrameInput`/`Event`/`Status`/`LeaveReason`/`HostError`/`LinkPlayError` (design §5/§8) | new (P3/P4 foundation) |
-| `lockstep` | `LockstepEngine` — V1 pair engine implementing `Engine` over a `Channel` + `Cable`: HELLO identity gate, state+SRAM hand-over in chunks with periodic resend until READY, mask exchange with `DELAY` input delay, PING/PONG, GAME_END farewell via `leave()`; one host + one joiner (rooms not covered yet) | new (P4 slice 2) |
+| `lockstep` | `LockstepEngine` — V1 pair engine implementing `Engine` over a `Channel` + `Cable`: HELLO identity gate, state+SRAM hand-over in chunks with periodic resend until READY, mask exchange with `DELAY` input delay, PING/PONG, GAME_END farewell via `leave()`, session-frame passthrough (`take_session_frames`/`send_control`), optional silence timeout (`set_silence_timeout` -> `Ended(Lost)`); one host + one joiner (rooms not covered yet) | new (P4 slice 2) |
 | `types` | `LinkKind` (Cable/Wireless), `armgba_port`, `link_kind()` | `slot/src/link_kind.rs` (P4 slice 1) |
 
 The frontend keeps its historical module paths as thin re-export shims (`slot::cable`, `slot::link_net`,

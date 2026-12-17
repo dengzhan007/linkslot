@@ -367,3 +367,72 @@ fn session_frames_pass_through_while_lockstep_keeps_running() {
     );
     assert!(host_engine.take_session_frames().is_empty());
 }
+
+#[test]
+fn silence_timeout_ends_a_quiet_pair_as_lost_while_traffic_keeps_it_alive() {
+    use std::time::{Duration, Instant};
+    let (wire_a, wire_b) = duplex();
+    let mut host_engine = LockstepEngine::pair(0, Pairing::SingleMachine(hello()));
+    let mut join_engine = LockstepEngine::pair(1, Pairing::SingleMachine(hello()));
+    host_engine.attach(Box::new(wire_a));
+    join_engine.attach(Box::new(wire_b));
+    assert!(
+        host_engine.last_heard() <= Instant::now(),
+        "last_heard starts at attach time"
+    );
+    host_engine.set_silence_timeout(Some(Duration::from_millis(250)));
+    join_engine.set_silence_timeout(Some(Duration::from_millis(250)));
+    let mut host = SimHost::new(0xaaa, None, None);
+    let mut joiner = SimHost::new(0, None, None);
+
+    // Run both to 30 frames well inside the timeout: inbound frames refresh
+    // the timer and neither side is declared lost.
+    for _ in 0..4000 {
+        if host.frame < 30 {
+            match host_engine.tick(&mut host) {
+                Step::RunFrame(input) => host.run(&input),
+                Step::Ended(reason) => panic!("host ended while traffic flowed: {reason:?}"),
+                Step::Waiting(_) | Step::Paused(_) => {}
+            }
+        }
+        if joiner.frame < 30 {
+            match join_engine.tick(&mut joiner) {
+                Step::RunFrame(input) => joiner.run(&input),
+                Step::Ended(reason) => panic!("joiner ended while traffic flowed: {reason:?}"),
+                Step::Waiting(_) | Step::Paused(_) => {}
+            }
+        }
+        if host.frame >= 30 && joiner.frame >= 30 {
+            break;
+        }
+    }
+    assert_eq!((host.frame, joiner.frame), (30, 30));
+    assert_eq!(host.hashes, joiner.hashes);
+
+    // The joiner now goes quiet. Only the host is ticked; after the silence
+    // limit it ends as Lost (not PeerLeft: the wire is still open).
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut lost = None;
+    while Instant::now() < deadline {
+        match host_engine.tick(&mut host) {
+            Step::Ended(reason) => {
+                lost = Some(reason);
+                break;
+            }
+            Step::Waiting(_) | Step::Paused(_) | Step::RunFrame(_) => {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
+    assert_eq!(
+        lost,
+        Some(EndReason::Lost),
+        "a silent peer must time out as Lost"
+    );
+    assert_eq!(host_engine.status().phase, Phase::Ended);
+    assert!(matches!(
+        host.events.last(),
+        Some(Event::Phase(Phase::Ended))
+    ));
+    assert_eq!(host_engine.tick(&mut host), Step::Ended(EndReason::Lost));
+}

@@ -16,6 +16,8 @@
 //! Rooms (4 seats / roster) are not handled here yet; the frontend's session
 //! glue still drives rooms until P4's `Session` facade is wired.
 
+use std::time::{Duration, Instant};
+
 use crate::engine::{
     EndReason, Engine, Event, FrameInput, Host, LeaveReason, Phase, SeatStatus, Status, Step,
     WaitReason,
@@ -43,6 +45,10 @@ pub struct LockstepEngine {
     /// Session/control frames received from the peer for the frontend's
     /// session layer (never lockstep traffic).
     session_frames: Vec<Vec<u8>>,
+    /// When anything was last heard from the peer.
+    last_heard: Instant,
+    /// End as Lost when the peer is silent this long; None disables it.
+    silence: Option<Duration>,
 }
 
 impl LockstepEngine {
@@ -66,6 +72,8 @@ impl LockstepEngine {
             resyncs: 0,
             playing_announced: false,
             session_frames: Vec::new(),
+            last_heard: Instant::now(),
+            silence: None,
         }
     }
 
@@ -73,6 +81,20 @@ impl LockstepEngine {
     /// `Waiting(Connecting)`.
     pub fn attach(&mut self, wire: Box<dyn Channel>) {
         self.wire = Some(wire);
+        self.last_heard = Instant::now();
+    }
+
+    /// End as `EndReason::Lost` when nothing has been heard from the peer for
+    /// `timeout`. `None` (the default) disables the check. Any inbound frame
+    /// refreshes the timer; the host should call this once the session layer
+    /// has decided on its heartbeat policy.
+    pub fn set_silence_timeout(&mut self, timeout: Option<Duration>) {
+        self.silence = timeout;
+    }
+
+    /// When anything was last heard from the peer.
+    pub fn last_heard(&self) -> Instant {
+        self.last_heard
     }
 
     /// Session/control frames the peer sent that are not lockstep traffic:
@@ -128,6 +150,9 @@ impl LockstepEngine {
                 inbox.push(buf);
             }
         }
+        if !inbox.is_empty() {
+            self.last_heard = Instant::now();
+        }
         for buf in inbox {
             if is_ping(&buf) {
                 self.send(&pong_packet());
@@ -182,6 +207,11 @@ impl Engine for LockstepEngine {
         }
         if let Some(step) = self.pump(host) {
             return step;
+        }
+        if let Some(limit) = self.silence {
+            if self.last_heard.elapsed() >= limit {
+                return self.finish(host, EndReason::Lost);
+            }
         }
 
         // 1. Identity first (single-machine pairing needs the peer's HELLO).
