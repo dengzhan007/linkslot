@@ -11,6 +11,7 @@
 pub mod diag;
 pub mod engine;
 pub mod input;
+pub mod lockstep;
 pub mod proto;
 pub mod room;
 pub mod session;

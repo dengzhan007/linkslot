@@ -175,6 +175,19 @@ pub trait Host {
     /// Restore a serialised console state.
     fn load_state(&mut self, state: &[u8]) -> Result<(), HostError>;
 
+    /// Battery save (SRAM) to travel with the state, when the console has one.
+    /// Default: none, so a host that only implements the required methods is
+    /// still a valid [`Host`].
+    fn save_ram(&mut self) -> Option<Vec<u8>> {
+        None
+    }
+
+    /// Restore the battery save that came with a peer's state hand-over.
+    /// Default: accepted as a no-op for hosts that have no battery save.
+    fn load_save_ram(&mut self, _save: &[u8]) -> Result<(), HostError> {
+        Ok(())
+    }
+
     /// Event callback (phase, seats, desync, errors). Default: ignored.
     fn on_event(&mut self, _event: &Event) {}
 }

@@ -1,0 +1,261 @@
+//! `LockstepEngine` — the V1 pair engine implementing [`Engine`] over a
+//! [`Channel`] and the [`Cable`] lockstep state machine.
+//!
+//! Scope: one host (`player == 0`, P1) and one joiner (`player == 1`, P2)
+//! speaking LinkPlay Protocol V1. The engine owns the handshake:
+//! - host: sends its `HELLO` (single-machine pairing), serialises the console
+//!   through `Host::save_state` (plus optional battery save), sends the state
+//!   in `STATE` chunks, keeps them for resend until the joiner answers `READY`;
+//! - joiner: sends its `HELLO`, waits for the complete state, restores it
+//!   through `Host::load_state`/`load_save_ram`, primes the cable and sends
+//!   `READY`;
+//! - both: exchange `MASK` frames each tick, answer `PING` with `PONG`, and
+//!   return `Step::RunFrame` only when both masks for the current frame are
+//!   known (then advance). A repeated state transfer restarts from chunk 0.
+//!
+//! Rooms (4 seats / roster) are not handled here yet; the frontend's session
+//! glue still drives rooms until P4's `Session` facade is wired.
+
+use crate::engine::{
+    EndReason, Engine, Event, FrameInput, Host, LeaveReason, Phase, SeatStatus, Status, Step,
+    WaitReason,
+};
+use crate::input::ButtonMask;
+use crate::proto::v1::*;
+use crate::sync::lockstep::{Cable, Pairing};
+use crate::transport::{Channel, NETPACKET_RELIABLE};
+
+/// How many ticks the host waits for READY before repeating the state chunks.
+pub const STATE_RESEND_TICKS: u32 = 30;
+
+pub struct LockstepEngine {
+    player: u8,
+    cable: Cable,
+    pairing: Pairing,
+    wire: Option<Box<dyn Channel>>,
+    hello: Option<Hello>,
+    hello_sent: bool,
+    state_sent: bool,
+    waiting_state_ticks: u32,
+    ended: Option<EndReason>,
+    resyncs: u32,
+    playing_announced: bool,
+}
+
+impl LockstepEngine {
+    /// A pair engine. `player` is 0 for the host (P1) and 1 for the joiner (P2);
+    /// its local mask is taken from `Host::poll_input()[player]`.
+    pub fn pair(player: u8, pairing: Pairing) -> Self {
+        let hello = match pairing {
+            Pairing::SingleMachine(hello) => Some(hello),
+            Pairing::PairedGba => None,
+        };
+        LockstepEngine {
+            player,
+            cable: Cable::new(player, pairing),
+            pairing,
+            wire: None,
+            hello,
+            hello_sent: false,
+            state_sent: false,
+            waiting_state_ticks: 0,
+            ended: None,
+            resyncs: 0,
+            playing_announced: false,
+        }
+    }
+
+    /// Give the engine its transport. Before this the engine reports
+    /// `Waiting(Connecting)`.
+    pub fn attach(&mut self, wire: Box<dyn Channel>) {
+        self.wire = Some(wire);
+    }
+
+    /// Shared frame number currently being exchanged.
+    pub fn frame(&self) -> u64 {
+        self.cable.frame()
+    }
+
+    pub fn pairing(&self) -> Pairing {
+        self.pairing
+    }
+
+    pub fn player(&self) -> u8 {
+        self.player
+    }
+
+    fn send(&mut self, buf: &[u8]) {
+        if let Some(wire) = self.wire.as_mut() {
+            wire.send(NETPACKET_RELIABLE, buf);
+        }
+    }
+
+    fn finish(&mut self, host: &mut dyn Host, reason: EndReason) -> Step {
+        self.ended = Some(reason);
+        host.on_event(&Event::Phase(Phase::Ended));
+        Step::Ended(reason)
+    }
+
+    fn pump(&mut self, host: &mut dyn Host) -> Option<Step> {
+        let mut inbox = Vec::new();
+        if let Some(wire) = self.wire.as_mut() {
+            while let Some(buf) = wire.try_recv() {
+                inbox.push(buf);
+            }
+        }
+        for buf in inbox {
+            if is_ping(&buf) {
+                self.send(&pong_packet());
+                continue;
+            }
+            if buf.first() == Some(&KIND_GAME_END) {
+                let step = self.finish(host, EndReason::PeerLeft);
+                return Some(step);
+            }
+            self.cable.accept(&buf);
+            if self.player != 0 {
+                if let Some(payload) = self.cable.take_state() {
+                    let Some((cart, sav)) = decode_single_payload(&payload) else {
+                        let step = self.finish(host, EndReason::Error);
+                        return Some(step);
+                    };
+                    if host.load_state(&cart).is_err() {
+                        let step = self.finish(host, EndReason::Error);
+                        return Some(step);
+                    }
+                    if let Some(sav) = sav {
+                        if !sav.is_empty() && host.load_save_ram(&sav).is_err() {
+                            let step = self.finish(host, EndReason::Error);
+                            return Some(step);
+                        }
+                    }
+                    self.cable.prime();
+                    self.send(&ready_packet());
+                }
+            }
+        }
+        None
+    }
+}
+
+impl Engine for LockstepEngine {
+    fn tick(&mut self, host: &mut dyn Host) -> Step {
+        if let Some(reason) = self.ended {
+            return Step::Ended(reason);
+        }
+        let Some(wire) = self.wire.as_ref() else {
+            return Step::Waiting(WaitReason::Connecting);
+        };
+        if wire.is_closed() || wire.peer_ended() {
+            return self.finish(host, EndReason::PeerLeft);
+        }
+        if let Some(step) = self.pump(host) {
+            return step;
+        }
+
+        // 1. Identity first (single-machine pairing needs the peer's HELLO).
+        if !self.hello_sent {
+            if let Some(hello) = self.hello {
+                self.send(&hello_packet(hello));
+            }
+            self.hello_sent = true;
+        }
+
+        // 2. The host serialises its console once and hands the state over.
+        if self.player == 0 && !self.state_sent {
+            let cart = match host.save_state() {
+                Ok(cart) => cart,
+                Err(_) => return self.finish(host, EndReason::Error),
+            };
+            let sav = host.save_ram();
+            let payload = single_payload(&cart, sav.as_deref());
+            let packets = state_packets(&payload);
+            self.cable.remember_state(packets.clone());
+            for packet in &packets {
+                self.send(packet);
+            }
+            self.state_sent = true;
+        }
+
+        if !self.cable.may_run() {
+            return Step::Waiting(WaitReason::Handshake);
+        }
+
+        // 3. Wait until the peer has our state and said READY; the host repeats
+        // the chunks periodically so a slow joiner is never left at chunk 0.
+        if !self.cable.armed() {
+            if self.player == 0 {
+                self.waiting_state_ticks = self.waiting_state_ticks.saturating_add(1);
+                if self.waiting_state_ticks.is_multiple_of(STATE_RESEND_TICKS) {
+                    let resend: Vec<Vec<u8>> = self.cable.state_packets_to_resend().to_vec();
+                    for packet in &resend {
+                        self.send(packet);
+                    }
+                }
+            }
+            return Step::Waiting(WaitReason::PeerState);
+        }
+
+        // 4. Lockstep: sample our next mask, send it, run when both are known.
+        let pads = host.poll_input();
+        let packet = self.cable.sample(pads[self.player as usize]);
+        self.send(&packet);
+        if let Some(step) = self.pump(host) {
+            return step;
+        }
+
+        if let Some((p1, p2)) = self.cable.ready() {
+            let frame = self.cable.frame();
+            self.cable.advance();
+            let pads = [p1, p2, ButtonMask::default(), ButtonMask::default()];
+            if !self.playing_announced {
+                self.playing_announced = true;
+                host.on_event(&Event::Phase(Phase::Playing));
+            }
+            return Step::RunFrame(FrameInput { frame, pads });
+        }
+        self.cable.stall();
+        Step::Waiting(WaitReason::PeerInput)
+    }
+
+    fn status(&self) -> Status {
+        let phase = match self.ended {
+            Some(_) => Phase::Ended,
+            None => {
+                if self.cable.armed() {
+                    Phase::Playing
+                } else if self.cable.primed() {
+                    Phase::Lobby
+                } else {
+                    Phase::Handshake
+                }
+            }
+        };
+        Status {
+            phase,
+            frame: self.cable.frame(),
+            seats: vec![
+                SeatStatus {
+                    seat: 0,
+                    name: String::new(),
+                    rtt_ms: None,
+                },
+                SeatStatus {
+                    seat: 1,
+                    name: String::new(),
+                    rtt_ms: None,
+                },
+            ],
+            resyncs: self.resyncs,
+        }
+    }
+
+    fn leave(mut self, _reason: LeaveReason) {
+        if let Some(wire) = self.wire.as_mut() {
+            let end = game_end_packet();
+            let _ = wire.send_sync(NETPACKET_RELIABLE, &end);
+            wire.send_end();
+        }
+        self.ended = Some(EndReason::Left);
+    }
+}

@@ -23,6 +23,7 @@ No UI, no frontend crate dependencies (only `serde` + `toml`, and `libc` on Linu
 | `room` | Four-pad `RoomHost`/`RoomClient`; talks to a core through the minimal `FrameCore` trait | `slot/src/room.rs` (P2) |
 | `session::starter` | Background link/room starters (`LinkStarter`, `RoomStarter`, progress/step/fail types, `link_port`) | `slot/src/link_start.rs` (P4 slice 1) |
 | `engine` | Host boundary vocabulary: `Host` trait, `Engine` trait, `Step`/`FrameInput`/`Event`/`Status`/`LeaveReason`/`HostError`/`LinkPlayError` (design §5/§8) | new (P3/P4 foundation) |
+| `lockstep` | `LockstepEngine` — V1 pair engine implementing `Engine` over a `Channel` + `Cable`: HELLO identity gate, state+SRAM hand-over in chunks with periodic resend until READY, mask exchange with `DELAY` input delay, PING/PONG, GAME_END farewell via `leave()`; one host + one joiner (rooms not covered yet) | new (P4 slice 2) |
 | `types` | `LinkKind` (Cable/Wireless), `armgba_port`, `link_kind()` | `slot/src/link_kind.rs` (P4 slice 1) |
 
 The frontend keeps its historical module paths as thin re-export shims (`slot::cable`, `slot::link_net`,
@@ -61,7 +62,7 @@ cargo test -p slot --test link_session # etc.
 ## Migration status (see `doc/linkplay-design.md` for the full plan)
 
 - P0 protocol V1, P1 transport, P2 room/lockstep/input/SLK1, P3 trust — done.
-- P4 slice 1 — starters + link kind moved. **Remaining:** the frontend's `session.rs` glue (~3850-line
+- P4 slice 2 — `linkplay::lockstep::LockstepEngine` implements the `Engine` boundary for a V1 pair (host or joiner) over any `Channel`; tested end to end in `tests/lockstep_engine.rs` (600 frames both ends hash-equal, SRAM hand-over, farewell). It is not yet wired into the frontend. **Remaining:** the frontend's `session.rs` glue (~3850-line
   `impl Session`, of which ~1571 lines are link functions: `poll_pending_mode`, `poll_pending_joins`,
   `sync_link`, `cross_pair`, `sync_room`, `attach_link`, `link_control`, …) and the `emu.rs` glue must be
   refactored behind a `Session` facade with `LinkControl` (events/commands) and `FrameGate` (per-frame
