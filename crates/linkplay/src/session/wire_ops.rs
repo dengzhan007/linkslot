@@ -31,6 +31,40 @@ pub enum DetachWire {
     Lost,
 }
 
+/// What the frontend still has to do after `Session::handle_room_assembly_frame`
+/// consumed one room-assembly frame's session-window bookkeeping.
+#[derive(Debug)]
+pub enum RoomFrameAction {
+    /// Nothing for the frontend to do.
+    None,
+    /// A SEAT packet arrived after the room (locally or remotely) started: the
+    /// seat is settled and the packet was ignored.
+    IgnoreSeat { assigned: u8 },
+    /// A SEAT assignment for a not-yet-started room.
+    Seat { assigned: u8, capacity: u8 },
+    /// The seat's NAME changed (the host roster throttle was already reset).
+    NameChanged { seat: u8, name: String },
+    /// The seat's READY changed (the host roster throttle was reset when the
+    /// host saw READY true).
+    ReadyChanged { seat: u8, ready: bool },
+    /// A host preview picture for a joiner to load.
+    Preview(Vec<u8>),
+    /// A host removed a leaving seat's wire (`drop_room_seat` already done).
+    Left { seat: u8 },
+    /// A peer announced ROOM_START (`room.remote_start` already set).
+    RemoteStart,
+    /// A peer announced which cart it plays.
+    PeerGame { seat: u8, game: GameStart },
+    /// A roster update for a joiner.
+    Roster(Vec<RoomRosterEntry>),
+    /// A peer left/closed its side of the room.
+    End { seat: u8 },
+    /// A pre-attach cable frame was spooled for the runtime.
+    Cable,
+    /// The pre-attach cable frame buffer is full; the frame was dropped.
+    BufferOverflow,
+}
+
 /// What one inbound frame read off the session wire while no game is attached
 /// means to the session pump.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -214,6 +248,80 @@ impl Session {
         self.grace.wire_returned(now);
         self.peer_game = None;
         self.announcer.reset();
+    }
+
+    /// Handle one complete room-assembly frame: classify it with
+    /// `classify_room_frame`, perform the session bookkeeping (name/readiness
+    /// notes, roster throttle resets, host seat drop, remote start, preview
+    /// filtering, cable spooling) and return what the frontend should do next.
+    /// `host` is whether this machine owns the room; `app_room_started` is the
+    /// frontend's own room-runtime state (used only to ignore a late SEAT).
+    pub fn handle_room_assembly_frame(
+        &mut self,
+        seat: u8,
+        frame: Vec<u8>,
+        host: bool,
+        app_room_started: bool,
+    ) -> RoomFrameAction {
+        use crate::session::room_wire::{classify_room_frame, RoomWireFrame};
+        match classify_room_frame(&frame) {
+            RoomWireFrame::Seat { assigned, capacity } => {
+                if self.room.remote_start || app_room_started {
+                    RoomFrameAction::IgnoreSeat { assigned }
+                } else {
+                    RoomFrameAction::Seat { assigned, capacity }
+                }
+            }
+            RoomWireFrame::Name(name) => {
+                if self.room.note_name(seat, &name) {
+                    if host {
+                        self.broadcasts.reset_roster();
+                    }
+                    RoomFrameAction::NameChanged { seat, name }
+                } else {
+                    RoomFrameAction::None
+                }
+            }
+            RoomWireFrame::Ready(ready) => {
+                if self.room.note_ready(seat, ready) {
+                    if host && ready {
+                        self.broadcasts.reset_roster();
+                    }
+                    RoomFrameAction::ReadyChanged { seat, ready }
+                } else {
+                    RoomFrameAction::None
+                }
+            }
+            RoomWireFrame::Preview(state) => {
+                if host {
+                    RoomFrameAction::None
+                } else {
+                    RoomFrameAction::Preview(state)
+                }
+            }
+            RoomWireFrame::Leave => {
+                if host {
+                    let _ = self.drop_room_seat(seat);
+                    RoomFrameAction::Left { seat }
+                } else {
+                    RoomFrameAction::None
+                }
+            }
+            RoomWireFrame::Start => {
+                self.room.remote_start = true;
+                RoomFrameAction::RemoteStart
+            }
+            RoomWireFrame::GameStart(game) => RoomFrameAction::PeerGame { seat, game },
+            RoomWireFrame::Roster(entries) => RoomFrameAction::Roster(entries),
+            RoomWireFrame::End => RoomFrameAction::End { seat },
+            RoomWireFrame::Cable => {
+                if self.spool_room_frame(seat, frame) {
+                    RoomFrameAction::Cable
+                } else {
+                    RoomFrameAction::BufferOverflow
+                }
+            }
+        }
     }
 
     /// Announce the host's cart into the room on every assembly wire. Sent on
@@ -1926,6 +2034,124 @@ mod tests {
         assert!(session.room.remote_start);
         session.note_remote_start();
         assert!(session.room.remote_start);
+    }
+
+    #[test]
+    fn room_assembly_frames_are_handled_with_their_session_bookkeeping() {
+        let now = Instant::now();
+        let mut session = Session::new(now);
+        let entry = RoomRosterEntry {
+            seat: 1,
+            ready: true,
+            name: "Alice".into(),
+            game: "Contra".into(),
+        };
+        // SEAT before start is handed to the app; after remote start ignored.
+        assert!(matches!(
+            session.handle_room_assembly_frame(1, seat_packet(2, 4).to_vec(), true, false),
+            RoomFrameAction::Seat {
+                assigned: 2,
+                capacity: 4
+            }
+        ));
+        session.note_remote_start();
+        assert!(matches!(
+            session.handle_room_assembly_frame(1, seat_packet(2, 4).to_vec(), true, false),
+            RoomFrameAction::IgnoreSeat { assigned: 2 }
+        ));
+        // The app's own started state also settles the seat.
+        let mut fresh = Session::new(now);
+        assert!(matches!(
+            fresh.handle_room_assembly_frame(1, seat_packet(3, 4).to_vec(), false, true),
+            RoomFrameAction::IgnoreSeat { assigned: 3 }
+        ));
+
+        // NAME: a change is returned once; as host it resets the roster throttle.
+        assert!(session.roster_packet_for(vec![entry.clone()]).is_some());
+        let action = session.handle_room_assembly_frame(1, name_packet("Alice"), true, false);
+        match action {
+            RoomFrameAction::NameChanged { seat, name } => {
+                assert_eq!(seat, 1);
+                assert_eq!(name, "Alice");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(session.roster_packet_for(vec![entry.clone()]).is_some());
+        assert!(matches!(
+            session.handle_room_assembly_frame(1, name_packet("Alice"), true, false),
+            RoomFrameAction::None
+        ));
+        // READY: change returned once; host + ready resets the throttle.
+        assert!(session.roster_packet_for(vec![entry.clone()]).is_none());
+        assert!(matches!(
+            session.handle_room_assembly_frame(1, room_ready_packet(true).to_vec(), true, false),
+            RoomFrameAction::ReadyChanged {
+                seat: 1,
+                ready: true
+            }
+        ));
+        assert!(session.roster_packet_for(vec![entry.clone()]).is_some());
+        assert!(matches!(
+            session.handle_room_assembly_frame(1, room_ready_packet(true).to_vec(), true, false),
+            RoomFrameAction::None
+        ));
+
+        // Preview only reaches joiners.
+        let preview = room_preview_packet(b"png");
+        match session.handle_room_assembly_frame(1, preview.clone(), false, false) {
+            RoomFrameAction::Preview(state) => assert_eq!(state, b"png"),
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(matches!(
+            session.handle_room_assembly_frame(1, preview, true, false),
+            RoomFrameAction::None
+        ));
+
+        // START, GAME_START, ROSTER and END carry their data.
+        assert!(matches!(
+            session.handle_room_assembly_frame(2, room_start_packet().to_vec(), false, false),
+            RoomFrameAction::RemoteStart
+        ));
+        assert!(session.room.remote_start);
+        match session.handle_room_assembly_frame(2, game_start_packet(&game()), false, false) {
+            RoomFrameAction::PeerGame { seat, game: start } => {
+                assert_eq!(seat, 2);
+                assert_eq!(start, game());
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        match session.handle_room_assembly_frame(
+            2,
+            roster_packet(std::slice::from_ref(&entry)),
+            true,
+            false,
+        ) {
+            RoomFrameAction::Roster(entries) => assert_eq!(entries, vec![entry.clone()]),
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(matches!(
+            session.handle_room_assembly_frame(2, room_end_packet().to_vec(), false, false),
+            RoomFrameAction::End { seat: 2 }
+        ));
+
+        // Host LEAVE removes the seat's wire before reporting the action.
+        session.push_room_wire_replay(3, Vec::new(), Box::new(LoopbackLink::default()));
+        assert!(matches!(
+            session.handle_room_assembly_frame(3, room_leave_packet().to_vec(), true, false),
+            RoomFrameAction::Left { seat: 3 }
+        ));
+        assert!(!session.has_room_seat(3));
+        // A joiner's LEAVE is ignored here.
+        assert!(matches!(
+            session.handle_room_assembly_frame(3, room_leave_packet().to_vec(), false, false),
+            RoomFrameAction::None
+        ));
+        // Pre-attach cable traffic is spooled for the runtime.
+        assert!(matches!(
+            session.handle_room_assembly_frame(1, encode(7, 0x1234).to_vec(), true, false),
+            RoomFrameAction::Cable
+        ));
+        assert!(!session.replay.is_empty());
     }
 
     #[test]
