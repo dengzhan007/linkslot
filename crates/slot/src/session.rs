@@ -30,10 +30,10 @@ use crate::prefetch::Prefetch;
 use crate::rom_id::Digest;
 
 /// A re-attach of the same cart within this window is a host restart.
-const RESTART_NOTE: Duration = Duration::from_secs(20);
+const RESTART_NOTE: Duration = linkplay::session::timing::RESTART_NOTE;
 /// A new peer must announce pair/room mode before any cable decision.  No
 /// silent pair fallback: an old peer gets an explicit "update" notice.
-const LINK_MODE_WAIT: Duration = Duration::from_secs(3);
+const LINK_MODE_WAIT: Duration = linkplay::session::timing::LINK_MODE_WAIT;
 
 /// Whether a pair that has not armed yet should be given up: three seconds with
 /// no state moving at all, or the absolute cap.  A slow 60 KB/s link moving a
@@ -1353,21 +1353,12 @@ impl Session {
         let Some(mut pending) = self.pending_mode.take() else {
             return false;
         };
-        let mut mode = None;
-        let mut budget = 8usize;
-        while budget > 0 {
-            match pending.transport.try_recv() {
-                Some(frame) => {
-                    budget -= 1;
-                    if let Some(decoded) = crate::cable::decode_link_mode_game(&frame) {
-                        mode = Some(decoded);
-                        break;
-                    }
-                    pending.first.push(frame);
-                }
-                None => break,
-            }
-        }
+        let mut budget = linkplay::session::handshake::HANDSHAKE_SCAN_BUDGET;
+        let mode = linkplay::session::handshake::scan_link_mode(
+            pending.transport.as_mut(),
+            &mut pending.first,
+            &mut budget,
+        );
         if let Some((version, mode, capacity, peer_game)) = mode {
             if version != crate::cable::LINK_PROTOCOL_VERSION {
                 crate::link_log::warn(format!(
@@ -1512,21 +1503,12 @@ impl Session {
         let mut pending = std::mem::take(&mut self.pending_joins);
         let mut keep = Vec::new();
         for mut join in pending.drain(..) {
-            let mut hello = None;
-            let mut budget = 8usize;
-            while budget > 0 {
-                match join.transport.try_recv() {
-                    Some(frame) => {
-                        budget -= 1;
-                        if let Some(decoded) = crate::cable::decode_link_join_game(&frame) {
-                            hello = Some(decoded);
-                            break;
-                        }
-                        join.first.push(frame);
-                    }
-                    None => break,
-                }
-            }
+            let mut budget = linkplay::session::handshake::HANDSHAKE_SCAN_BUDGET;
+            let hello = linkplay::session::handshake::scan_link_join(
+                join.transport.as_mut(),
+                &mut join.first,
+                &mut budget,
+            );
             match hello {
                 Some((version, flags, peer_game)) => {
                     if version != crate::cable::LINK_PROTOCOL_VERSION {

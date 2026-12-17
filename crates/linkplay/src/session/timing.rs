@@ -14,6 +14,12 @@ pub fn pair_arm_expired(total: Duration, stalled: Duration) -> bool {
     stalled >= Duration::from_secs(3) || total >= PAIR_ARM_CAP
 }
 
+/// Wait for a new peer to announce `LINK_MODE` / `LINK_JOIN` before refusing
+/// it as an old protocol.
+pub const LINK_MODE_WAIT: Duration = Duration::from_secs(3);
+/// A re-attach of the same cart within this window is treated as a host restart
+/// and the joiner is told its game was restarted.
+pub const RESTART_NOTE: Duration = Duration::from_secs(20);
 /// How long a single-machine / arcade pair waits for the peer's HELLO before
 /// handing the socket back and retrying.
 pub const HELLO_WAIT: Duration = Duration::from_secs(2);
@@ -78,5 +84,11 @@ mod tests {
         assert_eq!(hello_wait(true), Duration::from_secs(8));
         assert_eq!(room_arm_wait(false), Duration::from_secs(3));
         assert_eq!(room_arm_wait(true), Duration::from_secs(20));
+    }
+
+    #[test]
+    fn window_waits_match_the_frontend_contract() {
+        assert_eq!(LINK_MODE_WAIT, Duration::from_secs(3));
+        assert_eq!(RESTART_NOTE, Duration::from_secs(20));
     }
 }
