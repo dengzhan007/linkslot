@@ -14,8 +14,10 @@
 
 use std::time::Instant;
 
+use crate::proto::v1::GameStart;
 use crate::session::announce::Announcer;
 use crate::session::clock::ClockShare;
+use crate::session::cross::CrossAttempt;
 use crate::session::grace::OldPeerGrace;
 use crate::session::link_control::LinkControl;
 use crate::session::preview::PreviewSeats;
@@ -42,6 +44,25 @@ pub struct Session {
     pub preview: PreviewSeats,
     /// Pair hand-over stall clock (progress-reset) feeding `pair_arm_expired`.
     pub arm: ArmClock,
+    /// The game the peer announced (`GAME_START`).
+    pub peer_game: Option<GameStart>,
+    /// Last same-cart/different-core key already warned/offered.
+    pub core_noted: Option<([u8; 32], u8, u8)>,
+    /// A cart this side already said no to (or could not find).
+    pub refused_rom: Option<[u8; 32]>,
+    /// A cart the player agreed to switch to (stop asking until it lands).
+    pub following: Option<[u8; 32]>,
+    /// The ROM the peer last stopped and when: a quick same-cart re-attach
+    /// means the host restarted it.
+    pub ended_rom: Option<[u8; 32]>,
+    pub ended_at: Option<Instant>,
+    /// Cross-version pair refused/blocked this session; do not ask again.
+    pub cross_refused: Option<[u8; 32]>,
+    /// The cross-version pair was blocked and the hint was already said once.
+    pub cross_noted: Option<[u8; 32]>,
+    /// A cross-version pair admitted right now (gpSP only): pair identity,
+    /// both names and the evidence clock for the end-of-session verdict.
+    pub cross: Option<CrossAttempt>,
 }
 
 impl Session {
@@ -56,6 +77,15 @@ impl Session {
             replay: RoomReplayBuffer::new(),
             preview: PreviewSeats::new(),
             arm: ArmClock::new(now),
+            peer_game: None,
+            core_noted: None,
+            refused_rom: None,
+            following: None,
+            ended_rom: None,
+            ended_at: None,
+            cross_refused: None,
+            cross_noted: None,
+            cross: None,
         }
     }
 }
@@ -97,6 +127,13 @@ mod tests {
             session.grace.poll(now, false, true, Some([7; 32]), false),
             crate::session::grace::GraceStep::WaitingForAnnounce
         );
+        // No peer game, cross-version attempt, refusal or follow bookkeeping yet.
+        assert!(session.peer_game.is_none());
+        assert!(session.cross.is_none());
+        assert!(session.cross_refused.is_none() && session.cross_noted.is_none());
+        assert!(session.refused_rom.is_none() && session.following.is_none());
+        assert!(session.core_noted.is_none());
+        assert!(session.ended_rom.is_none() && session.ended_at.is_none());
     }
 
     #[test]

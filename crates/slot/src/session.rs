@@ -190,21 +190,7 @@ pub struct Session {
     /// replay buffer, preview seats and the pair hand-over stall clock.
     /// The App/UI orchestration, wires and emulator stay in this slot `Session`.
     link_session: linkplay::session::Session,
-    /// The game the other side announced, and the one we announced last.
-    peer_game: Option<crate::cable::GameStart>,
-    /// The last same-cart/different-core pair already warned about.
-    core_noted: Option<(Digest, u8, u8)>,
 
-    /// A cart this side already said no to (or could not find), so the peer's
-    /// repeated announce does not reopen the question every frame.
-    refused_rom: Option<Digest>,
-    /// A cross-version pair admitted right now (gpSP only).  Kept for the data
-    /// probe and the end-of-session verdict; cleared when the pair detaches.
-    cross: Option<CrossAttempt>,
-    /// The pair was refused or blocked this session; do not ask again.
-    cross_refused: Option<Digest>,
-    /// The pair was blocked and the hint has already been said once.
-    cross_noted: Option<Digest>,
     /// The last game that could not link, so the hint is said once per cart.
     solo_noted: Option<String>,
     /// The game this host is waiting for a peer to join, so the hint is said
@@ -212,12 +198,6 @@ pub struct Session {
     waiting_noted: Option<Digest>,
     /// The pause reason last logged, so sync_speed only speaks on change.
     speed_note: Option<&'static str>,
-    /// A cart the player agreed to switch to: stop asking until it lands.
-    following: Option<Digest>,
-    /// The rom the peer last stopped, and when: a quick re-attach of the same
-    /// cart means the host restarted it, which the joiner is told about.
-    ended_rom: Option<Digest>,
-    ended_at: Option<Instant>,
     /// Cable frames that arrived before the game attached: the hand-over to
     /// the cable must replay them, or a hello sent a moment early is lost and
     /// a Famicom/SFC/MD pair never starts.
@@ -255,18 +235,6 @@ pub struct Session {
     driven: bool,
 }
 
-/// A cross-version pair (two different ROMs on gpSP) that is attached now.
-///
-/// This is the evidence the session hands to the app when the pair detaches:
-/// when game data first flowed, how long the pair ran, how many bytes crossed.
-/// A pair with no evidence is a pair that never got past the menus.
-struct CrossAttempt {
-    pair: crate::link_trust::PairId,
-    own: String,
-    peer: String,
-    /// LinkPlay evidence clock: first-data latency, last byte counters, outcome.
-    evidence: linkplay::session::cross::CrossEvidence,
-}
 
 impl Session {
     pub fn boot(root: PathBuf) -> Self {
@@ -323,19 +291,10 @@ impl Session {
             link_handshake: None,
             link_session: linkplay::session::Session::new(Instant::now()),
             run_marker: None,
-            peer_game: None,
-            core_noted: None,
-            refused_rom: None,
-            cross: None,
-            cross_refused: None,
-            cross_noted: None,
             solo_noted: None,
             waiting_noted: None,
             speed_note: None,
 
-            following: None,
-            ended_rom: None,
-            ended_at: None,
             pending_wire: Vec::new(),
             attached_at: None,
             bgm,
@@ -1554,14 +1513,14 @@ impl Session {
         self.link_wire = Some(Box::new(ReplayLink::new(first, transport)));
         self.link_attached = false;
         self.link_handshake = None;
-        self.peer_game = None;
+        self.link_session.peer_game = None;
         self.app.set_peer_game(None);
         self.link_session.announcer.reset();
 
         self.link_session.clock.reset();
-        self.following = None;
-        self.ended_rom = None;
-        self.ended_at = None;
+        self.link_session.following = None;
+        self.link_session.ended_rom = None;
+        self.link_session.ended_at = None;
         self.pending_wire.clear();
         self.attached_at = None;
         self.link_session.grace = linkplay::session::grace::OldPeerGrace::socket_opened(Instant::now());
@@ -1569,7 +1528,7 @@ impl Session {
         // when the app booted: a device that has been on the shelf for a minute
         // must not call a fresh peer silent.
         self.link_session.control.restart(Instant::now());
-        self.refused_rom = None;
+        self.link_session.refused_rom = None;
         crate::link_log::debug(format!(
             "link: session socket open ({} client_id {client_id} platform={:?} core={:?} seated={:?} phase={:?})",
             if self.cable_link() { "cable" } else { "netpacket" },
@@ -2468,9 +2427,9 @@ impl Session {
             }
             self.link_attached = false;
             self.link_handshake = None;
-            self.peer_game = None;
+            self.link_session.peer_game = None;
             self.link_session.announcer.reset();
-            self.core_noted = None;
+            self.link_session.core_noted = None;
             self.link_wire = None;
             self.room_wires.clear();
             self.link_session.replay.clear();
@@ -2526,11 +2485,11 @@ impl Session {
             match answer {
                 FollowAnswer::Accept => {
                     crate::link_log::debug("link: following the host into its game");
-                    self.following = self.peer_game.as_ref().map(|peer| peer.rom);
+                    self.link_session.following = self.link_session.peer_game.as_ref().map(|peer| peer.rom);
                 }
                 FollowAnswer::Refuse(reason) => {
-                    if let Some(peer) = self.peer_game.clone() {
-                        self.refused_rom = Some(peer.rom);
+                    if let Some(peer) = self.link_session.peer_game.clone() {
+                        self.link_session.refused_rom = Some(peer.rom);
                     }
                     self.refuse_follow(reason);
                 }
@@ -2566,6 +2525,7 @@ impl Session {
             Some(game) => {
                 self.announce(&game);
                 let agreed = self
+                    .link_session
                     .peer_game
                     .as_ref()
                     .is_some_and(|peer| game.agrees(peer));
@@ -2578,6 +2538,7 @@ impl Session {
                     // do (ask, attach, or a blocked pair); otherwise the old
                     // same-cart fallbacks still run.
                     let candidate = self
+                        .link_session
                         .peer_game
                         .clone()
                         .is_some_and(|peer| self.cross_candidate(&game, &peer));
@@ -2630,10 +2591,10 @@ impl Session {
     /// side acted (attached, asked, or refused) and the old same-cart fallbacks
     /// must not run; `false` falls through to them.
     fn sync_cross(&mut self, own: &crate::cable::GameStart) -> bool {
-        let Some(peer) = self.peer_game.clone() else {
+        let Some(peer) = self.link_session.peer_game.clone() else {
             return false;
         };
-        if !self.cross_candidate(own, &peer) || self.cross_refused == Some(peer.rom) {
+        if !self.cross_candidate(own, &peer) || self.link_session.cross_refused == Some(peer.rom) {
             return false;
         }
         let pair = Self::cross_pair(own, &peer);
@@ -2646,8 +2607,8 @@ impl Session {
         match decision {
             CrossDecision::Skip => false,
             CrossDecision::BlockedSilently => {
-                if self.cross_noted != Some(peer.rom) {
-                    self.cross_noted = Some(peer.rom);
+                if self.link_session.cross_noted != Some(peer.rom) {
+                    self.link_session.cross_noted = Some(peer.rom);
                     crate::link_log::debug(
                         "link: cross-version pair is blocked; keeping the same-cart rules",
                     );
@@ -2684,7 +2645,7 @@ impl Session {
         let Some(own) = self.current_game() else {
             return;
         };
-        let Some(peer) = self.peer_game.clone() else {
+        let Some(peer) = self.link_session.peer_game.clone() else {
             return;
         };
         if !self.cross_candidate(&own, &peer) {
@@ -2693,8 +2654,8 @@ impl Session {
         match answer {
             crate::app::LinkAnswer::Continue => self.attach_cross(&own, &peer),
             crate::app::LinkAnswer::Cancel => {
-                self.refused_rom = Some(peer.rom);
-                self.cross_refused = Some(peer.rom);
+                self.link_session.refused_rom = Some(peer.rom);
+                self.link_session.cross_refused = Some(peer.rom);
                 self.refuse_follow(crate::cable::FollowRefusal::Declined);
                 crate::link_log::debug(
                     "link: cross-version declined; both sides keep their own cart",
@@ -2713,12 +2674,12 @@ impl Session {
         self.app.set_link_cross(true, verified);
         self.app.set_link_data(crate::app::LinkDataState::Waiting);
         self.app.note_cross_attempt(&pair, &own.name, &peer.name);
-        self.cross = Some(CrossAttempt {
+        self.link_session.cross = Some(linkplay::session::cross::CrossAttempt::start(
             pair,
-            own: own.name.clone(),
-            peer: peer.name.clone(),
-            evidence: linkplay::session::cross::CrossEvidence::start(Instant::now()),
-        });
+            own.name.clone(),
+            peer.name.clone(),
+            Instant::now(),
+        ));
         crate::link_log::debug(format!(
             "link: cross-version attached own={:?} peer={:?} verified={verified}",
             own.name, peer.name
@@ -2741,7 +2702,7 @@ impl Session {
         } else {
             crate::app::LinkDataState::Waiting
         });
-        let Some(cross) = &mut self.cross else {
+        let Some(cross) = &mut self.link_session.cross else {
             return;
         };
         if let Some(ms) = cross.evidence.observe(Instant::now(), rx, tx) {
@@ -2753,7 +2714,7 @@ impl Session {
 
     /// The pair is gone: record the evidence and let the app ask its verdict.
     fn finish_cross(&mut self) {
-        let Some(cross) = self.cross.take() else {
+        let Some(cross) = self.link_session.cross.take() else {
             return;
         };
         let last = self
@@ -3445,7 +3406,7 @@ impl Session {
             self.link_attached,
             self.link_wire.is_some(),
             game.as_ref().map(|game| game.rom),
-            self.peer_game.is_some(),
+            self.link_session.peer_game.is_some(),
         );
         match step {
             GraceStep::Idle | GraceStep::Waiting => {}
@@ -3519,12 +3480,12 @@ impl Session {
         let Some(registered) = linkplay::session::follow::register_core_mismatch(
             Some(&own),
             peer,
-            self.core_noted,
+            self.link_session.core_noted,
         ) else {
             return false;
         };
         let first = registered.first;
-        self.core_noted = Some(registered.key);
+        self.link_session.core_noted = Some(registered.key);
         let Some(own_core) = core_from_index(own.core) else {
             return true;
         };
@@ -3570,14 +3531,14 @@ impl Session {
             own_core.id(),
             peer_core.id()
         ));
-        self.refused_rom = Some(peer.rom);
+        self.link_session.refused_rom = Some(peer.rom);
         self.refuse_follow(crate::cable::FollowRefusal::Busy);
         self.bridge_link(|app| app.core_mismatch(own_core, peer_core));
         true
     }
 
     fn consider_follow(&mut self) {
-        let Some(peer) = self.peer_game.clone() else {
+        let Some(peer) = self.link_session.peer_game.clone() else {
             return;
         };
         // The host owns the core choice.  A joiner that arrives on another
@@ -3590,7 +3551,7 @@ impl Session {
             &peer,
             self.app.link_client_id() == Some(0),
             self.app.follow_pending(),
-            self.following,
+            self.link_session.following,
         ) == linkplay::session::follow::FollowGate::Skip
         {
             return;
@@ -3598,7 +3559,7 @@ impl Session {
         if self.note_core_mismatch(&peer) {
             return;
         }
-        if self.refused_rom == Some(peer.rom) {
+        if self.link_session.refused_rom == Some(peer.rom) {
             return;
         }
         match self
@@ -3620,7 +3581,7 @@ impl Session {
                     peer.name,
                     crate::rom_id::digest_hex(&peer.rom)
                 ));
-                self.refused_rom = Some(peer.rom);
+                self.link_session.refused_rom = Some(peer.rom);
                 self.refuse_follow(crate::cable::FollowRefusal::MissingRom);
             }
         }
@@ -3642,7 +3603,7 @@ impl Session {
                     self.link_session.control.quiet_for(now).as_millis()
                 ));
                 self.link_wire = None;
-                self.peer_game = None;
+                self.link_session.peer_game = None;
                 self.link_session.announcer.reset();
                 self.app.peer_lost();
             }
@@ -3718,7 +3679,7 @@ impl Session {
         }
         self.link_attached = true;
         self.attached_at = Some(Instant::now());
-        self.following = None;
+        self.link_session.following = None;
         self.app.clear_follow();
         self.app.set_link_game(Some(game.name.clone()));
         self.app.link_paired_now(true);
@@ -3726,14 +3687,14 @@ impl Session {
         // The host stopped this very cart a moment ago: this attach is its
         // restart, and the joiner's screen is about to jump back to the start.
         if client_id != 0
-            && self.ended_rom == Some(game.rom)
-            && self.ended_at.is_some_and(|at| at.elapsed() < RESTART_NOTE)
+            && self.link_session.ended_rom == Some(game.rom)
+            && self.link_session.ended_at.is_some_and(|at| at.elapsed() < RESTART_NOTE)
         {
             crate::link_log::debug("link: the host restarted the cart; telling the player");
             self.app.link_restarted();
         }
-        self.ended_rom = None;
-        self.ended_at = None;
+        self.link_session.ended_rom = None;
+        self.link_session.ended_at = None;
         self.waiting_noted = None;
         crate::link_log::debug(format!(
             "link: attached to {:?} ({} player={client_id} rom={})",
@@ -3776,7 +3737,7 @@ impl Session {
         self.attached_at = None;
         self.pending_wire.clear();
         self.link_session.grace.wire_returned(Instant::now());
-        self.peer_game = None;
+        self.link_session.peer_game = None;
         self.link_session.announcer.reset();
         self.app.set_link_game(None);
         self.app.set_peer_game(None);
@@ -3858,19 +3819,19 @@ impl Session {
             Some(ControlFrame::GameStart(start)) => {
                 // A refusal sticks to that cart only: a new game reopens the
                 // question, the same one does not nag on every announce.
-                if self.refused_rom != Some(start.rom) {
-                    self.refused_rom = None;
+                if self.link_session.refused_rom != Some(start.rom) {
+                    self.link_session.refused_rom = None;
                 }
                 // The same rule for the cross-version question: a different cart
                 // on the peer may be a different verdict.
-                if self.cross_refused != Some(start.rom) {
-                    self.cross_refused = None;
+                if self.link_session.cross_refused != Some(start.rom) {
+                    self.link_session.cross_refused = None;
                 }
-                if self.cross_noted != Some(start.rom) {
-                    self.cross_noted = None;
+                if self.link_session.cross_noted != Some(start.rom) {
+                    self.link_session.cross_noted = None;
                 }
                 let agrees = self.current_game().is_some_and(|own| own.agrees(&start));
-                self.peer_game = Some(start.clone());
+                self.link_session.peer_game = Some(start.clone());
                 self.app.set_peer_game(Some(start.clone()));
                 // Answer with our own cart: the other side may have joined after
                 // this one announced, and it needs to know what to compare against.
@@ -3908,10 +3869,10 @@ impl Session {
             }
             Some(ControlFrame::PeerEnded) => {
                 crate::link_log::debug("link: peer ended its game");
-                self.ended_rom = self.peer_game.as_ref().map(|peer| peer.rom);
-                self.ended_at = Some(Instant::now());
-                self.following = None;
-                self.peer_game = None;
+                self.link_session.ended_rom = self.link_session.peer_game.as_ref().map(|peer| peer.rom);
+                self.link_session.ended_at = Some(Instant::now());
+                self.link_session.following = None;
+                self.link_session.peer_game = None;
                 self.app.set_peer_game(None);
                 if self.link_attached {
                     self.detach_link(false);

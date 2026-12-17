@@ -8,7 +8,7 @@
 use std::time::{Duration, Instant};
 
 use crate::proto::v1::GameStart;
-use crate::sync::trust::{Outcome, Policy, Verdict};
+use crate::sync::trust::{Outcome, PairId, Policy, Verdict};
 use crate::types::LinkKind;
 
 /// What the session should do with the cross-version pair right now.
@@ -155,6 +155,33 @@ impl CrossEvidence {
         now.saturating_duration_since(self.attached_at)
     }
 }
+/// An admitted cross-version pair currently attached: the pair identity, both
+/// game names and the evidence clock feeding the trust store on detach.
+#[derive(Clone, Debug)]
+pub struct CrossAttempt {
+    pub pair: PairId,
+    pub own: String,
+    pub peer: String,
+    pub evidence: CrossEvidence,
+}
+
+impl CrossAttempt {
+    /// Start measuring a cross-version attempt at `now`.
+    pub fn start(
+        pair: PairId,
+        own: impl Into<String>,
+        peer: impl Into<String>,
+        now: Instant,
+    ) -> Self {
+        CrossAttempt {
+            pair,
+            own: own.into(),
+            peer: peer.into(),
+            evidence: CrossEvidence::start(now),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,6 +325,25 @@ mod tests {
         assert_eq!(result.bytes, 5020);
         assert_eq!(result.secs, 5);
         assert_eq!(result.outcome, Outcome::Data);
+    }
+
+    #[test]
+    fn a_cross_attempt_starts_its_evidence_clock_with_the_pair_and_names() {
+        let now = Instant::now();
+        let pair = PairId::new(&[1; 32], &[2; 32]);
+        let mut attempt = CrossAttempt::start(pair, "Ruby", "Sapphire", now);
+        assert_eq!(attempt.own, "Ruby");
+        assert_eq!(attempt.peer, "Sapphire");
+        assert_eq!(attempt.evidence.last_bytes(), (0, 0));
+        assert_eq!(
+            attempt
+                .evidence
+                .observe(now + Duration::from_millis(120), 4, 6),
+            Some(120)
+        );
+        let result = attempt.evidence.finish(now + Duration::from_secs(1), 4, 6);
+        assert_eq!(result.outcome, Outcome::Data);
+        assert_eq!(result.bytes, 10);
     }
 
     #[test]
