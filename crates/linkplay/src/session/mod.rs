@@ -1,6 +1,13 @@
-//! Session orchestration: the background link/room starters.
+//! Session orchestration: the background link/room starters and the
+//! session-layer vocabulary shared with the frontend glue.
 //!
-//! P4 continues here: the frontend's remaining session glue moves behind a
-//! Session facade with LinkControl (events/commands) and FrameGate`n//! (per-frame stepping) boundaries.
+//! P4 continues here: the frontend's remaining session glue (`slot/src/session.rs`)
+//! is being moved behind a `Session` facade with `LinkControl` (events/commands)
+//! and `FrameGate` (per-frame stepping) boundaries. `control` holds the
+//! control-frame classification and `timing` the arming policy.
 
+pub mod control;
 pub mod starter;
+pub mod timing;
+
+pub use control::{classify as classify_control, pong_reply, ControlFrame};

@@ -34,18 +34,13 @@ const RESTART_NOTE: Duration = Duration::from_secs(20);
 /// A new peer must announce pair/room mode before any cable decision.  No
 /// silent pair fallback: an old peer gets an explicit "update" notice.
 const LINK_MODE_WAIT: Duration = Duration::from_secs(3);
-/// A pair whose state hand-over keeps moving this long without ever arming is
-/// in a resend loop (a corrupt transfer): give up and hand both games back.
-/// The per-transfer rule is "no progress for 3 s"; this is only the backstop so
-/// a broken transfer cannot hold the pair forever.
-const PAIR_ARM_CAP: Duration = Duration::from_secs(30);
 
 /// Whether a pair that has not armed yet should be given up: three seconds with
 /// no state moving at all, or the absolute cap.  A slow 60 KB/s link moving a
 /// 1 MB GBA pair state stays alive here (~17 s); the old fixed 3 s clock killed
 /// it mid-transfer.
 fn pair_arm_expired(total: Duration, stalled: Duration) -> bool {
-    stalled >= Duration::from_secs(3) || total >= PAIR_ARM_CAP
+    linkplay::session::timing::pair_arm_expired(total, stalled)
 }
 
 struct PendingMode {
@@ -3968,66 +3963,75 @@ impl Session {
                 frame.len()
             ));
         }
-        if let Some(start) = crate::cable::decode_game_start(frame) {
-            // A refusal sticks to that cart only: a new game reopens the
-            // question, the same one does not nag on every announce.
-            if self.refused_rom != Some(start.rom) {
-                self.refused_rom = None;
-            }
-            // The same rule for the cross-version question: a different cart
-            // on the peer may be a different verdict.
-            if self.cross_refused != Some(start.rom) {
-                self.cross_refused = None;
-            }
-            if self.cross_noted != Some(start.rom) {
-                self.cross_noted = None;
-            }
-            let agrees = self.current_game().is_some_and(|own| own.agrees(&start));
-            self.peer_game = Some(start.clone());
-            self.app.set_peer_game(Some(start.clone()));
-            // Answer with our own cart: the other side may have joined after
-            // this one announced, and it needs to know what to compare against.
-            if let Some(game) = self.current_game() {
-                self.announce(&game);
-            }
-            if self.note_core_mismatch(&start) {
-                return;
-            }
-            crate::link_log::debug(format!(
-                "link: peer plays {:?} platform={} core={} rom={} agrees={agrees}",
-                start.name,
-                start.platform,
-                start.core,
-                crate::rom_id::digest_hex(&start.rom)
-            ));
-        } else if crate::cable::is_ping(frame) {
-            if let Some(wire) = self.link_wire.as_mut() {
-                wire.send(NETPACKET_RELIABLE, &crate::cable::pong_packet());
-            }
-        } else if crate::cable::is_pong(frame) {
-        } else if let Some(reason) = crate::cable::decode_refuse(frame) {
-            crate::link_log::debug(format!("link: peer refused a follow ({reason:?})"));
-            self.app.link_refused(reason);
-        } else if let Some((utc, offset_min)) = crate::cable::decode_time_sync(frame) {
-            if self.app.link_client_id() != Some(0) {
+        // Session-layer control frames are classified by LinkPlay
+        // (`linkplay::session::control`); the UI/policy reactions stay here.
+        use linkplay::session::ControlFrame;
+        match linkplay::session::classify_control(frame) {
+            Some(ControlFrame::GameStart(start)) => {
+                // A refusal sticks to that cart only: a new game reopens the
+                // question, the same one does not nag on every announce.
+                if self.refused_rom != Some(start.rom) {
+                    self.refused_rom = None;
+                }
+                // The same rule for the cross-version question: a different cart
+                // on the peer may be a different verdict.
+                if self.cross_refused != Some(start.rom) {
+                    self.cross_refused = None;
+                }
+                if self.cross_noted != Some(start.rom) {
+                    self.cross_noted = None;
+                }
+                let agrees = self.current_game().is_some_and(|own| own.agrees(&start));
+                self.peer_game = Some(start.clone());
+                self.app.set_peer_game(Some(start.clone()));
+                // Answer with our own cart: the other side may have joined after
+                // this one announced, and it needs to know what to compare against.
+                if let Some(game) = self.current_game() {
+                    self.announce(&game);
+                }
+                if self.note_core_mismatch(&start) {
+                    return;
+                }
                 crate::link_log::debug(format!(
-                    "link: clock taken from the host utc={utc} offset={offset_min}"
+                    "link: peer plays {:?} platform={} core={} rom={} agrees={agrees}",
+                    start.name,
+                    start.platform,
+                    start.core,
+                    crate::rom_id::digest_hex(&start.rom)
                 ));
-                self.app.apply_clock_sync(utc, offset_min);
             }
-        } else if crate::cable::is_control(frame) {
-            crate::link_log::debug("link: peer ended its game");
-            self.ended_rom = self.peer_game.as_ref().map(|peer| peer.rom);
-            self.ended_at = Some(Instant::now());
-            self.following = None;
-            self.peer_game = None;
-            self.app.set_peer_game(None);
-            if self.link_attached {
-                self.detach_link(false);
+            Some(ControlFrame::Ping) => {
+                if let Some(wire) = self.link_wire.as_mut() {
+                    wire.send(NETPACKET_RELIABLE, &linkplay::session::pong_reply());
+                }
             }
+            Some(ControlFrame::Pong) => {}
+            Some(ControlFrame::Refused(reason)) => {
+                crate::link_log::debug(format!("link: peer refused a follow ({reason:?})"));
+                self.app.link_refused(reason);
+            }
+            Some(ControlFrame::TimeSync { utc, offset_min }) => {
+                if self.app.link_client_id() != Some(0) {
+                    crate::link_log::debug(format!(
+                        "link: clock taken from the host utc={utc} offset={offset_min}"
+                    ));
+                    self.app.apply_clock_sync(utc, offset_min);
+                }
+            }
+            Some(ControlFrame::PeerEnded) => {
+                crate::link_log::debug("link: peer ended its game");
+                self.ended_rom = self.peer_game.as_ref().map(|peer| peer.rom);
+                self.ended_at = Some(Instant::now());
+                self.following = None;
+                self.peer_game = None;
+                self.app.set_peer_game(None);
+                if self.link_attached {
+                    self.detach_link(false);
+                }
+            }
+            None => {}
         }
     }
-
     /// Hold both ends until the cable is armed, then let them run.
     ///
     /// Running before the peer has restored would step the host's machine on
@@ -4324,7 +4328,7 @@ mod tests {
             Duration::from_secs(3)
         ));
         // A corrupt transfer that keeps being resent forever still has a cap.
-        assert!(pair_arm_expired(PAIR_ARM_CAP, Duration::from_millis(50)));
+        assert!(pair_arm_expired(linkplay::session::timing::PAIR_ARM_CAP, Duration::from_millis(50)));
     }
 
     #[test]
