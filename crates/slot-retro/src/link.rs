@@ -2,46 +2,9 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-pub trait LinkChannel: Send {
-    fn send(&mut self, flags: i32, buf: &[u8]);
-
-    fn try_recv(&mut self) -> Option<Vec<u8>>;
-
-    /// Send one frame and report whether the transport had written it when this
-    /// returns.  The default keeps the fire-and-forget behaviour of [`send`];
-    /// real sockets override it so a room can say goodbye *before* the radio
-    /// under it is taken down.  Dropping a wire only shuts its socket down, and
-    /// a frame that is still queued is lost with it.
-    fn send_sync(&mut self, flags: i32, buf: &[u8]) -> bool {
-        self.send(flags, buf);
-        true
-    }
-
-    /// A stable hint for "this is the same device as before" across reconnects.
-    /// `None` when the transport cannot tell (tests, loopback wires).
-    fn peer_tag(&self) -> Option<u32> {
-        None
-    }
-
-    /// Bytes of a save-state hand-over this channel has actually written to its
-    /// socket.  A 1 MB GBA pair state can take far longer than the old fixed arm
-    /// wait; the session keeps the pair paused while this keeps moving, and a
-    /// repeat of the state is only worth sending when it stops.  In-memory test
-    /// wires have no socket and answer 0.
-    fn state_bytes_out(&self) -> u64 {
-        0
-    }
-
-    fn is_closed(&self) -> bool {
-        false
-    }
-
-    fn send_end(&mut self) {}
-
-    fn peer_ended(&self) -> bool {
-        false
-    }
-}
+/// The frame-channel contract lives in LinkPlay's transport layer; slot-retro
+/// keeps the historical name as a re-export so cores and tests are unchanged.
+pub use linkplay::transport::Channel as LinkChannel;
 
 #[derive(Default)]
 pub struct LoopbackLink {

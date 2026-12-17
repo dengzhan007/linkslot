@@ -6,5 +6,6 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+linkplay = { path = "../linkplay" }
 libloading.workspace = true
 zip = { version = "2.4", default-features = false, features = ["deflate"] }

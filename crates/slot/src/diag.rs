@@ -112,3 +112,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 }
+
+/// Route LinkPlay's transport diagnostics into linkSlot's card log. Call once
+/// at process startup (the link transport otherwise falls back to stderr-only
+/// warnings and drops debug lines).
+pub fn install_linkplay_logging() {
+    crate::link_log::install();
+}

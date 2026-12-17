@@ -6,4 +6,14 @@ rust-version.workspace = true
 license.workspace = true
 description = "LinkPlay: console link-session protocol and runtime (no UI, no I/O in proto)"
 
-[dependencies]
+[features]
+default = []
+# Enables the on-device hotspot/radio helper (`transport::hotspot`), which
+# drives the card's `linkslot-link.sh` script. Off for host builds/tests.
+device = []
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

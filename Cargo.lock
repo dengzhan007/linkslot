@@ -1215,6 +1215,10 @@ dependencies = [
 [[package]]
 name = "linkplay"
 version = "1.4.0"
+dependencies = [
+ "libc",
+ "tempfile",
+]
 
 [[package]]
 name = "linksave-ext"
@@ -2571,6 +2575,7 @@ name = "slot-retro"
 version = "1.4.0"
 dependencies = [
  "libloading",
+ "linkplay",
  "zip",
 ]
 

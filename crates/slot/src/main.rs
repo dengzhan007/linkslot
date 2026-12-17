@@ -16,6 +16,7 @@ fn main() {
         return;
     }
     slot::crash::install();
+    slot::diag::install_linkplay_logging();
 
     #[cfg(feature = "host")]
     host_app::run();
