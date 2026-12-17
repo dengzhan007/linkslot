@@ -23,6 +23,7 @@ pub mod room_wire;
 pub mod roster;
 pub mod starter;
 pub mod timing;
+pub mod watchdog;
 
 pub use announce::Announcer;
 pub use control::{classify as classify_control, pong_reply, ControlFrame};

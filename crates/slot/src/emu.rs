@@ -1510,9 +1510,7 @@ impl Worker {
         let mut frame_gate = linkplay::session::frame_gate::FrameGate::new();
         // Watchdog for an unarmed pair whose engine is still waiting for the
         // peer's state/ready (the engine only counts stalls after arming).
-        let mut cable_watch_epoch = 0u64;
-        let mut cable_watch_progress = u64::MAX;
-        let mut cable_idle_since = Instant::now();
+        let mut pair_watch = linkplay::session::watchdog::PairWatchdog::new(Instant::now());
         // The last few state signatures we sent, so a peer's signature for the
         // same frame can be compared after it arrives.
         const SIG_HISTORY: usize = 8;
@@ -1648,11 +1646,7 @@ impl Worker {
                             .wrapping_add(engine.wire_state_bytes_out())
                             .wrapping_add(engine.frames_in())
                             .wrapping_add(u64::from(engine.peer_hello().is_some()));
-                        if epoch != cable_watch_epoch || progress != cable_watch_progress {
-                            cable_watch_epoch = epoch;
-                            cable_watch_progress = progress;
-                            cable_idle_since = Instant::now();
-                        }
+                        pair_watch.observe(Instant::now(), epoch, progress);
                         let may_run = match engine.pairing() {
                             cable::Pairing::PairedGba => true,
                             cable::Pairing::SingleMachine(mine) => engine
@@ -1661,7 +1655,7 @@ impl Worker {
                         };
                         if may_run
                             && self.speed() != Speed::Paused
-                            && cable_idle_since.elapsed() >= PRESENT * cable::QUIET_FRAMES
+                            && pair_watch.idle_for(Instant::now()) >= PRESENT * cable::QUIET_FRAMES
                         {
                             if !self.shared.link_lost.load(Ordering::Relaxed) {
                                 crate::link_log::warn(format!(
