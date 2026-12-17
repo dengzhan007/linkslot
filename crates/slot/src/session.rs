@@ -3446,19 +3446,8 @@ impl Session {
             Some(ControlFrame::GameStart(start)) => {
                 // A refusal sticks to that cart only: a new game reopens the
                 // question, the same one does not nag on every announce.
-                if self.link_session.refused_rom != Some(start.rom) {
-                    self.link_session.refused_rom = None;
-                }
-                // The same rule for the cross-version question: a different cart
-                // on the peer may be a different verdict.
-                if self.link_session.cross_refused != Some(start.rom) {
-                    self.link_session.cross_refused = None;
-                }
-                if self.link_session.cross_noted != Some(start.rom) {
-                    self.link_session.cross_noted = None;
-                }
-                let agrees = self.current_game().is_some_and(|own| own.agrees(&start));
-                self.link_session.peer_game = Some(start.clone());
+                let own = self.current_game();
+                let agrees = self.link_session.peer_announced_game(&start, own.as_ref());
                 self.app.set_peer_game(Some(start.clone()));
                 // Answer with our own cart: the other side may have joined after
                 // this one announced, and it needs to know what to compare against.
@@ -3477,9 +3466,7 @@ impl Session {
                 ));
             }
             Some(ControlFrame::Ping) => {
-                if let Some(wire) = self.link_session.link_wire.as_mut() {
-                    wire.send(NETPACKET_RELIABLE, &linkplay::session::pong_reply());
-                }
+                self.link_session.send_pong();
             }
             Some(ControlFrame::Pong) => {}
             Some(ControlFrame::Refused(reason)) => {

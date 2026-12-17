@@ -689,6 +689,36 @@ impl Session {
         self.cross_refused = Some(peer_rom);
     }
 
+    /// The peer announced `start` on the session wire. A refusal or a blocked
+    /// note sticks to the cart it was about: a different cart reopens the
+    /// follow and cross-version questions, the same one does not nag again.
+    /// Records `peer_game = Some(start)` and returns whether `start` agrees
+    /// with `own` (same platform, ROM and core; for the caller's log).
+    pub fn peer_announced_game(&mut self, start: &GameStart, own: Option<&GameStart>) -> bool {
+        if self.refused_rom != Some(start.rom) {
+            self.refused_rom = None;
+        }
+        if self.cross_refused != Some(start.rom) {
+            self.cross_refused = None;
+        }
+        if self.cross_noted != Some(start.rom) {
+            self.cross_noted = None;
+        }
+        let agrees = own.is_some_and(|own| own.agrees(start));
+        self.peer_game = Some(start.clone());
+        agrees
+    }
+
+    /// Answer a session-window `PING` on the pair wire with `PONG` (when a
+    /// session wire exists). Returns `true` when the reply was sent.
+    pub fn send_pong(&mut self) -> bool {
+        let Some(wire) = self.link_wire.as_mut() else {
+            return false;
+        };
+        wire.send(NETPACKET_RELIABLE, &crate::session::pong_reply());
+        true
+    }
+
     /// Whether the peer's announced game agrees with `game` (same platform,
     /// ROM and core). False while the peer has not announced a game yet.
     pub fn peer_agrees(&self, game: &GameStart) -> bool {
@@ -1950,6 +1980,43 @@ mod tests {
         session.decline_cross(peer.rom);
         assert_eq!(session.refused_rom, Some([2; 32]));
         assert_eq!(session.cross_refused, Some([2; 32]));
+    }
+
+    #[test]
+    fn a_peer_announcement_clears_stale_refusals_and_a_ping_is_answered_with_pong() {
+        let now = Instant::now();
+        let mut session = Session::new(now);
+        let mut own = game();
+        own.rom = [7; 32];
+        let mut peer = game();
+        peer.name = "Mario".into();
+        peer.rom = [8; 32];
+        // Refusals/notes belong to the refused cart; a new cart clears them.
+        session.refused_rom = Some([1; 32]);
+        session.cross_refused = Some([1; 32]);
+        session.cross_noted = Some([1; 32]);
+        assert!(!session.peer_announced_game(&peer, Some(&own)));
+        assert!(session.refused_rom.is_none());
+        assert!(session.cross_refused.is_none());
+        assert!(session.cross_noted.is_none());
+        assert_eq!(session.peer_game, Some(peer.clone()));
+        // The same cart keeps its refusal/note and agrees when own matches.
+        session.refused_rom = Some(peer.rom);
+        session.cross_noted = Some(peer.rom);
+        assert!(session.peer_announced_game(&peer, Some(&peer)));
+        assert_eq!(session.refused_rom, Some(peer.rom));
+        assert_eq!(session.cross_noted, Some(peer.rom));
+        assert!(session.cross_refused.is_none());
+        // No local game: never agrees, still records the peer game.
+        assert!(!session.peer_announced_game(&own, None));
+        assert_eq!(session.peer_game, Some(own));
+        // PING: no wire, nothing sent; with a wire a PONG frame goes out.
+        assert!(!session.send_pong());
+        session.link_wire = Some(Box::new(LoopbackLink::default()));
+        assert!(session.send_pong());
+        let wire = session.link_wire.as_mut().unwrap();
+        assert_eq!(wire.try_recv(), Some(crate::session::pong_reply().to_vec()));
+        assert_eq!(wire.try_recv(), None);
     }
 
     #[test]
