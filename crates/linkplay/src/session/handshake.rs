@@ -56,6 +56,103 @@ pub fn scan_link_join(
     None
 }
 
+/// Judgement of a decoded `LINK_MODE` announcement against local state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ModeDecision {
+    /// The peer speaks another wire revision: refuse as incompatible.
+    VersionMismatch,
+    /// Pair-mode offer from a cable link, but the games disagree.
+    GameMismatch,
+    /// Host offers a pair cable.
+    Pair,
+    /// Host offers a four-pad room with `capacity` seats.
+    Room { capacity: u8 },
+    /// Room offer that this machine/game cannot join.
+    RoomUnsupported { capacity: u8 },
+}
+
+/// Judge the host's `LINK_MODE` (joiner side). `cable_link` is whether this
+/// side runs the lockstep cable for its game, `own` its current game identity
+/// and `four_pad_capable` whether it could join a four-pad room at all.
+pub fn decide_mode(
+    decoded: (u8, LinkMode, u8, Option<GameStart>),
+    cable_link: bool,
+    own: Option<&GameStart>,
+    four_pad_capable: bool,
+) -> ModeDecision {
+    let (version, mode, capacity, peer_game) = decoded;
+    if version != LINK_PROTOCOL_VERSION {
+        return ModeDecision::VersionMismatch;
+    }
+    match mode {
+        LinkMode::Pair => {
+            // The handshake carries the host's cart: refuse a different game
+            // before this socket becomes a cable, not after its 1 MB state has
+            // overwritten this game's save.
+            if cable_link {
+                if let (Some(own), Some(peer)) = (own, peer_game.as_ref()) {
+                    if !own.agrees(peer) {
+                        return ModeDecision::GameMismatch;
+                    }
+                }
+            }
+            ModeDecision::Pair
+        }
+        LinkMode::Room => {
+            if capacity < 4 || !four_pad_capable {
+                ModeDecision::RoomUnsupported { capacity }
+            } else {
+                ModeDecision::Room { capacity }
+            }
+        }
+    }
+}
+
+/// Judgement of a joiner's `LINK_JOIN` announcement (host side).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JoinDecision {
+    /// The joiner speaks another wire revision.
+    VersionMismatch,
+    /// Pair-mode joiner running a different game on a cable link.
+    GameMismatch,
+    /// The joining seat did not announce four-pad capability.
+    NotFourPad { seat: u8 },
+    /// Verified room seat.
+    Seat { seat: u8 },
+    /// Verified pair joiner.
+    Pair,
+}
+
+/// Judge the joiner's `LINK_JOIN`: version first, then (for a pair joiner on a
+/// cable link) whether its game agrees with ours, then seat capability flags.
+pub fn decide_join(
+    decoded: (u8, u8, Option<GameStart>),
+    seat: Option<u8>,
+    cable_link: bool,
+    own: Option<&GameStart>,
+) -> JoinDecision {
+    let (version, flags, peer_game) = decoded;
+    if version != LINK_PROTOCOL_VERSION {
+        return JoinDecision::VersionMismatch;
+    }
+    if seat.is_none() && cable_link {
+        if let (Some(own), Some(peer)) = (own, peer_game.as_ref()) {
+            if !own.agrees(peer) {
+                return JoinDecision::GameMismatch;
+            }
+        }
+    }
+    match seat {
+        Some(seat) => {
+            if flags & LINK_JOIN_FOUR_PAD == 0 {
+                JoinDecision::NotFourPad { seat }
+            } else {
+                JoinDecision::Seat { seat }
+            }
+        }
+        None => JoinDecision::Pair,
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,6 +260,170 @@ mod tests {
         assert_eq!(
             scan_link_join(&mut wire, &mut first, &mut budget),
             Some((LINK_PROTOCOL_VERSION, 0, None))
+        );
+    }
+
+    fn contra() -> GameStart {
+        GameStart {
+            platform: 3,
+            core: 2,
+            rom: [7; 32],
+            name: "Contra".into(),
+        }
+    }
+
+    fn other_game() -> GameStart {
+        GameStart {
+            rom: [8; 32],
+            ..contra()
+        }
+    }
+
+    #[test]
+    fn mode_decision_checks_version_then_cable_pair_identity_then_room_fit() {
+        let own = contra();
+        // Version mismatch wins over everything.
+        assert_eq!(
+            decide_mode(
+                (3, LinkMode::Pair, 2, Some(contra())),
+                true,
+                Some(&own),
+                true
+            ),
+            ModeDecision::VersionMismatch
+        );
+        // Pair offer: same game is accepted, another game is refused on a cable.
+        assert_eq!(
+            decide_mode(
+                (LINK_PROTOCOL_VERSION, LinkMode::Pair, 2, Some(contra())),
+                true,
+                Some(&own),
+                true
+            ),
+            ModeDecision::Pair
+        );
+        assert_eq!(
+            decide_mode(
+                (LINK_PROTOCOL_VERSION, LinkMode::Pair, 2, Some(other_game())),
+                true,
+                Some(&own),
+                true
+            ),
+            ModeDecision::GameMismatch
+        );
+        // Without a cable link (netpacket) the game identity is not judged here.
+        assert_eq!(
+            decide_mode(
+                (LINK_PROTOCOL_VERSION, LinkMode::Pair, 2, Some(other_game())),
+                false,
+                Some(&own),
+                false
+            ),
+            ModeDecision::Pair
+        );
+        // Missing identities never trigger the mismatch refusal.
+        assert_eq!(
+            decide_mode(
+                (LINK_PROTOCOL_VERSION, LinkMode::Pair, 2, None),
+                true,
+                Some(&own),
+                true
+            ),
+            ModeDecision::Pair
+        );
+        assert_eq!(
+            decide_mode(
+                (LINK_PROTOCOL_VERSION, LinkMode::Pair, 2, Some(other_game())),
+                true,
+                None,
+                true
+            ),
+            ModeDecision::Pair
+        );
+        // Room offers need four seats and a four-pad-capable local game.
+        assert_eq!(
+            decide_mode(
+                (LINK_PROTOCOL_VERSION, LinkMode::Room, 4, None),
+                false,
+                None,
+                true
+            ),
+            ModeDecision::Room { capacity: 4 }
+        );
+        assert_eq!(
+            decide_mode(
+                (LINK_PROTOCOL_VERSION, LinkMode::Room, 3, None),
+                false,
+                None,
+                true
+            ),
+            ModeDecision::RoomUnsupported { capacity: 3 }
+        );
+        assert_eq!(
+            decide_mode(
+                (LINK_PROTOCOL_VERSION, LinkMode::Room, 4, None),
+                false,
+                None,
+                false
+            ),
+            ModeDecision::RoomUnsupported { capacity: 4 }
+        );
+    }
+
+    #[test]
+    fn join_decision_checks_version_game_then_seat_flags() {
+        let own = contra();
+        let ok = (LINK_PROTOCOL_VERSION, 0u8, Some(other_game()));
+        // Version mismatch.
+        assert_eq!(
+            decide_join((3, 1, Some(contra())), None, true, Some(&own)),
+            JoinDecision::VersionMismatch
+        );
+        // Pair joiner with a different game on a cable & a matching one.
+        assert_eq!(
+            decide_join(ok.clone(), None, true, Some(&own)),
+            JoinDecision::GameMismatch
+        );
+        assert_eq!(
+            decide_join(
+                (LINK_PROTOCOL_VERSION, 0, Some(contra())),
+                None,
+                true,
+                Some(&own)
+            ),
+            JoinDecision::Pair
+        );
+        // Netpacket pair joiners or missing identities pass the pair gate.
+        assert_eq!(
+            decide_join(ok.clone(), None, false, Some(&own)),
+            JoinDecision::Pair
+        );
+        assert_eq!(
+            decide_join((LINK_PROTOCOL_VERSION, 0, None), None, true, Some(&own)),
+            JoinDecision::Pair
+        );
+        // Seats require the four-pad flag; the game identity is not judged.
+        assert_eq!(
+            decide_join(
+                (LINK_PROTOCOL_VERSION, 0, Some(other_game())),
+                Some(2),
+                true,
+                Some(&own)
+            ),
+            JoinDecision::NotFourPad { seat: 2 }
+        );
+        assert_eq!(
+            decide_join(
+                (
+                    LINK_PROTOCOL_VERSION,
+                    LINK_JOIN_FOUR_PAD,
+                    Some(other_game())
+                ),
+                Some(3),
+                true,
+                Some(&own)
+            ),
+            JoinDecision::Seat { seat: 3 }
         );
     }
 }

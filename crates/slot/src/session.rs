@@ -1358,22 +1358,26 @@ impl Session {
             &mut pending.first,
             &mut budget,
         );
-        if let Some((version, mode, capacity, peer_game)) = mode {
-            if version != crate::cable::LINK_PROTOCOL_VERSION {
-                crate::link_log::warn(format!(
-                    "link: peer protocol version {version} != {}; refusing the link",
-                    crate::cable::LINK_PROTOCOL_VERSION
-                ));
-                self.app.link_incompatible(true);
-                return true;
-            }
-            // The handshake carries the host's cart: refuse a different game
-            // before this socket becomes a cable, not after its 1 MB state has
-            // overwritten this game's save (2026-12-05: a Ruby host attached to
-            // a Sapphire joiner, and the room's characters came out wrong).
-            if mode == crate::cable::LinkMode::Pair && self.cable_link() {
-                if let (Some(own), Some(peer)) = (self.current_game(), peer_game) {
-                    if !own.agrees(&peer) {
+        if let Some(decoded) = mode {
+            use linkplay::session::handshake::ModeDecision;
+            let (version, _, _, peer_game) = decoded.clone();
+            let own = self.current_game();
+            let decision = linkplay::session::handshake::decide_mode(
+                decoded,
+                self.cable_link(),
+                own.as_ref(),
+                self.app.four_pad_capable(),
+            );
+            match decision {
+                ModeDecision::VersionMismatch => {
+                    crate::link_log::warn(format!(
+                        "link: peer protocol version {version} != {}; refusing the link",
+                        crate::cable::LINK_PROTOCOL_VERSION
+                    ));
+                    self.app.link_incompatible(true);
+                }
+                ModeDecision::GameMismatch => {
+                    if let (Some(own), Some(peer)) = (own.as_ref(), peer_game.as_ref()) {
                         crate::link_log::warn(format!(
                             "link: the host is playing {:?} ({}), this device is on {:?} ({}); refusing the pair before any state moves",
                             peer.name,
@@ -1381,27 +1385,17 @@ impl Session {
                             own.name,
                             crate::rom_id::digest_hex(&own.rom)
                         ));
-                        self.app.game_mismatch();
-                        return true;
                     }
+                    self.app.game_mismatch();
                 }
-            }
-            match mode {
-                crate::cable::LinkMode::Pair => {
+                ModeDecision::Pair => {
                     // A joiner may still hold Four from an earlier room; the
                     // host has explicitly said this socket is a pair cable.
                     self.app.set_link_capacity(LinkCapacity::Two);
                     crate::link_log::debug("link: host mode=pair");
                     self.begin_pair_wire(pending.client_id, pending.first, pending.transport);
                 }
-                crate::cable::LinkMode::Room => {
-                    if capacity < LinkCapacity::Four.count() || !self.app.four_pad_capable() {
-                        crate::link_log::warn(format!(
-                            "link: host mode=room capacity={capacity}, but this machine/game cannot join it"
-                        ));
-                        self.app.link_incompatible(false);
-                        return true;
-                    }
+                ModeDecision::Room { capacity } => {
                     crate::link_log::debug(format!(
                         "link: host mode=room capacity={capacity}; waiting for SEAT"
                     ));
@@ -1411,10 +1405,15 @@ impl Session {
                         since: Instant::now(),
                     });
                 }
+                ModeDecision::RoomUnsupported { capacity } => {
+                    crate::link_log::warn(format!(
+                        "link: host mode=room capacity={capacity}, but this machine/game cannot join it"
+                    ));
+                    self.app.link_incompatible(false);
+                }
             }
             return true;
-        }
-        if pending.since.elapsed() >= LINK_MODE_WAIT {
+        }        if pending.since.elapsed() >= LINK_MODE_WAIT {
             crate::link_log::warn("link: no LINK_MODE from the host; refusing an old protocol");
             self.app.link_incompatible(true);
             return true;
@@ -1509,25 +1508,31 @@ impl Session {
                 &mut budget,
             );
             match hello {
-                Some((version, flags, peer_game)) => {
-                    if version != crate::cable::LINK_PROTOCOL_VERSION {
-                        crate::link_log::warn(format!(
-                            "link: joiner protocol version {version} != {}; refusing it",
-                            crate::cable::LINK_PROTOCOL_VERSION
-                        ));
-                        if let Some(seat) = join.seat {
-                            self.app.room_incompatible(seat, true);
-                        } else {
-                            self.app.link_incompatible(true);
+                Some(decoded) => {
+                    use linkplay::session::handshake::JoinDecision;
+                    let (version, _, peer_game) = decoded.clone();
+                    let own = self.current_game();
+                    let seat = join.seat;
+                    let decision = linkplay::session::handshake::decide_join(
+                        decoded,
+                        seat,
+                        self.cable_link(),
+                        own.as_ref(),
+                    );
+                    match decision {
+                        JoinDecision::VersionMismatch => {
+                            crate::link_log::warn(format!(
+                                "link: joiner protocol version {version} != {}; refusing it",
+                                crate::cable::LINK_PROTOCOL_VERSION
+                            ));
+                            if let Some(seat) = seat {
+                                self.app.room_incompatible(seat, true);
+                            } else {
+                                self.app.link_incompatible(true);
+                            }
                         }
-                        continue;
-                    }
-                    if join.seat.is_none() && self.cable_link() {
-                        // The joiner's cart rides in LINK_JOIN so a different
-                        // game is refused here, before the pair cable opens and
-                        // a state from another game is pushed at it.
-                        if let (Some(own), Some(peer)) = (self.current_game(), peer_game) {
-                            if !own.agrees(&peer) {
+                        JoinDecision::GameMismatch => {
+                            if let (Some(own), Some(peer)) = (own.as_ref(), peer_game.as_ref()) {
                                 crate::link_log::warn(format!(
                                     "link: the joiner is playing {:?} ({}), this device is on {:?} ({}); refusing the pair before any state moves",
                                     peer.name,
@@ -1535,27 +1540,25 @@ impl Session {
                                     own.name,
                                     crate::rom_id::digest_hex(&own.rom)
                                 ));
-                                self.app.game_mismatch();
-                                continue;
                             }
+                            self.app.game_mismatch();
                         }
-                    }
-                    if let Some(seat) = join.seat {
-                        if flags & crate::cable::LINK_JOIN_FOUR_PAD == 0 {
+                        JoinDecision::NotFourPad { seat } => {
                             crate::link_log::warn(format!(
                                 "room: seat {seat} is not four-pad capable; refusing it"
                             ));
                             self.app.room_incompatible(seat, false);
-                            continue;
                         }
-                        self.room_wires
-                            .push((seat, Box::new(ReplayLink::new(join.first, join.transport))));
-                        crate::link_log::debug(format!("room: seat {seat} protocol verified"));
-                    } else {
-                        self.begin_pair_wire(join.client_id, join.first, join.transport);
+                        JoinDecision::Seat { seat } => {
+                            self.room_wires
+                                .push((seat, Box::new(ReplayLink::new(join.first, join.transport))));
+                            crate::link_log::debug(format!("room: seat {seat} protocol verified"));
+                        }
+                        JoinDecision::Pair => {
+                            self.begin_pair_wire(join.client_id, join.first, join.transport);
+                        }
                     }
-                }
-                None => {
+                }                None => {
                     if join.since.elapsed() < LINK_MODE_WAIT {
                         keep.push(join);
                     } else {
