@@ -7,6 +7,7 @@
 //! control-frame classification and `timing` the arming policy.
 
 pub mod announce;
+pub mod clock;
 pub mod control;
 pub mod cross;
 pub mod follow;

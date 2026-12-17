@@ -233,7 +233,8 @@ pub struct Session {
     /// The game we announced last, so a new game restarts the grace period.
     game_seen: Option<Digest>,
     /// The host sends its clock once per socket and once per attach.
-    time_sent: bool,
+    /// Host clock-sharing gate: once per socket (LinkPlay `ClockShare`).
+    clock_share: linkplay::session::clock::ClockShare,
     /// A cart the player agreed to switch to: stop asking until it lands.
     following: Option<Digest>,
     /// The rom the peer last stopped, and when: a quick re-attach of the same
@@ -363,7 +364,7 @@ impl Session {
             speed_note: None,
             peer_alive: false,
             game_seen: None,
-            time_sent: false,
+            clock_share: linkplay::session::clock::ClockShare::new(),
             following: None,
             ended_rom: None,
             ended_at: None,
@@ -1590,7 +1591,7 @@ impl Session {
         self.announcer.reset();
         self.peer_alive = false;
         self.game_seen = None;
-        self.time_sent = false;
+        self.clock_share.reset();
         self.following = None;
         self.ended_rom = None;
         self.ended_at = None;
@@ -3540,26 +3541,19 @@ impl Session {
 
     /// The host shares its clock; the joiner takes it.
     fn send_time_sync(&mut self) {
-        if self.app.link_client_id() != Some(0) {
-            return;
-        }
-        if self.time_sent {
+        if !self.clock_share.due(self.app.link_client_id() == Some(0)) {
             return;
         }
         let (utc, offset_min) = self.app.clock_sync_payload();
         let Some(wire) = self.link_wire.as_mut() else {
             return;
         };
-        wire.send(
-            NETPACKET_RELIABLE,
-            &crate::cable::time_sync_packet(utc, offset_min),
-        );
-        self.time_sent = true;
+        let packet = self.clock_share.packet(utc, offset_min);
+        wire.send(NETPACKET_RELIABLE, &packet);
         crate::link_log::debug(format!(
             "link: shared the clock utc={utc} offset={offset_min}"
         ));
     }
-
     /// Answer the peer's invitation with one of the refusals.
     fn refuse_follow(&mut self, reason: crate::cable::FollowRefusal) {
         self.app.clear_follow();
