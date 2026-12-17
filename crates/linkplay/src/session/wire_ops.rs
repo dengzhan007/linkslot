@@ -10,12 +10,14 @@ use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
 use crate::proto::v1::*;
+use crate::session::cross::cross_candidate;
 use crate::session::grace::GraceStep;
 use crate::session::keepalive::Keepalive;
 use crate::session::state::Session;
 use crate::session::timing::{hello_overdue, pair_arm_expired, room_arm_wait, RESTART_NOTE};
 use crate::sync::trust::PairId;
 use crate::transport::channel::{Channel, NETPACKET_RELIABLE};
+use crate::types::LinkKind;
 
 /// What one inbound frame read off the session wire while no game is attached
 /// means to the session pump.
@@ -650,6 +652,33 @@ impl Session {
     /// no cross-version attempt or data had already flowed.
     pub fn observe_cross_data(&mut self, now: Instant, rx: u64, tx: u64) -> Option<u64> {
         self.cross.as_mut()?.evidence.observe(now, rx, tx)
+    }
+
+    /// Whether the cross-version flow may still act for `peer`: the peer's cart
+    /// was not already refused and `own`/`peer` are a valid cross-version
+    /// candidate on this platform/core/link kind (see `cross_candidate`).
+    pub fn cross_flow_open(
+        &self,
+        own: &GameStart,
+        peer: &GameStart,
+        platform_is_gba: bool,
+        core_is_gpsp: bool,
+        kind: LinkKind,
+    ) -> bool {
+        self.cross_refused != Some(peer.rom)
+            && cross_candidate(platform_is_gba, core_is_gpsp, kind, own, peer)
+    }
+
+    /// A cross-version pair is blocked silently (policy/trust): returns `true`
+    /// the first time this peer cart is noted for the diagnostic log, then
+    /// `false`. Records `cross_noted`.
+    pub fn note_cross_blocked(&mut self, peer_rom: [u8; 32]) -> bool {
+        if self.cross_noted == Some(peer_rom) {
+            false
+        } else {
+            self.cross_noted = Some(peer_rom);
+            true
+        }
     }
 
     /// The cross-version invitation for `peer_rom` was declined or refused:
@@ -1866,6 +1895,37 @@ mod tests {
         let cross = session.cross.as_ref().unwrap();
         assert_eq!(cross.evidence.last_bytes(), (30, 40));
         assert!(cross.evidence.flowing());
+    }
+
+    #[test]
+    fn the_cross_flow_is_open_only_for_unrefused_candidates_and_notes_a_block_once() {
+        let now = Instant::now();
+        let mut session = Session::new(now);
+        let mut own = game();
+        own.platform = 4;
+        own.rom = [1; 32];
+        let mut peer = game();
+        peer.platform = 4;
+        peer.rom = [2; 32];
+        let open = |session: &Session, own: &GameStart, peer: &GameStart| {
+            session.cross_flow_open(own, peer, true, true, LinkKind::Cable)
+        };
+        // A GBA/gpSP cable pair on two different carts is a candidate.
+        assert!(open(&session, &own, &peer));
+        // Wrong platform/core/kind or the same cart is not.
+        assert!(!session.cross_flow_open(&own, &peer, false, true, LinkKind::Cable));
+        assert!(!session.cross_flow_open(&own, &peer, true, false, LinkKind::Cable));
+        assert!(!session.cross_flow_open(&own, &peer, true, true, LinkKind::Wireless));
+        assert!(!open(&session, &own, &own));
+        // A refused peer cart closes the flow for good.
+        session.decline_cross(peer.rom);
+        assert!(!open(&session, &own, &peer));
+
+        // Blocked-silently hint is logged once per peer cart.
+        assert!(session.note_cross_blocked(peer.rom));
+        assert!(!session.note_cross_blocked(peer.rom));
+        assert_eq!(session.cross_noted, Some(peer.rom));
+        assert!(session.note_cross_blocked(own.rom));
     }
 
     #[test]

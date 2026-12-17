@@ -2425,7 +2425,13 @@ impl Session {
         let Some(peer) = self.link_session.peer_game.clone() else {
             return false;
         };
-        if !self.cross_candidate(own, &peer) || self.link_session.cross_refused == Some(peer.rom) {
+        if !self.link_session.cross_flow_open(
+            own,
+            &peer,
+            self.app.platform() == Platform::Gba,
+            self.app.core() == Core::Gpsp,
+            self.app.link_kind(),
+        ) {
             return false;
         }
         let pair = Self::cross_pair(own, &peer);
@@ -2438,8 +2444,7 @@ impl Session {
         match decision {
             CrossDecision::Skip => false,
             CrossDecision::BlockedSilently => {
-                if self.link_session.cross_noted != Some(peer.rom) {
-                    self.link_session.cross_noted = Some(peer.rom);
+                if self.link_session.note_cross_blocked(peer.rom) {
                     crate::link_log::debug(
                         "link: cross-version pair is blocked; keeping the same-cart rules",
                     );
