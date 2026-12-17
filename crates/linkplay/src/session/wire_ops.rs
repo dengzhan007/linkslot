@@ -436,6 +436,33 @@ impl Session {
         self.room.join_pending = false;
     }
 
+    /// Whether the peer's announced game agrees with `game` (same platform,
+    /// ROM and core). False while the peer has not announced a game yet.
+    pub fn peer_agrees(&self, game: &GameStart) -> bool {
+        self.peer_game
+            .as_ref()
+            .is_some_and(|peer| game.agrees(peer))
+    }
+
+    /// The host noticed it is waiting for a peer to join `game`: returns true
+    /// the first time this ROM is noted (the hint is said once per cart).
+    pub fn note_waiting_peer(&mut self, game: &GameStart) -> bool {
+        if self.waiting_noted == Some(game.rom) {
+            false
+        } else {
+            self.waiting_noted = Some(game.rom);
+            true
+        }
+    }
+
+    /// Whether a host needs its listener re-armed: it is the host, has no
+    /// session wire, is not attached to a game and has no accepted socket in
+    /// the room-SEAT grace. (`pending_seat` holds a live wire still waiting
+    /// for SEAT; re-arming there would reset the hotspot AP under the peer.)
+    pub fn host_needs_waiting(&self, is_host: bool) -> bool {
+        is_host && self.link_wire.is_none() && !self.link_attached && self.pending_seat.is_none()
+    }
+
     /// Advance the old-peer grace for the current session wire: attached and
     /// wire presence come from the session state; the caller supplies its
     /// current game's ROM (if any) and whether a peer game is known.
@@ -1334,6 +1361,54 @@ mod tests {
         );
         assert!(joiner.room_wires.is_empty());
     }
+    #[test]
+    fn session_answers_peer_agreement_and_the_host_waiting_hint_once_per_cart() {
+        let now = Instant::now();
+        let mut session = Session::new(now);
+        assert!(!session.peer_agrees(&game()));
+        session.peer_game = Some(game());
+        assert!(session.peer_agrees(&game()));
+        let mut other = game();
+        other.rom = [9; 32];
+        assert!(!session.peer_agrees(&other));
+        session.peer_game = None;
+        assert!(!session.peer_agrees(&game()));
+
+        // Waiting hint: first note for a ROM says yes, repeats say no, a
+        // different cart is noted again.
+        assert!(session.note_waiting_peer(&game()));
+        assert!(!session.note_waiting_peer(&game()));
+        assert_eq!(session.waiting_noted, Some([7; 32]));
+        assert!(session.note_waiting_peer(&other));
+        assert_eq!(session.waiting_noted, Some([9; 32]));
+    }
+
+    #[test]
+    fn only_an_idle_host_without_a_pending_seat_needs_rearming() {
+        let now = Instant::now();
+        let mut session = Session::new(now);
+        assert!(session.host_needs_waiting(true));
+        assert!(
+            !session.host_needs_waiting(false),
+            "a joiner never re-arms a host"
+        );
+        // A live session wire means the listener is already serving it.
+        session.link_wire = Some(Box::new(LoopbackLink::default()));
+        assert!(!session.host_needs_waiting(true));
+        session.link_wire = None;
+        // Attached cable: the listener is not idle.
+        session.link_attached = true;
+        assert!(!session.host_needs_waiting(true));
+        session.link_attached = false;
+        // An accepted socket still in the room-SEAT grace must not be disturbed.
+        session.pending_seat = Some(crate::session::handshake::PendingSeat::new(
+            Box::new(LoopbackLink::default()),
+            Vec::new(),
+            now,
+        ));
+        assert!(!session.host_needs_waiting(true));
+    }
+
     #[test]
     fn old_peer_grace_reads_attach_and_wire_from_the_session() {
         let t0 = Instant::now();

@@ -2329,10 +2329,9 @@ impl Session {
         // holds one that is live but still in the room-SEAT grace: re-arming
         // there starts `link host` again, which resets the hotspot AP under the
         // connected peer (the pair then never exchanges cable hello).
-        if self.app.link_client_id() == Some(0)
-            && self.link_session.link_wire.is_none()
-            && !self.link_session.link_attached
-            && self.link_session.pending_seat.is_none()
+        if self
+            .link_session
+            .host_needs_waiting(self.app.link_client_id() == Some(0))
         {
             self.app.ensure_host_waiting();
         }
@@ -2400,11 +2399,7 @@ impl Session {
         match self.current_game() {
             Some(game) => {
                 self.announce(&game);
-                let agreed = self
-                    .link_session
-                    .peer_game
-                    .as_ref()
-                    .is_some_and(|peer| game.agrees(peer));
+                let agreed = self.link_session.peer_agrees(&game);
                 if agreed {
                     self.attach_link(&game);
                 } else {
@@ -2421,11 +2416,11 @@ impl Session {
                     if candidate && self.sync_cross(&game) {
                         return;
                     }
-                    if self.app.link_client_id() == Some(0) && self.link_session.waiting_noted != Some(game.rom)
+                    if self.app.link_client_id() == Some(0)
+                        && self.link_session.note_waiting_peer(&game)
                     {
                         // The host started a game; say once that it is waiting
                         // rather than looking stuck.
-                        self.link_session.waiting_noted = Some(game.rom);
                         self.app.link_waiting_peer();
                     }
                 }
