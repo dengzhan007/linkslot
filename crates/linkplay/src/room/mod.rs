@@ -530,6 +530,12 @@ impl RoomClient {
         self.cable.armed()
     }
 
+    /// Whether the room is over for this joiner: the host said goodbye, the
+    /// wire closed, the host went silent, or the host state was refused.
+    pub fn is_ended(&self) -> bool {
+        self.ended || self.failed
+    }
+
     pub fn claimed_seat(&self) -> u8 {
         self.seat
     }

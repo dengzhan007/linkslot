@@ -9,11 +9,11 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::cable;
-use crate::room::{ClientStep, HostStep, RoomClient, RoomHost};
 use linkplay::engine::{
     EndReason, Engine, FrameInput, Host, HostError, PauseReason, Phase, Step, WaitReason,
 };
 use linkplay::lockstep::LockstepEngine;
+use linkplay::room_engine::RoomEngine;
 use slot_cheevos::{Event, Runtime};
 use slot_retro::{
     ButtonMask, Link, LinkChannel, RetroCore, Rumble, Stick, MAX_FRAME_H, MAX_FRAME_W,
@@ -160,31 +160,6 @@ enum Cmd {
     ReleaseTransport(Sender<Option<Box<dyn LinkChannel>>>),
     SetOption(String, String),
     Cheats(Vec<String>),
-}
-
-/// The two shapes a four-pad room can take inside a worker.
-enum RoomRuntime {
-    Host(RoomHost),
-    Client(RoomClient),
-}
-
-impl RoomRuntime {
-    fn armed(&self) -> bool {
-        match self {
-            RoomRuntime::Host(room) => room.armed(),
-            RoomRuntime::Client(room) => room.armed(),
-        }
-    }
-
-    /// Say goodbye on every room wire and wait for the wires to take it.
-    /// `ROOM_END` for a host, `ROOM_LEAVE` for a joiner: the room is dropped
-    /// right after, and a dropped wire only shuts its socket down.
-    fn say_goodbye(&mut self) {
-        match self {
-            RoomRuntime::Host(room) => room.say_goodbye(),
-            RoomRuntime::Client(room) => room.say_goodbye(),
-        }
-    }
 }
 
 struct Shared {
@@ -1232,6 +1207,67 @@ impl Host for WorkerHost<'_> {
     fn on_event(&mut self, _event: &linkplay::engine::Event) {}
 }
 
+/// The libretro core + worker state seen through LinkPlay's [`Host`] boundary
+/// while a [`RoomEngine`] drives a four-pad room.
+struct RoomWorkerHost<'a> {
+    core: &'a mut dyn RetroCore,
+    shared: &'a Shared,
+    input: ButtonMask,
+    frame: u64,
+    /// Set when the room reported a lost seat during this tick.
+    seat_lost: Option<u8>,
+}
+
+impl Host for RoomWorkerHost<'_> {
+    fn frame(&self) -> u64 {
+        self.frame
+    }
+
+    fn poll_input(&mut self) -> [ButtonMask; 4] {
+        // The room reads the local mask from seat 0 for host and joiner alike;
+        // the room itself puts the other seats on the wire.
+        [
+            self.input,
+            ButtonMask::default(),
+            ButtonMask::default(),
+            ButtonMask::default(),
+        ]
+    }
+
+    fn save_state(&mut self) -> Result<Vec<u8>, HostError> {
+        self.core
+            .serialize()
+            .map_err(|error| HostError::SaveState(error.to_string()))
+    }
+
+    fn load_state(&mut self, state: &[u8]) -> Result<(), HostError> {
+        // A refused state makes `FrameCore::restore_state` answer false, which
+        // ends the joiner room with `Failed` (just like the old CoreAdapter).
+        self.core
+            .unserialize(state)
+            .map_err(|error| HostError::LoadState(error.to_string()))
+    }
+
+    fn save_ram(&mut self) -> Option<Vec<u8>> {
+        self.core.save_ram()
+    }
+
+    fn load_save_ram(&mut self, save: &[u8]) -> Result<(), HostError> {
+        self.core
+            .load_save_ram(save)
+            .map_err(|error| HostError::LoadState(error.to_string()))
+    }
+
+    fn on_event(&mut self, event: &linkplay::engine::Event) {
+        if let linkplay::engine::Event::SeatLeft { seat, .. } = event {
+            self.seat_lost = Some(*seat);
+            self.shared
+                .room_seat_lost
+                .store(*seat + 1, Ordering::Relaxed);
+        }
+    }
+}
+
 impl Worker {
     /// Every controller port's mask for the frame about to run.
     fn pads(&self) -> [ButtonMask; INPUT_PORTS] {
@@ -1455,7 +1491,7 @@ impl Worker {
         let mut turbo_frame = 0u32;
         let mut transport: Option<Box<dyn LinkChannel>> = None;
         let mut cable: Option<LockstepEngine> = None;
-        let mut room: Option<RoomRuntime> = None;
+        let mut room: Option<RoomEngine> = None;
         let mut room_armed = false;
         // When the room last reported `Waiting` on a step. The room refuses
         // to step until every seat is primed and ready; if that never
@@ -1537,27 +1573,21 @@ impl Worker {
             // the roster the host sent to a joiner.  The room runtime owns the
             // transports, so it surfaces them here and the session polls the
             // shared slots.  Nothing is answered.
-            if let Some(runtime) = room.as_mut() {
-                match runtime {
-                    RoomRuntime::Host(host) => {
-                        let names = host.take_names();
-                        if !names.is_empty() {
-                            self.shared
-                                .room_names
-                                .lock()
-                                .unwrap_or_else(|error| error.into_inner())
-                                .extend(names);
-                        }
-                    }
-                    RoomRuntime::Client(client) => {
-                        if let Some(packet) = client.take_roster() {
-                            *self
-                                .shared
-                                .room_roster
-                                .lock()
-                                .unwrap_or_else(|error| error.into_inner()) = Some(packet);
-                        }
-                    }
+            if let Some(engine) = room.as_mut() {
+                let names = engine.take_names();
+                if !names.is_empty() {
+                    self.shared
+                        .room_names
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .extend(names);
+                }
+                if let Some(packet) = engine.take_roster() {
+                    *self
+                        .shared
+                        .room_roster
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner()) = Some(packet);
                 }
             }
 
@@ -1778,89 +1808,90 @@ impl Worker {
                         ));
                     }
                     if let Some(runtime) = room.as_mut() {
-                        match runtime {
-                            RoomRuntime::Host(room) => match room.step(&mut crate::room::CoreAdapter(&mut *core), input) {
-                                HostStep::Ran { frame, pads } => {
-                                    room_wait = None;
-                                    let linked =
-                                        self.shared.linked.fetch_add(1, Ordering::Relaxed) + 1;
-                                    if linked % 60 == 0 {
-                                        crate::link_log::debug(format!(
-                                            "room: host frame={frame} linked={linked} pads={:?}",
-                                            pads.map(|pad| pad.0)
-                                        ));
+                        let (step, lost_seat) = {
+                            let frame = runtime.frame();
+                            let mut host = RoomWorkerHost {
+                                core: &mut *core,
+                                shared: &self.shared,
+                                input,
+                                frame,
+                                seat_lost: None,
+                            };
+                            let step = runtime.tick(&mut host);
+                            (step, host.seat_lost)
+                        };
+                        match step {
+                            Step::RunFrame(frame_input) => {
+                                core.run_frame_pads(frame_input.pads);
+                                room_wait = None;
+                                let linked = self.shared.linked.fetch_add(1, Ordering::Relaxed) + 1;
+                                if linked % 60 == 0 {
+                                    match runtime {
+                                        RoomEngine::Host(_) => crate::link_log::debug(format!(
+                                            "room: host frame={} linked={linked} pads={:?}",
+                                            frame_input.frame,
+                                            frame_input.pads.map(|pad| pad.0)
+                                        )),
+                                        RoomEngine::Client(client) => crate::link_log::debug(
+                                            format!(
+                                                "room: client seat={} frame={} linked={linked} pads={:?}",
+                                                client.seat(),
+                                                frame_input.frame,
+                                                frame_input.pads.map(|pad| pad.0)
+                                            ),
+                                        ),
                                     }
                                 }
-                                HostStep::Waiting => {
-                                    room_waiting = true;
-                                    stalled = true;
-                                    // A room that cannot arm in time is lost, not
-                                    // merely slow: without this the screens stayed
-                                    // frozen forever when a prime frame went missing.
-                                    match room_wait {
-                                        Some(began) if began.elapsed() < ROOM_WAIT_LIMIT => {}
-                                        Some(_) => {
-                                            crate::link_log::warn(
-                                                "room: the host never saw every seat arm; ending the wait",
-                                            );
-                                            self.shared.link_lost.store(true, Ordering::Relaxed);
-                                            room_wait = None;
-                                        }
-                                        None => room_wait = Some(Instant::now()),
-                                    }
-                                    break;
-                                }
-                                HostStep::SeatLost(seat) => {
-                                    room_wait = None;
+                            }
+                            Step::Waiting(WaitReason::Seat) => {
+                                room_wait = None;
+                                if let Some(seat) = lost_seat {
                                     crate::link_log::warn(format!(
                                         "room: host seat {seat} was lost"
                                     ));
-                                    self.shared.room_seat_lost.store(seat + 1, Ordering::Relaxed);
-                                    if room.seat_count() == 0 {
-                                        self.shared.link_lost.store(true, Ordering::Relaxed);
-                                    }
-                                    break;
                                 }
-                            },
-                            RoomRuntime::Client(room) => match room.step(&mut crate::room::CoreAdapter(&mut *core), input) {
-                                ClientStep::Ran { frame, pads } => {
-                                    room_wait = None;
-                                    let linked =
-                                        self.shared.linked.fetch_add(1, Ordering::Relaxed) + 1;
-                                    if linked % 60 == 0 {
-                                        crate::link_log::debug(format!(
-                                            "room: client seat={} frame={frame} linked={linked} pads={:?}",
-                                            room.seat(),
-                                            pads.map(|pad| pad.0)
-                                        ));
-                                    }
-                                }
-                                ClientStep::Waiting => {
-                                    room_waiting = true;
-                                    stalled = true;
-                                    match room_wait {
-                                        Some(began) if began.elapsed() < ROOM_WAIT_LIMIT => {}
-                                        Some(_) => {
-                                            crate::link_log::warn(
-                                                "room: the joiner never got its prime from the host; ending the wait",
-                                            );
-                                            self.shared.link_lost.store(true, Ordering::Relaxed);
-                                            room_wait = None;
-                                        }
-                                        None => room_wait = Some(Instant::now()),
-                                    }
-                                    break;
-                                }
-                                ClientStep::Ended => {
-                                    self.shared.peer_ended.store(true, Ordering::Relaxed);
-                                    break;
-                                }
-                                ClientStep::Failed => {
-                                    crate::link_log::warn("room: the joiner could not apply the state");
+                                if runtime.seat_count() == 0 {
                                     self.shared.link_lost.store(true, Ordering::Relaxed);
-                                    break;
                                 }
-                            },
+                                break;
+                            }
+                            Step::Waiting(_) => {
+                                room_waiting = true;
+                                stalled = true;
+                                // A room that cannot arm in time is lost, not
+                                // merely slow: without this the screens stayed
+                                // frozen forever when a prime frame went missing.
+                                match room_wait {
+                                    Some(began) if began.elapsed() < ROOM_WAIT_LIMIT => {}
+                                    Some(_) => {
+                                        crate::link_log::warn(match runtime {
+                                            RoomEngine::Host(_) => {
+                                                "room: the host never saw every seat arm; ending the wait"
+                                            }
+                                            RoomEngine::Client(_) => {
+                                                "room: the joiner never got its prime from the host; ending the wait"
+                                            }
+                                        });
+                                        self.shared.link_lost.store(true, Ordering::Relaxed);
+                                        room_wait = None;
+                                    }
+                                    None => room_wait = Some(Instant::now()),
+                                }
+                                break;
+                            }
+                            Step::Ended(EndReason::RoomClosed | EndReason::PeerLeft) => {
+                                self.shared.peer_ended.store(true, Ordering::Relaxed);
+                                break;
+                            }
+                            Step::Ended(EndReason::Error | EndReason::Lost) => {
+                                crate::link_log::warn("room: the joiner could not apply the state");
+                                self.shared.link_lost.store(true, Ordering::Relaxed);
+                                break;
+                            }
+                            Step::Ended(EndReason::Left) | Step::Paused(_) => {
+                                stalled = true;
+                                break;
+                            }
                         }
                     } else if cable.is_some() {
                         let mut stop = false;
@@ -2243,7 +2274,7 @@ impl Worker {
         core: &mut dyn RetroCore,
         transport: &mut Option<Box<dyn LinkChannel>>,
         cable: &mut Option<LockstepEngine>,
-        room: &mut Option<RoomRuntime>,
+        room: &mut Option<RoomEngine>,
         link: &Link,
     ) {
         match cmd {
@@ -2357,14 +2388,14 @@ impl Worker {
                     joiners.len(),
                     payload.len()
                 ));
-                match RoomHost::new(pairing, joiners, &payload) {
-                    Ok(host) => {
+                match RoomEngine::host(pairing, joiners, &payload) {
+                    Ok(engine) => {
                         crate::link_log::debug(format!(
                             "room: host runtime open seats={} state={}",
-                            host.seat_count(),
+                            engine.seat_count(),
                             payload.len()
                         ));
-                        *room = Some(RoomRuntime::Host(host));
+                        *room = Some(engine);
                     }
                     Err(error) => {
                         crate::link_log::warn(format!(
@@ -2393,10 +2424,10 @@ impl Worker {
                 crate::link_log::debug(format!(
                     "room: joiner opening seat={seat} capacity={capacity} frame={frame}"
                 ));
-                match RoomClient::new_at_frame(seat, capacity, pairing, wire, frame) {
-                    Ok(client) => {
+                match RoomEngine::client_at(seat, capacity, pairing, wire, frame) {
+                    Ok(engine) => {
                         crate::link_log::debug(format!("room: joiner runtime open seat={seat}"));
-                        *room = Some(RoomRuntime::Client(client));
+                        *room = Some(engine);
                     }
                     Err(error) => {
                         crate::link_log::warn(format!(
@@ -2412,16 +2443,16 @@ impl Worker {
                 reply,
             } => {
                 let result = match room.as_mut() {
-                    Some(RoomRuntime::Host(host)) => match core.serialize() {
+                    Some(engine) if engine.is_host() => match core.serialize() {
                         Ok(state) => {
-                            let payload =
-                                cable::single_payload(&state, core.save_ram().as_deref());
-                            match host.add_seat(seat, wire, &payload) {
-                                Ok(()) => {
+                            let payload = cable::single_payload(&state, core.save_ram().as_deref());
+                            match engine.add_seat(seat, wire, &payload) {
+                                Ok(Some(frame)) => {
                                     self.shared.link_armed.store(false, Ordering::Relaxed);
-                                    Ok(host.frame())
+                                    Ok(frame)
                                 }
-                                Err(error) => Err(format!("{error:?}")),
+                                Ok(None) => Err("the game is not running a host room".into()),
+                                Err(error) => Err(error),
                             }
                         }
                         Err(error) => Err(format!("the core would not serialize: {error}")),
@@ -2431,8 +2462,8 @@ impl Worker {
                 let _ = reply.send(result);
             }
             Cmd::RoomBroadcast(packet) => {
-                if let Some(RoomRuntime::Host(host)) = room.as_mut() {
-                    host.broadcast(&packet);
+                if let Some(engine) = room.as_mut() {
+                    engine.broadcast(&packet);
                 }
             }
             Cmd::FourPlayer(on) => core.enable_four_player(on),
@@ -2452,8 +2483,8 @@ impl Worker {
                 // has to be on the wire first, or the joiners sit frozen until
                 // their own watchdog fires (and the radio goes down next,
                 // which would have made a queued goodbye impossible anyway).
-                if let Some(room) = room.as_mut() {
-                    room.say_goodbye();
+                if let Some(engine) = room.as_mut() {
+                    engine.goodbye();
                 }
                 if let Some(mut engine) = cable.take() {
                     if let Some(wire) = engine.take_wire() {
@@ -2480,6 +2511,7 @@ impl Worker {
                         *transport = Some(wire);
                     }
                 }
+                *room = None;
                 self.shared.link_armed.store(false, Ordering::Relaxed);
                 core.stop_link();
                 // netpacket (gpSP) keeps its own state machine; stopping the
