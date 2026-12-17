@@ -23,9 +23,11 @@ pub mod room_buffer;
 pub mod room_wire;
 pub mod roster;
 pub mod starter;
+pub mod state;
 pub mod timing;
 pub mod watchdog;
 
 pub use announce::Announcer;
 pub use control::{classify as classify_control, pong_reply, ControlFrame};
 pub use link_control::LinkControl;
+pub use state::Session;
