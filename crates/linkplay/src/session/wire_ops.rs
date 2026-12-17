@@ -19,6 +19,18 @@ use crate::sync::trust::PairId;
 use crate::transport::channel::{Channel, NETPACKET_RELIABLE};
 use crate::types::LinkKind;
 
+/// Result of handing the emulator-released transport back after a detach.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum DetachWire {
+    /// The worker handed the session wire back; it is kept as `link_wire`.
+    Kept,
+    /// The worker owns the wires inside a started room runtime: `None` is normal
+    /// and the session wire is left untouched.
+    RoomOwns,
+    /// The worker lost the socket: the session has no wire any more.
+    Lost,
+}
+
 /// What one inbound frame read off the session wire while no game is attached
 /// means to the session pump.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -174,6 +186,26 @@ impl Session {
     /// times and pre-attach frames, restart the old-peer grace, clear the peer
     /// game and the last announcement. Returns nothing; the caller handles the
     /// emulator hand-back, `link_attached`, App notifications and goodbye packet.
+    /// The emulator released its transport on a detach: `released` is the
+    /// session wire the worker handed back, if any. `Some(wire)` keeps it as
+    /// `link_wire` for the next game (`Kept`); `None` is normal while a room
+    /// runtime holds the wires (`RoomOwns`, wire unchanged); otherwise the
+    /// persistent socket is gone (`Lost`, `link_wire` cleared). The caller
+    /// warns/tells its app only on `Lost`.
+    pub fn release_detach_wire(&mut self, released: Option<Box<dyn Channel>>) -> DetachWire {
+        match released {
+            Some(wire) => {
+                self.link_wire = Some(wire);
+                DetachWire::Kept
+            }
+            None if self.room_attached => DetachWire::RoomOwns,
+            None => {
+                self.link_wire = None;
+                DetachWire::Lost
+            }
+        }
+    }
+
     pub fn reset_after_detach(&mut self, now: Instant) {
         self.link_attached = false;
         self.link_handshake = None;
@@ -2218,6 +2250,31 @@ mod tests {
         let cross = session.cross.as_ref().unwrap();
         assert_eq!(cross.evidence.last_bytes(), (30, 40));
         assert!(cross.evidence.flowing());
+    }
+
+    #[test]
+    fn a_released_detach_wire_is_kept_unless_a_room_owns_it_or_the_worker_lost_it() {
+        let now = Instant::now();
+        let mut session = Session::new(now);
+        // Some(wire): the persistent socket came back and is kept for the next game.
+        let mut live = LoopbackLink::default();
+        live.send(0, b"next-game");
+        assert_eq!(
+            session.release_detach_wire(Some(Box::new(live))),
+            DetachWire::Kept
+        );
+        assert_eq!(
+            session.link_wire.as_mut().unwrap().try_recv().as_deref(),
+            Some(&b"next-game"[..])
+        );
+        // None while a room runtime owns the wires: normal, session wire untouched.
+        session.room_attached = true;
+        assert_eq!(session.release_detach_wire(None), DetachWire::RoomOwns);
+        assert!(session.link_wire.is_some());
+        session.room_attached = false;
+        // None without a room runtime: the worker lost the socket.
+        assert_eq!(session.release_detach_wire(None), DetachWire::Lost);
+        assert!(session.link_wire.is_none());
     }
 
     #[test]

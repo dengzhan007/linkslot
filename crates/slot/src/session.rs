@@ -3337,19 +3337,17 @@ impl Session {
         self.finish_cross();
         if self.link_session.link_attached {
             if let Some(emu) = &self.emu {
-                match emu.release_transport() {
-                    Some(wire) => self.link_session.link_wire = Some(wire),
-                    // A room holds its wires inside the runtime, never in the
-                    // transport slot: an empty answer there is normal.
-                    None if self.link_session.room_attached => {}
-                    None => {
+                use linkplay::session::wire_ops::DetachWire;
+                let released = emu.release_transport();
+                match self.link_session.release_detach_wire(released) {
+                    DetachWire::Kept | DetachWire::RoomOwns => {}
+                    DetachWire::Lost => {
                         // The worker never handed the socket back: it is gone
                         // with the transport, and a session whose persistent
                         // link died must not sit with a stopped keepalive.
                         crate::link_log::warn(
                             "link: the transport did not come back on detach; the session is gone",
                         );
-                        self.link_session.link_wire = None;
                         self.app.peer_lost();
                     }
                 }
