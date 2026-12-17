@@ -2864,7 +2864,9 @@ impl Session {
                     // A cable frame (hello, state chunks, the first pads) landed on
                     // a room wire before the attach.  Hold it for the runtime that
                     // gets the socket; dropping it left both sides waiting forever.
-                    self.buffer_room_frame(seat, frame);
+                    if !self.link_session.spool_room_frame(seat, frame) {
+                        crate::link_log::warn("room: pre-attach frame buffer overflow; dropping it");
+                    }
                 }
             }
         }
@@ -3199,41 +3201,9 @@ impl Session {
             .app
             .link_client_id()
             .map_or(self.app.link_ended_as_host(), |id| id == 0);
-        let goodbye = if host {
-            crate::cable::room_end_packet()
-        } else {
-            crate::cable::room_leave_packet()
-        };
-        for (_, wire) in &mut self.link_session.room_wires {
-            wire.send_sync(NETPACKET_RELIABLE, &goodbye);
-        }
-        self.link_session.room_attached = false;
-        self.link_session.link_attached = false;
-        self.link_session.link_handshake = None;
-        self.link_session.room_wires.clear();
-        self.link_session.replay.clear();
+        self.link_session.stop_room_runtime(host);
         self.app.link_paired_now(false);
-        self.link_session.room.announced = None;
-        self.link_session.room.join_at = None;
-        self.link_session.broadcasts.reset_roster();
-        self.link_session.broadcasts.reset_name();
-        self.link_session.room.ready_sent = false;
-        self.link_session.room.reset_seen();
-        self.link_session.room.status_at = None;
-        self.link_session.room.remote_start = false;
-        self.link_session.room.join_frame = None;
-        self.link_session.room.join_pending = false;
-        self.link_session.room_preview_rx = None;
-        self.link_session.preview.reset();
         crate::link_log::debug("room: runtime stopped");
-    }
-
-    /// Hold a cable-level frame read off a room wire during assembly so the
-    /// room runtime can still read it after the handover.
-    fn buffer_room_frame(&mut self, seat: u8, frame: Vec<u8>) {
-        if !self.link_session.replay.push(seat, frame) {
-            crate::link_log::warn("room: pre-attach frame buffer overflow; dropping it");
-        }
     }
     /// Put the frames a seat sent before its attach back in front of the wire,
     /// mirroring the `ReplayLink` the 2P attach uses.

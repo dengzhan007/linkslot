@@ -132,6 +132,50 @@ impl Session {
         self.announcer.reset();
     }
 
+    /// Hold a cable-level frame read off a room wire during assembly so the
+    /// room runtime can still read it after the handover. Returns `false` when
+    /// the replay buffer overflowed and dropped the stale window.
+    pub fn spool_room_frame(&mut self, seat: u8, frame: Vec<u8>) -> bool {
+        self.replay.push(seat, frame)
+    }
+
+    /// Stop the room runtime and clear its assembly state: say `ROOM_END`
+    /// (host) or `ROOM_LEAVE` (joiner) on every assembly wire with the
+    /// write-waiting `send_sync`, then drop the room wires and replay buffer,
+    /// attached flags, handshake wait, announced game, join time, broadcast
+    /// throttles, ready flag, seen name/ready, status time, start/join markers
+    /// and preview request/seats.
+    ///
+    /// The caller ends the emulator link first (it owns the wires of a started
+    /// room), and tells the app afterwards.
+    pub fn stop_room_runtime(&mut self, host: bool) {
+        let goodbye = if host {
+            room_end_packet()
+        } else {
+            room_leave_packet()
+        };
+        for (_, wire) in &mut self.room_wires {
+            wire.send_sync(NETPACKET_RELIABLE, &goodbye);
+        }
+        self.room_attached = false;
+        self.link_attached = false;
+        self.link_handshake = None;
+        self.room_wires.clear();
+        self.replay.clear();
+        self.room.announced = None;
+        self.room.join_at = None;
+        self.broadcasts.reset_roster();
+        self.broadcasts.reset_name();
+        self.room.ready_sent = false;
+        self.room.reset_seen();
+        self.room.status_at = None;
+        self.room.remote_start = false;
+        self.room.join_frame = None;
+        self.room.join_pending = false;
+        self.room_preview_rx = None;
+        self.preview.reset();
+    }
+
     /// Record a new cable attach at `now`. For a lockstep cable (`cable == true`)
     /// the pair hand-over clock restarts at `progress` and the handshake wait
     /// starts (both ends hold still until the pair is armed); for netpacket the
@@ -754,6 +798,80 @@ mod tests {
         session.send_end();
     }
 
+    #[test]
+    fn room_runtime_stop_says_goodbye_per_role_and_clears_assembly_state() {
+        use std::sync::{Arc, Mutex};
+        struct Recorder(Arc<Mutex<Vec<Vec<u8>>>>);
+        impl Channel for Recorder {
+            fn send(&mut self, _flags: i32, buf: &[u8]) {
+                self.0.lock().unwrap().push(buf.to_vec());
+            }
+            fn try_recv(&mut self) -> Option<Vec<u8>> {
+                None
+            }
+        }
+        let now = Instant::now();
+
+        // Host: ROOM_END on every queued room wire; state fully cleared.
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let mut session = Session::new(now);
+        session.room_wires = vec![
+            (1, Box::new(Recorder(sent.clone()))),
+            (2, Box::new(Recorder(sent.clone()))),
+        ];
+        session.room_attached = true;
+        session.link_attached = true;
+        session.link_handshake = Some(now);
+        session.replay.push(2, b"cable".to_vec());
+        assert!(session.spool_room_frame(3, b"more".to_vec()));
+        session.room.announced = Some(([7; 32], 2));
+        session.room.join_at = Some(now);
+        session.room.ready_sent = true;
+        session.room.note_name(1, "Alice");
+        session.room.note_ready(1, true);
+        session.room.status_at = Some(now);
+        session.room.remote_start = true;
+        session.room.join_frame = Some(9);
+        session.room.join_pending = true;
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        tx.send(vec![1]).unwrap();
+        session.room_preview_rx = Some(rx);
+        session.preview.mark_sent(1);
+        assert!(session.broadcasts.name_packet("LivingRoom").is_some());
+        assert!(session.broadcasts.roster_packet(Vec::new()).is_some());
+
+        session.stop_room_runtime(true);
+        assert_eq!(
+            sent.lock().unwrap().as_slice(),
+            &[room_end_packet().to_vec(), room_end_packet().to_vec()]
+        );
+        assert!(!session.room_attached && !session.link_attached);
+        assert!(session.link_handshake.is_none());
+        assert!(session.room_wires.is_empty());
+        assert!(session.replay.is_empty());
+        assert!(session.room.announced.is_none() && session.room.join_at.is_none());
+        assert!(!session.room.ready_sent && session.room.status_at.is_none());
+        assert!(!session.room.remote_start);
+        assert!(session.room.join_frame.is_none() && !session.room.join_pending);
+        assert!(session.room.seen_name.iter().all(Option::is_none));
+        assert!(session.room.seen_ready.iter().all(|ready| !*ready));
+        assert!(session.room_preview_rx.is_none());
+        assert!(session.preview.any_unsent([1]));
+        // Both one-shot broadcast throttles were reset.
+        assert!(session.broadcasts.name_packet("LivingRoom").is_some());
+        assert!(session.broadcasts.roster_packet(Vec::new()).is_some());
+
+        // Joiner: ROOM_LEAVE goes out on its assembly wire instead.
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let mut joiner = Session::new(now);
+        joiner.room_wires = vec![(3, Box::new(Recorder(sent.clone())))];
+        joiner.stop_room_runtime(false);
+        assert_eq!(
+            sent.lock().unwrap().as_slice(),
+            &[room_leave_packet().to_vec()]
+        );
+        assert!(joiner.room_wires.is_empty());
+    }
     #[test]
     fn an_attached_pair_is_never_pinged_by_the_window_keepalive() {
         let t0 = Instant::now();
