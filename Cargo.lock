@@ -1238,6 +1238,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "slot-mods",
+ "slot-state-lock",
  "webpki-roots",
 ]
 
@@ -2501,6 +2502,7 @@ dependencies = [
  "slot-mods",
  "slot-power",
  "slot-retro",
+ "slot-state-lock",
  "slot-store",
  "slot-ui",
  "symphonia",
@@ -2583,6 +2585,10 @@ dependencies = [
 
 [[package]]
 name = "slot-sfxcut"
+version = "1.4.0"
+
+[[package]]
+name = "slot-state-lock"
 version = "1.4.0"
 
 [[package]]

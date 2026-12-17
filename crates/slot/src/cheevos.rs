@@ -297,7 +297,7 @@ pub fn load_unlocks(root: &Path, platform: &str, sha256: &str) -> Unlocks {
     }
 }
 
-pub fn save_unlocks(root: &Path, unlocks: &Unlocks) -> std::io::Result<()> {
+fn write_unlocks_file(root: &Path, unlocks: &Unlocks) -> std::io::Result<()> {
     let path = unlock_path(root, &unlocks.platform, &unlocks.sha256);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -307,17 +307,42 @@ pub fn save_unlocks(root: &Path, unlocks: &Unlocks) -> std::io::Result<()> {
     slot_store::atomic_write(&path, &bytes)
 }
 
+/// Add everything in `other` to `target`, keeping the earliest unlock time.
+fn union_into(target: &mut Unlocks, other: &Unlocks) {
+    for (id, at) in &other.unlocks {
+        target
+            .unlocks
+            .entry(id.clone())
+            .and_modify(|current| *current = (*current).min(*at))
+            .or_insert(*at);
+    }
+    target.updated_at = target.updated_at.max(other.updated_at);
+}
+
+/// Persist an unlock set after merging what is already on disk. Unlock ids are
+/// only ever added, so this never resurrects or discards progress: a newer
+/// cloud unlock written by background `post-sync` survives a save made from a
+/// stale in-memory snapshot.
+pub fn save_unlocks(root: &Path, unlocks: &Unlocks) -> std::io::Result<()> {
+    let _local = slot_state_lock::LocalStateLock::acquire(root)?;
+    let mut merged = unlocks.clone();
+    let on_disk = load_unlocks(root, &unlocks.platform, &unlocks.sha256);
+    union_into(&mut merged, &on_disk);
+    write_unlocks_file(root, &merged)
+}
+
 /// Create an empty record when a definition is installed, so the next sync can
 /// pull a cloud copy even before the first unlock on this device.
 pub fn ensure_record(root: &Path, game: &GameInfo) -> std::io::Result<()> {
     if game.platform.trim().is_empty() || game.sha256.trim().is_empty() {
         return Ok(());
     }
+    let _local = slot_state_lock::LocalStateLock::acquire(root)?;
     let path = unlock_path(root, &game.platform, &game.sha256);
     if path.is_file() {
         return Ok(());
     }
-    save_unlocks(
+    write_unlocks_file(
         root,
         &Unlocks {
             schema: SCHEMA,
@@ -342,6 +367,7 @@ pub fn record(
             "achievement definition has no sha256",
         ));
     }
+    let _local = slot_state_lock::LocalStateLock::acquire(root)?;
     let mut unlocks = load_unlocks(root, &game.platform, &game.sha256);
     unlocks.schema = SCHEMA;
     unlocks.platform = game.platform.clone();
@@ -358,7 +384,7 @@ pub fn record(
         return Ok(newly);
     }
     unlocks.updated_at = unlocks.updated_at.max(now);
-    save_unlocks(root, &unlocks)?;
+    write_unlocks_file(root, &unlocks)?;
     Ok(newly)
 }
 
@@ -612,5 +638,35 @@ mod tests {
         assert!(unlocks.unlocks.is_empty());
         assert_eq!(unlocks.sha256, "abc");
         assert!(unlock_path(&root, "FC", "abc").is_file());
+    }
+
+    #[test]
+    fn saving_from_a_stale_snapshot_keeps_progress_pulled_in_the_background() {
+        let root = temp_root("merge");
+        let game = GameInfo {
+            platform: "FC".into(),
+            sha256: "deadbeef".into(),
+            title: None,
+        };
+        record(&root, &game, &["local:new".into()], 100).unwrap();
+        let stale = load_unlocks(&root, "FC", "deadbeef");
+        assert!(!stale.unlocks.contains_key("cloud:other-device"));
+
+        // Simulate linksave-ext committing a merge while the frontend still
+        // holds the pre-sync snapshot in memory.
+        let mut merged = stale.clone();
+        merged.unlocks.insert("cloud:other-device".into(), 50);
+        merged.updated_at = 100;
+        std::fs::write(
+            unlock_path(&root, "FC", "deadbeef"),
+            serde_json::to_vec_pretty(&merged).unwrap(),
+        )
+        .unwrap();
+
+        save_unlocks(&root, &stale).unwrap();
+        let got = load_unlocks(&root, "FC", "deadbeef");
+        assert_eq!(got.unlocks.get("local:new"), Some(&100));
+        assert_eq!(got.unlocks.get("cloud:other-device"), Some(&50));
+        assert_eq!(got.updated_at, 100);
     }
 }

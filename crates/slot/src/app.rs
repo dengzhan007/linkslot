@@ -20298,8 +20298,10 @@ impl App {
         };
         let before = crate::playtime::read(&dir);
         let now = self.utc_secs().max(0) as u64;
-        if let Err(error) = crate::playtime::record_start(&dir, now) {
-            eprintln!("slot: playtime: {error}");
+        if let Some(root) = self.root.as_deref() {
+            if let Err(error) = crate::playtime::record_start(root, &dir, now) {
+                eprintln!("slot: playtime: {error}");
+            }
         }
         let after = crate::playtime::read(&dir);
         self.unlock_common_achievements(&after);
@@ -20631,10 +20633,12 @@ impl App {
         let mut written_dir = None;
         if secs > 0 {
             if let Some(dir) = self.playtime_dir.clone() {
-                if let Err(error) = crate::playtime::add(&dir, secs) {
-                    eprintln!("slot: playtime: {error}");
-                } else {
-                    written_dir = Some(dir);
+                if let Some(root) = self.root.as_deref() {
+                    if let Err(error) = crate::playtime::add(root, &dir, secs) {
+                        eprintln!("slot: playtime: {error}");
+                    } else {
+                        written_dir = Some(dir);
+                    }
                 }
             }
         }
