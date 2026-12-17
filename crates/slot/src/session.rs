@@ -2480,8 +2480,7 @@ impl Session {
         match answer {
             crate::app::LinkAnswer::Continue => self.attach_cross(&own, &peer),
             crate::app::LinkAnswer::Cancel => {
-                self.link_session.refused_rom = Some(peer.rom);
-                self.link_session.cross_refused = Some(peer.rom);
+                self.link_session.decline_cross(peer.rom);
                 self.refuse_follow(crate::cable::FollowRefusal::Declined);
                 crate::link_log::debug(
                     "link: cross-version declined; both sides keep their own cart",
@@ -2500,12 +2499,7 @@ impl Session {
         self.app.set_link_cross(true, verified);
         self.app.set_link_data(crate::app::LinkDataState::Waiting);
         self.app.note_cross_attempt(&pair, &own.name, &peer.name);
-        self.link_session.cross = Some(linkplay::session::cross::CrossAttempt::start(
-            pair,
-            own.name.clone(),
-            peer.name.clone(),
-            Instant::now(),
-        ));
+        self.link_session.begin_cross_attempt(own, peer, Instant::now());
         crate::link_log::debug(format!(
             "link: cross-version attached own={:?} peer={:?} verified={verified}",
             own.name, peer.name

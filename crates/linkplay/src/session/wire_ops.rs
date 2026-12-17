@@ -14,6 +14,7 @@ use crate::session::grace::GraceStep;
 use crate::session::keepalive::Keepalive;
 use crate::session::state::Session;
 use crate::session::timing::{hello_overdue, pair_arm_expired, room_arm_wait, RESTART_NOTE};
+use crate::sync::trust::PairId;
 use crate::transport::channel::{Channel, NETPACKET_RELIABLE};
 
 /// What one inbound frame read off the session wire while no game is attached
@@ -604,6 +605,34 @@ impl Session {
         self.room.remote_start = false;
         self.room.join_frame = None;
         self.room.join_pending = false;
+    }
+
+    /// Start measuring a cross-version attempt after the cable attached:
+    /// records the pair identity (`PairId::new(own.rom, peer.rom)`), both game
+    /// names and the evidence clock in `cross`. Returns the pair id for the
+    /// trust store.
+    pub fn begin_cross_attempt(
+        &mut self,
+        own: &GameStart,
+        peer: &GameStart,
+        now: Instant,
+    ) -> PairId {
+        let pair = PairId::new(&own.rom, &peer.rom);
+        self.cross = Some(crate::session::cross::CrossAttempt::start(
+            pair.clone(),
+            own.name.clone(),
+            peer.name.clone(),
+            now,
+        ));
+        pair
+    }
+
+    /// The cross-version invitation for `peer_rom` was declined or refused:
+    /// remember that cart as refused for both the follow and cross-version
+    /// flows. The caller sends the Declined refusal packet and logs.
+    pub fn decline_cross(&mut self, peer_rom: [u8; 32]) {
+        self.refused_rom = Some(peer_rom);
+        self.cross_refused = Some(peer_rom);
     }
 
     /// Whether the peer's announced game agrees with `game` (same platform,
@@ -1753,6 +1782,30 @@ mod tests {
         );
         assert!(joiner.room_wires.is_empty());
     }
+    #[test]
+    fn a_cross_version_attempt_is_recorded_and_a_decline_remembers_the_cart() {
+        let now = Instant::now();
+        let mut session = Session::new(now);
+        let mut own = game();
+        own.name = "Ruby".into();
+        own.rom = [1; 32];
+        let mut peer = game();
+        peer.name = "Sapphire".into();
+        peer.rom = [2; 32];
+        let pair = session.begin_cross_attempt(&own, &peer, now);
+        assert_eq!(pair, PairId::new(&[1; 32], &[2; 32]));
+        let cross = session.cross.as_ref().expect("cross attempt recorded");
+        assert_eq!(cross.pair, pair);
+        assert_eq!(cross.own, "Ruby");
+        assert_eq!(cross.peer, "Sapphire");
+        assert_eq!(cross.evidence.last_bytes(), (0, 0));
+
+        // Declining remembers the peer cart for follow and cross-version.
+        session.decline_cross(peer.rom);
+        assert_eq!(session.refused_rom, Some([2; 32]));
+        assert_eq!(session.cross_refused, Some([2; 32]));
+    }
+
     #[test]
     fn session_answers_peer_agreement_and_the_host_waiting_hint_once_per_cart() {
         let now = Instant::now();
