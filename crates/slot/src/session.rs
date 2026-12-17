@@ -3160,10 +3160,8 @@ impl Session {
         use linkplay::session::grace::GraceStep;
         let now = Instant::now();
         let game = self.current_game();
-        let step = self.link_session.grace.poll(
+        let step = self.link_session.poll_old_peer_grace(
             now,
-            self.link_session.link_attached,
-            self.link_session.link_wire.is_some(),
             game.as_ref().map(|game| game.rom),
             self.link_session.peer_game.is_some(),
         );
@@ -3588,17 +3586,17 @@ impl Session {
             .emu
             .as_ref()
             .is_some_and(|emu| emu.peer_hello().is_none());
-        linkplay::session::timing::hello_overdue(
+        self.link_session.peer_hello_overdue(
+            Instant::now(),
             self.app.single_machine_link() || self.app.arcade_link(),
-            self.link_session.attached_at.map(|at| at.elapsed()),
-            missing,
             self.app.four_pad_capable(),
+            missing,
         )
     }
 
     fn poll_handshake(&mut self) {
         let Some(emu) = &self.emu else {
-            self.link_session.link_handshake = None;
+            self.link_session.cancel_handshake();
             return;
         };
         let now = Instant::now();

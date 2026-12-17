@@ -10,9 +10,10 @@ use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
 use crate::proto::v1::*;
+use crate::session::grace::GraceStep;
 use crate::session::keepalive::Keepalive;
 use crate::session::state::Session;
-use crate::session::timing::{pair_arm_expired, room_arm_wait, RESTART_NOTE};
+use crate::session::timing::{hello_overdue, pair_arm_expired, room_arm_wait, RESTART_NOTE};
 use crate::transport::channel::{Channel, NETPACKET_RELIABLE};
 
 /// What one inbound frame read off the session wire while no game is attached
@@ -433,6 +434,44 @@ impl Session {
         self.room.remote_start = false;
         self.room.join_frame = None;
         self.room.join_pending = false;
+    }
+
+    /// Advance the old-peer grace for the current session wire: attached and
+    /// wire presence come from the session state; the caller supplies its
+    /// current game's ROM (if any) and whether a peer game is known.
+    pub fn poll_old_peer_grace(
+        &mut self,
+        now: Instant,
+        own_rom: Option<[u8; 32]>,
+        peer_game_present: bool,
+    ) -> GraceStep {
+        let attached = self.link_attached;
+        let wire_present = self.link_wire.is_some();
+        self.grace
+            .poll(now, attached, wire_present, own_rom, peer_game_present)
+    }
+
+    /// Whether a single-machine/arcade pair attached at `attached_at` should
+    /// retry its attach: the peer HELLO is still missing after
+    /// `hello_wait(four_pad_capable)`.
+    pub fn peer_hello_overdue(
+        &self,
+        now: Instant,
+        single_machine_pair: bool,
+        four_pad_capable: bool,
+        peer_hello_missing: bool,
+    ) -> bool {
+        hello_overdue(
+            single_machine_pair,
+            self.attached_at.map(|at| now.saturating_duration_since(at)),
+            peer_hello_missing,
+            four_pad_capable,
+        )
+    }
+
+    /// No emulator holds the pair handshake: forget the wait.
+    pub fn cancel_handshake(&mut self) {
+        self.link_handshake = None;
     }
 
     /// Send `GAME_END` on the session wire when `tell_peer` is set and a wire
@@ -1295,6 +1334,76 @@ mod tests {
         );
         assert!(joiner.room_wires.is_empty());
     }
+    #[test]
+    fn old_peer_grace_reads_attach_and_wire_from_the_session() {
+        let t0 = Instant::now();
+        let mut session = Session::new(t0);
+        // No wire yet: nothing to wait for.
+        assert_eq!(
+            session.poll_old_peer_grace(t0, Some([7; 32]), false),
+            GraceStep::Idle
+        );
+        session.link_wire = Some(Box::new(LoopbackLink::default()));
+        // First poll for this rom (re)starts the grace and asks for the log.
+        assert_eq!(
+            session.poll_old_peer_grace(t0, Some([7; 32]), false),
+            GraceStep::WaitingForAnnounce
+        );
+        assert_eq!(
+            session.poll_old_peer_grace(t0 + Duration::from_millis(1499), Some([7; 32]), false),
+            GraceStep::Waiting
+        );
+        // Attached pair: nothing to do even after the grace would expire.
+        session.link_attached = true;
+        assert_eq!(
+            session.poll_old_peer_grace(t0 + Duration::from_secs(5), Some([7; 32]), false),
+            GraceStep::Idle
+        );
+        session.link_attached = false;
+        // Silent peer past the 1.5 s grace attaches anyway.
+        assert_eq!(
+            session.poll_old_peer_grace(t0 + Duration::from_secs(2), Some([7; 32]), false),
+            GraceStep::Expired {
+                waited: Duration::from_secs(2)
+            }
+        );
+        // A known peer game means no grace.
+        assert_eq!(
+            session.poll_old_peer_grace(t0 + Duration::from_secs(3), Some([7; 32]), true),
+            GraceStep::Idle
+        );
+    }
+
+    #[test]
+    fn peer_hello_overdue_uses_the_attach_time_and_capability_width() {
+        let t0 = Instant::now();
+        let mut session = Session::new(t0);
+        // Not attached yet.
+        assert!(!session.peer_hello_overdue(t0 + Duration::from_secs(60), true, false, true));
+        session.attached_at = Some(t0);
+        // Standard pair: 2 s; four-pad capable: 8 s.
+        assert!(!session.peer_hello_overdue(t0 + Duration::from_millis(1999), true, false, true));
+        assert!(session.peer_hello_overdue(t0 + Duration::from_secs(2), true, false, true));
+        assert!(!session.peer_hello_overdue(t0 + Duration::from_millis(7999), true, true, true));
+        assert!(session.peer_hello_overdue(t0 + Duration::from_secs(8), true, true, true));
+        // Peer HELLO present or non-single-machine link: never overdue.
+        assert!(!session.peer_hello_overdue(t0 + Duration::from_secs(60), true, true, false));
+        assert!(!session.peer_hello_overdue(t0 + Duration::from_secs(60), false, false, true));
+    }
+
+    #[test]
+    fn cancelling_the_handshake_forgets_the_wait() {
+        let now = Instant::now();
+        let mut session = Session::new(now);
+        session.link_handshake = Some(now);
+        session.cancel_handshake();
+        assert!(session.link_handshake.is_none());
+        assert_eq!(
+            session.poll_handshake(now + Duration::from_secs(1), false, false, 0),
+            HandshakeOutcome::Idle
+        );
+    }
+
     #[test]
     fn an_attached_pair_is_never_pinged_by_the_window_keepalive() {
         let t0 = Instant::now();
