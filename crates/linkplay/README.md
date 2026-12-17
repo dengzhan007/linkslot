@@ -73,6 +73,9 @@ cargo test -p slot --test link_session # etc.
   duplicating wire for both `PairedGba` and `SingleMachine`.
 - `tests/room_stability.rs` — random frames through `RoomHost`/`RoomClient`; huge state flood at an
   unprimed joiner must never run frames.
+- `tests/session_window_fuzz.rs` — deterministic LCG walk over `session::Session`'s window operations
+  (pair/joiner/room sockets, spooling and replay wrapping, broadcasts, preview, handshake/grace/cross,
+  keepalive, detach/reset) checking bounded spools, per-seat slots and a resettable window without panics.
 
 ## Migration status (see `doc/linkplay-design.md` for the full plan)
 
