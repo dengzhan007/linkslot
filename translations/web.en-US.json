@@ -66,6 +66,7 @@
     "web.about.usageSecurity": "This service has no login; keep it on your home LAN and never expose it to the internet.",
     "web.about.usageSyncTail": "; writes are refused while a game or a sync is running.",
     "web.about.usageWifi": "The device and your phone or PC must share one Wi-Fi.",
+    "web.about.baseosUnknown": "Unknown",
     "web.about.version": "Version",
     "web.about.webService": "Web service",
     "web.addGame.busy": "Adding the game…",

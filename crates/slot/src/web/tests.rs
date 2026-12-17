@@ -1579,6 +1579,14 @@ fn status_json_shape() {
 
     assert_eq!(value["slot"], slot_ui::PROJECT_VERSION);
     assert!(value["linkslot"].is_string());
+    assert!(
+        value.get("baseos_version").is_some(),
+        "status must carry the running BaseOS version (or null off-device): {value}"
+    );
+    assert!(
+        value["baseos_version"].is_null() || value["baseos_version"].is_string(),
+        "BaseOS version must be a version string, not a structured object: {value}"
+    );
     assert!(value["uptime_secs"].as_u64().is_some());
     assert_eq!(value["web"]["port"], 18080);
     assert!(value["web"]["url"].as_str().unwrap().starts_with("http://"));

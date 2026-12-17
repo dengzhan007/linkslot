@@ -352,6 +352,9 @@ fn status(shared: &Shared) -> Response {
         .link_version
         .get_or_init(|| read_link_version(&shared.root))
         .clone();
+    let baseos_version = slot_device::DeviceInfo::current()
+        .baseos_version()
+        .map(str::to_string);
     let engine = crate::sync_engine::caps(&shared.root).map(|caps| {
         json!({
             "version": caps.version,
@@ -366,6 +369,7 @@ fn status(shared: &Shared) -> Response {
         json!({
             "slot": slot_ui::PROJECT_VERSION,
             "linkslot": linkslot,
+            "baseos_version": baseos_version,
             "engine": engine,
             "device": crate::linkcfg::read_device_name(&shared.root),
             "theme": slot_store::Theme::read(&shared.root).preset.as_str(),

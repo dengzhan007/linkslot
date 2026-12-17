@@ -66,6 +66,7 @@
     "web.about.usageSecurity": "本服务无登录鉴权，仅限家庭局域网使用，请勿暴露到公网。",
     "web.about.usageSyncTail": "；设备正在游戏或同步时写入会被拒绝。",
     "web.about.usageWifi": "设备与手机 / 电脑需要连接同一个 WiFi。",
+    "web.about.baseosUnknown": "未知",
     "web.about.version": "版本",
     "web.about.webService": "Web 服务",
     "web.addGame.busy": "正在添加游戏…",

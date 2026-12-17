@@ -931,6 +931,7 @@
     var web = status.web || {};
     $('aboutSlot').textContent = status.slot || '—';
     $('aboutLinkSlot').textContent = status.linkslot || 'unknown';
+    $('aboutBaseOS').textContent = status.baseos_version || t('web.about.baseosUnknown');
     $('aboutWeb').textContent = t('web.overview.web_port', { port: web.port || '—' });
     $('aboutUrl').textContent = web.url || '—';
     renderUpgradeStatus();
