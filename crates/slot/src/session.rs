@@ -2857,11 +2857,7 @@ impl Session {
         };
         // Announce every pass, not only on change: a joiner that joins after
         // the host started the room must still hear which cart it is on.
-        let packet = crate::cable::game_start_packet(&own);
-        for (_, wire) in &mut self.link_session.room_wires {
-            wire.send(NETPACKET_RELIABLE, &packet);
-        }
-        self.link_session.room.announced = Some((own.rom, own.core));
+        self.link_session.announce_room_game(&own);
         if self.app.link_client_id() == Some(0)
             && !self.link_session.room_wires.is_empty()
             && !self.app.room_started()
@@ -2877,23 +2873,13 @@ impl Session {
             .root()
             .map(crate::linkcfg::read_device_name)
             .unwrap_or_else(crate::linkcfg::default_device_name);
-        if let Some(name_packet) = self.link_session.broadcasts.name_packet(&device) {
-            for (_, wire) in &mut self.link_session.room_wires {
-                wire.send(NETPACKET_RELIABLE, &name_packet);
-            }
-        }
+        self.link_session.send_device_name_to_wires(&device);
         // Readiness is a one-shot packet, but only once a wire exists: a joiner
         // that readied on its SEAT can still be waiting for the transport to be
         // handed to the session, and marking it "sent" there lost the packet
         // for good (the host then waited for that seat forever).
         if self.app.link_client_id() != Some(0) && self.app.room_ready() {
-            if !self.link_session.room.ready_sent && !self.link_session.room_wires.is_empty() {
-                let ready = crate::cable::room_ready_packet(true);
-                for (_, wire) in &mut self.link_session.room_wires {
-                    wire.send(NETPACKET_RELIABLE, &ready);
-                }
-                self.link_session.room.ready_sent = true;
-            }
+            self.link_session.send_room_ready();
         }
 
         if self.app.link_client_id() == Some(0) {
@@ -2911,12 +2897,8 @@ impl Session {
                     )
                 })
                 .collect();
-            let entries = roster.len();
-            if let Some(packet) = self.link_session.broadcasts.roster_packet(roster) {
+            if let Some(entries) = self.link_session.send_room_roster_to_wires(roster) {
                 crate::link_log::debug(format!("room: roster sent entries={entries}"));
-                for (_, wire) in &mut self.link_session.room_wires {
-                    wire.send(NETPACKET_RELIABLE, &packet);
-                }
             }
         }
 

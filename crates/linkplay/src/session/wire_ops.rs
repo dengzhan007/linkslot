@@ -181,6 +181,59 @@ impl Session {
         self.announcer.reset();
     }
 
+    /// Announce the host's cart into the room on every assembly wire. Sent on
+    /// every pass, not only on change: a joiner that joins after the host
+    /// started the room must still hear which cart it is on. Records
+    /// `room.announced` as `(rom, core)`.
+    pub fn announce_room_game(&mut self, game: &GameStart) {
+        let packet = game_start_packet(game);
+        for (_, wire) in &mut self.room_wires {
+            wire.send(NETPACKET_RELIABLE, &packet);
+        }
+        self.room.announced = Some((game.rom, game.core));
+    }
+
+    /// Send NAME to every assembly wire when the device name packet changed
+    /// since the last send. Returns `true` when a packet was produced (it is
+    /// recorded even if no wire is connected yet, matching the throttle).
+    pub fn send_device_name_to_wires(&mut self, device: &str) -> bool {
+        let Some(packet) = self.broadcasts.name_packet(device) else {
+            return false;
+        };
+        for (_, wire) in &mut self.room_wires {
+            wire.send(NETPACKET_RELIABLE, &packet);
+        }
+        true
+    }
+
+    /// A ready joiner sends its one-shot READY on the assembly wires, once a
+    /// wire exists. Returns `true` when it went out now (`false` if it was
+    /// already sent or there is no wire yet). The caller decides whether the
+    /// local player is ready.
+    pub fn send_room_ready(&mut self) -> bool {
+        if self.room.ready_sent || self.room_wires.is_empty() {
+            return false;
+        }
+        let ready = room_ready_packet(true);
+        for (_, wire) in &mut self.room_wires {
+            wire.send(NETPACKET_RELIABLE, &ready);
+        }
+        self.room.ready_sent = true;
+        true
+    }
+
+    /// Send the room roster to every assembly wire when it changed since the
+    /// last send (the per-room ROSTER throttle). Returns the number of entries
+    /// sent, or `None` when the roster was unchanged (the caller logs).
+    pub fn send_room_roster_to_wires(&mut self, roster: Vec<RoomRosterEntry>) -> Option<usize> {
+        let entries = roster.len();
+        let packet = self.broadcasts.roster_packet(roster)?;
+        for (_, wire) in &mut self.room_wires {
+            wire.send(NETPACKET_RELIABLE, &packet);
+        }
+        Some(entries)
+    }
+
     /// Tell the ready seats the room is starting (`ROOM_START`) and tell every
     /// leftover assembly wire (a joiner that never agreed on the cart) that
     /// the room started without it: `ROOM_END` plus `send_end`, then drop
@@ -1136,6 +1189,85 @@ mod tests {
             &[room_start_packet().to_vec()]
         );
         assert_eq!(ends.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn room_assembly_broadcasts_send_game_name_ready_and_roster_on_change() {
+        use std::sync::{Arc, Mutex};
+        struct Rec(Arc<Mutex<Vec<Vec<u8>>>>);
+        impl Channel for Rec {
+            fn send(&mut self, _flags: i32, buf: &[u8]) {
+                self.0.lock().unwrap().push(buf.to_vec());
+            }
+            fn try_recv(&mut self) -> Option<Vec<u8>> {
+                None
+            }
+        }
+        let now = Instant::now();
+        let mut session = Session::new(now);
+        // READY needs a wire: without one nothing is sent or marked.
+        assert!(!session.send_room_ready());
+        assert!(!session.room.ready_sent);
+        let sent1 = Arc::new(Mutex::new(Vec::new()));
+        let sent2 = Arc::new(Mutex::new(Vec::new()));
+        session.room_wires = vec![
+            (1, Box::new(Rec(sent1.clone()))),
+            (2, Box::new(Rec(sent2.clone()))),
+        ];
+        // GAME_START goes out on every pass and is recorded.
+        session.announce_room_game(&game());
+        for sent in [&sent1, &sent2] {
+            let frames = sent.lock().unwrap().clone();
+            assert_eq!(decode_game_start(&frames[0]), Some(game()));
+        }
+        assert_eq!(session.room.announced, Some(([7; 32], 2)));
+
+        // NAME only on change (every wire on the first send).
+        let before = sent1.lock().unwrap().len();
+        assert!(session.send_device_name_to_wires("LivingRoom"));
+        let frames = sent2.lock().unwrap().clone();
+        assert_eq!(
+            decode_name(frames.last().unwrap()).as_deref(),
+            Some("LivingRoom")
+        );
+        let after_first = sent1.lock().unwrap().len();
+        assert!(after_first > before);
+        assert!(!session.send_device_name_to_wires("LivingRoom"));
+        assert_eq!(sent1.lock().unwrap().len(), after_first);
+        assert!(session.send_device_name_to_wires("Bedroom"));
+
+        // READY is a one-shot packet on every wire.
+        assert!(session.send_room_ready());
+        for sent in [&sent1, &sent2] {
+            let frames = sent.lock().unwrap().clone();
+            assert_eq!(decode_room_ready(frames.last().unwrap()), Some(true));
+        }
+        let count = sent1.lock().unwrap().len();
+        assert!(!session.send_room_ready());
+        assert_eq!(sent1.lock().unwrap().len(), count);
+
+        // ROSTER: None when unchanged, Some(entries) and sent on change.
+        let entry = RoomRosterEntry {
+            seat: 1,
+            ready: true,
+            name: "Alice".into(),
+            game: "Contra".into(),
+        };
+        assert_eq!(
+            session.send_room_roster_to_wires(vec![entry.clone()]),
+            Some(1)
+        );
+        let frames = sent1.lock().unwrap().clone();
+        assert_eq!(
+            decode_roster(frames.last().unwrap()),
+            Some(vec![entry.clone()])
+        );
+        let count = sent1.lock().unwrap().len();
+        assert_eq!(session.send_room_roster_to_wires(vec![entry.clone()]), None);
+        assert_eq!(sent1.lock().unwrap().len(), count);
+        let mut renamed = entry;
+        renamed.name = "Alicia".into();
+        assert_eq!(session.send_room_roster_to_wires(vec![renamed]), Some(1));
     }
 
     #[test]
