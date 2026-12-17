@@ -433,3 +433,42 @@ fn silence_timeout_ends_a_quiet_pair_as_lost_while_traffic_keeps_it_alive() {
     ));
     assert_eq!(host_engine.tick(&mut host), Step::Ended(EndReason::Lost));
 }
+
+#[test]
+fn paired_gba_runs_600_frames_with_raw_state_framing() {
+    let (wire_a, wire_b) = duplex();
+    let mut host_engine = LockstepEngine::pair(0, Pairing::PairedGba);
+    let mut join_engine = LockstepEngine::pair(1, Pairing::PairedGba);
+    host_engine.attach(Box::new(wire_a));
+    join_engine.attach(Box::new(wire_b));
+    // Host reports an SRAM, but PairedGba must send the raw state only (the
+    // joiner's expect_ram makes any load_save_ram call fail the match).
+    let mut host = SimHost::new(0x0bad_f00d_cafe_beef, Some(b"SAV"), None);
+    let mut joiner = SimHost::new(0, None, Some(b"never"));
+
+    for tick in 0..200_000u32 {
+        if host.frame < 600 {
+            match host_engine.tick(&mut host) {
+                Step::RunFrame(input) => host.run(&input),
+                Step::Ended(reason) => panic!("host ended early at tick {tick}: {reason:?}"),
+                Step::Waiting(_) | Step::Paused(_) => {}
+            }
+        }
+        if joiner.frame < 600 {
+            match join_engine.tick(&mut joiner) {
+                Step::RunFrame(input) => joiner.run(&input),
+                Step::Ended(reason) => panic!("joiner ended early at tick {tick}: {reason:?}"),
+                Step::Waiting(_) | Step::Paused(_) => {}
+            }
+        }
+        if host.frame == 600 && joiner.frame == 600 {
+            break;
+        }
+    }
+    assert_eq!((host.frame, joiner.frame), (600, 600), "paired GBA stalled");
+    assert_eq!(host.hashes, joiner.hashes);
+    assert_eq!(host.hashes.len(), 600);
+    assert!(host.hashes.windows(2).all(|window| window[0] != window[1]));
+    // No hello gate for PairedGba: both may_run from the start.
+    assert!(host_engine.pairing() == Pairing::PairedGba);
+}

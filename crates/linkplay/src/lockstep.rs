@@ -198,9 +198,15 @@ impl LockstepEngine {
             self.cable.accept(&buf);
             if self.player != 0 {
                 if let Some(payload) = self.cable.take_state() {
-                    let Some((cart, sav)) = decode_single_payload(&payload) else {
-                        let step = self.finish(host, EndReason::Error);
-                        return Some(step);
+                    let (cart, sav) = match self.pairing {
+                        Pairing::PairedGba => (payload, None),
+                        Pairing::SingleMachine(_) => {
+                            let Some((cart, sav)) = decode_single_payload(&payload) else {
+                                let step = self.finish(host, EndReason::Error);
+                                return Some(step);
+                            };
+                            (cart, sav)
+                        }
                     };
                     if host.load_state(&cart).is_err() {
                         let step = self.finish(host, EndReason::Error);
@@ -255,8 +261,16 @@ impl Engine for LockstepEngine {
                 Ok(cart) => cart,
                 Err(_) => return self.finish(host, EndReason::Error),
             };
-            let sav = host.save_ram();
-            let payload = single_payload(&cart, sav.as_deref());
+            // Wire framing is pairing-dependent (matching V1): a SingleMachine
+            // hand-over wraps state + optional SRAM in a single payload; a
+            // PairedGba hand-over sends the raw (already paired) state.
+            let payload = match self.pairing {
+                Pairing::PairedGba => cart,
+                Pairing::SingleMachine(_) => {
+                    let sav = host.save_ram();
+                    single_payload(&cart, sav.as_deref())
+                }
+            };
             let packets = state_packets(&payload);
             self.cable.remember_state(packets.clone());
             for packet in &packets {
