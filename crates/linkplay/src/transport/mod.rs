@@ -8,6 +8,7 @@
 pub mod channel;
 pub mod discovery;
 pub mod hotspot;
+pub mod loopback;
 pub mod tcp;
 
 pub use channel::{Channel, NETPACKET_RELIABLE};

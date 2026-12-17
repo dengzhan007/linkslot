@@ -6,20 +6,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 /// keeps the historical name as a re-export so cores and tests are unchanged.
 pub use linkplay::transport::Channel as LinkChannel;
 
-#[derive(Default)]
-pub struct LoopbackLink {
-    queue: VecDeque<Vec<u8>>,
-}
-
-impl LinkChannel for LoopbackLink {
-    fn send(&mut self, _flags: i32, buf: &[u8]) {
-        self.queue.push_back(buf.to_vec());
-    }
-
-    fn try_recv(&mut self) -> Option<Vec<u8>> {
-        self.queue.pop_front()
-    }
-}
+/// In-memory loopback channel; implementation lives in `linkplay::transport`.
+pub use linkplay::transport::loopback::LoopbackLink;
 
 #[derive(Clone, Default)]
 pub struct Link(Arc<LinkState>);
