@@ -10,5 +10,5 @@ pub mod discovery;
 pub mod hotspot;
 pub mod tcp;
 
-pub use channel::Channel;
+pub use channel::{Channel, NETPACKET_RELIABLE};
 pub use tcp::Cancel;

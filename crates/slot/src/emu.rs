@@ -1551,7 +1551,7 @@ impl Worker {
                     }
                     if let Some(runtime) = room.as_mut() {
                         match runtime {
-                            RoomRuntime::Host(room) => match room.step(&mut *core, input) {
+                            RoomRuntime::Host(room) => match room.step(&mut crate::room::CoreAdapter(&mut *core), input) {
                                 HostStep::Ran { frame, pads } => {
                                     room_wait = None;
                                     let linked =
@@ -1594,7 +1594,7 @@ impl Worker {
                                     break;
                                 }
                             },
-                            RoomRuntime::Client(room) => match room.step(&mut *core, input) {
+                            RoomRuntime::Client(room) => match room.step(&mut crate::room::CoreAdapter(&mut *core), input) {
                                 ClientStep::Ran { frame, pads } => {
                                     room_wait = None;
                                     let linked =

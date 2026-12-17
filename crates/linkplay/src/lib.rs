@@ -9,5 +9,8 @@
 //! HELLO revision 2 (`LINK_PROTOCOL_VERSION` / `HELLO_VERSION`).
 
 pub mod diag;
+pub mod input;
 pub mod proto;
+pub mod room;
+pub mod sync;
 pub mod transport;

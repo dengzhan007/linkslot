@@ -4,6 +4,10 @@
 //! defined here so the transport layer does not depend on the emulator
 //! wrapper. The frontend re-exports it under its old name.
 
+/// libretro netpacket flag: the packet must arrive reliably and in order.
+/// (Same numeric value as the emulator wrapper's constant.)
+pub const NETPACKET_RELIABLE: i32 = 1 << 0;
+
 /// A bidirectional frame channel (one wire to one peer).
 pub trait Channel: Send {
     /// Queue one frame (fire and forget).
