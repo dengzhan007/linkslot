@@ -43,26 +43,7 @@ fn pair_arm_expired(total: Duration, stalled: Duration) -> bool {
     linkplay::session::timing::pair_arm_expired(total, stalled)
 }
 
-struct PendingMode {
-    client_id: u16,
-    transport: Box<dyn LinkChannel>,
-    first: Vec<Vec<u8>>,
-    since: Instant,
-}
 
-struct PendingSeat {
-    transport: Box<dyn LinkChannel>,
-    first: Vec<Vec<u8>>,
-    since: Instant,
-}
-
-struct PendingJoin {
-    seat: Option<u8>,
-    client_id: u16,
-    transport: Box<dyn LinkChannel>,
-    first: Vec<Vec<u8>>,
-    since: Instant,
-}
 
 /// Everything a single controller keeps between events.
 ///
@@ -151,13 +132,8 @@ pub struct Session {
     /// the room page, before the live room runtime starts.
     room_preview_rx: Option<Receiver<Vec<u8>>>,
 
-    /// A just-connected joiner's socket waiting for the host's LINK_MODE.
-    pending_mode: Option<PendingMode>,
-    /// Host-side wires waiting for the joiner's LINK_JOIN before they enter a
-    /// pair cable or a room seat.
-    pending_joins: Vec<PendingJoin>,
-    /// A Famicom joiner's socket waiting for the host's SEAT packet.
-    pending_seat: Option<PendingSeat>,
+
+
     /// A cable is attached to the game that is running.
     link_attached: bool,
     /// The last last-run.txt body written, so it is only touched on change.
@@ -254,9 +230,6 @@ impl Session {
             room_wires: Vec::new(),
             room_attached: false,
             room_preview_rx: None,
-            pending_mode: None,
-            pending_joins: Vec::new(),
-            pending_seat: None,
             link_attached: false,
             link_handshake: None,
             link_session: linkplay::session::Session::new(Instant::now()),
@@ -1243,7 +1216,7 @@ impl Session {
     /// Read the host's first mode announcement.  Pair/room is a property of the
     /// socket, not something the joiner may infer from a SEAT timeout.
     fn poll_pending_mode(&mut self) -> bool {
-        let Some(mut pending) = self.pending_mode.take() else {
+        let Some(mut pending) = self.link_session.pending_mode.take() else {
             return false;
         };
         let mut budget = linkplay::session::handshake::HANDSHAKE_SCAN_BUDGET;
@@ -1293,11 +1266,12 @@ impl Session {
                     crate::link_log::debug(format!(
                         "link: host mode=room capacity={capacity}; waiting for SEAT"
                     ));
-                    self.pending_seat = Some(PendingSeat {
-                        transport: pending.transport,
-                        first: pending.first,
-                        since: Instant::now(),
-                    });
+                    self.link_session.pending_seat =
+                        Some(linkplay::session::handshake::PendingSeat::new(
+                            pending.transport,
+                            pending.first,
+                            Instant::now(),
+                        ));
                 }
                 ModeDecision::RoomUnsupported { capacity } => {
                     crate::link_log::warn(format!(
@@ -1312,7 +1286,7 @@ impl Session {
             self.app.link_incompatible(true);
             return true;
         }
-        self.pending_mode = Some(pending);
+        self.link_session.pending_mode = Some(pending);
         false
     }
 
@@ -1389,10 +1363,10 @@ impl Session {
     /// a room seat.  This is what lets a new host reject an old client too,
     /// instead of only the other way around.
     fn poll_pending_joins(&mut self) {
-        if self.pending_joins.is_empty() {
+        if self.link_session.pending_joins.is_empty() {
             return;
         }
-        let mut pending = std::mem::take(&mut self.pending_joins);
+        let mut pending = std::mem::take(&mut self.link_session.pending_joins);
         let mut keep = Vec::new();
         for mut join in pending.drain(..) {
             let mut budget = linkplay::session::handshake::HANDSHAKE_SCAN_BUDGET;
@@ -1466,7 +1440,7 @@ impl Session {
                 }
             }
         }
-        self.pending_joins = keep;
+        self.link_session.pending_joins = keep;
     }
 
     /// Start the ordinary pair-wise session on a socket that did not announce
@@ -1541,9 +1515,9 @@ impl Session {
             .unwrap_or_default();
         self.app.set_achievement_progress(progress);
         if !self.app.link_active() {
-            self.pending_mode = None;
-            self.pending_joins.clear();
-            self.pending_seat = None;
+            self.link_session.pending_mode = None;
+            self.link_session.pending_joins.clear();
+            self.link_session.pending_seat = None;
         }
         self.poll_pending_joins();
         if self.poll_pending_mode() {
@@ -1553,7 +1527,7 @@ impl Session {
         {
             self.poll_late_room_joiner();
         }
-        if let Some(pending) = self.pending_seat.take() {
+        if let Some(pending) = self.link_session.pending_seat.take() {
             let mut pending = pending;
             let mut seat = None;
             // Read up to eight frames per pass, but keep reading on later
@@ -1627,7 +1601,7 @@ impl Session {
             } else {
                 let wait = linkplay::session::timing::seat_wait(self.link_session.room.join_pending);
                 if pending.since.elapsed() < wait {
-                    self.pending_seat = Some(pending);
+                    self.link_session.pending_seat = Some(pending);
                     return;
                 }
                 crate::link_log::warn("link: host said room mode but never sent a SEAT");
@@ -1642,13 +1616,14 @@ impl Session {
             if !wires.is_empty() {
                 crate::link_log::debug(format!("room: session accepted {} wire(s)", wires.len()));
                 for (seat, transport) in wires {
-                    self.pending_joins.push(PendingJoin {
-                        seat: Some(seat as u8),
-                        client_id: 0,
-                        transport,
-                        first: Vec::new(),
-                        since: Instant::now(),
-                    });
+                    self.link_session.pending_joins.push(
+                        linkplay::session::handshake::PendingJoin::new(
+                            Some(seat as u8),
+                            0,
+                            transport,
+                            Instant::now(),
+                        ),
+                    );
                 }
             }
         } else if let Some((client_id, mut transport)) = self.app.take_link_transport() {
@@ -1656,13 +1631,14 @@ impl Session {
                 // The host has already sent LINK_MODE; wait for the joiner's
                 // LINK_JOIN before starting the pair cable, so an old client is
                 // rejected on this side too.
-                self.pending_joins.push(PendingJoin {
-                    seat: None,
-                    client_id,
-                    transport,
-                    first: Vec::new(),
-                    since: Instant::now(),
-                });
+                self.link_session
+                    .pending_joins
+                    .push(linkplay::session::handshake::PendingJoin::new(
+                        None,
+                        client_id,
+                        transport,
+                        Instant::now(),
+                    ));
             } else {
                 // Announce our protocol/capability first.  The host validates
                 // it before assigning a room seat.  Our game rides along so the
@@ -1676,12 +1652,12 @@ impl Session {
                 transport.send(NETPACKET_RELIABLE, &join);
                 // Never guess pair vs room from a timeout.  The host sends
                 // LINK_MODE as the first frame on every accepted socket.
-                self.pending_mode = Some(PendingMode {
-                    client_id,
-                    transport,
-                    first: Vec::new(),
-                    since: Instant::now(),
-                });
+                self.link_session.pending_mode =
+                    Some(linkplay::session::handshake::PendingMode::new(
+                        client_id,
+                        transport,
+                        Instant::now(),
+                    ));
                 crate::link_log::debug("link: waiting for the host's LINK_MODE");
             }
         }
@@ -2426,7 +2402,7 @@ impl Session {
         if self.app.link_client_id() == Some(0)
             && self.link_wire.is_none()
             && !self.link_attached
-            && self.pending_seat.is_none()
+            && self.link_session.pending_seat.is_none()
         {
             self.app.ensure_host_waiting();
         }

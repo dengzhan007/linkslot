@@ -19,6 +19,7 @@ use crate::session::announce::Announcer;
 use crate::session::clock::ClockShare;
 use crate::session::cross::CrossAttempt;
 use crate::session::grace::OldPeerGrace;
+use crate::session::handshake::{PendingJoin, PendingMode, PendingSeat};
 use crate::session::link_control::LinkControl;
 use crate::session::preview::PreviewSeats;
 use crate::session::room_buffer::RoomReplayBuffer;
@@ -27,7 +28,8 @@ use crate::session::roster::RoomBroadcasts;
 use crate::session::timing::ArmClock;
 
 /// LinkPlay-owned session-window state machines.
-#[derive(Clone, Debug)]
+///
+/// Not Clone/Debug: the pending handshake holders own boxed channel wires.
 pub struct Session {
     /// Incoming control-frame classification + 1 s ping / 5 s silence keepalive.
     pub control: LinkControl,
@@ -45,6 +47,13 @@ pub struct Session {
     pub preview: PreviewSeats,
     /// Pair hand-over stall clock (progress-reset) feeding `pair_arm_expired`.
     pub arm: ArmClock,
+    /// A just-connected joiner's socket waiting for the host's LINK_MODE.
+    pub pending_mode: Option<PendingMode>,
+    /// Host-side accepted sockets waiting for the joiner's LINK_JOIN before
+    /// they become a pair cable or a room seat.
+    pub pending_joins: Vec<PendingJoin>,
+    /// A room-mode socket waiting for the host's SEAT assignment.
+    pub pending_seat: Option<PendingSeat>,
     /// Room-assembly bookkeeping: host game announcement, joiner READY sent,
     /// ROOM_START / late-join frame / pending confirmation, first-peer time
     /// for the start grace, status-log time, per-seat seen name and ready.
@@ -82,6 +91,9 @@ impl Session {
             replay: RoomReplayBuffer::new(),
             preview: PreviewSeats::new(),
             arm: ArmClock::new(now),
+            pending_mode: None,
+            pending_joins: Vec::new(),
+            pending_seat: None,
             room: RoomBook::new(),
             peer_game: None,
             core_noted: None,
@@ -133,6 +145,10 @@ mod tests {
             session.grace.poll(now, false, true, Some([7; 32]), false),
             crate::session::grace::GraceStep::WaitingForAnnounce
         );
+        // No socket is waiting for a handshake announcement yet.
+        assert!(session.pending_mode.is_none());
+        assert!(session.pending_joins.is_empty());
+        assert!(session.pending_seat.is_none());
         // Room bookkeeping starts empty with fresh per-seat slots.
         assert!(session.room.announced.is_none());
         assert!(!session.room.ready_sent && !session.room.remote_start);

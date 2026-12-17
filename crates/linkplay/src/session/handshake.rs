@@ -5,8 +5,77 @@
 //! joiner). Frames that precede the announcement are kept in order so the later
 //! replay (the pair cable or the room) still sees them.
 
+use std::time::Instant;
+
 use crate::proto::v1::*;
 use crate::transport::Channel;
+
+/// A just-connected joiner's socket waiting for the host's `LINK_MODE`.
+///
+/// The session keeps the wire and any frames that arrived before the mode
+/// announcement (`first`, replayed in order) until the announcement is read.
+pub struct PendingMode {
+    pub client_id: u16,
+    pub transport: Box<dyn Channel>,
+    pub first: Vec<Vec<u8>>,
+    pub since: Instant,
+}
+
+impl PendingMode {
+    pub fn new(client_id: u16, transport: Box<dyn Channel>, since: Instant) -> Self {
+        PendingMode {
+            client_id,
+            transport,
+            first: Vec::new(),
+            since,
+        }
+    }
+}
+
+/// A room-mode socket (host announced `LINK_MODE` room) waiting for the host's
+/// `SEAT` assignment; `first` holds frames that preceded the SEAT.
+pub struct PendingSeat {
+    pub transport: Box<dyn Channel>,
+    pub first: Vec<Vec<u8>>,
+    pub since: Instant,
+}
+
+impl PendingSeat {
+    pub fn new(transport: Box<dyn Channel>, first: Vec<Vec<u8>>, since: Instant) -> Self {
+        PendingSeat {
+            transport,
+            first,
+            since,
+        }
+    }
+}
+
+/// A host-side accepted socket waiting for the joiner's `LINK_JOIN` before it
+/// enters the pair cable (`seat == None`) or a room seat.
+pub struct PendingJoin {
+    pub seat: Option<u8>,
+    pub client_id: u16,
+    pub transport: Box<dyn Channel>,
+    pub first: Vec<Vec<u8>>,
+    pub since: Instant,
+}
+
+impl PendingJoin {
+    pub fn new(
+        seat: Option<u8>,
+        client_id: u16,
+        transport: Box<dyn Channel>,
+        since: Instant,
+    ) -> Self {
+        PendingJoin {
+            seat,
+            client_id,
+            transport,
+            first: Vec::new(),
+            since,
+        }
+    }
+}
 
 /// How many frames one poll reads before yielding to the rest of the session.
 pub const HANDSHAKE_SCAN_BUDGET: usize = 8;
@@ -238,6 +307,39 @@ mod tests {
             Some((LINK_PROTOCOL_VERSION, LinkMode::Room, 4, None))
         );
         assert_eq!(first.len(), 5);
+    }
+
+    #[test]
+    fn pending_socket_holders_keep_the_wire_and_early_frames() {
+        use crate::transport::loopback::LoopbackLink;
+        let now = Instant::now();
+        let mut mode = PendingMode::new(17, Box::new(LoopbackLink::default()), now);
+        assert_eq!(mode.client_id, 17);
+        assert!(mode.first.is_empty());
+        assert_eq!(mode.since, now);
+        // A frame can be buffered for replay on the pending mode.
+        mode.first.push(b"early".to_vec());
+        assert_eq!(mode.first.len(), 1);
+
+        let mut seat = PendingSeat::new(
+            Box::new(LoopbackLink::default()),
+            vec![b"a".to_vec(), b"b".to_vec()],
+            now,
+        );
+        assert_eq!(seat.first.len(), 2);
+        // The held wire is usable for the SEAT wait.
+        let mut budget = 8;
+        assert!(
+            crate::session::room_wire::scan_seat(seat.transport.as_mut(), &mut budget).is_empty()
+        );
+        seat.first.clear();
+
+        let join = PendingJoin::new(Some(2), 5, Box::new(LoopbackLink::default()), now);
+        assert_eq!(join.seat, Some(2));
+        assert_eq!(join.client_id, 5);
+        assert!(join.first.is_empty());
+        let pair_join = PendingJoin::new(None, 9, Box::new(LoopbackLink::default()), now);
+        assert_eq!(pair_join.seat, None);
     }
 
     #[test]
