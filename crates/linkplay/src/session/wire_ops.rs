@@ -256,6 +256,33 @@ impl Session {
         }
     }
 
+    /// Send the host preview still picture `state` to every connected seat
+    /// that has not received it yet, marking each as sent. Returns how many
+    /// seats received it in this call (0 when every seat already had it).
+    pub fn send_room_preview(&mut self, state: Vec<u8>) -> usize {
+        let packet = room_preview_packet(&state);
+        let mut sent = 0;
+        for (seat, wire) in &mut self.room_wires {
+            if !self.preview.contains(*seat) {
+                wire.send(NETPACKET_RELIABLE, &packet);
+                self.preview.mark_sent(*seat);
+                sent += 1;
+            }
+        }
+        sent
+    }
+
+    /// The room runtime was just handed its wire(s) (host `begin_room_host` or
+    /// joiner `begin_room_client_at`): the room is attached and both sides are
+    /// stepping together. A room does not need the 2P handshake pause (it
+    /// refuses to step until every cable is armed itself, and the pause would
+    /// stop the state/READY exchange it is waiting for).
+    pub fn room_runtime_started(&mut self) {
+        self.room_attached = true;
+        self.link_attached = true;
+        self.link_handshake = None;
+    }
+
     /// Hold a cable-level frame read off a room wire during assembly so the
     /// room runtime can still read it after the handover. Returns `false` when
     /// the replay buffer overflowed and dropped the stale window.
@@ -1043,6 +1070,53 @@ mod tests {
             &[room_start_packet().to_vec()]
         );
         assert_eq!(ends.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_preview_state_is_sent_only_to_seats_that_still_need_it() {
+        use std::sync::{Arc, Mutex};
+        struct Recorder(Arc<Mutex<Vec<Vec<u8>>>>);
+        impl Channel for Recorder {
+            fn send(&mut self, _flags: i32, buf: &[u8]) {
+                self.0.lock().unwrap().push(buf.to_vec());
+            }
+            fn try_recv(&mut self) -> Option<Vec<u8>> {
+                None
+            }
+        }
+        let now = Instant::now();
+        let mut session = Session::new(now);
+        let sent1 = Arc::new(Mutex::new(Vec::new()));
+        let sent2 = Arc::new(Mutex::new(Vec::new()));
+        session.room_wires = vec![
+            (1, Box::new(Recorder(sent1.clone()))),
+            (2, Box::new(Recorder(sent2.clone()))),
+        ];
+        session.preview.mark_sent(1);
+        assert_eq!(session.send_room_preview(vec![1, 2, 3]), 1);
+        // Seat 1 already had it: nothing sent. Seat 2 got the packet and is
+        // recorded as sent.
+        assert!(sent1.lock().unwrap().is_empty());
+        let frames = sent2.lock().unwrap().clone();
+        assert_eq!(frames.len(), 1);
+        assert_eq!(decode_room_preview(&frames[0]), Some(&[1u8, 2, 3][..]));
+        assert!(session.preview.contains(2));
+        // Sending again reaches nobody, and the preview request would not be
+        // issued for the already-covered seats.
+        assert_eq!(session.send_room_preview(vec![9]), 0);
+        assert_eq!(sent2.lock().unwrap().len(), 1);
+        assert!(!session.wants_room_preview([1, 2].into_iter()));
+    }
+
+    #[test]
+    fn a_started_room_runtime_marks_both_ends_attached_and_skips_the_handshake_pause() {
+        let now = Instant::now();
+        let mut session = Session::new(now);
+        session.link_handshake = Some(now);
+        assert!(!session.room_attached && !session.link_attached);
+        session.room_runtime_started();
+        assert!(session.room_attached && session.link_attached);
+        assert!(session.link_handshake.is_none());
     }
 
     #[test]

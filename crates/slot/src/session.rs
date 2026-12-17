@@ -2944,16 +2944,11 @@ impl Session {
                 }
             }
             if let Some(state) = self.link_session.poll_preview_state() {
-                let packet = crate::cable::room_preview_packet(&state);
-                for (seat, wire) in &mut self.link_session.room_wires {
-                    if !self.link_session.preview.contains(*seat) {
-                        wire.send(NETPACKET_RELIABLE, &packet);
-                        self.link_session.preview.mark_sent(*seat);
-                    }
-                }
+                let bytes = state.len();
+                self.link_session.send_room_preview(state);
                 crate::link_log::debug(format!(
                     "room: sent preview state bytes={} seats={}",
-                    state.len(),
+                    bytes,
                     self.link_session.preview.sent_count()
                 ));
             }        }
@@ -3038,16 +3033,14 @@ impl Session {
                     emu.enable_four_player(true);
                 }
                 emu.begin_room_host(ready, self.link_pairing());
-                self.link_session.room_attached = true;
-                self.link_session.link_attached = true;
+                // The room runtime itself refuses to step until every cable is
+                // armed, so it does not need the 2P handshake pause: that pause
+                // would also stop the state/READY exchange it is waiting for.
+                self.link_session.room_runtime_started();
                 // A room is a paired run just like the 2P cable: rewind, load
                 // state and fast-forward must stay locked while seats share it,
                 // or this side desynchronises from the locked frame stream.
                 self.app.link_paired_now(true);
-                // The room runtime itself refuses to step until every cable is
-                // armed, so it does not need the 2P handshake pause: that pause
-                // would also stop the state/READY exchange it is waiting for.
-                self.link_session.link_handshake = None;
             } else {
                 crate::link_log::warn("room: host start had no emulator");
             }
@@ -3085,12 +3078,10 @@ impl Session {
                     wire,
                     self.link_session.room.join_frame.take().unwrap_or(0),
                 );
-                self.link_session.room_attached = true;
-                self.link_session.link_attached = true;
+                self.link_session.room_runtime_started();
                 // See the host branch: the room locks its frames, so the
                 // solo-only time machines must stay off.
                 self.app.link_paired_now(true);
-                self.link_session.link_handshake = None;
             }
         }
     }
