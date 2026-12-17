@@ -73,6 +73,11 @@ cargo test -p slot --test link_session # etc.
   duplicating wire for both `PairedGba` and `SingleMachine`.
 - `tests/room_stability.rs` — random frames through `RoomHost`/`RoomClient`; huge state flood at an
   unprimed joiner must never run frames.
+- `tests/session_room_handoff.rs` — host `session::Session` accepts three joiners through its pending-join
+  queue (`queue_pending_join` + joiner `begin_joiner_handshake`), validates LINK_JOIN with `decide_join`,
+  installs the wires via `push_room_wire_replay`, broadcasts a ROSTER and emits ROOM_START with
+  `start_room_host`; the same wires then drive real `RoomEngine::host`/`RoomEngine::client_at` instances
+  through 30+ lockstep frames with the host state restored on every joiner.
 - `tests/session_window_fuzz.rs` — deterministic LCG walk over `session::Session`'s window operations
   (pair/joiner/room sockets, spooling and replay wrapping, broadcasts, preview, handshake/grace/cross,
   keepalive, detach/reset) checking bounded spools, per-seat slots and a resettable window without panics.
