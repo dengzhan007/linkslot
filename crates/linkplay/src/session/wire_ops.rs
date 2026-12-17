@@ -11,6 +11,7 @@ use std::time::Instant;
 use crate::proto::v1::*;
 use crate::session::keepalive::Keepalive;
 use crate::session::state::Session;
+use crate::session::timing::RESTART_NOTE;
 use crate::transport::channel::NETPACKET_RELIABLE;
 
 /// What one inbound frame read off the session wire while no game is attached
@@ -112,6 +113,43 @@ impl Session {
         self.grace.wire_returned(now);
         self.peer_game = None;
         self.announcer.reset();
+    }
+
+    /// Record a new cable attach at `now`. For a lockstep cable (`cable == true`)
+    /// the pair hand-over clock restarts at `progress` and the handshake wait
+    /// starts (both ends hold still until the pair is armed); for netpacket the
+    /// handshake wait is cleared (gpSP's own handshake owns the timing).
+    ///
+    /// Marks the cable attached and clears the follow switch, the host-waiting
+    /// hint and the previous ended cart. Returns whether this attach is the
+    /// joiner receiving a quick restart of the cart the host just ended
+    /// (`client_id != 0` within `RESTART_NOTE`) — the caller tells the player.
+    pub fn begin_attach(
+        &mut self,
+        now: Instant,
+        cable: bool,
+        progress: u64,
+        client_id: u16,
+        rom: [u8; 32],
+    ) -> bool {
+        if cable {
+            self.arm.restart(now, progress);
+            self.link_handshake = Some(now);
+        } else {
+            self.link_handshake = None;
+        }
+        self.link_attached = true;
+        self.attached_at = Some(now);
+        self.following = None;
+        let restarted = client_id != 0
+            && self.ended_rom == Some(rom)
+            && self
+                .ended_at
+                .is_some_and(|at| now.saturating_duration_since(at) < RESTART_NOTE);
+        self.ended_rom = None;
+        self.ended_at = None;
+        self.waiting_noted = None;
+        restarted
     }
 
     /// Send `GAME_END` on the session wire when `tell_peer` is set and a wire
@@ -418,6 +456,60 @@ mod tests {
         assert!(session.link_wire.as_mut().unwrap().try_recv().is_none());
         session.link_wire = None;
         assert!(!session.say_goodbye(true));
+    }
+
+    #[test]
+    fn attaching_starts_the_handshake_clock_and_clears_hints() {
+        let now = Instant::now();
+        let mut session = Session::new(now);
+        session.following = Some([7; 32]);
+        session.waiting_noted = Some([7; 32]);
+        session.ended_rom = Some([7; 32]);
+        session.ended_at = Some(now);
+        // Host attach on a lockstep cable: never a "host restarted" hint.
+        assert!(!session.begin_attach(now, true, 123, 0, [7; 32]));
+        assert!(session.link_attached);
+        assert_eq!(session.attached_at, Some(now));
+        assert_eq!(session.link_handshake, Some(now));
+        // The arm clock restarted at progress 123: no stall until it moves.
+        assert_eq!(
+            session
+                .arm
+                .stalled_for(now + Duration::from_millis(250), 123),
+            Duration::from_millis(250)
+        );
+        assert!(session.following.is_none());
+        assert!(session.waiting_noted.is_none());
+        assert!(session.ended_rom.is_none() && session.ended_at.is_none());
+        // A netpacket attach clears the pair handshake wait.
+        session.link_handshake = Some(now);
+        assert!(!session.begin_attach(now, false, 0, 0, [7; 32]));
+        assert!(session.link_handshake.is_none());
+        assert!(session.link_attached);
+    }
+
+    #[test]
+    fn a_quick_reattach_of_the_same_cart_is_a_restart_for_the_joiner_only() {
+        let t0 = Instant::now();
+        let now = t0 + Duration::from_secs(5);
+        let mut session = Session::new(t0);
+        // Host (client 0) on the same cart is not a joiner restart.
+        session.ended_rom = Some([7; 32]);
+        session.ended_at = Some(t0);
+        assert!(!session.begin_attach(now, false, 0, 0, [7; 32]));
+        // Joiner within RESTART_NOTE on the same cart: restart hint.
+        session.ended_rom = Some([7; 32]);
+        session.ended_at = Some(t0);
+        assert!(session.begin_attach(now, false, 0, 1, [7; 32]));
+        // Another cart or an old end is not a restart.
+        session.ended_rom = Some([8; 32]);
+        session.ended_at = Some(t0);
+        assert!(!session.begin_attach(now, false, 0, 1, [7; 32]));
+        session.ended_rom = Some([7; 32]);
+        session.ended_at = Some(t0);
+        let late = t0 + Duration::from_secs(21);
+        assert!(!session.begin_attach(late, true, 55, 1, [7; 32]));
+        assert!(session.link_handshake.is_some());
     }
 
     #[test]

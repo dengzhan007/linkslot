@@ -28,7 +28,6 @@ use crate::persist;
 use crate::prefetch::Prefetch;
 
 /// A re-attach of the same cart within this window is a host restart.
-const RESTART_NOTE: Duration = linkplay::session::timing::RESTART_NOTE;
 /// A new peer must announce pair/room mode before any cable decision.  No
 /// silent pair fallback: an old peer gets an explicit "update" notice.
 const LINK_MODE_WAIT: Duration = linkplay::session::timing::LINK_MODE_WAIT;
@@ -3524,45 +3523,41 @@ impl Session {
             Box::new(ReplayLink::new(pending, wire))
         };
         let client_id = self.app.link_client_id().unwrap_or(0);
-        if self.cable_link() {
+        let cable = self.cable_link();
+        let progress = if cable {
             let pairing = self.link_pairing();
             emu.begin_cable(client_id as u8, wire, pairing);
-            // The hand-over's progress clock starts here.  A transfer that is
+            // The hand-over's progress clock starts here. A transfer that is
             // still moving keeps the pause; one that never moves is dropped by
             // `poll_handshake` after a short grace.
-            self.link_session.arm.restart(Instant::now(), emu.link_state_progress());
-            // Both ends hold still until the pair is armed; running earlier
-            // would leave the joiner a few frames behind.
-            self.link_session.link_handshake = Some(Instant::now());
+            emu.link_state_progress()
         } else {
             // netpacket: gpSP's own handshake owns the timing, and each side
             // keeps its own save — the session only keeps the socket.
             emu.begin_link(client_id, wire);
-            self.link_session.link_handshake = None;
-        }
-        self.link_session.link_attached = true;
-        self.link_session.attached_at = Some(Instant::now());
-        self.link_session.following = None;
+            0
+        };
+        let restarted = self.link_session.begin_attach(
+            Instant::now(),
+            cable,
+            progress,
+            client_id as u16,
+            game.rom,
+        );
         self.app.clear_follow();
         self.app.set_link_game(Some(game.name.clone()));
         self.app.link_paired_now(true);
         self.app.link_joined();
         // The host stopped this very cart a moment ago: this attach is its
         // restart, and the joiner's screen is about to jump back to the start.
-        if client_id != 0
-            && self.link_session.ended_rom == Some(game.rom)
-            && self.link_session.ended_at.is_some_and(|at| at.elapsed() < RESTART_NOTE)
-        {
+        if restarted {
             crate::link_log::debug("link: the host restarted the cart; telling the player");
             self.app.link_restarted();
         }
-        self.link_session.ended_rom = None;
-        self.link_session.ended_at = None;
-        self.link_session.waiting_noted = None;
         crate::link_log::debug(format!(
             "link: attached to {:?} ({} player={client_id} rom={})",
             game.name,
-            if self.cable_link() {
+            if cable {
                 "cable"
             } else {
                 "netpacket"
