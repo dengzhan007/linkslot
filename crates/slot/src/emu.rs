@@ -1223,7 +1223,7 @@ impl Worker {
         engine: &mut LockstepEngine,
         core: &mut dyn RetroCore,
         cheevos: &mut Option<CheevoRuntime>,
-        sig_history: &mut std::collections::VecDeque<(u64, u64)>,
+        sig_history: &mut linkplay::session::sig::SigHistory,
         input: ButtonMask,
     ) -> (Step, bool) {
         let player = engine.player();
@@ -1240,23 +1240,27 @@ impl Worker {
             engine.tick(&mut host)
         };
         for frame in engine.take_session_frames() {
-            if cable::is_resync(&frame) {
-                self.shared.link_resync.store(true, Ordering::Relaxed);
-            } else if cable::is_sig(&frame) {
-                if let Some((at, peer)) = cable::decode_sig(&frame) {
-                    if let Some(ours) = sig_conflict(sig_history, at, peer) {
+            use linkplay::session::sig::EngineFrame;
+            match linkplay::session::sig::classify_engine_frame(&frame) {
+                EngineFrame::Resync => {
+                    self.shared.link_resync.store(true, Ordering::Relaxed);
+                }
+                EngineFrame::Sig { at, peer } => {
+                    if let Some(ours) = sig_history.conflict(at, peer) {
                         crate::link_log::warn(format!(
                             "link: desync at frame {at}: ours={ours:016x} peer={peer:016x}"
                         ));
                         self.shared.link_resync.store(true, Ordering::Relaxed);
                     }
                 }
-            } else if cable::is_control(&frame) {
-                self.shared
-                    .controls
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .push(frame);
+                EngineFrame::Control => {
+                    self.shared
+                        .controls
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .push(frame);
+                }
+                EngineFrame::Other => {}
             }
         }
         let mut mismatch = false;
@@ -1420,9 +1424,7 @@ impl Worker {
         let mut pair_watch = linkplay::session::watchdog::PairWatchdog::new(Instant::now());
         // The last few state signatures we sent, so a peer's signature for the
         // same frame can be compared after it arrives.
-        const SIG_HISTORY: usize = 8;
-        let mut sig_history: std::collections::VecDeque<(u64, u64)> =
-            std::collections::VecDeque::with_capacity(SIG_HISTORY);
+        let mut sig_history = linkplay::session::sig::SigHistory::new();
         let mut ff = (0u32, 0u32, Duration::ZERO, Instant::now());
         let mut cheevos = cheevos.and_then(CheevoRuntime::new);
         while !self.shared.stop.load(Ordering::Relaxed) {
@@ -2023,10 +2025,7 @@ impl Worker {
                         if linked_now != 0 && linked_now % 120 == 0 {
                             self.shared.sig_frame.store(linked_now, Ordering::Relaxed);
                             self.shared.sig_value.store(state, Ordering::Relaxed);
-                            sig_history.push_back((linked_now, state));
-                            while sig_history.len() > SIG_HISTORY {
-                                sig_history.pop_front();
-                            }
+                            sig_history.record(linked_now, state);
                             let packet = cable::sig_packet(linked_now, state);
                             if let Some(engine) = cable.as_mut() {
                                 engine.send_control(&packet);
@@ -2594,18 +2593,6 @@ impl TickRate {
     }
 }
 
-fn sig_conflict(
-    history: &std::collections::VecDeque<(u64, u64)>,
-    frame: u64,
-    peer: u64,
-) -> Option<u64> {
-    history
-        .iter()
-        .find(|(known, _)| *known == frame)
-        .map(|(_, ours)| *ours)
-        .filter(|ours| *ours != peer)
-}
-
 fn drain_transport(transport: &mut dyn LinkChannel, link: &Link, cap: u32) {
     for _ in 0..cap {
         let Some(packet) = transport.try_recv() else {
@@ -2646,19 +2633,6 @@ fn frame_pads(
 mod tests {
     use super::*;
     use slot_retro::LoopbackLink;
-
-    /// The desync check must fire on a real disagreement, and stay quiet for a
-    /// matching frame or one that already left the history.
-    #[test]
-    fn only_a_known_state_mismatch_counts_as_desync() {
-        let mut history = std::collections::VecDeque::new();
-        history.push_back((120u64, 0xaaaa_u64));
-        history.push_back((240, 0xbbbb));
-
-        assert_eq!(sig_conflict(&history, 240, 0xbbbb), None, "same signature");
-        assert_eq!(sig_conflict(&history, 240, 0xcccc), Some(0xbbbb), "mismatch");
-        assert_eq!(sig_conflict(&history, 999, 0xcccc), None, "unknown frame");
-    }
 
     const PANEL: Duration = Duration::from_micros(16_760);
 

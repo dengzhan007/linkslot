@@ -23,6 +23,7 @@ pub mod room_buffer;
 pub mod room_state;
 pub mod room_wire;
 pub mod roster;
+pub mod sig;
 pub mod starter;
 pub mod state;
 pub mod timing;
