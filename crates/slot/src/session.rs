@@ -2757,7 +2757,7 @@ impl Session {
                 }
                 RoomWireFrame::Start => {
                     crate::link_log::debug(format!("room: start packet from seat {seat}"));
-                    self.link_session.room.remote_start = true;
+                    self.link_session.note_remote_start();
                     self.app.room_remote_start();
                 }
                 RoomWireFrame::GameStart(start) => {
@@ -2791,7 +2791,7 @@ impl Session {
         }
         if self.app.link_client_id() == Some(0) {
             if let Some(seat) = self.app.take_room_kick() {
-                if self.link_session.room_wires.iter().any(|(s, _)| *s == seat) {
+                if self.link_session.has_room_seat(seat) {
                     self.link_session.drop_room_seat(seat);
                     self.app.room_peer_lost(seat);
                     self.app.release_room_seat(seat);
@@ -2801,7 +2801,7 @@ impl Session {
         }
 
         let Some(own) = self.current_game() else {
-            self.link_session.room.announced = None;
+            self.link_session.clear_room_announcement();
             return;
         };
         // Announce every pass, not only on change: a joiner that joins after

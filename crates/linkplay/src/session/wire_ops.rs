@@ -225,6 +225,24 @@ impl Session {
         true
     }
 
+    /// A peer's `ROOM_START` frame was classified on an assembly wire: the
+    /// room has been remotely started (the frontend then closes the room page
+    /// and follows the host's start).
+    pub fn note_remote_start(&mut self) {
+        self.room.remote_start = true;
+    }
+
+    /// Whether an assembly wire for `seat` is currently held.
+    pub fn has_room_seat(&self, seat: u8) -> bool {
+        self.room_wires.iter().any(|(s, _)| *s == seat)
+    }
+
+    /// There is no local session game right now: forget the cart the room last
+    /// announced (the next game announces itself again).
+    pub fn clear_room_announcement(&mut self) {
+        self.room.announced = None;
+    }
+
     /// Whether the periodic room status log is due at `now`: true when no
     /// status was noted yet or the last one is at least `every` old. Marks
     /// `now` as the status time when it returns true.
@@ -1706,6 +1724,32 @@ mod tests {
         session.room_runtime_started();
         assert!(session.room_attached && session.link_attached);
         assert!(session.link_handshake.is_none());
+    }
+
+    #[test]
+    fn room_remote_start_seat_presence_and_announcement_reset() {
+        let now = Instant::now();
+        let mut session = Session::new(now);
+        // No room: no seat, nothing announced, not remotely started.
+        assert!(!session.has_room_seat(2));
+        assert!(session.room.announced.is_none() && !session.room.remote_start);
+        // Announcing records the cart; clearing forgets it.
+        session.announce_room_game(&game());
+        assert_eq!(session.room.announced, Some(([7; 32], 2)));
+        session.clear_room_announcement();
+        assert!(session.room.announced.is_none());
+        // A verified seat is present and disappears with drop_room_seat.
+        session.push_room_wire_replay(2, Vec::new(), Box::new(LoopbackLink::default()));
+        assert!(session.has_room_seat(2));
+        assert!(!session.has_room_seat(1));
+        assert!(session.drop_room_seat(2));
+        assert!(!session.has_room_seat(2));
+        // A classified ROOM_START marks the room remotely started.
+        assert!(!session.room.remote_start);
+        session.note_remote_start();
+        assert!(session.room.remote_start);
+        session.note_remote_start();
+        assert!(session.room.remote_start);
     }
 
     #[test]
