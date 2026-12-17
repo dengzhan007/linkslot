@@ -2522,10 +2522,10 @@ impl Session {
         } else {
             crate::app::LinkDataState::Waiting
         });
-        let Some(cross) = &mut self.link_session.cross else {
-            return;
-        };
-        if let Some(ms) = cross.evidence.observe(Instant::now(), rx, tx) {
+        if let Some(ms) = self
+            .link_session
+            .observe_cross_data(Instant::now(), rx, tx)
+        {
             crate::link_log::debug(format!(
                 "link: cross-version first game data after {ms} ms (rx={rx} tx={tx})"
             ));

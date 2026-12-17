@@ -627,6 +627,14 @@ impl Session {
         pair
     }
 
+    /// Feed the emulator's newest `(rx, tx)` link byte counters to the active
+    /// cross-version attempt at `now`: returns the time-to-first-game-data in
+    /// milliseconds the one time data starts flowing, or `None` when there is
+    /// no cross-version attempt or data had already flowed.
+    pub fn observe_cross_data(&mut self, now: Instant, rx: u64, tx: u64) -> Option<u64> {
+        self.cross.as_mut()?.evidence.observe(now, rx, tx)
+    }
+
     /// The cross-version invitation for `peer_rom` was declined or refused:
     /// remember that cart as refused for both the follow and cross-version
     /// flows. The caller sends the Declined refusal packet and logs.
@@ -1782,6 +1790,31 @@ mod tests {
         );
         assert!(joiner.room_wires.is_empty());
     }
+    #[test]
+    fn cross_data_observation_times_the_first_game_bytes_once() {
+        let t0 = Instant::now();
+        let mut session = Session::new(t0);
+        // No attempt active: nothing is timed.
+        assert_eq!(session.observe_cross_data(t0, 10, 20), None);
+        let own = game();
+        let mut peer = game();
+        peer.rom = [9; 32];
+        session.begin_cross_attempt(&own, &peer, t0);
+        // First positive traffic at 250 ms is reported once.
+        assert_eq!(
+            session.observe_cross_data(t0 + Duration::from_millis(250), 10, 20),
+            Some(250)
+        );
+        // Later observations update the counters but are no longer first data.
+        assert_eq!(
+            session.observe_cross_data(t0 + Duration::from_millis(900), 30, 40),
+            None
+        );
+        let cross = session.cross.as_ref().unwrap();
+        assert_eq!(cross.evidence.last_bytes(), (30, 40));
+        assert!(cross.evidence.flowing());
+    }
+
     #[test]
     fn a_cross_version_attempt_is_recorded_and_a_decline_remembers_the_cart() {
         let now = Instant::now();
