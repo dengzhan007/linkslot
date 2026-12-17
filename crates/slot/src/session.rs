@@ -1209,12 +1209,11 @@ impl Session {
                     crate::link_log::debug(format!(
                         "link: host mode=room capacity={capacity}; waiting for SEAT"
                     ));
-                    self.link_session.pending_seat =
-                        Some(linkplay::session::handshake::PendingSeat::new(
-                            pending.transport,
-                            pending.first,
-                            Instant::now(),
-                        ));
+                    self.link_session.queue_pending_seat(
+                        pending.transport,
+                        pending.first,
+                        Instant::now(),
+                    );
                 }
                 ModeDecision::RoomUnsupported { capacity } => {
                     crate::link_log::warn(format!(
@@ -1535,14 +1534,7 @@ impl Session {
             if !wires.is_empty() {
                 crate::link_log::debug(format!("room: session accepted {} wire(s)", wires.len()));
                 for (seat, transport) in wires {
-                    self.link_session.pending_joins.push(
-                        linkplay::session::handshake::PendingJoin::new(
-                            Some(seat as u8),
-                            0,
-                            transport,
-                            Instant::now(),
-                        ),
-                    );
+                    self.link_session.queue_pending_join(Some(seat as u8), 0, transport, Instant::now());
                 }
             }
         } else if let Some((client_id, transport)) = self.app.take_link_transport() {
@@ -1550,14 +1542,7 @@ impl Session {
                 // The host has already sent LINK_MODE; wait for the joiner's
                 // LINK_JOIN before starting the pair cable, so an old client is
                 // rejected on this side too.
-                self.link_session
-                    .pending_joins
-                    .push(linkplay::session::handshake::PendingJoin::new(
-                        None,
-                        client_id,
-                        transport,
-                        Instant::now(),
-                    ));
+                self.link_session.queue_pending_join(None, client_id, transport, Instant::now());
             } else {
                 // Announce our protocol/capability first.  The host validates
                 // it before assigning a room seat.  Our game rides along so the

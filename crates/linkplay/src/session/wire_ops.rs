@@ -478,6 +478,35 @@ impl Session {
         }
     }
 
+    /// Hold a freshly accepted joiner transport while waiting for its
+    /// `LINK_JOIN` (host side): `seat` is `Some` when it belongs to a four-pad
+    /// room offer, `None` for a pair joiner.
+    pub fn queue_pending_join(
+        &mut self,
+        seat: Option<u8>,
+        client_id: u16,
+        transport: Box<dyn Channel>,
+        now: Instant,
+    ) {
+        self.pending_joins
+            .push(crate::session::handshake::PendingJoin::new(
+                seat, client_id, transport, now,
+            ));
+    }
+
+    /// Hold a room-mode socket waiting for the host's SEAT assignment, keeping
+    /// the frames that arrived before the mode announcement for replay.
+    pub fn queue_pending_seat(
+        &mut self,
+        transport: Box<dyn Channel>,
+        first: Vec<Vec<u8>>,
+        now: Instant,
+    ) {
+        self.pending_seat = Some(crate::session::handshake::PendingSeat::new(
+            transport, first, now,
+        ));
+    }
+
     /// Begin this joiner's handshake on a freshly accepted transport for
     /// `client_id`: announce our wire version and capability (`LINK_JOIN`), with
     /// our current cart as the optional tail so a pair host can refuse a
@@ -1277,6 +1306,30 @@ mod tests {
             &[room_start_packet().to_vec()]
         );
         assert_eq!(ends.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn accepted_transports_are_queued_as_pending_join_or_pending_seat() {
+        let now = Instant::now();
+        let mut session = Session::new(now);
+        // A room-mode socket keeps its wire and the frames before LINK_MODE.
+        let mut wire = LoopbackLink::default();
+        wire.send(0, b"held");
+        session.queue_pending_seat(Box::new(wire), vec![b"early".to_vec()], now);
+        let seat = session.pending_seat.as_mut().expect("pending seat");
+        assert_eq!(seat.first, vec![b"early".to_vec()]);
+        assert_eq!(seat.since, now);
+        assert_eq!(seat.transport.try_recv().as_deref(), Some(&b"held"[..]));
+        // Accepted joiners: a room seat (client 0) and a pair joiner.
+        session.queue_pending_join(Some(3), 0, Box::new(LoopbackLink::default()), now);
+        session.queue_pending_join(None, 9, Box::new(LoopbackLink::default()), now);
+        assert_eq!(session.pending_joins.len(), 2);
+        assert_eq!(session.pending_joins[0].seat, Some(3));
+        assert_eq!(session.pending_joins[0].client_id, 0);
+        assert_eq!(session.pending_joins[0].since, now);
+        assert!(session.pending_joins[0].first.is_empty());
+        assert_eq!(session.pending_joins[1].seat, None);
+        assert_eq!(session.pending_joins[1].client_id, 9);
     }
 
     #[test]
