@@ -108,6 +108,9 @@ struct SimHost {
     frame: u64,
     state: u64,
     hashes: Vec<u64>,
+    /// Assert the deterministic pad pattern for every frame (false after a
+    /// re-arm, where the first sampled masks come from pre-reset host frames).
+    strict_pads: bool,
 }
 
 impl SimHost {
@@ -116,11 +119,16 @@ impl SimHost {
             frame: 0,
             state,
             hashes: Vec::new(),
+            strict_pads: true,
         }
     }
     fn run(&mut self, input: &FrameInput) {
-        assert_eq!(input.frame, self.frame);
-        if self.frame >= DELAY {
+        assert_eq!(
+            input.frame, self.frame,
+            "state={:#x} strict={}",
+            self.state, self.strict_pads
+        );
+        if self.frame >= DELAY && self.strict_pads {
             assert_eq!(input.pads[0], pad_for(0, self.frame - DELAY));
             assert_eq!(input.pads[1], pad_for(1, self.frame - DELAY));
         }
@@ -340,4 +348,96 @@ fn closing_the_transport_mid_match_ends_the_engine() {
     );
     // A clean local leave also reports a final state and sends GAME_END.
     join_engine.leave(LeaveReason::User);
+}
+
+#[test]
+fn a_stalled_host_rearms_both_ends_from_a_fresh_state() {
+    let net = net();
+    let (mut host_engine, mut join_engine) = net.engines();
+    let mut host = SimHost::new(0x1111_2222_3333_4444);
+    let mut joiner = SimHost::new(0);
+    host.strict_pads = false;
+    joiner.strict_pads = false;
+    drive(
+        &mut host_engine,
+        &mut join_engine,
+        &mut host,
+        &mut joiner,
+        20,
+        |_| {},
+    );
+    assert_eq!((host.frame, joiner.frame), (20, 20));
+    assert_eq!(host.hashes, joiner.hashes);
+
+    // The joiner stops ticking (wire stays open). The host runs ahead through
+    // the masks already queued for it, then stalls waiting for more. After
+    // RESYNC_AFTER stalls it asks both ends to re-arm.
+    let mut resync_from = None;
+    for _ in 0..400u32 {
+        match host_engine.tick(&mut host) {
+            Step::RunFrame(input) => host.run(&input),
+            Step::Paused(linkplay::engine::PauseReason::Resync { from_frame }) => {
+                resync_from = Some(from_frame);
+                break;
+            }
+            Step::Ended(reason) => panic!("host ended while waiting to re-arm: {reason:?}"),
+            Step::Waiting(_) | Step::Paused(_) => {}
+        }
+    }
+    let from_frame = resync_from.expect("host never reached RESYNC_AFTER stalls");
+    assert!(from_frame >= 20, "resync started at frame {from_frame}");
+    assert_eq!(host_engine.status().resyncs, 1);
+    // Whatever the host had executed when it re-armed is the fresh state both
+    // ends restart from.
+    let fresh_state = host.state;
+
+    let target = 30u64;
+    let mut restarted_host = false;
+    let mut restarted_joiner = false;
+    for _ in 0..20_000u32 {
+        if !(restarted_host && host.frame >= target) {
+            match host_engine.tick(&mut host) {
+                Step::RunFrame(input) => {
+                    if !restarted_host && input.frame == 0 && host.frame != 0 {
+                        host.frame = 0;
+                        host.hashes.clear();
+                        restarted_host = true;
+                    }
+                    host.run(&input);
+                }
+                Step::Ended(reason) => panic!("host ended after re-arm: {reason:?}"),
+                _ => {}
+            }
+        }
+        if !(restarted_joiner && joiner.frame >= target) {
+            match join_engine.tick(&mut joiner) {
+                Step::RunFrame(input) => {
+                    if !restarted_joiner && input.frame == 0 && joiner.frame != 0 {
+                        joiner.frame = 0;
+                        joiner.hashes.clear();
+                        restarted_joiner = true;
+                        assert_eq!(
+                            joiner.state, fresh_state,
+                            "the joiner must restore the host's fresh state on re-arm"
+                        );
+                    }
+                    joiner.run(&input);
+                }
+                Step::Ended(reason) => panic!("joiner ended after re-arm: {reason:?}"),
+                _ => {}
+            }
+        }
+        if restarted_host && restarted_joiner && host.frame >= target && joiner.frame >= target {
+            break;
+        }
+    }
+    assert!(
+        restarted_host && restarted_joiner,
+        "both ends must restart from frame 0"
+    );
+    assert_eq!((host.frame, joiner.frame), (target, target));
+    assert_eq!(host.hashes.len(), target as usize);
+    assert_eq!(host.hashes, joiner.hashes, "post-resync hashes diverged");
+    assert_eq!(host.state, joiner.state);
+    assert_eq!(host_engine.status().resyncs, 1);
 }

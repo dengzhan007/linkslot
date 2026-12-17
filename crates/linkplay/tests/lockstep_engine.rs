@@ -326,12 +326,10 @@ fn session_frames_pass_through_while_lockstep_keeps_running() {
     let mode = link_mode_packet(LinkMode::Pair, 2).to_vec();
     let time = time_sync_packet(1_700_000_000, 480).to_vec();
     let pending = room_pending_packet().to_vec();
-    let resync = resync_packet().to_vec();
     assert!(host_engine.send_control(&sig));
     assert!(host_engine.send_control(&time));
     assert!(join_engine.send_control(&mode));
     assert!(join_engine.send_control(&pending));
-    assert!(join_engine.send_control(&resync));
     assert!(join_engine.send_control(&ping_packet()));
 
     tick_pair(
@@ -352,7 +350,6 @@ fn session_frames_pass_through_while_lockstep_keeps_running() {
         host_seen.contains(&pending),
         "room pending is session traffic"
     );
-    assert!(host_seen.contains(&resync), "RESYNC is passed through");
     assert!(
         !host_seen.contains(&ping_packet().to_vec()),
         "PING is answered internally"

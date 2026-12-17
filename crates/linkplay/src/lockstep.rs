@@ -19,10 +19,10 @@
 use std::time::{Duration, Instant};
 
 use crate::engine::{
-    EndReason, Engine, Event, FrameInput, Host, LeaveReason, Phase, SeatStatus, Status, Step,
-    WaitReason,
+    EndReason, Engine, Event, FrameInput, Host, LeaveReason, PauseReason, Phase, SeatStatus,
+    Status, Step, WaitReason,
 };
-use crate::input::ButtonMask;
+use crate::input::{decode_mask, ButtonMask};
 use crate::proto::v1::*;
 use crate::sync::lockstep::{Cable, Pairing};
 use crate::transport::{Channel, NETPACKET_RELIABLE};
@@ -49,6 +49,9 @@ pub struct LockstepEngine {
     last_heard: Instant,
     /// End as Lost when the peer is silent this long; None disables it.
     silence: Option<Duration>,
+    /// Host only: after a re-arm, masks from the previous lockstep generation
+    /// can still arrive before the joiner's new READY; drop them until then.
+    ignore_masks: bool,
 }
 
 impl LockstepEngine {
@@ -74,6 +77,7 @@ impl LockstepEngine {
             session_frames: Vec::new(),
             last_heard: Instant::now(),
             silence: None,
+            ignore_masks: false,
         }
     }
 
@@ -99,9 +103,9 @@ impl LockstepEngine {
 
     /// Session/control frames the peer sent that are not lockstep traffic:
     /// `LINK_MODE`, `LINK_JOIN`, `SEAT`, `SEAT_LOST`, `GAME_START`,
-    /// `GAME_REFUSE`, `TIME_SYNC`, `ROSTER`, `NAME`, room controls, `RESYNC`,
-    /// `SIG` and received `PONG`s. `PING` and `GAME_END` are handled by the
-    /// engine itself. Draining this queue hands the frames to the session
+    /// `GAME_REFUSE`, `TIME_SYNC`, `ROSTER`, `NAME`, room controls, `SIG`
+    /// and received `PONG`s. `PING`, `GAME_END` and `RESYNC` are handled
+    /// by the engine itself (`RESYNC` re-arms the pair from frame 0). Draining this queue hands the frames to the session
     /// layer; it does not affect lockstep.
     pub fn take_session_frames(&mut self) -> Vec<Vec<u8>> {
         std::mem::take(&mut self.session_frames)
@@ -129,6 +133,16 @@ impl LockstepEngine {
 
     pub fn player(&self) -> u8 {
         self.player
+    }
+
+    /// Throw away the current lockstep generation and wait for a fresh state
+    /// hand-over from frame 0. The host serialises again on its next tick.
+    fn rearm(&mut self) {
+        self.cable = Cable::new_at_frame(self.player, self.pairing, 0);
+        self.hello_sent = false;
+        self.state_sent = false;
+        self.waiting_state_ticks = 0;
+        self.playing_announced = false;
     }
 
     fn send(&mut self, buf: &[u8]) {
@@ -162,7 +176,20 @@ impl LockstepEngine {
                 let step = self.finish(host, EndReason::PeerLeft);
                 return Some(step);
             }
-            if is_resync(&buf) || is_sig(&buf) || is_control(&buf) {
+            if is_resync(&buf) {
+                // The peer lost frame lockstep: both ends start over from the
+                // host's fresh state at frame 0. Frames after RESYNC on the
+                // stream belong to the new generation and are processed below.
+                self.rearm();
+                self.ignore_masks = self.player == 0;
+                continue;
+            }
+            if self.ignore_masks && !self.cable.peer_ready() && decode_mask(&buf).is_some() {
+                // A mask from the previous generation (sent before its sender
+                // saw RESYNC) must not leak into the new one.
+                continue;
+            }
+            if is_sig(&buf) || is_control(&buf) {
                 // Session-layer traffic: surface it to the frontend instead
                 // of letting the cable decoder drop it.
                 self.session_frames.push(buf);
@@ -275,7 +302,31 @@ impl Engine for LockstepEngine {
             }
             return Step::RunFrame(FrameInput { frame, pads });
         }
+        // Hand the peer the masks it may have missed inside the delay window:
+        // one lost frame inside the window is recoverable by repetition.
+        let stalled_at = self.cable.frame();
+        for offset in 0..=DELAY {
+            if let Some(packet) = self.cable.peek_mask(stalled_at + offset) {
+                self.send(&packet);
+            }
+        }
         self.cable.stall();
+        let stalls = self.cable.stalled();
+        // Only the host asks for a re-arm, and only once per cable generation.
+        // Past the delay window no mask repetition can fix the frame skew, so
+        // both ends restart from the host's fresh state at frame 0.
+        if self.player == 0 && stalls == RESYNC_AFTER && self.cable.request_resync() {
+            self.send(&resync_packet());
+            self.resyncs = self.resyncs.saturating_add(1);
+            self.rearm();
+            self.ignore_masks = true;
+            host.on_event(&Event::Resynced {
+                from_frame: stalled_at,
+            });
+            return Step::Paused(PauseReason::Resync {
+                from_frame: stalled_at,
+            });
+        }
         Step::Waiting(WaitReason::PeerInput)
     }
 
