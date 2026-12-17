@@ -119,12 +119,6 @@ pub struct Session {
     /// Definitions for the running game (phase 2); unlocks are recorded by
     /// `collect_cheevos` when the emu thread reports a triggered id.
     cheevos: Option<crate::cheevos::GameSet>,
-    /// The open Famicom link between games: the socket belongs to the session
-    /// and a running game borrows it. `None` while a game holds it.
-    link_wire: Option<Box<dyn LinkChannel>>,
-    /// Room wires while a four-pad room is being assembled.  The pair-wise
-    /// `link_wire` above stays untouched, so the 2P path cannot see them.
-    room_wires: Vec<(u8, Box<dyn LinkChannel>)>,
     /// Host-side request for a still picture to show joiners while they sit in
     /// the room page, before the live room runtime starts.
     room_preview_rx: Option<Receiver<Vec<u8>>>,
@@ -139,10 +133,6 @@ pub struct Session {
     /// The App/UI orchestration, wires and emulator stay in this slot `Session`.
     link_session: linkplay::session::Session,
 
-    /// Cable frames that arrived before the game attached: the hand-over to
-    /// the cable must replay them, or a hello sent a moment early is lost and
-    /// a Famicom/SFC/MD pair never starts.
-    pending_wire: Vec<Vec<u8>>,
     sink: Box<dyn AudioSink>,
     bgm: BgmPlayer,
     bgm_hold_until: Option<Instant>,
@@ -209,13 +199,10 @@ impl Session {
             emu: None,
             emu_stem: None,
             cheevos: None,
-            link_wire: None,
-            room_wires: Vec::new(),
             room_preview_rx: None,
             link_session: linkplay::session::Session::new(Instant::now()),
             run_marker: None,
 
-            pending_wire: Vec::new(),
             bgm,
             bgm_hold_until: None,
             switch_sfx_cfg,
@@ -1394,7 +1381,7 @@ impl Session {
                             self.app.room_incompatible(seat, false);
                         }
                         JoinDecision::Seat { seat } => {
-                            self.room_wires
+                            self.link_session.room_wires
                                 .push((seat, Box::new(ReplayLink::new(join.first, join.transport))));
                             crate::link_log::debug(format!("room: seat {seat} protocol verified"));
                         }
@@ -1430,7 +1417,7 @@ impl Session {
         // Every link is a session now: the socket is kept between games, so it
         // starts life here rather than inside a worker; `sync_link` hands it to
         // whichever game is running.
-        self.link_wire = Some(Box::new(ReplayLink::new(first, transport)));
+        self.link_session.link_wire = Some(Box::new(ReplayLink::new(first, transport)));
         self.link_session.link_attached = false;
         self.link_session.link_handshake = None;
         self.link_session.peer_game = None;
@@ -1441,7 +1428,7 @@ impl Session {
         self.link_session.following = None;
         self.link_session.ended_rom = None;
         self.link_session.ended_at = None;
-        self.pending_wire.clear();
+        self.link_session.pending_wire.clear();
         self.link_session.attached_at = None;
         self.link_session.grace = linkplay::session::grace::OldPeerGrace::socket_opened(Instant::now());
         // The keepalive clock starts when there is a socket to keep alive, not
@@ -1567,7 +1554,7 @@ impl Session {
                         emu.enable_four_player(true);
                     }
                 }
-                self.room_wires.push((
+                self.link_session.room_wires.push((
                     assigned,
                     Box::new(ReplayLink::new(pending.first, pending.transport)),
                 ));
@@ -2332,7 +2319,7 @@ impl Session {
             // the link is active, so its own cleanup branch can no longer run,
             // and a stale `room_attached` used to wedge every later room
             // assembly (and make a fresh 2P handshake kill the whole session).
-            if self.link_session.room_attached || !self.room_wires.is_empty() {
+            if self.link_session.room_attached || !self.link_session.room_wires.is_empty() {
                 self.stop_room_runtime();
             }
             // No session: whatever socket is still around is stale.
@@ -2344,7 +2331,7 @@ impl Session {
             }
             // Tell a pair peer the link is over before the socket (and the
             // radio under it) goes: a close can be lost with the access point.
-            if let Some(wire) = self.link_wire.as_mut() {
+            if let Some(wire) = self.link_session.link_wire.as_mut() {
                 wire.send_end();
             }
             self.link_session.link_attached = false;
@@ -2352,8 +2339,8 @@ impl Session {
             self.link_session.peer_game = None;
             self.link_session.announcer.reset();
             self.link_session.core_noted = None;
-            self.link_wire = None;
-            self.room_wires.clear();
+            self.link_session.link_wire = None;
+            self.link_session.room_wires.clear();
             self.link_session.replay.clear();
             self.link_session.room.remote_start = false;
             self.link_session.room.join_frame = None;
@@ -2376,7 +2363,7 @@ impl Session {
         // there starts `link host` again, which resets the hotspot AP under the
         // connected peer (the pair then never exchanges cable hello).
         if self.app.link_client_id() == Some(0)
-            && self.link_wire.is_none()
+            && self.link_session.link_wire.is_none()
             && !self.link_session.link_attached
             && self.link_session.pending_seat.is_none()
         {
@@ -2698,7 +2685,7 @@ impl Session {
                 self.app.link_client_id(),
                 self.app.link_capacity().count(),
                 self.link_session.room_attached,
-                self.room_wires.len(),
+                self.link_session.room_wires.len(),
                 self.app.room_started(),
                 self.link_session.room.remote_start,
                 self.app.room_ready_count(),
@@ -2712,24 +2699,24 @@ impl Session {
         // page; detect it here instead of leaving the page frozen forever.
         if !self.link_session.room_attached {
             let closed: Vec<u8> = self
-                .room_wires
+                .link_session.room_wires
                 .iter()
                 .filter_map(|(seat, wire)| wire.is_closed().then_some(*seat))
                 .collect();
             if !closed.is_empty() {
                 if self.app.link_client_id() == Some(0) {
                     for seat in closed {
-                        if let Some(at) = self.room_wires.iter().position(|(s, _)| *s == seat) {
-                            self.room_wires.remove(at);
+                        if let Some(at) = self.link_session.room_wires.iter().position(|(s, _)| *s == seat) {
+                            self.link_session.room_wires.remove(at);
                         }
                         let lost = crate::cable::seat_lost_packet(seat);
-                        for (_, wire) in &mut self.room_wires {
+                        for (_, wire) in &mut self.link_session.room_wires {
                             wire.send(NETPACKET_RELIABLE, &lost);
                         }
                         self.app.room_peer_lost(seat);
                         self.app.release_room_seat(seat);
                         self.link_session.broadcasts.reset_roster();
-                        self.link_session.room.join_at = if self.room_wires.is_empty() {
+                        self.link_session.room.join_at = if self.link_session.room_wires.is_empty() {
                             None
                         } else {
                             self.link_session.room.join_at
@@ -2805,7 +2792,7 @@ impl Session {
         }
 
         let mut frames = Vec::new();
-        for (seat, wire) in &mut self.room_wires {
+        for (seat, wire) in &mut self.link_session.room_wires {
             while let Some(frame) = wire.try_recv() {
                 frames.push((*seat, frame));
             }
@@ -2864,17 +2851,17 @@ impl Session {
                 RoomWireFrame::Leave => {
                     if self.app.link_client_id() == Some(0) {
                         crate::link_log::debug(format!("room: seat {seat} left cleanly"));
-                        if let Some(at) = self.room_wires.iter().position(|(s, _)| *s == seat) {
-                            self.room_wires.remove(at);
+                        if let Some(at) = self.link_session.room_wires.iter().position(|(s, _)| *s == seat) {
+                            self.link_session.room_wires.remove(at);
                         }
                         let lost = crate::cable::seat_lost_packet(seat);
-                        for (_, wire) in &mut self.room_wires {
+                        for (_, wire) in &mut self.link_session.room_wires {
                             wire.send(NETPACKET_RELIABLE, &lost);
                         }
                         self.app.room_peer_lost(seat);
                         self.app.release_room_seat(seat);
                         self.link_session.broadcasts.reset_roster();
-                        self.link_session.room.join_at = if self.room_wires.is_empty() {
+                        self.link_session.room.join_at = if self.link_session.room_wires.is_empty() {
                             None
                         } else {
                             self.link_session.room.join_at
@@ -2915,16 +2902,16 @@ impl Session {
         }
         if self.app.link_client_id() == Some(0) {
             if let Some(seat) = self.app.take_room_kick() {
-                if let Some(at) = self.room_wires.iter().position(|(s, _)| *s == seat) {
-                    self.room_wires.remove(at);
+                if let Some(at) = self.link_session.room_wires.iter().position(|(s, _)| *s == seat) {
+                    self.link_session.room_wires.remove(at);
                     let lost = crate::cable::seat_lost_packet(seat);
-                    for (_, wire) in &mut self.room_wires {
+                    for (_, wire) in &mut self.link_session.room_wires {
                         wire.send(NETPACKET_RELIABLE, &lost);
                     }
                     self.app.room_peer_lost(seat);
                     self.app.release_room_seat(seat);
                     self.link_session.broadcasts.reset_roster();
-                    self.link_session.room.join_at = if self.room_wires.is_empty() {
+                    self.link_session.room.join_at = if self.link_session.room_wires.is_empty() {
                         None
                     } else {
                         self.link_session.room.join_at
@@ -2941,12 +2928,12 @@ impl Session {
         // Announce every pass, not only on change: a joiner that joins after
         // the host started the room must still hear which cart it is on.
         let packet = crate::cable::game_start_packet(&own);
-        for (_, wire) in &mut self.room_wires {
+        for (_, wire) in &mut self.link_session.room_wires {
             wire.send(NETPACKET_RELIABLE, &packet);
         }
         self.link_session.room.announced = Some((own.rom, own.core));
         if self.app.link_client_id() == Some(0)
-            && !self.room_wires.is_empty()
+            && !self.link_session.room_wires.is_empty()
             && !self.app.room_started()
         {
             // After a host cart switch the room page was closed by the eject;
@@ -2961,7 +2948,7 @@ impl Session {
             .map(crate::linkcfg::read_device_name)
             .unwrap_or_else(crate::linkcfg::default_device_name);
         if let Some(name_packet) = self.link_session.broadcasts.name_packet(&device) {
-            for (_, wire) in &mut self.room_wires {
+            for (_, wire) in &mut self.link_session.room_wires {
                 wire.send(NETPACKET_RELIABLE, &name_packet);
             }
         }
@@ -2970,9 +2957,9 @@ impl Session {
         // handed to the session, and marking it "sent" there lost the packet
         // for good (the host then waited for that seat forever).
         if self.app.link_client_id() != Some(0) && self.app.room_ready() {
-            if !self.link_session.room.ready_sent && !self.room_wires.is_empty() {
+            if !self.link_session.room.ready_sent && !self.link_session.room_wires.is_empty() {
                 let ready = crate::cable::room_ready_packet(true);
-                for (_, wire) in &mut self.room_wires {
+                for (_, wire) in &mut self.link_session.room_wires {
                     wire.send(NETPACKET_RELIABLE, &ready);
                 }
                 self.link_session.room.ready_sent = true;
@@ -2997,7 +2984,7 @@ impl Session {
             let entries = roster.len();
             if let Some(packet) = self.link_session.broadcasts.roster_packet(roster) {
                 crate::link_log::debug(format!("room: roster sent entries={entries}"));
-                for (_, wire) in &mut self.room_wires {
+                for (_, wire) in &mut self.link_session.room_wires {
                     wire.send(NETPACKET_RELIABLE, &packet);
                 }
             }
@@ -3015,7 +3002,7 @@ impl Session {
                 && self
                     .link_session
                     .preview
-                    .any_unsent(self.room_wires.iter().map(|(seat, _)| *seat))
+                    .any_unsent(self.link_session.room_wires.iter().map(|(seat, _)| *seat))
             {
                 if let Some(emu) = &self.emu {
                     self.room_preview_rx = Some(emu.request_state());
@@ -3025,7 +3012,7 @@ impl Session {
                 match rx.try_recv() {
                     Ok(state) => {
                         let packet = crate::cable::room_preview_packet(&state);
-                        for (seat, wire) in &mut self.room_wires {
+                        for (seat, wire) in &mut self.link_session.room_wires {
                             if !self.link_session.preview.contains(*seat) {
                                 wire.send(NETPACKET_RELIABLE, &packet);
                                 self.link_session.preview.mark_sent(*seat);
@@ -3049,13 +3036,13 @@ impl Session {
             if !self.app.room_started() {
                 return;
             }
-            if self.room_wires.is_empty() {
+            if self.link_session.room_wires.is_empty() {
                 self.link_session.room.join_at = None;
             } else if self.link_session.room.join_at.is_none() {
                 self.link_session.room.join_at = Some(Instant::now());
             }
             let peers = self.app.room_peers().to_vec();
-            let wires = std::mem::take(&mut self.room_wires);
+            let wires = std::mem::take(&mut self.link_session.room_wires);
             let (mut ready, keep) = linkplay::session::room_wire::partition_room_wires(
                 wires,
                 |seat| {
@@ -3074,17 +3061,17 @@ impl Session {
                 self.link_session.room.join_at.map(|at| at.elapsed()),
             ) {
                 RoomStartGate::WaitForReady => {
-                    self.room_wires = keep;
+                    self.link_session.room_wires = keep;
                     return;
                 }
                 RoomStartGate::WaitForSeats => {
-                    self.room_wires = keep;
-                    self.room_wires.extend(ready);
+                    self.link_session.room_wires = keep;
+                    self.link_session.room_wires.extend(ready);
                     return;
                 }
                 RoomStartGate::Start => {}
             }
-            self.room_wires = keep;
+            self.link_session.room_wires = keep;
             self.link_session.room.join_at = None;
             let peers: Vec<String> = self
                 .app
@@ -3102,7 +3089,7 @@ impl Session {
             crate::link_log::debug(format!(
                 "room: host start ready={} kept={} capacity={} peers=[{}]",
                 ready.len(),
-                self.room_wires.len(),
+                self.link_session.room_wires.len(),
                 self.app.link_capacity().count(),
                 peers.join(",")
             ));
@@ -3116,13 +3103,13 @@ impl Session {
             // frame inbox just piles up and the peer hangs.  Tell them the
             // room started without them and drop the sockets instead; the
             // joiner sees an honest "late" and can wait for the next room.
-            if !self.room_wires.is_empty() {
+            if !self.link_session.room_wires.is_empty() {
                 let end_packet = crate::cable::room_end_packet();
-                for (_, wire) in &mut self.room_wires {
+                for (_, wire) in &mut self.link_session.room_wires {
                     wire.send(NETPACKET_RELIABLE, &end_packet);
                     wire.send_end();
                 }
-                self.room_wires.clear();
+                self.link_session.room_wires.clear();
             }
             // Wrap the ready wires with any pre-attach cable frames *before*
             // borrowing `self.emu`, so the replay builder's `&mut self` does
@@ -3161,7 +3148,7 @@ impl Session {
                 return;
             };
             let Some((seat, wire)) = linkplay::session::room_wire::joiner_start_seat(
-                &mut self.room_wires,
+                &mut self.link_session.room_wires,
                 &own,
                 Some(&host_game),
                 self.link_session.room.remote_start,
@@ -3249,13 +3236,13 @@ impl Session {
         } else {
             crate::cable::room_leave_packet()
         };
-        for (_, wire) in &mut self.room_wires {
+        for (_, wire) in &mut self.link_session.room_wires {
             wire.send_sync(NETPACKET_RELIABLE, &goodbye);
         }
         self.link_session.room_attached = false;
         self.link_session.link_attached = false;
         self.link_session.link_handshake = None;
-        self.room_wires.clear();
+        self.link_session.room_wires.clear();
         self.link_session.replay.clear();
         self.app.link_paired_now(false);
         self.link_session.room.announced = None;
@@ -3311,7 +3298,7 @@ impl Session {
         let step = self.link_session.grace.poll(
             now,
             self.link_session.link_attached,
-            self.link_wire.is_some(),
+            self.link_session.link_wire.is_some(),
             game.as_ref().map(|game| game.rom),
             self.link_session.peer_game.is_some(),
         );
@@ -3357,7 +3344,7 @@ impl Session {
             return;
         }
         let (utc, offset_min) = self.app.clock_sync_payload();
-        let Some(wire) = self.link_wire.as_mut() else {
+        let Some(wire) = self.link_session.link_wire.as_mut() else {
             return;
         };
         let packet = self.link_session.clock.packet(utc, offset_min);
@@ -3369,7 +3356,7 @@ impl Session {
     /// Answer the peer's invitation with one of the refusals.
     fn refuse_follow(&mut self, reason: crate::cable::FollowRefusal) {
         self.app.clear_follow();
-        if let Some(wire) = self.link_wire.as_mut() {
+        if let Some(wire) = self.link_session.link_wire.as_mut() {
             wire.send(NETPACKET_RELIABLE, &crate::cable::refuse_packet(reason));
         }
         crate::link_log::debug(format!("link: refused to follow ({reason:?})"));
@@ -3502,20 +3489,20 @@ impl Session {
         match self
             .link_session
             .control
-            .keepalive(now, self.link_session.link_attached, self.link_wire.is_some())
+            .keepalive(now, self.link_session.link_attached, self.link_session.link_wire.is_some())
         {
             Keepalive::Quiet => {
                 crate::link_log::warn(format!(
                     "link: the peer went quiet after {} ms",
                     self.link_session.control.quiet_for(now).as_millis()
                 ));
-                self.link_wire = None;
+                self.link_session.link_wire = None;
                 self.link_session.peer_game = None;
                 self.link_session.announcer.reset();
                 self.app.peer_lost();
             }
             Keepalive::Ping => {
-                if let Some(wire) = self.link_wire.as_mut() {
+                if let Some(wire) = self.link_session.link_wire.as_mut() {
                     wire.send(NETPACKET_RELIABLE, &crate::cable::ping_packet());
                     self.link_session.control.ping_sent(now);
                 }
@@ -3525,13 +3512,13 @@ impl Session {
     }
     /// Tell the peer which cart this side is running.
     fn announce(&mut self, game: &crate::cable::GameStart) {
-        if self.link_wire.is_none() {
+        if self.link_session.link_wire.is_none() {
             return;
         }
         let Some(packet) = self.link_session.announcer.packet_for(game) else {
             return;
         };
-        if let Some(wire) = self.link_wire.as_mut() {
+        if let Some(wire) = self.link_session.link_wire.as_mut() {
             wire.send(NETPACKET_RELIABLE, &packet);
         }
         crate::link_log::debug(format!(
@@ -3548,16 +3535,16 @@ impl Session {
         // The joiner may have started its clock from a sleep since the session
         // opened; re-share it with every attach while the socket is still here.
         self.send_time_sync();
-        let Some(wire) = self.link_wire.take() else {
+        let Some(wire) = self.link_session.link_wire.take() else {
             return;
         };
         let Some(emu) = &self.emu else {
-            self.link_wire = Some(wire);
+            self.link_session.link_wire = Some(wire);
             return;
         };
         // Frames the peer sent while we were still in the session window (its
         // hello, its ready, the first masks) go in front of the live socket.
-        let pending = std::mem::take(&mut self.pending_wire);
+        let pending = std::mem::take(&mut self.link_session.pending_wire);
         let wire: Box<dyn LinkChannel> = if pending.is_empty() {
             wire
         } else {
@@ -3621,7 +3608,7 @@ impl Session {
         if self.link_session.link_attached {
             if let Some(emu) = &self.emu {
                 match emu.release_transport() {
-                    Some(wire) => self.link_wire = Some(wire),
+                    Some(wire) => self.link_session.link_wire = Some(wire),
                     // A room holds its wires inside the runtime, never in the
                     // transport slot: an empty answer there is normal.
                     None if self.link_session.room_attached => {}
@@ -3632,7 +3619,7 @@ impl Session {
                         crate::link_log::warn(
                             "link: the transport did not come back on detach; the session is gone",
                         );
-                        self.link_wire = None;
+                        self.link_session.link_wire = None;
                         self.app.peer_lost();
                     }
                 }
@@ -3642,7 +3629,7 @@ impl Session {
         }
         self.link_session.link_handshake = None;
         self.link_session.attached_at = None;
-        self.pending_wire.clear();
+        self.link_session.pending_wire.clear();
         self.link_session.grace.wire_returned(Instant::now());
         self.link_session.peer_game = None;
         self.link_session.announcer.reset();
@@ -3650,7 +3637,7 @@ impl Session {
         self.app.set_peer_game(None);
         self.app.link_paired_now(false);
         if tell_peer {
-            if let Some(wire) = self.link_wire.as_mut() {
+            if let Some(wire) = self.link_session.link_wire.as_mut() {
                 wire.send(NETPACKET_RELIABLE, &crate::cable::game_end_packet());
             }
         }
@@ -3660,7 +3647,7 @@ impl Session {
     fn pump_link(&mut self) {
         let mut frames = Vec::new();
         let mut closed = false;
-        if let Some(wire) = self.link_wire.as_mut() {
+        if let Some(wire) = self.link_session.link_wire.as_mut() {
             while let Some(frame) = wire.try_recv() {
                 frames.push(frame);
             }
@@ -3689,7 +3676,7 @@ impl Session {
             }
         }
         if closed {
-            self.link_wire = None;
+            self.link_session.link_wire = None;
             self.link_session.announcer.reset();
             self.app.peer_lost();
         }
@@ -3704,11 +3691,11 @@ impl Session {
         // prime (and the retry then glued two partial states together).
         const MAX_FRAMES: usize = 512;
         const MAX_BYTES: usize = 4 * 1024 * 1024;
-        let bytes: usize = self.pending_wire.iter().map(Vec::len).sum();
-        if self.pending_wire.len() >= MAX_FRAMES || bytes + frame.len() > MAX_BYTES {
+        let bytes: usize = self.link_session.pending_wire.iter().map(Vec::len).sum();
+        if self.link_session.pending_wire.len() >= MAX_FRAMES || bytes + frame.len() > MAX_BYTES {
             return;
         }
-        self.pending_wire.push(frame.to_vec());
+        self.link_session.pending_wire.push(frame.to_vec());
     }
 
     fn link_control(&mut self, frame: &[u8]) {
@@ -3757,7 +3744,7 @@ impl Session {
                 ));
             }
             Some(ControlFrame::Ping) => {
-                if let Some(wire) = self.link_wire.as_mut() {
+                if let Some(wire) = self.link_session.link_wire.as_mut() {
                     wire.send(NETPACKET_RELIABLE, &linkplay::session::pong_reply());
                 }
             }

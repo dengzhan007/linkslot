@@ -26,11 +26,23 @@ use crate::session::room_buffer::RoomReplayBuffer;
 use crate::session::room_state::RoomBook;
 use crate::session::roster::RoomBroadcasts;
 use crate::session::timing::ArmClock;
+use crate::transport::Channel;
 
-/// LinkPlay-owned session-window state machines.
+/// LinkPlay-owned session-window state machines, sockets and pre-attach frames.
 ///
-/// Not Clone/Debug: the pending handshake holders own boxed channel wires.
+/// Not Clone/Debug: the pending handshake holders and the session wires own
+/// boxed channel connections.
 pub struct Session {
+    /// The open session socket between games (pair cable or netpacket); `None`
+    /// while a running game holds it.
+    pub link_wire: Option<Box<dyn Channel>>,
+    /// Room wires while a four-pad room is being assembled. The pair-wise
+    /// `link_wire` stays untouched, so the 2P path cannot see them.
+    pub room_wires: Vec<(u8, Box<dyn Channel>)>,
+    /// Cable frames that arrived before a game attached: the hand-over must
+    /// replay them, or a hello sent a moment early is lost and a
+    /// Famicom/SFC/MD pair never starts.
+    pub pending_wire: Vec<Vec<u8>>,
     /// Incoming control-frame classification + 1 s ping / 5 s silence keepalive.
     pub control: LinkControl,
     /// Last announced `(rom, core)`; sends `GAME_START` only on change.
@@ -107,6 +119,9 @@ impl Session {
             replay: RoomReplayBuffer::new(),
             preview: PreviewSeats::new(),
             arm: ArmClock::new(now),
+            link_wire: None,
+            room_wires: Vec::new(),
+            pending_wire: Vec::new(),
             link_attached: false,
             room_attached: false,
             link_handshake: None,
@@ -168,6 +183,10 @@ mod tests {
             session.grace.poll(now, false, true, Some([7; 32]), false),
             crate::session::grace::GraceStep::WaitingForAnnounce
         );
+        // No socket, room wire or pre-attach frame yet.
+        assert!(session.link_wire.is_none());
+        assert!(session.room_wires.is_empty());
+        assert!(session.pending_wire.is_empty());
         // No runtime attached, no handshake pending, no hint logged yet.
         assert!(!session.link_attached && !session.room_attached);
         assert!(session.link_handshake.is_none() && session.attached_at.is_none());
@@ -191,6 +210,31 @@ mod tests {
         assert!(session.refused_rom.is_none() && session.following.is_none());
         assert!(session.core_noted.is_none());
         assert!(session.ended_rom.is_none() && session.ended_at.is_none());
+    }
+
+    #[test]
+    fn the_session_owns_its_channel_wires_and_pre_attach_frames() {
+        use crate::transport::loopback::LoopbackLink;
+        let now = Instant::now();
+        let mut session = Session::new(now);
+        let mut pair = LoopbackLink::default();
+        pair.send(0, b"hi");
+        session.link_wire = Some(Box::new(pair));
+        assert_eq!(
+            session.link_wire.as_mut().and_then(|wire| wire.try_recv()),
+            Some(b"hi".to_vec())
+        );
+        let mut room = LoopbackLink::default();
+        room.send(0, b"room");
+        session.room_wires.push((2, Box::new(room)));
+        assert_eq!(session.room_wires.len(), 1);
+        assert_eq!(session.room_wires[0].0, 2);
+        session.pending_wire.push(b"early".to_vec());
+        assert_eq!(session.pending_wire.len(), 1);
+        session.pending_wire.clear();
+        session.room_wires.clear();
+        session.link_wire = None;
+        assert!(session.link_wire.is_none() && session.room_wires.is_empty());
     }
 
     #[test]
