@@ -286,9 +286,8 @@ struct CrossAttempt {
     pair: crate::link_trust::PairId,
     own: String,
     peer: String,
-    attached_at: Instant,
-    first_data_ms: Option<u64>,
-    last_bytes: (u64, u64),
+    /// LinkPlay evidence clock: first-data latency, last byte counters, outcome.
+    evidence: linkplay::session::cross::CrossEvidence,
 }
 
 impl Session {
@@ -2763,9 +2762,7 @@ impl Session {
             pair,
             own: own.name.clone(),
             peer: peer.name.clone(),
-            attached_at: Instant::now(),
-            first_data_ms: None,
-            last_bytes: (0, 0),
+            evidence: linkplay::session::cross::CrossEvidence::start(Instant::now()),
         });
         crate::link_log::debug(format!(
             "link: cross-version attached own={:?} peer={:?} verified={verified}",
@@ -2792,10 +2789,7 @@ impl Session {
         let Some(cross) = &mut self.cross else {
             return;
         };
-        cross.last_bytes = (rx, tx);
-        if cross.first_data_ms.is_none() && total > 0 {
-            let ms = cross.attached_at.elapsed().as_millis() as u64;
-            cross.first_data_ms = Some(ms);
+        if let Some(ms) = cross.evidence.observe(Instant::now(), rx, tx) {
             crate::link_log::debug(format!(
                 "link: cross-version first game data after {ms} ms (rx={rx} tx={tx})"
             ));
@@ -2811,30 +2805,24 @@ impl Session {
             .emu
             .as_ref()
             .map(EmuHandle::link_bytes)
-            .unwrap_or(cross.last_bytes);
-        let bytes = last.0.saturating_add(last.1);
-        let secs = cross.attached_at.elapsed().as_secs();
-        let outcome = if bytes > 0 {
-            crate::link_trust::Outcome::Data
-        } else if secs < 2 {
-            crate::link_trust::Outcome::Network
-        } else {
-            crate::link_trust::Outcome::NoData
-        };
+            .unwrap_or(cross.evidence.last_bytes());
+        let result = cross.evidence.finish(Instant::now(), last.0, last.1);
         self.app.set_link_cross(false, false);
         self.app.set_link_data(crate::app::LinkDataState::Unknown);
         self.app.finish_cross(
             &cross.pair,
             &cross.own,
             &cross.peer,
-            outcome,
-            bytes,
-            secs,
-            cross.first_data_ms.unwrap_or(0),
+            result.outcome,
+            result.bytes,
+            result.secs,
+            result.first_data_ms,
         );
         crate::link_log::debug(format!(
-            "link: cross-version ended outcome={} bytes={bytes} secs={secs}",
-            outcome.as_str()
+            "link: cross-version ended outcome={} bytes={} secs={}",
+            result.outcome.as_str(),
+            result.bytes,
+            result.secs
         ));
     }
     /// Assemble a four-pad room and, once everyone is on the same cart, hand
