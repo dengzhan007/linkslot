@@ -2660,14 +2660,14 @@ impl Session {
         own: &crate::cable::GameStart,
         peer: &crate::cable::GameStart,
     ) -> bool {
-        self.app.platform() == Platform::Gba
-            && self.app.core() == Core::Gpsp
-            && self.app.link_kind() == LinkKind::Cable
-            && own.platform == peer.platform
-            && own.core == peer.core
-            && own.rom != peer.rom
+        linkplay::session::cross::cross_candidate(
+            self.app.platform() == Platform::Gba,
+            self.app.core() == Core::Gpsp,
+            self.app.link_kind(),
+            own,
+            peer,
+        )
     }
-
     fn cross_pair(
         own: &crate::cable::GameStart,
         peer: &crate::cable::GameStart,
@@ -2686,52 +2686,46 @@ impl Session {
             return false;
         }
         let pair = Self::cross_pair(own, &peer);
-        match self.app.link_trust().policy() {
-            crate::link_trust::Policy::Off => false,
-            crate::link_trust::Policy::Auto => {
-                if self.app.cross_verdict(&pair) == Some(crate::link_trust::Verdict::Blocked) {
-                    if self.cross_noted != Some(peer.rom) {
-                        self.cross_noted = Some(peer.rom);
-                        crate::link_log::debug(
-                            "link: cross-version pair is blocked; keeping the same-cart rules",
-                        );
-                    }
-                    false
-                } else {
-                    self.attach_cross(own, &peer);
-                    true
+        use linkplay::session::cross::CrossDecision;
+        let decision = linkplay::session::cross::decide_cross(
+            self.app.link_trust().policy(),
+            self.app.cross_verdict(&pair),
+            self.app.link_ask_pending(),
+        );
+        match decision {
+            CrossDecision::Skip => false,
+            CrossDecision::BlockedSilently => {
+                if self.cross_noted != Some(peer.rom) {
+                    self.cross_noted = Some(peer.rom);
+                    crate::link_log::debug(
+                        "link: cross-version pair is blocked; keeping the same-cart rules",
+                    );
                 }
+                false
             }
-            crate::link_trust::Policy::Ask => {
-                if self.app.link_ask_pending() {
-                    return true;
-                }
-                match self.app.cross_verdict(&pair) {
-                    Some(crate::link_trust::Verdict::Allowed) => {
-                        self.attach_cross(own, &peer);
-                        true
-                    }
-                    Some(crate::link_trust::Verdict::Blocked) => {
-                        self.app.ask_cross_blocked(&pair, &own.name, &peer.name);
-                        true
-                    }
-                    Some(crate::link_trust::Verdict::Pending) => {
-                        self.app.ask_cross_pending(&pair, &own.name, &peer.name);
-                        true
-                    }
-                    None => {
-                        self.app.ask_cross(
-                            &own.name,
-                            &peer.name,
-                            self.app.link_client_id() == Some(0),
-                        );
-                        true
-                    }
-                }
+            CrossDecision::Attach => {
+                self.attach_cross(own, &peer);
+                true
+            }
+            CrossDecision::AlreadyAsking => true,
+            CrossDecision::AskPending => {
+                self.app.ask_cross_pending(&pair, &own.name, &peer.name);
+                true
+            }
+            CrossDecision::AskBlocked => {
+                self.app.ask_cross_blocked(&pair, &own.name, &peer.name);
+                true
+            }
+            CrossDecision::AskNew => {
+                self.app.ask_cross(
+                    &own.name,
+                    &peer.name,
+                    self.app.link_client_id() == Some(0),
+                );
+                true
             }
         }
     }
-
     /// The player answered (or a question timed out).  "Continue" attaches and
     /// "Cancel" tells the peer with the ordinary `Declined` refusal, which even
     /// an older build understands.
