@@ -31,6 +31,16 @@ pub enum DetachWire {
     Lost,
 }
 
+/// Outcome of feeding one raw frame to the session's control classifier.
+#[derive(Debug)]
+pub struct ControlInbound {
+    /// The classified control frame (`None` for a non-control frame).
+    pub frame: Option<crate::session::ControlFrame>,
+    /// This was the first frame proving the peer is a session too (for the
+    /// caller's one-time log).
+    pub first_from_session_peer: bool,
+}
+
 /// What the frontend still has to do after `Session::handle_room_assembly_frame`
 /// consumed one room-assembly frame's session-window bookkeeping.
 #[derive(Debug)]
@@ -1010,6 +1020,32 @@ impl Session {
         let agrees = own.is_some_and(|own| own.agrees(start));
         self.peer_game = Some(start.clone());
         agrees
+    }
+
+    /// The peer ended its game on the session wire (`GAME_END`): remember
+    /// which cart ended and when, stop following it and forget the peer game.
+    /// The caller notifies its app and detaches when attached.
+    pub fn note_peer_ended(&mut self, now: Instant) {
+        self.ended_rom = self.peer_game.as_ref().map(|peer| peer.rom);
+        self.ended_at = Some(now);
+        self.following = None;
+        self.peer_game = None;
+    }
+
+    /// Classify one raw control frame at `now` with `LinkControl::on_frame`.
+    /// A classified `PING` is answered with `PONG` on the pair wire right here
+    /// (when a wire exists); the caller only logs and reacts to the returned
+    /// classification (the control layer never repeats the reply).
+    pub fn handle_control_frame(&mut self, frame: &[u8], now: Instant) -> ControlInbound {
+        let classified = self.control.on_frame(frame, now);
+        let first = self.grace.peer_spoke();
+        if matches!(classified, Some(crate::session::ControlFrame::Ping)) {
+            self.send_pong();
+        }
+        ControlInbound {
+            frame: classified,
+            first_from_session_peer: first,
+        }
     }
 
     /// Answer a session-window `PING` on the pair wire with `PONG` (when a
@@ -2034,6 +2070,66 @@ mod tests {
         assert!(session.room.remote_start);
         session.note_remote_start();
         assert!(session.room.remote_start);
+    }
+
+    #[test]
+    fn a_peer_end_remembers_the_ended_cart_and_forgets_follow_and_peer_game() {
+        let t0 = Instant::now();
+        let mut session = Session::new(t0);
+        let mut peer = game();
+        peer.rom = [9; 32];
+        session.peer_game = Some(peer.clone());
+        session.following = Some([9; 32]);
+        let now = t0 + Duration::from_secs(3);
+        session.note_peer_ended(now);
+        assert_eq!(session.ended_rom, Some([9; 32]));
+        assert_eq!(session.ended_at, Some(now));
+        assert!(session.following.is_none());
+        assert!(session.peer_game.is_none());
+        // With no peer game known only the time is remembered.
+        let mut fresh = Session::new(t0);
+        fresh.note_peer_ended(now);
+        assert!(fresh.ended_rom.is_none());
+        assert_eq!(fresh.ended_at, Some(now));
+    }
+
+    #[test]
+    fn control_frames_are_classified_and_a_ping_is_answered_inside_the_handler() {
+        use crate::session::ControlFrame;
+        let now = Instant::now();
+        let mut session = Session::new(now);
+        // PING on a wire: classified, the first session-peer frame is flagged
+        // and one PONG is already queued on the pair wire.
+        session.link_wire = Some(Box::new(LoopbackLink::default()));
+        let ping = session.handle_control_frame(&ping_packet(), now);
+        assert!(matches!(ping.frame, Some(ControlFrame::Ping)));
+        assert!(ping.first_from_session_peer);
+        {
+            let wire = session.link_wire.as_mut().unwrap();
+            assert_eq!(wire.try_recv(), Some(crate::session::pong_reply().to_vec()));
+            assert_eq!(wire.try_recv(), None);
+        }
+        // A second PING is answered again but is no longer the first peer frame.
+        let again = session.handle_control_frame(&ping_packet(), now);
+        assert!(matches!(again.frame, Some(ControlFrame::Ping)));
+        assert!(!again.first_from_session_peer);
+        assert_eq!(
+            session.link_wire.as_mut().unwrap().try_recv(),
+            Some(crate::session::pong_reply().to_vec())
+        );
+
+        // GAME_START is classified without any automatic wire traffic; the
+        // caller decides to reply with its own announcement.
+        let start = session.handle_control_frame(&game_start_packet(&game()), now);
+        match start.frame {
+            Some(ControlFrame::GameStart(got)) => assert_eq!(got, game()),
+            other => panic!("unexpected {other:?}"),
+        }
+        assert_eq!(session.link_wire.as_mut().unwrap().try_recv(), None);
+        // Non-control traffic yields None.
+        let none = session.handle_control_frame(&encode(3, 0x0f0f), now);
+        assert!(none.frame.is_none());
+        assert!(!none.first_from_session_peer);
     }
 
     #[test]

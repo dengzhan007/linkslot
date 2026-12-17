@@ -7,7 +7,7 @@ use slot_gfx::Compositor;
 use slot_input::{
     Action, Btn, Gestures, Millis, RawEvent, SourceEvent, SourceId, SourceInfo, SourcedEvent,
 };
-use slot_retro::{LinkChannel, Rumble, NETPACKET_RELIABLE};
+use slot_retro::{LinkChannel, Rumble};
 use slot_store::{
     ControllerId, ControllerRegistry, Controls, Core, Platform, PlayerSlot, Shortcut, ShortcutKeys,
 };
@@ -3381,8 +3381,10 @@ impl Session {
         }
     }
     fn link_control(&mut self, frame: &[u8]) {
-        let classified = self.link_session.control.on_frame(frame, Instant::now());
-        if self.link_session.grace.peer_spoke() {
+        let inbound = self
+            .link_session
+            .handle_control_frame(frame, Instant::now());
+        if inbound.first_from_session_peer {
             crate::link_log::debug(format!(
                 "link: the peer is a session too (first frame {} bytes)",
                 frame.len()
@@ -3391,8 +3393,11 @@ impl Session {
         // Session-layer control frames are classified by LinkPlay
         // (`linkplay::session::control`); the UI/policy reactions stay here.
         use linkplay::session::ControlFrame;
+        let Some(classified) = inbound.frame else {
+            return;
+        };
         match classified {
-            Some(ControlFrame::GameStart(start)) => {
+            ControlFrame::GameStart(start) => {
                 // A refusal sticks to that cart only: a new game reopens the
                 // question, the same one does not nag on every announce.
                 let own = self.current_game();
@@ -3414,15 +3419,13 @@ impl Session {
                     crate::rom_id::digest_hex(&start.rom)
                 ));
             }
-            Some(ControlFrame::Ping) => {
-                self.link_session.send_pong();
-            }
-            Some(ControlFrame::Pong) => {}
-            Some(ControlFrame::Refused(reason)) => {
+            ControlFrame::Ping => {}
+            ControlFrame::Pong => {}
+            ControlFrame::Refused(reason) => {
                 crate::link_log::debug(format!("link: peer refused a follow ({reason:?})"));
                 self.app.link_refused(reason);
             }
-            Some(ControlFrame::TimeSync { utc, offset_min }) => {
+            ControlFrame::TimeSync { utc, offset_min } => {
                 if self.app.link_client_id() != Some(0) {
                     crate::link_log::debug(format!(
                         "link: clock taken from the host utc={utc} offset={offset_min}"
@@ -3430,18 +3433,14 @@ impl Session {
                     self.app.apply_clock_sync(utc, offset_min);
                 }
             }
-            Some(ControlFrame::PeerEnded) => {
+            ControlFrame::PeerEnded => {
                 crate::link_log::debug("link: peer ended its game");
-                self.link_session.ended_rom = self.link_session.peer_game.as_ref().map(|peer| peer.rom);
-                self.link_session.ended_at = Some(Instant::now());
-                self.link_session.following = None;
-                self.link_session.peer_game = None;
+                self.link_session.note_peer_ended(Instant::now());
                 self.app.set_peer_game(None);
                 if self.link_session.link_attached {
                     self.detach_link(false);
                 }
             }
-            None => {}
         }
     }
     /// Hold both ends until the cable is armed, then let them run.
