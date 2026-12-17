@@ -207,9 +207,7 @@ pub struct Session {
     /// Session-window control state: incoming control-frame classification and
     /// the keepalive clock (LinkPlay `LinkControl`).
     link_control: linkplay::session::LinkControl,
-    /// When the session took the socket back, so an older peer that never
-    /// announces still gets the old "attach and let the hello decide" path.
-    wire_since: Option<Instant>,
+
     /// A cart this side already said no to (or could not find), so the peer's
     /// repeated announce does not reopen the question every frame.
     refused_rom: Option<Digest>,
@@ -227,11 +225,9 @@ pub struct Session {
     waiting_noted: Option<Digest>,
     /// The pause reason last logged, so sync_speed only speaks on change.
     speed_note: Option<&'static str>,
-    /// Whether the peer has ever spoken on this socket: a session from this
-    /// version pings and announces, an old one says nothing at all.
-    peer_alive: bool,
-    /// The game we announced last, so a new game restarts the grace period.
-    game_seen: Option<Digest>,
+    /// Old-peer grace: peer-spoke flag, last game seen and the grace timer
+    /// (LinkPlay `OldPeerGrace`).
+    old_peer_grace: linkplay::session::grace::OldPeerGrace,
     /// The host sends its clock once per socket and once per attach.
     /// Host clock-sharing gate: once per socket (LinkPlay `ClockShare`).
     clock_share: linkplay::session::clock::ClockShare,
@@ -354,7 +350,7 @@ impl Session {
             core_noted: None,
             announcer: linkplay::session::Announcer::new(),
             link_control: linkplay::session::LinkControl::new(Instant::now()),
-            wire_since: None,
+            old_peer_grace: linkplay::session::grace::OldPeerGrace::new(),
             refused_rom: None,
             cross: None,
             cross_refused: None,
@@ -362,8 +358,7 @@ impl Session {
             solo_noted: None,
             waiting_noted: None,
             speed_note: None,
-            peer_alive: false,
-            game_seen: None,
+
             clock_share: linkplay::session::clock::ClockShare::new(),
             following: None,
             ended_rom: None,
@@ -1589,15 +1584,14 @@ impl Session {
         self.peer_game = None;
         self.app.set_peer_game(None);
         self.announcer.reset();
-        self.peer_alive = false;
-        self.game_seen = None;
+
         self.clock_share.reset();
         self.following = None;
         self.ended_rom = None;
         self.ended_at = None;
         self.pending_wire.clear();
         self.attached_at = None;
-        self.wire_since = Some(Instant::now());
+        self.old_peer_grace = linkplay::session::grace::OldPeerGrace::socket_opened(Instant::now());
         // The keepalive clock starts when there is a socket to keep alive, not
         // when the app booted: a device that has been on the shelf for a minute
         // must not call a fresh peer silent.
@@ -3490,55 +3484,51 @@ impl Session {
     /// session existed. The cable's own hello and the BIOS/state checks still
     /// decide whether the pair can run.
     fn attach_without_announce(&mut self) {
-        if self.link_attached || self.link_wire.is_none() {
-            return;
+        use linkplay::session::grace::GraceStep;
+        let now = Instant::now();
+        let game = self.current_game();
+        let step = self.old_peer_grace.poll(
+            now,
+            self.link_attached,
+            self.link_wire.is_some(),
+            game.as_ref().map(|game| game.rom),
+            self.peer_game.is_some(),
+        );
+        match step {
+            GraceStep::Idle | GraceStep::Waiting => {}
+            GraceStep::WaitingForAnnounce => {
+                if let Some(game) = game.as_ref() {
+                    crate::link_log::debug(format!(
+                        "link: waiting for the peer to announce {:?} (old-peer grace)",
+                        game.name
+                    ));
+                }
+                return;
+            }
+            GraceStep::Expired { waited } => {
+                let Some(game) = game else {
+                    return;
+                };
+                // This path is only reachable for a peer that completed LINK_MODE /
+                // LINK_JOIN, so the cart check it skips cannot be "an old peer without
+                // a hello".  Log enough to tell "nothing arrived" from "frames arrived
+                // but none of them was a GAME_START": the 2026-12-05 GBA pair took this
+                // path on both ends within 1.5 s although both sides announced.
+                crate::link_log::warn(format!(
+                    "link: the peer never announced, attaching anyway (grace {} ms, last frame {} ms ago, wire {} ms, phase {:?}, client {})",
+                    waited.as_millis(),
+                    self.link_control.quiet_for(now).as_millis(),
+                    self.old_peer_grace
+                        .since_elapsed(now)
+                        .unwrap_or_default()
+                        .as_millis(),
+                    self.app.phase(),
+                    self.app.link_client_id().unwrap_or(0),
+                ));
+                self.attach_link(&game);
+            }
         }
-        // A peer from this version pings and will announce its game: wait for
-        // it rather than guessing. Only a silent peer (an older build) gets
-        // the blind hand-over, after a grace period measured from *this*
-        // game's start, not from when the socket opened.
-        if self.peer_alive {
-            return;
-        }
-        let Some(game) = self.current_game() else {
-            self.game_seen = None;
-            return;
-        };
-        if self.game_seen != Some(game.rom) {
-            self.game_seen = Some(game.rom);
-            self.wire_since = Some(Instant::now());
-            crate::link_log::debug(format!(
-                "link: waiting for the peer to announce {:?} (old-peer grace)",
-                game.name
-            ));
-            return;
-        }
-        if self.peer_game.is_some() {
-            return;
-        }
-        let Some(since) = self.wire_since else {
-            self.wire_since = Some(Instant::now());
-            return;
-        };
-        if since.elapsed() < Duration::from_millis(1500) {
-            return;
-        }
-        // This path is only reachable for a peer that completed LINK_MODE /
-        // LINK_JOIN, so the cart check it skips cannot be "an old peer without
-        // a hello".  Log enough to tell "nothing arrived" from "frames arrived
-        // but none of them was a GAME_START": the 2026-12-05 GBA pair took this
-        // path on both ends within 1.5 s although both sides announced.
-        crate::link_log::warn(format!(
-            "link: the peer never announced, attaching anyway (grace {} ms, last frame {} ms ago, wire {} ms, phase {:?}, client {})",
-            since.elapsed().as_millis(),
-            self.link_control.quiet_for(Instant::now()).as_millis(),
-            self.wire_since.map(|at| at.elapsed().as_millis()).unwrap_or(0),
-            self.app.phase(),
-            self.app.link_client_id().unwrap_or(0),
-        ));
-        self.attach_link(&game);
     }
-
     /// The host shares its clock; the joiner takes it.
     fn send_time_sync(&mut self) {
         if !self.clock_share.due(self.app.link_client_id() == Some(0)) {
@@ -3831,7 +3821,7 @@ impl Session {
         self.link_handshake = None;
         self.attached_at = None;
         self.pending_wire.clear();
-        self.wire_since = Some(Instant::now());
+        self.old_peer_grace.wire_returned(Instant::now());
         self.peer_game = None;
         self.announcer.reset();
         self.app.set_link_game(None);
@@ -3901,8 +3891,7 @@ impl Session {
 
     fn link_control(&mut self, frame: &[u8]) {
         let classified = self.link_control.on_frame(frame, Instant::now());
-        if !self.peer_alive {
-            self.peer_alive = true;
+        if self.old_peer_grace.peer_spoke() {
             crate::link_log::debug(format!(
                 "link: the peer is a session too (first frame {} bytes)",
                 frame.len()
