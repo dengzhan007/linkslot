@@ -196,8 +196,8 @@ pub struct Session {
     /// Last state-hand-over progress seen, and when it last moved.  A pair's
     /// pause is kept alive while a 1 MB hand-over is still moving; only a
     /// stalled transfer (or a transfer that never arms at all) is dropped.
-    link_state_seen: u64,
-    link_state_at: Instant,
+    /// Pair hand-over progress/stall clock (LinkPlay `ArmClock`).
+    arm_clock: linkplay::session::timing::ArmClock,
     /// The game the other side announced, and the one we announced last.
     peer_game: Option<crate::cable::GameStart>,
     /// The last same-cart/different-core pair already warned about.
@@ -343,8 +343,7 @@ impl Session {
             pending_seat: None,
             link_attached: false,
             link_handshake: None,
-            link_state_seen: 0,
-            link_state_at: Instant::now(),
+            arm_clock: linkplay::session::timing::ArmClock::new(Instant::now()),
             run_marker: None,
             peer_game: None,
             core_noted: None,
@@ -3215,34 +3214,34 @@ impl Session {
                 self.room_join_at = Some(Instant::now());
             }
             let peers = self.app.room_peers().to_vec();
-            let mut ready = Vec::new();
-            let mut keep = Vec::new();
-            for (seat, wire) in self.room_wires.drain(..) {
-                let agrees = peers
-                    .iter()
-                    .find(|peer| peer.seat == seat)
-                    .is_some_and(|peer| {
-                        peer.ready && peer.game.as_ref().is_some_and(|game| own.agrees(game))
-                    });
-                if agrees {
-                    ready.push((seat, wire));
-                } else {
-                    keep.push((seat, wire));
+            let wires = std::mem::take(&mut self.room_wires);
+            let (mut ready, keep) = linkplay::session::room_wire::partition_room_wires(
+                wires,
+                |seat| {
+                    peers
+                        .iter()
+                        .find(|peer| peer.seat == seat)
+                        .is_some_and(|peer| {
+                            peer.ready && peer.game.as_ref().is_some_and(|game| own.agrees(game))
+                        })
+                },
+            );
+            use linkplay::session::room_wire::RoomStartGate;
+            match linkplay::session::room_wire::room_start_gate(
+                ready.len(),
+                keep.len(),
+                self.room_join_at.map(|at| at.elapsed()),
+            ) {
+                RoomStartGate::WaitForReady => {
+                    self.room_wires = keep;
+                    return;
                 }
-            }
-            if ready.is_empty() {
-                self.room_wires = keep;
-                return;
-            }
-            // Give the other connected seats a moment to announce the same
-            // cart; otherwise the first reply would start a one-player room.
-            let waited = self
-                .room_join_at
-                .is_some_and(|at| at.elapsed() >= Duration::from_millis(750));
-            if !keep.is_empty() && !waited {
-                self.room_wires = keep;
-                self.room_wires.extend(ready);
-                return;
+                RoomStartGate::WaitForSeats => {
+                    self.room_wires = keep;
+                    self.room_wires.extend(ready);
+                    return;
+                }
+                RoomStartGate::Start => {}
             }
             self.room_wires = keep;
             self.room_join_at = None;
@@ -3753,8 +3752,7 @@ impl Session {
             // The hand-over's progress clock starts here.  A transfer that is
             // still moving keeps the pause; one that never moves is dropped by
             // `poll_handshake` after a short grace.
-            self.link_state_seen = emu.link_state_progress();
-            self.link_state_at = Instant::now();
+            self.arm_clock.restart(Instant::now(), emu.link_state_progress());
             // Both ends hold still until the pair is armed; running earlier
             // would leave the joiner a few frames behind.
             self.link_handshake = Some(Instant::now());
@@ -4028,11 +4026,7 @@ impl Session {
         // matters is "state is no longer moving", with a hard cap so a corrupt
         // transfer that keeps being resent cannot loop forever.
         let progress = emu.link_state_progress();
-        if progress != self.link_state_seen {
-            self.link_state_seen = progress;
-            self.link_state_at = Instant::now();
-        }
-        let stalled = self.link_state_at.elapsed();
+        let stalled = self.arm_clock.stalled_for(Instant::now(), progress);
         if !pair_arm_expired(since.elapsed(), stalled) {
             return;
         }

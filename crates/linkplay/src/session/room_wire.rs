@@ -6,6 +6,8 @@
 //! else is cable traffic (HELLO/state chunks/first pads) held for the runtime.
 
 use crate::proto::v1::*;
+use std::time::Duration;
+
 use crate::transport::Channel;
 
 /// One packet decoded from a room assembly wire.
@@ -116,6 +118,59 @@ pub fn scan_seat(wire: &mut dyn Channel, budget: &mut usize) -> Vec<SeatEvent> {
         }
     }
     events
+}
+/// Grace for the other connected seats to announce the same cart once a first
+/// seat is ready, before the host starts the room with only the ready seats.
+pub const ROOM_START_GRACE: Duration = Duration::from_millis(750);
+
+/// Whether the host can start the room now.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum RoomStartGate {
+    /// No seat is ready with the host's cart yet: keep collecting.
+    WaitForReady,
+    /// Some seats are ready but others are still announcing: wait a bit longer.
+    WaitForSeats,
+    /// Start the room with the ready seats; the others are left behind.
+    Start,
+}
+
+/// Decide whether the host can start the room: `ready` seats agreed on the
+/// host's cart, `waiting` did not (yet), and `since_first_peer` is how long
+/// the host has had a connected peer to collect round (`room_join_at`).
+pub fn room_start_gate(
+    ready: usize,
+    waiting: usize,
+    since_first_peer: Option<Duration>,
+) -> RoomStartGate {
+    if ready == 0 {
+        return RoomStartGate::WaitForReady;
+    }
+    let waited = since_first_peer.is_some_and(|since| since >= ROOM_START_GRACE);
+    if waiting > 0 && !waited {
+        return RoomStartGate::WaitForSeats;
+    }
+    RoomStartGate::Start
+}
+
+/// Seat wires split into two groups (`ready`, `keep`).
+pub type RoomWireGroups<T> = (Vec<(u8, T)>, Vec<(u8, T)>);
+
+/// Split room wires into seats whose peer is ready on a cart agreeing with the
+/// host (`ready`) and the rest (`keep`), preserving order within each group.
+pub fn partition_room_wires<T>(
+    wires: Vec<(u8, T)>,
+    mut agrees: impl FnMut(u8) -> bool,
+) -> RoomWireGroups<T> {
+    let mut ready = Vec::new();
+    let mut keep = Vec::new();
+    for (seat, wire) in wires {
+        if agrees(seat) {
+            ready.push((seat, wire));
+        } else {
+            keep.push((seat, wire));
+        }
+    }
+    (ready, keep)
 }
 #[cfg(test)]
 mod tests {
@@ -297,5 +352,42 @@ mod tests {
                 capacity: 4
             }]
         );
+    }
+
+    #[test]
+    fn room_start_needs_a_ready_seat_and_waits_for_others_during_the_grace() {
+        use RoomStartGate::*;
+        assert_eq!(room_start_gate(0, 0, None), WaitForReady);
+        assert_eq!(
+            room_start_gate(0, 2, Some(Duration::from_secs(5))),
+            WaitForReady
+        );
+        // Everyone connected is ready: start immediately, no grace needed.
+        assert_eq!(room_start_gate(2, 0, None), Start);
+        // Others still announcing: wait until the grace has elapsed.
+        assert_eq!(room_start_gate(1, 1, None), WaitForSeats);
+        assert_eq!(
+            room_start_gate(1, 1, Some(Duration::from_millis(749))),
+            WaitForSeats
+        );
+        assert_eq!(
+            room_start_gate(1, 1, Some(Duration::from_millis(750))),
+            Start
+        );
+        assert_eq!(room_start_gate(1, 2, Some(Duration::from_secs(2))), Start);
+    }
+
+    #[test]
+    fn ready_and_unready_wires_are_partitioned_preserving_order() {
+        let wires = vec![(1u8, 'a'), (2, 'b'), (3, 'c'), (4, 'd')];
+        let (ready, keep) = partition_room_wires(wires.clone(), |seat| seat == 1 || seat == 3);
+        assert_eq!(ready, vec![(1, 'a'), (3, 'c')]);
+        assert_eq!(keep, vec![(2, 'b'), (4, 'd')]);
+        let (ready, keep) = partition_room_wires(wires, |_| false);
+        assert!(ready.is_empty());
+        assert_eq!(keep.len(), 4);
+        let (ready, keep) = partition_room_wires(vec![(2, 'b')], |_| true);
+        assert_eq!(ready, vec![(2, 'b')]);
+        assert!(keep.is_empty());
     }
 }
