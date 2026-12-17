@@ -118,4 +118,7 @@ mod tests {
 /// warnings and drops debug lines).
 pub fn install_linkplay_logging() {
     crate::link_log::install();
+    // The cross-version link trust file records the running frontend's build;
+    // LinkPlay must compare against this app version, not its own crate one.
+    linkplay::sync::trust::set_app_version(env!("CARGO_PKG_VERSION"));
 }

@@ -5,3 +5,4 @@
 
 pub mod lockstep;
 pub mod state;
+pub mod trust;

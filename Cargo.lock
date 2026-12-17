@@ -1217,7 +1217,9 @@ name = "linkplay"
 version = "1.4.0"
 dependencies = [
  "libc",
+ "serde",
  "tempfile",
+ "toml",
 ]
 
 [[package]]

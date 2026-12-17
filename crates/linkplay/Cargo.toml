@@ -6,6 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 description = "LinkPlay: console link-session protocol and runtime (no UI, no I/O in proto)"
 
+[dependencies]
+serde = { workspace = true }
+toml = { workspace = true }
+
 [features]
 default = []
 # Enables the on-device hotspot/radio helper (`transport::hotspot`), which
