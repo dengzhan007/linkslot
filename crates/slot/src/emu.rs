@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use crate::cable;
 use linkplay::engine::{
-    EndReason, Engine, FrameInput, Host, HostError, PauseReason, Phase, Step, WaitReason,
+    EndReason, Engine, Host, HostError, PauseReason, Phase, Step, WaitReason,
 };
 use linkplay::lockstep::LockstepEngine;
 use linkplay::room_engine::RoomEngine;
@@ -1507,8 +1507,7 @@ impl Worker {
         // A frame the engine produced on a handshake tick before the current
         // present could run it (paused handshake, speed pause): it is executed
         // on the first frame slot instead of being dropped.
-        let mut pending_frame: Option<FrameInput> = None;
-        let mut pending_frame_epoch = 0u64;
+        let mut frame_gate = linkplay::session::frame_gate::FrameGate::new();
         // Watchdog for an unarmed pair whose engine is still waiting for the
         // peer's state/ready (the engine only counts stalls after arming).
         let mut cable_watch_epoch = 0u64;
@@ -1526,10 +1525,7 @@ impl Worker {
                 self.apply(cmd, core.as_mut(), &mut transport, &mut cable, &mut room, &link);
             }
             let cable_epoch_now = self.shared.cable_epoch.load(Ordering::Relaxed);
-            if cable.is_none() || cable_epoch_now != pending_frame_epoch {
-                pending_frame = None;
-                pending_frame_epoch = cable_epoch_now;
-            }
+            frame_gate.sync_session(cable.is_some(), cable_epoch_now);
             // How far a save-state hand-over has got: bytes the host's socket
             // actually wrote, or chunks the joiner's cable accepted.  The
             // session samples this instead of a fixed clock, so a slow (but
@@ -1618,7 +1614,7 @@ impl Worker {
                     // Advance the handshake before the frame section; once armed
                     // the engine is only ticked in a frame slot so pauses do not
                     // burn its stall budget.
-                    if !ended && !engine.armed() && pending_frame.is_none() {
+                    if !ended && !engine.armed() && frame_gate.idle_for_handshake() {
                         let input = ButtonMask(self.shared.input[0].load(Ordering::Relaxed));
                         let (step, mismatch) = self.tick_cable(
                             engine,
@@ -1631,7 +1627,7 @@ impl Worker {
                             cable_mismatch = true;
                         }
                         match step {
-                            Step::RunFrame(input) => pending_frame = Some(input),
+                            Step::RunFrame(input) => frame_gate.stage(input),
                             Step::Paused(PauseReason::Resync { from_frame }) => {
                                 self.shared.link_resync.store(true, Ordering::Relaxed);
                                 crate::link_log::warn(format!(
@@ -1899,7 +1895,7 @@ impl Worker {
                         if let Some(engine) = cable.as_mut() {
                             let waited = Instant::now();
                             let mut skipped_tick = false;
-                            let step = if let Some(frame_input) = pending_frame.take() {
+                            let step = if let Some(frame_input) = frame_gate.take() {
                                 Step::RunFrame(frame_input)
                             } else if engine.status().phase == Phase::Ended {
                                 skipped_tick = true;

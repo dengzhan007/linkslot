@@ -11,6 +11,7 @@ pub mod clock;
 pub mod control;
 pub mod cross;
 pub mod follow;
+pub mod frame_gate;
 pub mod grace;
 pub mod handshake;
 pub mod keepalive;
