@@ -181,7 +181,7 @@ fn lerp_f(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
-fn target_label(target: &str) -> String {
+pub(super) fn target_label(target: &str) -> String {
     let upper = target.to_uppercase();
     if let Some(rest) = upper.strip_prefix("RG") {
         if rest.is_empty() {
@@ -196,7 +196,7 @@ fn target_label(target: &str) -> String {
     }
 }
 
-fn draw_topbar(
+pub(super) fn draw_topbar(
     c: &mut Canvas,
     text: &mut TextRenderer,
     target: &str,
@@ -605,12 +605,12 @@ fn draw_shelf(
     }
 }
 
-const GRID_TILE: f32 = 120.0;
-const GRID_GAP_X: f32 = 44.0;
-const GRID_ROW_PITCH: f32 = 142.0;
-const GRID_TOP: f32 = 180.0;
+pub(super) const GRID_TILE: f32 = 120.0;
+pub(super) const GRID_GAP_X: f32 = 44.0;
+pub(super) const GRID_ROW_PITCH: f32 = 142.0;
+pub(super) const GRID_TOP: f32 = 180.0;
 
-fn grid_geometry() -> (f32, f32) {
+pub(super) fn grid_geometry() -> (f32, f32) {
     let width = GRID_COLUMNS as f32 * GRID_TILE + (GRID_COLUMNS as f32 - 1.0) * GRID_GAP_X;
     let start_x = ((WIDTH as f32 - width) / 2.0).max(PAD_X);
     (start_x, width)
@@ -781,7 +781,7 @@ fn draw_grid_footer(
     text.draw_left_centered(c, &meta, start_x + width - meta_w, cy, 13.0, MUTED, false);
 }
 
-fn load_cover<'a>(
+pub(super) fn load_cover<'a>(
     cache: &'a mut HashMap<PathBuf, Option<DecodedImage>>,
     path: Option<&std::path::Path>,
 ) -> Option<&'a DecodedImage> {
@@ -796,7 +796,7 @@ fn load_cover<'a>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_placeholder(
+pub(super) fn draw_placeholder(
     c: &mut Canvas,
     text: &mut TextRenderer,
     title: &str,

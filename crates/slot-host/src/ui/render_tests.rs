@@ -322,3 +322,36 @@ fn platform_tabs_render_fc_arcade_and_empty_neogeo_frames() {
         assert!(s.text.has_glyph(ch), "embedded UI font lacks glyph {ch:?}");
     }
 }
+
+#[test]
+fn host_transition_assets_render_layers_and_selected_cover_rect() {
+    let tmp = TempRoot::new("transition-assets");
+    make_library(&tmp.0, false);
+    let mut s = HostSession::load(&tmp.0).unwrap();
+    assert_eq!(s.selected_cover_rect(), [64.0, 199.0, 304.0, 304.0]);
+
+    let assets = s.transition_assets(&ctx(1_700_000_000));
+    assert_eq!(assets.card.len(), (WIDTH * HEIGHT * 4) as usize);
+    assert_eq!(assets.cover.width, 480);
+    assert_eq!(assets.cover.height, 480);
+    assert_eq!(assets.cover.rgba.len(), 480 * 480 * 4);
+    // The cover layer is straight-alpha RGBA: corners are transparent, the
+    // cover centre is opaque.
+    assert_eq!(assets.cover.rgba[3], 0);
+    assert_eq!(assets.cover.rgba[2 * 4 + 3], 0);
+    let centre = ((240 * 480 + 240) * 4) as usize;
+    assert_eq!(assets.cover.rgba[centre + 3], 255);
+    // The SVG-style alpha layers carry real transparency for the GPU to blend.
+    assert!(assets.band.rgba.chunks_exact(4).any(|p| p[3] > 200));
+    assert!(assets.band.rgba.chunks_exact(4).any(|p| p[3] == 0));
+    assert_eq!(assets.percent.len(), 11);
+    assert!(assets.pill_return.width > 40);
+    assert!(assets.card.iter().any(|&v| v > 200));
+
+    // Grid view moves the selected cover rect to the tile position.
+    assert_eq!(s.handle_button(Button::ToggleView), UiEffect::Redraw);
+    let rect = s.selected_cover_rect();
+    let (start_x, _) = render::grid_geometry();
+    assert_eq!(rect[2], render::GRID_TILE);
+    assert!(rect[0] >= start_x);
+}

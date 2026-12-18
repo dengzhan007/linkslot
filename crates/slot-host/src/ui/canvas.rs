@@ -9,6 +9,9 @@ pub struct Canvas {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+    /// When true, blending preserves straight (non-premultiplied) alpha, so
+    /// drawings on a transparent canvas become a composable RGBA layer.
+    alpha_layer: bool,
 }
 
 impl Canvas {
@@ -18,6 +21,7 @@ impl Canvas {
             width,
             height,
             rgba,
+            alpha_layer: false,
         }
     }
 
@@ -30,6 +34,17 @@ impl Canvas {
             width,
             height,
             rgba,
+            alpha_layer: false,
+        }
+    }
+
+    /// Transparent layer canvas for host transition sprites (launch/exit).
+    pub fn new_layer(width: u32, height: u32) -> Self {
+        Canvas {
+            width,
+            height,
+            rgba: vec![0u8; width as usize * height as usize * 4],
+            alpha_layer: true,
         }
     }
 
@@ -52,6 +67,20 @@ impl Canvas {
             return;
         }
         let sa = u32::from(a);
+        if self.alpha_layer {
+            let inv = 255 - sa;
+            let da = u32::from(dst[3]);
+            let dst_scaled = (da * inv) / 255;
+            let out_a = sa + dst_scaled;
+            if out_a == 0 {
+                return;
+            }
+            dst[0] = ((u32::from(r) * sa + u32::from(dst[0]) * dst_scaled) / out_a) as u8;
+            dst[1] = ((u32::from(g) * sa + u32::from(dst[1]) * dst_scaled) / out_a) as u8;
+            dst[2] = ((u32::from(b) * sa + u32::from(dst[2]) * dst_scaled) / out_a) as u8;
+            dst[3] = out_a as u8;
+            return;
+        }
         let inv = 255 - sa;
         dst[0] = ((u32::from(r) * sa + u32::from(dst[0]) * inv) / 255) as u8;
         dst[1] = ((u32::from(g) * sa + u32::from(dst[1]) * inv) / 255) as u8;
@@ -472,5 +501,28 @@ mod tests {
         assert!(c.rgba[(4 * 16 + 4) * 4] > 200);
         assert!(c.rgba[(4 * 16 + 11) * 4 + 1] > 200);
         assert!(c.rgba[(11 * 16 + 4) * 4 + 2] > 200);
+    }
+
+    #[test]
+    fn layer_canvas_preserves_straight_alpha_over_transparent() {
+        let mut c = Canvas::new_layer(8, 8);
+        // Drawing translucent white over empty pixels keeps straight alpha.
+        c.fill_rect(0.0, 0.0, 4.0, 4.0, [255, 255, 255, 128]);
+        let p = &c.rgba[..4];
+        assert_eq!(p[3], 128);
+        assert_eq!(&p[..3], &[255, 255, 255]);
+        // Compositing a second translucent red layer keeps RGB straight.
+        c.blend_pixel(0, 0, 255, 0, 0, 128);
+        let p = &c.rgba[..4];
+        assert_eq!(p[3], 191);
+        assert!(p[0] > 240 && p[1] > 70 && p[1] < 100, "{p:?}");
+    }
+
+    #[test]
+    fn opaque_canvas_still_ignores_layer_alpha() {
+        let mut c = Canvas::new(2, 2, [10, 20, 30, 255]);
+        c.blend_pixel(0, 0, 200, 100, 50, 128);
+        assert_eq!(c.rgba[3], 255);
+        assert!(c.rgba[0] > 90 && c.rgba[0] < 120);
     }
 }

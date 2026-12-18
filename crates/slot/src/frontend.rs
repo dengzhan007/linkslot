@@ -5335,6 +5335,12 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
         self.session.app_mut().apply_host_action(action)
     }
 
+    /// Cancel a host-mode launch still in `Inserting`, skipping the handheld
+    /// eject animation and returning directly to shelf/cabinet state.
+    pub fn cancel_host_launch(&mut self) -> bool {
+        self.session.app_mut().cancel_host_launch()
+    }
+
     /// Play the cartridge-switch tick through linkSlot's own audio sink (the
     /// HDMI route set by the host-mode process).  Used by the TV desktop once
     /// the Frontend has booted.

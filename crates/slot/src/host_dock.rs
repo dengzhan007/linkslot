@@ -21,7 +21,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use slot::frontend::Frontend;
 use slot::input::DeviceInput;
-use slot_gfx::{Canvas, Class, Compositor, Draw, FbdevSurface, Surface, TexId};
+use slot_gfx::{canvas_size, Canvas, Class, Compositor, Draw, FbdevSurface, Surface, TexId};
 use slot_host::audio::CartSfxPlayer;
 use slot_host::cli::CliReporter;
 use slot_host::hw::sys::SystemDevice;
@@ -29,8 +29,12 @@ use slot_host::hw::Device as _;
 use slot_host::session::{self, ActiveHostSession, Debounce, DEBOUNCE_MS};
 use slot_host::state::{self, Paths};
 use slot_host::ui::render::RenderContext;
+use slot_host::ui::transition::{
+    HostTransitionAssets, Layer, BAND_H, COVER_PAD, COVER_SIZE, LAUNCH_RECT, PROGRESS_W,
+    PULSE_PAD, PULSE_SIZE, SHEEN_H, SHEEN_W, SPINNER_SIZE,
+};
 use slot_host::ui::{Button, HostSession};
-use slot_input::{Btn, InputSource as _, RawEvent};
+use slot_input::{Btn, InputSource, RawEvent, SourceEvent};
 use slot_power::DevicePlatform;
 
 const HOST_W: u32 = 1280;
@@ -39,12 +43,20 @@ const HOST_H: u32 = 720;
 const FADE_SELECT: Duration = Duration::from_millis(120);
 const FADE_VIEW: Duration = Duration::from_millis(180);
 const FADE_DIALOG: Duration = Duration::from_millis(140);
-const FADE_RETURN: Duration = Duration::from_millis(200);
 const FADE_STARTUP: Duration = Duration::from_millis(300);
 
 const MIN_FRAME: Duration = Duration::from_millis(12);
 const STEP_TIMEOUT: Duration = Duration::from_millis(12);
 const MARGIN: Duration = Duration::from_micros(1500);
+
+// Host-style game enter/exit animation beats (seconds).
+const ENTER_LIFT_S: f32 = 0.12;
+const ENTER_CARD_S: f32 = 0.36;
+const REVEAL_S: f32 = 0.22;
+const EXIT_RETURN_S: f32 = 0.52;
+const EXIT_CANCEL_S: f32 = 0.26;
+const EXIT_FLIGHT_START_S: f32 = 0.11;
+const EXIT_LAND_S: f32 = 0.26;
 
 #[cfg(unix)]
 static PENDING_SIGNAL: AtomicI32 = AtomicI32::new(0);
@@ -343,6 +355,32 @@ impl HostPresenter {
             .is_some_and(|f| now.duration_since(f.start) < f.duration)
     }
 
+    /// Upload an arbitrary RGBA layer into the presenter's GL texture table.
+    fn upload_rgba(&mut self, width: u32, height: u32, rgba: &[u8]) -> TexId {
+        self.comp.create_texture(width, height, rgba)
+    }
+
+    fn update_rgba(&mut self, id: TexId, width: u32, height: u32, rgba: &[u8]) {
+        self.comp.update_texture(id, width, height, rgba);
+    }
+
+    fn delete_rgba(&mut self, id: TexId) {
+        self.comp.delete_texture(id);
+    }
+
+    fn current_tex(&self) -> TexId {
+        self.tex[self.current]
+    }
+
+    /// Draw a caller-composed layer list (used by the enter/exit transition
+    /// scenes) through the presenter's own compositor.
+    fn draw_scene(&mut self, surface: &mut FbdevSurface, draws: &[Draw]) {
+        let window = surface.window_size();
+        self.comp.begin_frame();
+        self.comp.draw_list(draws);
+        self.comp.end_frame(window);
+    }
+
     fn draw(&mut self, surface: &mut FbdevSurface) {
         let window = surface.window_size();
         let now = Instant::now();
@@ -471,6 +509,163 @@ struct GameState {
     started: bool,
     began: Instant,
     pacer: Pacer,
+    anim: GameAnim,
+    /// GPU layers for the launch/exit transitions (uploaded on each launch).
+    tex: Option<TransitionTex>,
+    /// Desktop texture captured before entering the launch card.
+    shelf_tex: Option<TexId>,
+    /// Cover rect of the game on the desktop before launch (for the lift).
+    shelf_rect: [f32; 4],
+    /// Last clean playing frame (720x480 RGBA) kept for the exit freeze.
+    last_clean_frame: Option<Vec<u8>>,
+    /// Desktop cover rect the exit cover flies back to.
+    exit_target: [f32; 4],
+}
+
+#[derive(Debug, Clone, Copy)]
+enum GameAnim {
+    Entering { started: Instant },
+    Revealing { started: Instant },
+    Playing,
+    Exiting { started: Instant, cancel: bool },
+}
+
+struct TransitionTex {
+    card: TexId,
+    cover: TexId,
+    progress_tip: (TexId, f32, f32),
+    sheen: TexId,
+    spinner: TexId,
+    band: TexId,
+    vignette: TexId,
+    pulse: TexId,
+    pill_return: (TexId, f32, f32),
+    pill_home: (TexId, f32, f32),
+    pill_cancel: (TexId, f32, f32),
+    reveal_title: (TexId, f32, f32),
+    reveal_sub: (TexId, f32, f32),
+    percent: Vec<(TexId, f32, f32)>,
+    game: Option<TexId>,
+    game_size: (u32, u32),
+}
+
+impl TransitionTex {
+    fn upload(
+        presenter: &mut HostPresenter,
+        assets: HostTransitionAssets,
+        game_size: (u32, u32),
+    ) -> Self {
+        let upload = |presenter: &mut HostPresenter, layer: &Layer| {
+            let id = presenter.upload_rgba(layer.width, layer.height, &layer.rgba);
+            (id, layer.width as f32, layer.height as f32)
+        };
+        let card = presenter.upload_rgba(HOST_W, HOST_H, &assets.card);
+        let cover = presenter.upload_rgba(assets.cover.width, assets.cover.height, &assets.cover.rgba);
+        let progress_tip = upload(presenter, &assets.progress_tip);
+        let sheen = presenter.upload_rgba(assets.sheen.width, assets.sheen.height, &assets.sheen.rgba);
+        let spinner =
+            presenter.upload_rgba(assets.spinner.width, assets.spinner.height, &assets.spinner.rgba);
+        let band = presenter.upload_rgba(assets.band.width, assets.band.height, &assets.band.rgba);
+        let vignette = presenter.upload_rgba(
+            assets.vignette.width,
+            assets.vignette.height,
+            &assets.vignette.rgba,
+        );
+        let pulse = presenter.upload_rgba(assets.pulse.width, assets.pulse.height, &assets.pulse.rgba);
+        let pill_return = upload(presenter, &assets.pill_return);
+        let pill_home = upload(presenter, &assets.pill_home);
+        let pill_cancel = upload(presenter, &assets.pill_cancel);
+        let reveal_title = upload(presenter, &assets.reveal_title);
+        let reveal_sub = upload(presenter, &assets.reveal_sub);
+        let percent = assets
+            .percent
+            .iter()
+            .map(|layer| upload(presenter, layer))
+            .collect();
+        TransitionTex {
+            card,
+            cover,
+            progress_tip,
+            sheen,
+            spinner,
+            band,
+            vignette,
+            pulse,
+            pill_return,
+            pill_home,
+            pill_cancel,
+            reveal_title,
+            reveal_sub,
+            percent,
+            game: None,
+            game_size,
+        }
+    }
+
+    fn release(self, presenter: &mut HostPresenter) {
+        presenter.delete_rgba(self.card);
+        presenter.delete_rgba(self.cover);
+        presenter.delete_rgba(self.progress_tip.0);
+        presenter.delete_rgba(self.sheen);
+        presenter.delete_rgba(self.spinner);
+        presenter.delete_rgba(self.band);
+        presenter.delete_rgba(self.vignette);
+        presenter.delete_rgba(self.pulse);
+        presenter.delete_rgba(self.pill_return.0);
+        presenter.delete_rgba(self.pill_home.0);
+        presenter.delete_rgba(self.pill_cancel.0);
+        presenter.delete_rgba(self.reveal_title.0);
+        presenter.delete_rgba(self.reveal_sub.0);
+        for (id, _, _) in &self.percent {
+            presenter.delete_rgba(*id);
+        }
+        if let Some(game) = self.game {
+            presenter.delete_rgba(game);
+        }
+    }
+}
+
+struct EmptyInput;
+
+impl InputSource for EmptyInput {
+    fn poll(&mut self, _now: u64) -> Vec<RawEvent> {
+        Vec::new()
+    }
+}
+
+/// Wraps the controller input while the launch card is up so linkDock can
+/// see a B press (cancel) without stealing events from linkSlot.
+struct HostInput<'a> {
+    inner: &'a mut DeviceInput,
+    cancel_b: bool,
+}
+
+impl InputSource for HostInput<'_> {
+    fn poll(&mut self, now: u64) -> Vec<RawEvent> {
+        let events = self.inner.poll_events(now);
+        let mut out = Vec::with_capacity(events.len());
+        for event in events {
+            if let SourceEvent::Event(e) = event {
+                if matches!(e.event, RawEvent::Down(Btn::B)) {
+                    self.cancel_b = true;
+                }
+                out.push(e.event);
+            }
+        }
+        out
+    }
+
+    fn poll_events(&mut self, now: u64) -> Vec<SourceEvent> {
+        let events = self.inner.poll_events(now);
+        for event in &events {
+            if let SourceEvent::Event(e) = event {
+                if matches!(e.event, RawEvent::Down(Btn::B)) {
+                    self.cancel_b = true;
+                }
+            }
+        }
+        events
+    }
 }
 
 fn set_desktop_cpu(frontend: &mut Frontend) {
@@ -526,7 +721,536 @@ fn boot_game(root: &Path, surface: &FbdevSurface) -> Result<GameState, String> {
         started: false,
         began: Instant::now(),
         pacer: Pacer::new(),
+        anim: GameAnim::Playing,
+        tex: None,
+        shelf_tex: None,
+        shelf_rect: [64.0, 199.0, 304.0, 304.0],
+        last_clean_frame: None,
+        exit_target: [64.0, 199.0, 304.0, 304.0],
     })
+}
+
+// ---------------------------------------------------------------------------
+// Host-style launch / exit transition scenes (GPU layers, 60 Hz)
+// ---------------------------------------------------------------------------
+
+fn smooth01(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+fn lerp_rect(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+    [
+        lerp(a[0], b[0], t),
+        lerp(a[1], b[1], t),
+        lerp(a[2], b[2], t),
+        lerp(a[3], b[3], t),
+    ]
+}
+
+fn push_full(draws: &mut Vec<Draw>, tex: TexId, alpha: f32) {
+    if alpha <= 0.001 {
+        return;
+    }
+    draws.push(Draw::Tex {
+        x: 0.0,
+        y: 0.0,
+        w: HOST_W as f32,
+        h: HOST_H as f32,
+        tex,
+        alpha,
+    });
+}
+
+fn push_dim(draws: &mut Vec<Draw>, colour: [f32; 4]) {
+    draws.push(Draw::Rect {
+        x: 0.0,
+        y: 0.0,
+        w: HOST_W as f32,
+        h: HOST_H as f32,
+        colour,
+    });
+}
+
+fn push_cover(draws: &mut Vec<Draw>, tex: TexId, rect: [f32; 4], alpha: f32) {
+    if alpha <= 0.001 || rect[2] <= 0.0 {
+        return;
+    }
+    let scale = rect[2] / COVER_SIZE;
+    let pad = COVER_PAD * scale;
+    draws.push(Draw::Tex {
+        x: rect[0] - pad,
+        y: rect[1] - pad,
+        w: rect[2] + pad * 2.0,
+        h: rect[3] + pad * 2.0,
+        tex,
+        alpha,
+    });
+}
+
+fn push_pill(draws: &mut Vec<Draw>, pill: (TexId, f32, f32), y: f32, alpha: f32) {
+    let (tex, w, h) = pill;
+    if alpha <= 0.001 {
+        return;
+    }
+    draws.push(Draw::Tex {
+        x: (HOST_W as f32 - w) * 0.5,
+        y,
+        w,
+        h,
+        tex,
+        alpha,
+    });
+}
+
+fn push_pulse(draws: &mut Vec<Draw>, tex: TexId, target: [f32; 4], alpha: f32) {
+    if alpha <= 0.001 || target[2] <= 0.0 {
+        return;
+    }
+    let scale = target[2] / COVER_SIZE;
+    let pad = PULSE_PAD * scale;
+    draws.push(Draw::Tex {
+        x: target[0] - pad,
+        y: target[1] - pad,
+        w: PULSE_SIZE as f32 * scale,
+        h: PULSE_SIZE as f32 * scale,
+        tex,
+        alpha,
+    });
+}
+
+fn push_game_picture(draws: &mut Vec<Draw>, tex: TexId, game_size: (u32, u32), alpha: f32) {
+    if alpha <= 0.001 || game_size.0 == 0 || game_size.1 == 0 {
+        return;
+    }
+    let height = HOST_H as f32;
+    let width = height * game_size.0 as f32 / game_size.1 as f32;
+    draws.push(Draw::Tex {
+        x: (HOST_W as f32 - width) * 0.5,
+        y: 0.0,
+        w: width,
+        h: height,
+        tex,
+        alpha,
+    });
+}
+
+fn push_cover_flight(
+    draws: &mut Vec<Draw>,
+    tex: &TransitionTex,
+    from: [f32; 4],
+    to: [f32; 4],
+    t: f32,
+    flight_start: f32,
+    land: f32,
+) {
+    // Two ghost copies trailing the flying cover.
+    if t >= flight_start && t < land {
+        let fp = ((t - flight_start) / (land - flight_start)).clamp(0.0, 1.0);
+        let eased = ease_out_cubic(fp);
+        for (lag, alpha) in [(0.11, 0.16), (0.22, 0.08)] {
+            if eased > lag * 0.5 {
+                let ghost = lerp_rect(from, to, (eased - lag).max(0.0));
+                push_cover(draws, tex.cover, ghost, alpha);
+            }
+        }
+        push_cover(draws, tex.cover, lerp_rect(from, to, eased), 1.0);
+    } else if t >= land {
+        // Landing rebound: slight pop then settle.
+        let bt = ((t - land) / 0.14).clamp(0.0, 1.0);
+        let grow = 1.0 + 0.045 * (std::f32::consts::PI * bt).sin();
+        let cx = to[0] + to[2] * 0.5;
+        let cy = to[1] + to[3] * 0.5;
+        let size = to[2] * grow;
+        push_cover(
+            draws,
+            tex.cover,
+            [cx - size * 0.5, cy - size * 0.5, size, size],
+            1.0,
+        );
+    }
+}
+
+fn enter_progress(t: f32, ready: bool) -> f32 {
+    if ready {
+        return 1.0;
+    }
+    let load_t = (t - ENTER_CARD_S).max(0.0);
+    (0.08 + 0.84 * (1.0 - (-load_t / 0.85).exp())).min(0.92)
+}
+
+fn build_enter_draws(
+    tex: &TransitionTex,
+    shelf_tex: TexId,
+    shelf_rect: [f32; 4],
+    t: f32,
+    ready: bool,
+) -> Vec<Draw> {
+    let mut d = Vec::with_capacity(16);
+    push_full(&mut d, shelf_tex, 1.0);
+
+    let lift = smooth01(t / ENTER_LIFT_S);
+    let card = smooth01((t - 0.10) / (ENTER_CARD_S - 0.10));
+    let dim = 0.42 * lift * (1.0 - card);
+    if dim > 0.001 {
+        push_dim(&mut d, [4.0 / 255.0, 7.0 / 255.0, 12.0 / 255.0, dim]);
+    }
+    if card > 0.001 {
+        push_full(&mut d, tex.card, ease_out_cubic(card));
+    }
+
+    let lifted = [
+        shelf_rect[0] - 10.0,
+        shelf_rect[1] - 14.0,
+        shelf_rect[2] + 30.0,
+        shelf_rect[3] + 30.0,
+    ];
+    let flight = smooth01((t - ENTER_LIFT_S) / (ENTER_CARD_S - ENTER_LIFT_S));
+    let launch = lerp_rect(lifted, LAUNCH_RECT, ease_out_cubic(flight));
+    let cover_rect = lerp_rect(shelf_rect, launch, lift);
+    push_cover(&mut d, tex.cover, cover_rect, 1.0);
+
+    if card > 0.35 {
+        let detail = smooth01((card - 0.35) / 0.65);
+        let p = enter_progress(t, ready);
+        if p > 0.004 {
+            let fill_w = (PROGRESS_W as f32 * p).max(4.0);
+            d.push(Draw::Rect {
+                x: 644.0,
+                y: 554.0,
+                w: fill_w,
+                h: 8.0,
+                colour: [53.0 / 255.0, 208.0 / 255.0, 224.0 / 255.0, detail * 0.16],
+            });
+            d.push(Draw::Rect {
+                x: 644.0,
+                y: 556.0,
+                w: fill_w,
+                h: 4.0,
+                colour: [53.0 / 255.0, 208.0 / 255.0, 224.0 / 255.0, detail],
+            });
+            if p > 0.35 {
+                d.push(Draw::Rect {
+                    x: 644.0 + fill_w * 0.68,
+                    y: 556.0,
+                    w: fill_w * 0.32,
+                    h: 4.0,
+                    colour: [156.0 / 255.0, 234.0 / 255.0, 242.0 / 255.0, detail],
+                });
+            }
+            let (tip_tex, tw, th) = tex.progress_tip;
+            d.push(Draw::Tex {
+                x: 644.0 + PROGRESS_W as f32 * p - tw * 0.5,
+                y: 558.0 - th * 0.5,
+                w: tw,
+                h: th,
+                tex: tip_tex,
+                alpha: detail,
+            });
+        }
+        let pct_idx = ((p * 10.0).round() as usize).min(tex.percent.len().saturating_sub(1));
+        if let Some(&(pct_tex, pw, ph)) = tex.percent.get(pct_idx) {
+            d.push(Draw::Tex {
+                x: 1184.0 - pw,
+                y: 574.0,
+                w: pw,
+                h: ph,
+                tex: pct_tex,
+                alpha: detail,
+            });
+        }
+        if t > ENTER_CARD_S && !ready {
+            let phase = ((t - ENTER_CARD_S) % 1.75) / 0.85;
+            if phase < 1.0 {
+                let env = (std::f32::consts::PI * phase).sin().clamp(0.0, 1.0);
+                let x = LAUNCH_RECT[0] + phase * (COVER_SIZE - SHEEN_W as f32);
+                d.push(Draw::Tex {
+                    x,
+                    y: LAUNCH_RECT[1],
+                    w: SHEEN_W as f32,
+                    h: SHEEN_H as f32,
+                    tex: tex.sheen,
+                    alpha: env * 0.85 * detail,
+                });
+            }
+        }
+        if !ready {
+            let half = SPINNER_SIZE as f32 * 0.5;
+            d.push(Draw::Turned {
+                x: 653.0 - half,
+                y: 434.0 - half,
+                w: SPINNER_SIZE as f32,
+                h: SPINNER_SIZE as f32,
+                tex: tex.spinner,
+                alpha: detail,
+                turn: t * 3.4,
+            });
+        }
+    }
+    d
+}
+
+fn build_reveal_draws(tex: &TransitionTex, t: f32) -> Vec<Draw> {
+    let mut d = Vec::with_capacity(12);
+    push_full(&mut d, tex.card, 1.0);
+    push_cover(&mut d, tex.cover, LAUNCH_RECT, 1.0);
+    d.push(Draw::Rect {
+        x: 644.0,
+        y: 554.0,
+        w: PROGRESS_W as f32,
+        h: 8.0,
+        colour: [53.0 / 255.0, 208.0 / 255.0, 224.0 / 255.0, 0.16],
+    });
+    d.push(Draw::Rect {
+        x: 644.0,
+        y: 556.0,
+        w: PROGRESS_W as f32,
+        h: 4.0,
+        colour: [53.0 / 255.0, 208.0 / 255.0, 224.0 / 255.0, 1.0],
+    });
+    d.push(Draw::Rect {
+        x: 644.0 + PROGRESS_W as f32 * 0.68,
+        y: 556.0,
+        w: PROGRESS_W as f32 * 0.32,
+        h: 4.0,
+        colour: [156.0 / 255.0, 234.0 / 255.0, 242.0 / 255.0, 1.0],
+    });
+    let (tip_tex, tw, th) = tex.progress_tip;
+    d.push(Draw::Tex {
+        x: 644.0 + PROGRESS_W as f32 - tw * 0.5,
+        y: 558.0 - th * 0.5,
+        w: tw,
+        h: th,
+        tex: tip_tex,
+        alpha: 1.0,
+    });
+    if let Some(&(pct_tex, pw, ph)) = tex.percent.last() {
+        d.push(Draw::Tex {
+            x: 1184.0 - pw,
+            y: 574.0,
+            w: pw,
+            h: ph,
+            tex: pct_tex,
+            alpha: 1.0,
+        });
+    }
+
+    let p = (t / REVEAL_S).clamp(0.0, 1.0);
+    let dim = 0.32 * smooth01(p / 0.38);
+    if dim > 0.001 {
+        push_dim(&mut d, [2.0 / 255.0, 4.0 / 255.0, 8.0 / 255.0, dim]);
+    }
+
+    let copy_in = smooth01((p - 0.12) / 0.25) * (1.0 - smooth01((p - 0.80) / 0.20));
+    if copy_in > 0.001 {
+        let (tt, tw, th) = tex.reveal_title;
+        d.push(Draw::Tex {
+            x: (HOST_W as f32 - tw) * 0.5,
+            y: 300.0,
+            w: tw,
+            h: th,
+            tex: tt,
+            alpha: copy_in,
+        });
+        let (st, sw, sh) = tex.reveal_sub;
+        d.push(Draw::Tex {
+            x: (HOST_W as f32 - sw) * 0.5,
+            y: 402.0,
+            w: sw,
+            h: sh,
+            tex: st,
+            alpha: copy_in * 0.9,
+        });
+    }
+
+    let game_alpha = ease_out_cubic(((p - 0.16) / 0.84).clamp(0.0, 1.0));
+    if let Some(game) = tex.game {
+        if game_alpha > 0.001 {
+            push_dim(&mut d, [0.0, 0.0, 0.0, game_alpha]);
+            push_game_picture(&mut d, game, tex.game_size, game_alpha);
+        }
+    }
+
+    let band_alpha = (1.0 - p).powf(1.2);
+    if band_alpha > 0.01 {
+        let expand = ease_out_cubic((p / 0.34).clamp(0.0, 1.0));
+        let band_w = (HOST_W as f32 * expand).max(2.0);
+        d.push(Draw::Tex {
+            x: (HOST_W as f32 - band_w) * 0.5,
+            y: 360.0 - BAND_H as f32 * 0.5,
+            w: band_w,
+            h: BAND_H as f32,
+            tex: tex.band,
+            alpha: band_alpha,
+        });
+    }
+    d
+}
+
+fn build_exit_draws(
+    tex: &TransitionTex,
+    desktop_tex: TexId,
+    cover_to: [f32; 4],
+    t: f32,
+    cancel: bool,
+) -> Vec<Draw> {
+    let total = if cancel { EXIT_CANCEL_S } else { EXIT_RETURN_S };
+    let t = t.min(total);
+    let mut d = Vec::with_capacity(20);
+
+    if cancel {
+        // Start from the launch card, dim it, then hand back to the desktop.
+        push_full(&mut d, tex.card, 1.0);
+        let card_dim = 0.42 * smooth01(t / 0.06);
+        if card_dim > 0.001 {
+            push_dim(&mut d, [4.0 / 255.0, 7.0 / 255.0, 12.0 / 255.0, card_dim]);
+        }
+        let da = ease_out_cubic(((t - 0.02) / 0.14).clamp(0.0, 1.0));
+        if da > 0.001 {
+            push_full(&mut d, desktop_tex, da);
+        }
+        let flight_start = 0.02_f32;
+        let land = 0.18_f32;
+        if t >= land {
+            let rp = ((t - land) / (total - land)).clamp(0.0, 1.0);
+            let ring = 0.55 + 0.45 * (std::f32::consts::PI * rp).sin();
+            push_pulse(&mut d, tex.pulse, cover_to, ring * 0.75);
+        }
+        push_cover_flight(&mut d, tex, LAUNCH_RECT, cover_to, t, flight_start, land);
+        let pill_alpha = 1.0 - smooth01((t - 0.10) / 0.11);
+        push_pill(&mut d, tex.pill_cancel, 640.0, pill_alpha);
+        return d;
+    }
+
+    // Phase 1: freeze the last game frame, dim + vignette + signal line.
+    push_dim(&mut d, [0.0, 0.0, 0.0, 1.0]);
+    if let Some(game) = tex.game {
+        push_game_picture(&mut d, game, tex.game_size, 1.0);
+    } else {
+        push_full(&mut d, tex.card, 1.0);
+        push_cover(&mut d, tex.cover, LAUNCH_RECT, 1.0);
+    }
+    let dim = 0.48 + 0.10 * smooth01(t / EXIT_FLIGHT_START_S);
+    push_dim(&mut d, [4.0 / 255.0, 7.0 / 255.0, 12.0 / 255.0, dim]);
+    push_full(&mut d, tex.vignette, 0.88);
+
+    let line_alpha =
+        smooth01((t - 0.015) / 0.05) * (1.0 - smooth01((t - EXIT_FLIGHT_START_S) / 0.10));
+    if line_alpha > 0.01 {
+        d.push(Draw::Tex {
+            x: 0.0,
+            y: 360.0 - BAND_H as f32 * 0.5,
+            w: HOST_W as f32,
+            h: BAND_H as f32,
+            tex: tex.band,
+            alpha: line_alpha,
+        });
+    }
+
+    // Phase 2: desktop fades in under the signal line while the cover flies home.
+    let da = ease_out_cubic(
+        ((t - EXIT_FLIGHT_START_S) / (EXIT_LAND_S - EXIT_FLIGHT_START_S)).clamp(0.0, 1.0),
+    );
+    if da > 0.001 {
+        push_full(&mut d, desktop_tex, da);
+    }
+
+    // Phase 3/4: slot focus rings around the landed cover.
+    if t >= EXIT_LAND_S {
+        let ring_in = smooth01((t - EXIT_LAND_S) / 0.05);
+        let ring_out = 0.22 + 0.78 * (1.0 - smooth01((t - 0.40) / 0.12));
+        push_pulse(&mut d, tex.pulse, cover_to, ring_in * ring_out);
+    }
+
+    push_cover_flight(
+        &mut d,
+        tex,
+        LAUNCH_RECT,
+        cover_to,
+        t,
+        EXIT_FLIGHT_START_S,
+        EXIT_LAND_S,
+    );
+
+    // Bottom capsule hint: "returning" → "returned" and fade out.
+    if t < 0.40 {
+        push_pill(&mut d, tex.pill_return, 640.0, smooth01(t / 0.06));
+    } else {
+        let alpha = 1.0 - smooth01((t - 0.43) / 0.09);
+        push_pill(&mut d, tex.pill_home, 640.0, alpha);
+    }
+    d
+}
+
+fn build_exit_hold_draws(
+    tex: &TransitionTex,
+    desktop_tex: TexId,
+    cover_to: [f32; 4],
+) -> Vec<Draw> {
+    let mut d = Vec::with_capacity(3);
+    push_full(&mut d, desktop_tex, 1.0);
+    push_pulse(&mut d, tex.pulse, cover_to, 0.22);
+    d
+}
+
+#[allow(clippy::too_many_arguments)]
+fn begin_exit(
+    g: &mut GameState,
+    presenter: &mut HostPresenter,
+    session: &mut Option<HostSession>,
+    host: &ActiveHostSession,
+    external_power: bool,
+    root: &Path,
+    window: (u32, u32),
+    cancel: bool,
+    snapshot: Option<Vec<u8>>,
+) {
+    if !cancel {
+        let previous = session
+            .as_ref()
+            .map(|ui| (ui.platform(), ui.current_stem().map(str::to_string)));
+        match HostSession::load(root) {
+            Ok(mut loaded) => {
+                if let Some((platform, Some(stem))) = previous {
+                    loaded.restore_selection(platform, &stem);
+                }
+                *session = Some(loaded);
+            }
+            Err(err) => eprintln!("slot: host: refresh library failed: {err}"),
+        }
+    }
+
+    let desktop = match session.as_mut() {
+        Some(ui) => render_desktop_rgba(ui, host, external_power),
+        None => vec![0u8; (HOST_W * HOST_H * 4) as usize],
+    };
+    presenter.publish(&desktop, Duration::ZERO);
+
+    if !cancel {
+        if let (Some(rgba), Some(tex)) = (snapshot, g.tex.as_mut()) {
+            let size = canvas_size(Canvas::WIDE, window);
+            if rgba.len() >= (size.0 * size.1 * 4) as usize {
+                tex.game_size = size;
+                match tex.game {
+                    Some(id) => presenter.update_rgba(id, size.0, size.1, &rgba),
+                    None => tex.game = Some(presenter.upload_rgba(size.0, size.1, &rgba)),
+                }
+            }
+        }
+    }
+
+    g.exit_target = session
+        .as_ref()
+        .map(|ui| ui.selected_cover_rect())
+        .unwrap_or([64.0, 199.0, 304.0, 304.0]);
+    g.anim = GameAnim::Exiting {
+        started: Instant::now(),
+        cancel,
+    };
 }
 
 // ---------------------------------------------------------------------------
@@ -539,13 +1263,11 @@ enum Mode {
     Testcard,
 }
 
-fn render_host(
+fn render_desktop_rgba(
     session: &mut HostSession,
-    presenter: &mut HostPresenter,
     host: &ActiveHostSession,
     external_power: bool,
-    duration: Duration,
-) {
+) -> Vec<u8> {
     let ctx = RenderContext {
         now_secs: unix_secs(),
         target: host.target,
@@ -553,7 +1275,17 @@ fn render_host(
         output_height: host.host_output.1,
         input_connected: true,
     };
-    let rgba = session.render(&ctx);
+    session.render(&ctx)
+}
+
+fn render_host(
+    session: &mut HostSession,
+    presenter: &mut HostPresenter,
+    host: &ActiveHostSession,
+    external_power: bool,
+    duration: Duration,
+) {
+    let rgba = render_desktop_rgba(session, host, external_power);
     presenter.publish(&rgba, duration);
 }
 
@@ -804,17 +1536,54 @@ fn run_host_loop(
                         }
                     }
                     if let Some(g) = game.as_mut() {
+                        // Pre-render the launch-card layers from the current TV
+                        // selection before linkSlot starts loading the core.
+                        let assets = session.as_mut().map(|ui| {
+                            let ctx = RenderContext {
+                                now_secs: unix_secs(),
+                                target: host.target,
+                                external_power,
+                                output_height: host.host_output.1,
+                                input_connected: true,
+                            };
+                            ui.transition_assets(&ctx)
+                        });
+                        let shelf_rect = session
+                            .as_ref()
+                            .map(|ui| ui.selected_cover_rect())
+                            .unwrap_or([64.0, 199.0, 304.0, 304.0]);
+                        let shelf_tex = presenter.current_tex();
+                        let now = Instant::now();
                         g.started = false;
-                        g.began = Instant::now();
+                        g.began = now;
                         g.pacer.reset();
+                        g.anim = GameAnim::Entering { started: now };
+                        g.last_clean_frame = None;
+                        g.shelf_rect = shelf_rect;
+                        g.shelf_tex = Some(shelf_tex);
+                        if let Some(old) = g.tex.take() {
+                            old.release(&mut presenter);
+                        }
                         game_cpu_mode = None;
                         if accept_host_action(&mut g.frontend, request) {
+                            if let Some(assets) = assets {
+                                let game_size = canvas_size(Canvas::WIDE, window);
+                                g.tex = Some(TransitionTex::upload(
+                                    &mut presenter,
+                                    assets,
+                                    game_size,
+                                ));
+                            } else {
+                                g.anim = GameAnim::Playing;
+                            }
                             mode = Mode::Game;
                             sync_game_cpu(&mut g.frontend, &mut game_cpu_mode);
                             slot::boot_time::mark("host game launch");
                             continue 'outer;
                         } else {
                             eprintln!("slot: host: action rejected; staying on host desktop");
+                            g.anim = GameAnim::Playing;
+                            g.shelf_tex = None;
                             set_desktop_cpu(&mut g.frontend);
                             want_render = true;
                             fade = Duration::ZERO;
@@ -873,95 +1642,317 @@ fn run_host_loop(
                     mode = Mode::Host;
                     continue;
                 };
-                g.pacer.wait();
-                let began = Instant::now();
-                g.frontend.advance(&mut input);
-                sync_game_cpu(&mut g.frontend, &mut game_cpu_mode);
-                let phase = g.frontend.app().phase();
-                let inserting = matches!(
-                    phase,
-                    slot::app::Phase::Inserting { .. } | slot::app::Phase::Playing { .. }
-                );
-                if inserting {
-                    if !g.started {
-                        g.started = true;
-                        eprintln!("slot: host game: started on HDMI display");
-                    }
-                } else if matches!(
-                    phase,
-                    slot::app::Phase::Shelf | slot::app::Phase::Arcade { .. }
-                ) {
-                    if g.started {
-                        eprintln!("slot: host game: exited; returning to TV desktop");
-                        set_desktop_cpu(&mut g.frontend);
-                        game_cpu_mode = None;
-                        // Keep the Frontend alive so the next launch is fast;
-                        // only refresh the TV desktop library (recents/core)
-                        // while preserving the platform and game the user left.
-                        let previous = session
-                            .as_ref()
-                            .map(|ui| (ui.platform(), ui.current_stem().map(str::to_string)));
-                        let _ = input.poll(app_start.elapsed().as_millis() as u64);
-                        match HostSession::load(root) {
-                            Ok(mut loaded) => {
-                                if let Some((platform, Some(stem))) = previous {
-                                    loaded.restore_selection(platform, &stem);
+                match g.anim {
+                    GameAnim::Entering { started } => {
+                        if g.tex.is_none() {
+                            g.anim = GameAnim::Playing;
+                            continue 'outer;
+                        }
+                        g.pacer.wait();
+                        let began = Instant::now();
+                        let inserting_now = matches!(
+                            g.frontend.app().phase(),
+                            slot::app::Phase::Inserting { .. }
+                        );
+                        let mut cancel_pressed = false;
+                        if inserting_now {
+                            let mut wrap = HostInput {
+                                inner: &mut input,
+                                cancel_b: false,
+                            };
+                            g.frontend.advance(&mut wrap);
+                            cancel_pressed = wrap.cancel_b;
+                        } else {
+                            g.frontend.advance(&mut EmptyInput);
+                        }
+                        sync_game_cpu(&mut g.frontend, &mut game_cpu_mode);
+
+                        enum EnterStep {
+                            Draw { elapsed: f32, ready: bool },
+                            BeginExit,
+                            Reveal,
+                        }
+                        let step = match g.frontend.app().phase() {
+                            slot::app::Phase::Inserting { .. } => {
+                                if cancel_pressed && g.frontend.cancel_host_launch() {
+                                    eprintln!("slot: host game: launch cancelled by B");
+                                    EnterStep::BeginExit
+                                } else {
+                                    let _ = g.frontend.step_emulator(g.pacer.period, STEP_TIMEOUT);
+                                    EnterStep::Draw {
+                                        elapsed: started.elapsed().as_secs_f32(),
+                                        ready: false,
+                                    }
                                 }
-                                session = Some(loaded);
                             }
-                            Err(err) => {
-                                eprintln!("slot: host: refresh library failed: {err}");
+                            slot::app::Phase::Playing { .. } => {
+                                if !g.started {
+                                    g.started = true;
+                                    eprintln!("slot: host game: started on HDMI display");
+                                }
+                                let need_frame =
+                                    g.tex.as_ref().is_some_and(|tex| tex.game.is_none());
+                                if need_frame {
+                                    // Compose one playable frame off-screen and keep it as
+                                    // the reveal snapshot; do not blit to the TV yet.
+                                    g.compositor.fit(window);
+                                    g.frontend.compose(&mut g.compositor);
+                                    let frame = g.compositor.read_frame();
+                                    let size = canvas_size(Canvas::WIDE, window);
+                                    if let Some(tex) = g.tex.as_mut() {
+                                        if frame.len() >= (size.0 * size.1 * 4) as usize {
+                                            tex.game_size = size;
+                                            tex.game = Some(presenter.upload_rgba(
+                                                size.0, size.1, &frame,
+                                            ));
+                                        }
+                                    }
+                                }
+                                let elapsed = started.elapsed().as_secs_f32();
+                                if elapsed >= ENTER_CARD_S {
+                                    EnterStep::Reveal
+                                } else {
+                                    let _ = g.frontend.step_emulator(g.pacer.period, STEP_TIMEOUT);
+                                    EnterStep::Draw {
+                                        elapsed,
+                                        ready: true,
+                                    }
+                                }
+                            }
+                            _ => EnterStep::BeginExit,
+                        };
+                        match step {
+                            EnterStep::Reveal => {
+                                g.anim = GameAnim::Revealing {
+                                    started: Instant::now(),
+                                };
+                                continue 'outer;
+                            }
+                            EnterStep::BeginExit => {
+                                begin_exit(
+                                    g,
+                                    &mut presenter,
+                                    &mut session,
+                                    host,
+                                    external_power,
+                                    root,
+                                    window,
+                                    true,
+                                    None,
+                                );
+                                let _ = input.poll(app_start.elapsed().as_millis() as u64);
+                                continue 'outer;
+                            }
+                            EnterStep::Draw { elapsed, ready } => {
+                                let Some(tex) = g.tex.as_ref() else {
+                                    continue 'outer;
+                                };
+                                let shelf_tex =
+                                    g.shelf_tex.unwrap_or_else(|| presenter.current_tex());
+                                let draws =
+                                    build_enter_draws(tex, shelf_tex, g.shelf_rect, elapsed, ready);
+                                presenter.draw_scene(surface, &draws);
+                                let swap_started = Instant::now();
+                                if let Err(err) = surface.swap() {
+                                    eprintln!("slot: host game: swap failed: {err}");
+                                    outcome = "swap_failed".into();
+                                    break 'outer;
+                                }
+                                g.pacer.swapped(
+                                    began.elapsed(),
+                                    swap_started.elapsed() > Duration::from_millis(1),
+                                );
+                                if let Some(left) = MIN_FRAME.checked_sub(began.elapsed()) {
+                                    std::thread::sleep(left);
+                                }
                             }
                         }
-                        if let Some(gba) = session.as_mut() {
-                            render_host(gba, &mut presenter, host, external_power, FADE_RETURN);
-                            presenter.draw(surface);
-                            if let Err(err) = surface.swap() {
-                                eprintln!("slot: host: swap failed: {err}");
-                                outcome = "swap_failed".into();
-                                break 'outer;
-                            }
-                        }
-                        mode = Mode::Host;
-                        continue 'outer;
-                    } else if g.began.elapsed() > Duration::from_secs(3) {
-                        eprintln!("slot: host game: did not start; returning to TV desktop");
-                        set_desktop_cpu(&mut g.frontend);
-                        game_cpu_mode = None;
-                        // Keep the booted frontend for the next launch; drain
-                        // input edges produced while it was booting.
-                        let _ = input.poll(app_start.elapsed().as_millis() as u64);
-                        if let Some(gba) = session.as_mut() {
-                            render_host(gba, &mut presenter, host, external_power, FADE_RETURN);
-                            presenter.draw(surface);
-                            let _ = surface.swap();
-                        }
-                        mode = Mode::Host;
-                        continue 'outer;
                     }
-                }
-                if g.frontend.powering_off() {
-                    g.frontend.poweroff();
-                    outcome = "poweroff".into();
-                    break 'outer;
-                }
-                if g.frontend.restarting() {
-                    g.frontend.restart();
-                }
-                if g.frontend.repairing() {
-                    g.frontend.repair();
-                }
-                let _ = g.frontend.step_emulator(g.pacer.period, STEP_TIMEOUT);
-                g.frontend.render(&mut g.compositor, window);
-                let swap_started = Instant::now();
-                if let Err(err) = surface.swap() {
-                    eprintln!("slot: host game: swap failed: {err}");
-                    outcome = "swap_failed".into();
-                    break 'outer;
-                }
-                g.pacer.swapped(began.elapsed(), swap_started.elapsed() > Duration::from_millis(1));
-                if let Some(left) = MIN_FRAME.checked_sub(began.elapsed()) {
-                    std::thread::sleep(left);
+                    GameAnim::Revealing { started } => {
+                        g.pacer.wait();
+                        let began = Instant::now();
+                        let _ = input.poll(app_start.elapsed().as_millis() as u64);
+                        let _ = g.frontend.advance(&mut EmptyInput);
+                        sync_game_cpu(&mut g.frontend, &mut game_cpu_mode);
+                        if g.frontend.powering_off() {
+                            g.frontend.poweroff();
+                            outcome = "poweroff".into();
+                            break 'outer;
+                        }
+                        let _ = g.frontend.step_emulator(g.pacer.period, STEP_TIMEOUT);
+                        let t = started.elapsed().as_secs_f32();
+                        if t >= REVEAL_S {
+                            g.anim = GameAnim::Playing;
+                            continue 'outer;
+                        }
+                        let Some(tex) = g.tex.as_ref() else {
+                            g.anim = GameAnim::Playing;
+                            continue 'outer;
+                        };
+                        let draws = build_reveal_draws(tex, t);
+                        presenter.draw_scene(surface, &draws);
+                        let swap_started = Instant::now();
+                        if let Err(err) = surface.swap() {
+                            eprintln!("slot: host game: swap failed: {err}");
+                            outcome = "swap_failed".into();
+                            break 'outer;
+                        }
+                        g.pacer.swapped(
+                            began.elapsed(),
+                            swap_started.elapsed() > Duration::from_millis(1),
+                        );
+                        if let Some(left) = MIN_FRAME.checked_sub(began.elapsed()) {
+                            std::thread::sleep(left);
+                        }
+                    }
+                    GameAnim::Playing => {
+                        let was_playing = matches!(
+                            g.frontend.app().phase(),
+                            slot::app::Phase::Playing { .. }
+                        );
+                        g.pacer.wait();
+                        let began = Instant::now();
+                        g.frontend.advance(&mut input);
+                        sync_game_cpu(&mut g.frontend, &mut game_cpu_mode);
+                        let (ejecting, on_desktop_phase, still_playing) = {
+                            let phase = g.frontend.app().phase();
+                            (
+                                matches!(phase, slot::app::Phase::Ejecting { .. }),
+                                matches!(
+                                    phase,
+                                    slot::app::Phase::Shelf | slot::app::Phase::Arcade { .. }
+                                ),
+                                matches!(phase, slot::app::Phase::Playing { .. }),
+                            )
+                        };
+                        // Leaving Playing (quick menu, eject, ...) keeps the last
+                        // clean frame from the compositor FBO for the exit freeze.
+                        if still_playing {
+                            g.last_clean_frame = None;
+                        } else if was_playing && !ejecting && !on_desktop_phase {
+                            g.last_clean_frame = Some(g.compositor.read_frame());
+                        }
+                        if ejecting || (on_desktop_phase && g.started) {
+                            let snapshot = g
+                                .last_clean_frame
+                                .take()
+                                .or_else(|| Some(g.compositor.read_frame()));
+                            eprintln!("slot: host game: exited; returning to TV desktop");
+                            begin_exit(
+                                g,
+                                &mut presenter,
+                                &mut session,
+                                host,
+                                external_power,
+                                root,
+                                window,
+                                false,
+                                snapshot,
+                            );
+                            continue 'outer;
+                        }
+                        if on_desktop_phase && !g.started {
+                            eprintln!("slot: host game: did not start; returning to TV desktop");
+                            g.last_clean_frame = None;
+                            begin_exit(
+                                g,
+                                &mut presenter,
+                                &mut session,
+                                host,
+                                external_power,
+                                root,
+                                window,
+                                true,
+                                None,
+                            );
+                            continue 'outer;
+                        }
+                        if g.frontend.powering_off() {
+                            g.frontend.poweroff();
+                            outcome = "poweroff".into();
+                            break 'outer;
+                        }
+                        if g.frontend.restarting() {
+                            g.frontend.restart();
+                        }
+                        if g.frontend.repairing() {
+                            g.frontend.repair();
+                        }
+                        let _ = g.frontend.step_emulator(g.pacer.period, STEP_TIMEOUT);
+                        g.frontend.render(&mut g.compositor, window);
+                        let swap_started = Instant::now();
+                        if let Err(err) = surface.swap() {
+                            eprintln!("slot: host game: swap failed: {err}");
+                            outcome = "swap_failed".into();
+                            break 'outer;
+                        }
+                        g.pacer.swapped(
+                            began.elapsed(),
+                            swap_started.elapsed() > Duration::from_millis(1),
+                        );
+                        if let Some(left) = MIN_FRAME.checked_sub(began.elapsed()) {
+                            std::thread::sleep(left);
+                        }
+                    }
+                    GameAnim::Exiting { started, cancel } => {
+                        g.pacer.wait();
+                        let began = Instant::now();
+                        let _ = input.poll(app_start.elapsed().as_millis() as u64);
+                        let _ = g.frontend.advance(&mut EmptyInput);
+                        let total = if cancel { EXIT_CANCEL_S } else { EXIT_RETURN_S };
+                        let t = started.elapsed().as_secs_f32();
+                        let settled = matches!(
+                            g.frontend.app().phase(),
+                            slot::app::Phase::Shelf | slot::app::Phase::Arcade { .. }
+                        );
+                        let force_done = t >= total + 1.2;
+                        if t >= total && (settled || force_done) {
+                            if let Some(tex) = g.tex.take() {
+                                tex.release(&mut presenter);
+                            }
+                            g.shelf_tex = None;
+                            g.last_clean_frame = None;
+                            g.anim = GameAnim::Playing;
+                            g.started = false;
+                            set_desktop_cpu(&mut g.frontend);
+                            game_cpu_mode = None;
+                            eprintln!("slot: host game: returned to TV desktop");
+                            let _ = input.poll(app_start.elapsed().as_millis() as u64);
+                            if force_done && !settled {
+                                presenter.draw(surface);
+                                let _ = surface.swap();
+                            }
+                            mode = Mode::Host;
+                            continue 'outer;
+                        }
+                        let Some(tex) = g.tex.as_ref() else {
+                            g.anim = GameAnim::Playing;
+                            set_desktop_cpu(&mut g.frontend);
+                            game_cpu_mode = None;
+                            mode = Mode::Host;
+                            continue 'outer;
+                        };
+                        let desktop_tex = presenter.current_tex();
+                        let draws = if t >= total {
+                            build_exit_hold_draws(tex, desktop_tex, g.exit_target)
+                        } else {
+                            build_exit_draws(tex, desktop_tex, g.exit_target, t, cancel)
+                        };
+                        presenter.draw_scene(surface, &draws);
+                        let swap_started = Instant::now();
+                        if let Err(err) = surface.swap() {
+                            eprintln!("slot: host game: swap failed: {err}");
+                            outcome = "swap_failed".into();
+                            break 'outer;
+                        }
+                        g.pacer.swapped(
+                            began.elapsed(),
+                            swap_started.elapsed() > Duration::from_millis(1),
+                        );
+                        if let Some(left) = MIN_FRAME.checked_sub(began.elapsed()) {
+                            std::thread::sleep(left);
+                        }
+                    }
                 }
             }
         }

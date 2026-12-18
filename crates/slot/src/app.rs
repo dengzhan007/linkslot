@@ -26858,6 +26858,27 @@ impl App {
         }
     }
 
+    /// Cancel a host-mode launch while it is still in `Inserting` (e.g. B on
+    /// the TV launch card).  Tears the pending launch down through the normal
+    /// eject path, then skips the handheld eject animation and lands back on
+    /// the shelf/cabinet so linkDock can run its own short return transition.
+    pub fn cancel_host_launch(&mut self) -> bool {
+        if !matches!(self.phase, Phase::Inserting { .. }) {
+            return false;
+        }
+        let was_arcade = self.arcade_return.is_some();
+        self.eject_inner();
+        if !was_arcade && matches!(self.phase, Phase::Ejecting { .. }) {
+            self.phase = Phase::Shelf;
+            self.refused_from = None;
+            self.settle_arcade_play();
+            self.link_loaded = None;
+            self.record_cart(None);
+            self.remember_shelf();
+        }
+        true
+    }
+
     /// Host-desktop launch for Arcade / NeoGeo boards: enter the cabinet,
     /// place the cursor on the requested set, then use the normal START
     /// pipeline so all core/BIOS/exit handling stays identical to handheld.
@@ -34795,6 +34816,27 @@ mod hostmode_tests {
             rom: String::new(),
         }));
         assert!(matches!(mismatch.phase, Phase::Shelf));
+    }
+
+    #[test]
+    fn cancel_host_launch_returns_to_shelf_without_handheld_eject() {
+        let mut app = App::new(vec![cart("Emerald"), cart("Zzz")]);
+        assert!(app.apply_host_action(HostAction {
+            kind: HostActionKind::Launch,
+            platform: Platform::Gba,
+            stem: "Emerald".into(),
+            rom: "Games/GBA/Emerald.gba".into(),
+        }));
+        assert!(matches!(&app.phase, Phase::Inserting { cart, .. } if cart == "Emerald"));
+
+        assert!(app.cancel_host_launch());
+        assert!(matches!(app.phase, Phase::Shelf));
+        assert!(app.state.cart.is_none());
+        assert_eq!(app.shelf().carts[app.shelf().index].stem, "Emerald");
+
+        // Cancelling twice (or from the shelf) is a harmless no-op.
+        assert!(!app.cancel_host_launch());
+        assert!(matches!(app.phase, Phase::Shelf));
     }
 }
 

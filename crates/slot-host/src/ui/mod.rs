@@ -7,6 +7,7 @@ pub mod input;
 pub mod library;
 pub mod render;
 pub mod text;
+pub mod transition;
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -205,6 +206,20 @@ impl HostSession {
         self.last_power = Some(ctx.external_power);
         self.last_output_height = Some(ctx.output_height);
         render::render_frame(self, ctx)
+    }
+
+    /// Pre-render the GPU layers used by the host-mode game launch / exit
+    /// transitions for the currently selected game.
+    pub fn transition_assets(
+        &mut self,
+        ctx: &RenderContext<'_>,
+    ) -> transition::HostTransitionAssets {
+        transition::build_assets(self, ctx)
+    }
+
+    /// Where the selected cover sits on the current shelf/grid page.
+    pub fn selected_cover_rect(&self) -> [f32; 4] {
+        transition::selected_cover_rect(self)
     }
 
     pub fn needs_redraw(&self, now_secs: u64, external_power: bool, output_height: u32) -> bool {
