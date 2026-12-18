@@ -163,22 +163,28 @@ if [ -f "$MARKER" ]; then
             dc=$?
             log "linkdock enter exit=$dc"
             if [ "$dc" -eq "$HOSTMODE_GAME_EXIT" ] && [ -f "$ACTION" ]; then
-                # linkdock kept HDMI, fb0 1280x720, state/active markers and the
-                # action handoff alive. Start linkSlot directly on that display
-                # (do NOT call linkdock leave here) and let it launch the game.
-                log "hostmode game handoff; launching linkSlot on HDMI"
-                rm -f "$REQUEST"
-                unset SLOT_BOOT_MARKER
-                export HOME="$SD/linkSlot"
-                mkdir -p "$HOME" 2>/dev/null || true
-                SLOT_HOST_GAME=1 "$LOADER" "$SYS/bin/linkslot" >> "$LOGS/slot.log" 2>&1
-                gc=$?
-                log "hostmode game linkSlot exit=$gc"
-                run_linkdock leave --json
-                log "linkdock leave exit=$?"
-                rm -f "$REQUEST"
-                # Leave 0 so BaseOS relaunches linkSlot on the restored LCD.
-                exit 0
+                # Keep the host-mode HDMI session alive across games: when a host
+                # game exits, linkdock resume redraws the host desktop on the same
+                # HDMI output instead of restoring the handheld LCD.
+                while [ "$dc" -eq "$HOSTMODE_GAME_EXIT" ] && [ -f "$ACTION" ]; do
+                    # linkdock kept HDMI, fb0 1280x720, state/active markers and the
+                    # action handoff alive. Start linkSlot directly on that display
+                    # (do NOT call linkdock leave here) and let it launch the game.
+                    log "hostmode game handoff; launching linkSlot on HDMI"
+                    rm -f "$REQUEST"
+                    unset SLOT_BOOT_MARKER
+                    export HOME="$SD/linkSlot"
+                    mkdir -p "$HOME" 2>/dev/null || true
+                    SLOT_HOST_GAME=1 "$LOADER" "$SYS/bin/linkslot" >> "$LOGS/slot.log" 2>&1
+                    gc=$?
+                    log "hostmode game linkSlot exit=$gc"
+                    # Return to the host desktop on HDMI. If resume cannot run
+                    # (HDMI lost, state gone, etc.) it exits non-zero and the
+                    # follow-up linkdock leave restores the handheld LCD.
+                    run_linkdock resume --ui "$ui" --root "$root" --json
+                    dc=$?
+                    log "linkdock resume exit=$dc"
+                done
             fi
             run_linkdock leave --json
             log "linkdock leave exit=$?"

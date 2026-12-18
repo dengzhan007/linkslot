@@ -536,7 +536,7 @@
     "device.app.hostmode.detecting": "正在检测连接条件…",
     "device.app.hostmode.confirm_title": "主机模式",
     "device.app.hostmode.confirm_heading": "切换到电视主机界面？",
-    "device.app.hostmode.confirm_body": "掌机将熄屏，显示器显示 linkdock 主机界面（GBA 游戏库）；期间无电视音频。可用手柄选择游戏，或在电视上退出主机模式；拔掉显示器会自动返回。",
+    "device.app.hostmode.confirm_body": "掌机将熄屏，显示器显示 linkdock 主机界面（GBA 游戏库），游戏声音将从电视输出。可用手柄选择游戏，或在电视上退出主机模式；拔掉显示器会自动返回。",
     "device.app.hostmode.confirm_ok": "进入主机模式",
     "device.app.hostmode.confirm_cancel": "取消",
     "device.app.hostmode.action_missing": "找不到要打开的游戏",

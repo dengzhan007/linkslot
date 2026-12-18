@@ -108,7 +108,11 @@ pub fn run() {
     let root = slot_model::resolve_root(None, std::env::var_os("SLOT_ROOT").map(PathBuf::from));
     let host_game = std::env::var_os("SLOT_HOST_GAME").is_some();
     if host_game {
-        eprintln!("slot: host game mode: using existing HDMI framebuffer");
+        // linkDock already owns the TV display for this run, so route game
+        // audio to the H700's HDMI sound card. The variable only affects this
+        // process; a later normal launch keeps using the handheld speaker.
+        std::env::set_var(slot::audio::HDMI_ENV, "1");
+        eprintln!("slot: host game mode: using existing HDMI framebuffer and HDMI audio");
     }
     // TV game launch starts from linkdock's action, never from a handheld
     // Fast-Resume snapshot; force the normal action-consuming boot path.
@@ -310,12 +314,12 @@ pub fn run() {
                 && matches!(phase, slot::app::Phase::Shelf)
                 && host_game_began.elapsed() > Duration::from_secs(3)
             {
-                eprintln!("slot: host game did not start; returning to handheld mode");
+                eprintln!("slot: host game did not start; returning to linkDock host desktop");
                 frontend.shutdown();
                 return;
             }
             if host_game_started && matches!(phase, slot::app::Phase::Shelf) {
-                eprintln!("slot: host game exited; returning to handheld mode");
+                eprintln!("slot: host game exited; returning to linkDock host desktop");
                 frontend.shutdown();
                 return;
             }

@@ -15,7 +15,7 @@ fail() {
 }
 
 setup() {
-	rm -rf "$TMP/card" "$TMP/run" "$TMP/bin" "$TMP/linkdock.log" "$TMP/poweroff.log" "$TMP/game.log"
+	rm -rf "$TMP/card" "$TMP/run" "$TMP/bin" "$TMP/linkdock.log" "$TMP/poweroff.log" "$TMP/game.log" "$TMP/resume.count"
 	mkdir -p "$TMP/card/System/linkSlot/bin" "$TMP/card/System/linkSlot/shell" \
 		"$TMP/card/linkSlot/Logs" "$TMP/run/linkdock" "$TMP/bin"
 	: > "$TMP/card/System/linkSlot/shell/led.sh"
@@ -29,6 +29,7 @@ EOF
 [ -n "${SLOT_BOOT_MARKER:-}" ] && : > "$SLOT_BOOT_MARKER"
 if [ "${SLOT_HOST_GAME:-0}" = 1 ]; then
 	echo "host-game" >> "$FAKE_GAME_LOG"
+	rm -f "$AGS_RUN/linkdock/action.json"
 	exit "${FAKE_GAME_EXIT:-0}"
 fi
 if [ "${FAKE_REQUEST:-0}" = 1 ]; then
@@ -47,6 +48,15 @@ printf '%s\n' "$*" >> "$FAKE_DOCK_LOG"
 if [ "${1:-}" = "enter" ] && [ -n "${FAKE_DOCK_ENTER_EXIT:-}" ]; then
 	exit "$FAKE_DOCK_ENTER_EXIT"
 fi
+if [ "${1:-}" = "resume" ] && [ -n "${FAKE_DOCK_RESUME_GAMES:-}" ]; then
+	count=$(cat "$FAKE_RESUME_COUNT" 2>/dev/null || echo 0)
+	count=$((count + 1))
+	echo "$count" > "$FAKE_RESUME_COUNT"
+	if [ "$count" -lt "$FAKE_DOCK_RESUME_GAMES" ]; then
+		printf '{"schema":1,"action":"launch","platform":"GBA","stem":"ct","rom":"CT.gba"}\n' > "$AGS_RUN/linkdock/action.json"
+		exit 76
+	fi
+fi
 exit 0
 EOF
 	chmod +x "$TMP/bin/loader" "$TMP/card/System/linkSlot/bin/linkslot" "$TMP/card/System/linkSlot/bin/linkdock"
@@ -60,6 +70,7 @@ launch() {
 		FAKE_HOLD="${FAKE_HOLD:-}" FAKE_ROOT_OVERRIDE="${FAKE_ROOT_OVERRIDE:-}" \
 		FAKE_EXIT="${FAKE_EXIT:-0}" FAKE_GAME_LOG="$TMP/game.log" \
 		FAKE_DOCK_ENTER_EXIT="${FAKE_DOCK_ENTER_EXIT:-}" FAKE_GAME_EXIT="${FAKE_GAME_EXIT:-0}" \
+		FAKE_DOCK_RESUME_GAMES="${FAKE_DOCK_RESUME_GAMES:-}" FAKE_RESUME_COUNT="$TMP/resume.count" \
 		sh "$LAUNCHER" >/dev/null 2>&1
 	echo $?
 }
@@ -92,18 +103,30 @@ rc=$(FAKE_REQUEST=1 FAKE_UI=testcard FAKE_HOLD=7 FAKE_EXIT=75 launch)
 expect_log "enter --ui testcard --hold 7 --root $TMP/card --json
 leave --json" "testcard handoff called wrong linkdock arguments"
 
-# --- 2b. enter exit 76 keeps HDMI and launches linkSlot in host-game mode before leave ---
+# --- 2b. enter exit 76 keeps HDMI and launches linkSlot in host-game mode; resume, then leave ---
 setup
 : > "$TMP/run/linkdock/action.json"
 rc=$(FAKE_REQUEST=1 FAKE_UI=auto FAKE_EXIT=75 FAKE_DOCK_ENTER_EXIT=76 launch)
 [ "$rc" = "0" ] || fail "host game handoff should still exit 0 for relaunch, got $rc"
 expect_log "enter --ui auto --root $TMP/card --json
-leave --json" "host game handoff must not call leave before the host-game linkSlot exits"
+resume --ui auto --root $TMP/card --json
+leave --json" "host game handoff must resume the host menu before leaving"
 [ -s "$TMP/game.log" ] || fail "linkSlot was not started with SLOT_HOST_GAME=1"
 grep -q "SLOT_HOST_GAME" "$TMP/card/System/linkSlot/bin/linkslot" || fail "host game fixture missing"
 grep -q "hostmode game handoff" "$TMP/card/linkSlot/Logs/slot-session.log" ||
 	fail "host game handoff was not logged"
 [ ! -e "$TMP/run/linkdock.request" ] || fail "host game handoff left request file behind"
+
+# --- 2c. another launch from resumed host menu keeps the HDMI loop until UI exits ---
+setup
+: > "$TMP/run/linkdock/action.json"
+rc=$(FAKE_REQUEST=1 FAKE_UI=auto FAKE_EXIT=75 FAKE_DOCK_ENTER_EXIT=76 FAKE_DOCK_RESUME_GAMES=2 launch)
+[ "$rc" = "0" ] || fail "resumed host game loop should exit 0, got $rc"
+expect_log "enter --ui auto --root $TMP/card --json
+resume --ui auto --root $TMP/card --json
+resume --ui auto --root $TMP/card --json
+leave --json" "resumed host launch loop called wrong linkdock arguments"
+[ "$(wc -l < "$TMP/game.log")" -eq 2 ] || fail "resumed host launch should run two games"
 
 # --- 3. exit 75 without a request: no linkdock call, exit 0 ---
 setup
