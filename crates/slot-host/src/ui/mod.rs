@@ -6,6 +6,7 @@ pub mod canvas;
 pub mod input;
 pub mod library;
 pub mod render;
+pub mod shelf_anim;
 pub mod text;
 pub mod transition;
 
@@ -15,6 +16,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::time::{Duration, Instant};
 
 use crate::image::DecodedImage;
 use library::{CoreChoice, HostLibrary, HostPlatform, SortMode, ViewMode};
@@ -68,10 +70,18 @@ pub struct ActionRequest {
     pub rom: String,
 }
 
+/// Full-screen linkSlot settings pages that the host M menu can hand off to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsPage {
+    Bluetooth,
+    Controllers,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UiEffect {
     None,
     Redraw,
+    OpenSettings(SettingsPage),
     Leave(&'static str),
 }
 
@@ -105,6 +115,13 @@ pub struct HostSession {
     pub(crate) sort: SortMode,
     pub(crate) view: ViewMode,
     pub(crate) dialog: bool,
+    /// M menu overlay state: 0 = Bluetooth, 1 = Controllers, 2 = Exit host mode.
+    pub(crate) menu_open: bool,
+    pub(crate) menu_cursor: usize,
+    /// Continuous floating shelf position (mid-transition) and its tween.
+    pub(crate) shelf_pos: f32,
+    pub(crate) shelf_anim: Option<shelf_anim::ShelfAnimState>,
+    pub(crate) shelf_wrap: Option<shelf_anim::WrapAnimState>,
     pub(crate) background: Vec<u8>,
     pub(crate) text: TextRenderer,
     pub(crate) cover_cache: HashMap<PathBuf, Option<DecodedImage>>,
@@ -139,6 +156,11 @@ impl HostSession {
             sort: SortMode::Recent,
             view: ViewMode::Shelf,
             dialog: false,
+            menu_open: false,
+            menu_cursor: 0,
+            shelf_pos: selected as f32,
+            shelf_anim: None,
+            shelf_wrap: None,
             background: render::build_background(),
             text,
             cover_cache: HashMap::new(),
@@ -183,6 +205,128 @@ impl HostSession {
             self.selected = 0;
         }
         self.platform_memory[platform.index()] = self.selected;
+        self.reset_shelf_motion();
+    }
+
+    fn reset_shelf_motion(&mut self) {
+        self.shelf_pos = self.selected as f32;
+        self.shelf_anim = None;
+        self.shelf_wrap = None;
+    }
+
+    pub fn menu_open(&self) -> bool {
+        self.menu_open
+    }
+
+    pub fn menu_cursor(&self) -> usize {
+        self.menu_cursor
+    }
+
+    /// Re-open the M menu (used when a Bluetooth / Controllers settings page
+    /// closes back to the host desktop).
+    pub fn open_menu(&mut self) {
+        self.menu_open = true;
+        self.dialog = false;
+        self.reset_shelf_motion();
+    }
+
+    pub fn shelf_anim_active(&self) -> bool {
+        self.shelf_anim.is_some() || self.shelf_wrap.is_some()
+    }
+
+    pub fn shelf_anim_done(&self) -> bool {
+        if let Some(wrap) = self.shelf_wrap.as_ref() {
+            return wrap.u >= 1.0;
+        }
+        self.shelf_anim.as_ref().is_some_and(|anim| anim.u >= 1.0)
+    }
+
+    /// Advance the shelf switch tween. Returns true while a GPU frame should be
+    /// drawn (including the final settled frame).
+    pub fn shelf_anim_step(&mut self, now: Instant) -> bool {
+        if let Some(wrap) = self.shelf_wrap.as_mut() {
+            let raw = now.saturating_duration_since(wrap.started).as_secs_f32()
+                / wrap.duration.as_secs_f32().max(0.001);
+            wrap.u = raw.clamp(0.0, 1.0);
+            if raw >= 1.0 {
+                self.shelf_pos = self.selected as f32;
+            }
+            return true;
+        }
+        if let Some(anim) = self.shelf_anim.as_mut() {
+            let raw = now.saturating_duration_since(anim.started).as_secs_f32()
+                / anim.duration.as_secs_f32().max(0.001);
+            let u = raw.clamp(0.0, 1.0);
+            anim.u = u;
+            let q = shelf_anim::ease_switch(u);
+            self.shelf_pos = anim.from_pos + (anim.to_pos - anim.from_pos) * q;
+            if raw >= 1.0 {
+                self.shelf_pos = anim.to_pos;
+            }
+            return true;
+        }
+        false
+    }
+
+    pub fn finish_shelf_anim(&mut self) {
+        self.reset_shelf_motion();
+    }
+
+    pub fn shelf_anim_frame(&self) -> Option<shelf_anim::ShelfAnimFrame> {
+        shelf_anim::frame_for_session(self)
+    }
+
+    pub fn shelf_game_count(&self) -> usize {
+        self.library.games().len()
+    }
+
+    /// Stable cache key for the cover texture of a shelf game.
+    pub fn shelf_game_key(&self, idx: usize) -> Option<String> {
+        let game = self.library.games().get(idx)?;
+        let cover = game
+            .cover
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        Some(format!(
+            "{}|{}|{}|{}",
+            self.library.platform().action_name(),
+            game.stem,
+            game.title,
+            cover
+        ))
+    }
+
+    pub fn shelf_cover_layer(&mut self, idx: usize) -> Option<transition::Layer> {
+        shelf_anim::build_cover_layer(self, idx)
+    }
+
+    pub fn shelf_title_layer(
+        &mut self,
+        idx: usize,
+        now_secs: u64,
+    ) -> Option<shelf_anim::ShelfTitleLayer> {
+        shelf_anim::build_title_layer(self, idx, now_secs)
+    }
+
+    pub fn shelf_title_key(&self, idx: usize, now_secs: u64) -> Option<String> {
+        let game = self.library.games().get(idx)?;
+        Some(format!(
+            "{}|{}|{}|{}",
+            self.library.platform().action_name(),
+            game.stem,
+            game.meta_line(now_secs, self.library.utc_offset_min),
+            self.library.current_core(&game.stem).id
+        ))
+    }
+
+    /// Static TV desktop background without cards, title copy or pager. Used as
+    /// the base layer under the GPU shelf-switch animation.
+    pub fn render_shelf_base(&mut self, ctx: &RenderContext<'_>) -> Vec<u8> {
+        self.last_minute = Some(ctx.now_secs / 60);
+        self.last_power = Some(ctx.external_power);
+        self.last_output_height = Some(ctx.output_height);
+        shelf_anim::render_shelf_base(self, ctx)
     }
 
     pub fn sort_mode(&self) -> SortMode {
@@ -238,10 +382,63 @@ impl HostSession {
     }
 
     fn select_shelf(&mut self, next: usize) -> UiEffect {
-        if next != self.selected {
-            self.selected = next;
-            self.pending_cart_sfx = true;
+        let total = self.library.games().len();
+        if total == 0 || next == self.selected {
+            return UiEffect::Redraw;
         }
+        let prev = self.selected;
+        if self.view != ViewMode::Shelf {
+            self.selected = next;
+            self.reset_shelf_motion();
+            self.pending_cart_sfx = true;
+            return UiEffect::Redraw;
+        }
+        let now = Instant::now();
+        let wrap = (prev == total - 1 && next == 0) || (prev == 0 && next == total - 1);
+        if wrap {
+            let dir = if prev == total - 1 && next == 0 {
+                1.0
+            } else {
+                -1.0
+            };
+            self.shelf_anim = None;
+            self.shelf_wrap = Some(shelf_anim::WrapAnimState {
+                from_sel: prev,
+                to_sel: next,
+                started: now,
+                duration: Duration::from_millis(shelf_anim::WRAP_MS),
+                u: 0.0,
+                dir,
+            });
+            self.shelf_pos = next as f32;
+        } else {
+            // Interruptible tween: start from the current visual float so rapid
+            // presses retarget without snapping back to an integer slot.
+            let from_pos = if self.shelf_anim.is_some() || self.shelf_wrap.is_some() {
+                self.shelf_pos
+            } else {
+                prev as f32
+            };
+            let from_sel = if let Some(anim) = self.shelf_anim.as_ref() {
+                anim.to_sel
+            } else {
+                prev
+            };
+            self.shelf_wrap = None;
+            self.shelf_anim = Some(shelf_anim::ShelfAnimState {
+                from_pos,
+                to_pos: next as f32,
+                from_sel,
+                to_sel: next,
+                started: now,
+                duration: Duration::from_millis(shelf_anim::SWITCH_MS),
+                u: 0.0,
+                dir: if next > from_sel { -1.0 } else { 1.0 },
+            });
+            self.shelf_pos = from_pos;
+        }
+        self.selected = next;
+        self.pending_cart_sfx = true;
         UiEffect::Redraw
     }
 
@@ -262,6 +459,7 @@ impl HostSession {
             self.platform_memory[next.index()].min(len - 1)
         };
         self.platform_memory[next.index()] = self.selected;
+        self.reset_shelf_motion();
         if len > 0 {
             self.pending_cart_sfx = true;
         }
@@ -279,6 +477,37 @@ impl HostSession {
                 _ => UiEffect::None,
             };
         }
+        if self.menu_open {
+            return match button {
+                Button::Up => {
+                    self.menu_cursor = (self.menu_cursor + 2) % 3;
+                    UiEffect::Redraw
+                }
+                Button::Down => {
+                    self.menu_cursor = (self.menu_cursor + 1) % 3;
+                    UiEffect::Redraw
+                }
+                Button::Confirm => match self.menu_cursor {
+                    0 => {
+                        self.menu_open = false;
+                        UiEffect::OpenSettings(SettingsPage::Bluetooth)
+                    }
+                    1 => {
+                        self.menu_open = false;
+                        UiEffect::OpenSettings(SettingsPage::Controllers)
+                    }
+                    _ => {
+                        self.dialog = true;
+                        UiEffect::Redraw
+                    }
+                },
+                Button::Back | Button::Exit => {
+                    self.menu_open = false;
+                    UiEffect::Redraw
+                }
+                _ => UiEffect::None,
+            };
+        }
         if self.options_page.is_some() {
             return self.handle_options_button(button);
         }
@@ -287,7 +516,8 @@ impl HostSession {
                 Button::PrevPlatform => self.switch_platform(-1),
                 Button::NextPlatform => self.switch_platform(1),
                 Button::Exit => {
-                    self.dialog = true;
+                    self.menu_open = true;
+                    self.dialog = false;
                     UiEffect::Redraw
                 }
                 _ => UiEffect::None,
@@ -323,12 +553,15 @@ impl HostSession {
             }
             Button::ToggleView => {
                 self.view = self.view.toggled();
+                self.reset_shelf_motion();
                 UiEffect::Redraw
             }
             Button::Confirm => self.queue_action("launch"),
             Button::Options => self.open_options_page(),
             Button::Exit => {
-                self.dialog = true;
+                self.menu_open = true;
+                self.dialog = false;
+                self.reset_shelf_motion();
                 UiEffect::Redraw
             }
             Button::Back => UiEffect::None,
@@ -337,6 +570,7 @@ impl HostSession {
     }
 
     fn open_options_page(&mut self) -> UiEffect {
+        self.reset_shelf_motion();
         let Some(game) = self.library.games().get(self.selected) else {
             return UiEffect::None;
         };
@@ -606,9 +840,21 @@ mod tests {
         assert_eq!(s.handle_button(Button::PrevPlatform), UiEffect::Redraw);
         assert_eq!(s.platform(), HostPlatform::Neogeo);
         assert_eq!(s.handle_button(Button::Exit), UiEffect::Redraw);
-        assert!(s.dialog_open());
+        assert!(s.menu_open());
         assert_eq!(s.handle_button(Button::NextPlatform), UiEffect::None);
         assert_eq!(s.platform(), HostPlatform::Neogeo);
+        // M menu: Down twice -> 退出主机模式 -> existing confirm dialog, Back
+        // returns to the M menu instead of dropping straight to the desktop.
+        assert_eq!(s.handle_button(Button::Down), UiEffect::Redraw);
+        assert_eq!(s.handle_button(Button::Down), UiEffect::Redraw);
+        assert_eq!(s.handle_button(Button::Confirm), UiEffect::Redraw);
+        assert!(s.dialog_open());
+        assert!(s.menu_open());
+        assert_eq!(s.handle_button(Button::Back), UiEffect::Redraw);
+        assert!(!s.dialog_open());
+        assert!(s.menu_open());
+        assert_eq!(s.handle_button(Button::Back), UiEffect::Redraw);
+        assert!(!s.menu_open());
     }
 
     #[test]
@@ -660,15 +906,40 @@ mod tests {
         install_core(&tmp.0, "mgba");
         install_core(&tmp.0, "gpsp");
         let mut s = HostSession::load(&tmp.0).unwrap();
+        // M opens the menu; Back closes it without opening the exit dialog.
         assert_eq!(s.handle_button(Button::Exit), UiEffect::Redraw);
+        assert!(s.menu_open());
+        assert!(!s.dialog_open());
+        assert_eq!(s.handle_button(Button::Back), UiEffect::Redraw);
+        assert!(!s.menu_open());
+        // Bluetooth / Controllers entries hand off to linkSlot's existing pages.
+        assert_eq!(
+            s.handle_button(Button::Exit),
+            UiEffect::Redraw
+        );
+        assert_eq!(s.handle_button(Button::Confirm), UiEffect::OpenSettings(SettingsPage::Bluetooth));
+        assert!(!s.menu_open());
+        s.open_menu();
+        assert!(s.menu_open());
+        assert_eq!(s.handle_button(Button::Down), UiEffect::Redraw);
+        assert_eq!(s.handle_button(Button::Confirm), UiEffect::OpenSettings(SettingsPage::Controllers));
+        assert!(!s.menu_open());
+        s.open_menu();
+        // Menu remembers the last cursor (Controllers); jump to Exit and confirm.
+        assert_eq!(s.menu_cursor(), 1);
+        assert_eq!(s.handle_button(Button::Down), UiEffect::Redraw);
+        assert_eq!(s.handle_button(Button::Confirm), UiEffect::Redraw);
         assert!(s.dialog_open());
-        // Navigation and actions are suppressed while the dialog is open.
-        assert_eq!(s.handle_button(Button::Right), UiEffect::None);
+        assert!(s.menu_open());
+        // From the dialog Back returns to the M menu.
         assert_eq!(s.handle_button(Button::Back), UiEffect::Redraw);
         assert!(!s.dialog_open());
+        assert!(s.menu_open());
 
         // X opens the TV-side options page in place; it must not hand off or
         // leave host mode before the user confirms a core.
+        assert_eq!(s.handle_button(Button::Back), UiEffect::Redraw);
+        assert!(!s.menu_open());
         assert_eq!(s.handle_button(Button::Options), UiEffect::Redraw);
         let page = s.options_page.as_ref().expect("options page open");
         assert_eq!(page.title, "Alpha");
@@ -706,7 +977,12 @@ mod tests {
         assert_eq!(s.handle_button(Button::Back), UiEffect::Redraw);
         assert!(s.options_page.is_none());
 
+        // M opens the menu; the remembered cursor is on 退出主机模式.
         assert_eq!(s.handle_button(Button::Exit), UiEffect::Redraw);
+        assert!(s.menu_open());
+        assert_eq!(s.menu_cursor(), 2);
+        assert_eq!(s.handle_button(Button::Confirm), UiEffect::Redraw);
+        assert!(s.dialog_open());
         assert_eq!(s.handle_button(Button::Confirm), UiEffect::Leave("ui_exit"));
         assert!(s.take_action().is_none());
     }
@@ -736,9 +1012,84 @@ mod tests {
         assert_eq!(s.handle_button(Button::Right), UiEffect::None);
         assert_eq!(s.handle_button(Button::Confirm), UiEffect::None);
         assert_eq!(s.handle_button(Button::Exit), UiEffect::Redraw);
+        assert!(s.menu_open());
+        assert!(!s.dialog_open());
+        assert_eq!(s.handle_button(Button::Down), UiEffect::Redraw);
+        assert_eq!(s.handle_button(Button::Down), UiEffect::Redraw);
+        assert_eq!(s.handle_button(Button::Confirm), UiEffect::Redraw);
         assert!(s.dialog_open());
         assert_eq!(s.handle_button(Button::Back), UiEffect::Redraw);
         assert!(!s.dialog_open());
+    }
+
+    #[test]
+    fn shelf_switch_tweens_continuously_and_retargets_without_snapping() {
+        let tmp = TempRoot::new("shelf-anim");
+        make_library(&tmp.0);
+        // Add a third GBA game so 0 <-> 1 is an ordinary neighbour move, not a wrap.
+        let db = library::database_path(&tmp.0);
+        let conn = Connection::open(&db).unwrap();
+        conn.execute("INSERT INTO carts VALUES ('c.gba','GBA','c','Gamma',NULL)", [])
+            .unwrap();
+        drop(conn);
+        let mut s = HostSession::load(&tmp.0).unwrap();
+        assert_eq!(s.selected_index(), 0);
+        assert_eq!(s.handle_button(Button::Right), UiEffect::Redraw);
+        assert_eq!(s.selected_index(), 1);
+        assert!(s.shelf_anim_active());
+        let start = Instant::now();
+        assert!(s.shelf_anim_step(start + Duration::from_millis(80)));
+        let pos_mid = s.shelf_pos;
+        assert!(pos_mid > 0.0 && pos_mid < 1.0, "float track is mid-way: {pos_mid}");
+        // Frame sanity: old and new cards share the focus handoff.
+        let frame = s.shelf_anim_frame().expect("animation frame");
+        let old = frame
+            .tiles
+            .iter()
+            .find(|t| t.idx == 0)
+            .expect("old tile visible");
+        let new = frame
+            .tiles
+            .iter()
+            .find(|t| t.idx == 1)
+            .expect("new tile visible");
+        assert_eq!(old.size, 304.0 - 100.0 * pos_mid);
+        assert_eq!(new.size, 204.0 + 100.0 * pos_mid);
+        assert!((old.focus + new.focus - 1.0).abs() < 1e-4);
+        // Mid-flight Left retargets from the current float without snapping.
+        assert_eq!(s.handle_button(Button::Left), UiEffect::Redraw);
+        assert_eq!(s.selected_index(), 0);
+        assert!((s.shelf_pos - pos_mid).abs() < 1e-5);
+        assert!(s.shelf_anim_active());
+        // Run to completion: final frame is the settled selection.
+        let done_at = Instant::now() + Duration::from_millis(400);
+        assert!(s.shelf_anim_step(done_at));
+        assert!(s.shelf_anim_done());
+        assert_eq!(s.shelf_pos, 0.0);
+        let final_frame = s.shelf_anim_frame().expect("settled frame");
+        let selected = final_frame
+            .tiles
+            .iter()
+            .find(|t| t.idx == 0)
+            .expect("selected tile");
+        assert_eq!(selected.size, 304.0);
+        assert_eq!(selected.ring, 1.0);
+        s.finish_shelf_anim();
+        assert!(!s.shelf_anim_active());
+        // Wrapping from the first game to the last uses the light wrap tween
+        // (24 px slide + fade) instead of sweeping the whole shelf.
+        assert_eq!(s.handle_button(Button::Left), UiEffect::Redraw);
+        assert_eq!(s.selected_index(), 2);
+        assert!(s.shelf_anim_active());
+        let wrap = s.shelf_anim_frame().expect("wrap frame");
+        assert!(wrap.alpha >= 0.0 && wrap.alpha <= 1.0);
+        assert!(wrap.shift_x.abs() <= 24.0);
+        assert!(s.shelf_anim_step(Instant::now() + Duration::from_millis(90)));
+        let mid = s.shelf_anim_frame().expect("mid wrap frame");
+        assert!(mid.alpha > 0.0 && mid.alpha < 1.0);
+        assert!(mid.shift_x.abs() < 24.0);
+        assert!(s.shelf_anim_step(Instant::now() + Duration::from_millis(300)));
+        assert!(s.shelf_anim_done());
     }
 
     #[test]

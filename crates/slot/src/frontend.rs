@@ -5352,6 +5352,25 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
     pub fn set_cpu_performance(&mut self, mode: slot_store::CpuPerformanceMode) {
         self.session.app_mut().set_cpu_performance(mode);
     }
+
+    /// Open one of linkSlot's existing full-screen settings pages from the host
+    /// M menu.
+    pub fn open_host_settings(&mut self, page: slot_host::ui::SettingsPage) {
+        match page {
+            slot_host::ui::SettingsPage::Bluetooth => {
+                self.session.app_mut().open_host_bluetooth_page()
+            }
+            slot_host::ui::SettingsPage::Controllers => {
+                self.session.app_mut().open_host_controllers_page()
+            }
+        }
+    }
+
+    /// True while the Bluetooth or Controllers settings overlay is open.
+    pub fn host_settings_open(&self) -> bool {
+        let app = self.session.app();
+        app.bt_ui.is_some() || app.controllers_ui.is_some()
+    }
 }
 
 fn legend_faces(compositor: &mut Compositor, legend: &[(&str, &str)]) -> Vec<TexId> {

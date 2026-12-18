@@ -322,7 +322,7 @@ fn build_card(
         [11, 14, 19, 184],
     );
     card.fill_rect(0.0, 648.0, 1280.0, 1.0, [255, 255, 255, 19]);
-    text.draw_left_centered(&mut card, "linkDock · TV MODE", 48.0, 684.0, 13.0, [150, 160, 175, 255], false);
+    text.draw_left_centered(&mut card, "linkSlot · TV MODE", 48.0, 684.0, 13.0, [150, 160, 175, 255], false);
     let spec = "1280×720 · 60Hz";
     let spec_w = text.measure(spec, 12.0);
     text.draw_left_centered(&mut card, spec, 1232.0 - spec_w, 684.0, 12.0, [110, 121, 136, 255], false);

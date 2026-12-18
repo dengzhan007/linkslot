@@ -7366,6 +7366,16 @@ impl App {
         }
     }
 
+    /// Host-mode desktop M menu entry: open the existing linkSlot controller page.
+    pub(crate) fn open_host_controllers_page(&mut self) {
+        self.open_controllers();
+    }
+
+    /// Host-mode desktop M menu entry: open the existing linkSlot Bluetooth page.
+    pub(crate) fn open_host_bluetooth_page(&mut self) {
+        self.open_bluetooth();
+    }
+
     /// 设置 → 手柄: open the controller list as an overlay over the
     /// current quick-menu page.
     fn open_controllers(&mut self) {

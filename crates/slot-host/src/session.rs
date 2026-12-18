@@ -533,6 +533,14 @@ impl Scene {
         };
         match effect {
             UiEffect::None => Ok(ButtonReaction::Unchanged),
+            UiEffect::OpenSettings(_) => {
+                // The standalone --ui launcher has no linkSlot Frontend to host
+                // the Bluetooth / controller pages; keep the M menu open.
+                if let SceneKind::Gba(session) = &mut self.kind {
+                    session.open_menu();
+                }
+                Ok(ButtonReaction::Unchanged)
+            }
             UiEffect::Redraw => {
                 if let SceneKind::Gba(session) = &self.kind {
                     reporter.log(&format!(

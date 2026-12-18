@@ -536,7 +536,7 @@
     "device.app.hostmode.detecting": "Checking connection…",
     "device.app.hostmode.confirm_title": "Host Mode",
     "device.app.hostmode.confirm_heading": "Switch to TV host mode?",
-    "device.app.hostmode.confirm_body": "The handheld screen turns off and the TV shows the linkDock host UI (GBA library), with game audio playing through the TV. Use a controller to pick a game or exit host mode on the TV; unplugging the display returns to the handheld automatically.",
+    "device.app.hostmode.confirm_body": "The handheld screen turns off and the TV shows the linkSlot host UI (GBA library), with game audio playing through the TV. Use a controller to pick a game or exit host mode on the TV; unplugging the display returns to the handheld automatically.",
     "device.app.hostmode.confirm_ok": "Start Host Mode",
     "device.app.hostmode.confirm_cancel": "Cancel",
     "device.app.hostmode.action_missing": "The selected game could not be found",

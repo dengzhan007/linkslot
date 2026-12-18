@@ -47,6 +47,8 @@ pub(crate) fn render_frame(session: &mut HostSession, ctx: &RenderContext<'_>) -
         library,
         selected,
         dialog,
+        menu_open,
+        menu_cursor,
         background,
         text,
         cover_cache,
@@ -78,6 +80,9 @@ pub(crate) fn render_frame(session: &mut HostSession, ctx: &RenderContext<'_>) -
         draw_bottombar(&mut canvas, text, library.is_empty());
     }
 
+    if *menu_open {
+        draw_host_menu(&mut canvas, text, *menu_cursor);
+    }
     if *dialog {
         draw_exit_dialog(&mut canvas, text);
     }
@@ -225,8 +230,8 @@ pub(super) fn draw_topbar(
     draw_logo(c, 48.0, 18.0);
 
     // Wordmark.
-    let word_w = text.measure("linkDock", 21.0);
-    text.draw(c, "linkDock", 94.0, 36.0 - 21.0 * 0.82, 21.0, TEXT, true);
+    let word_w = text.measure("linkSlot", 21.0);
+    text.draw(c, "linkSlot", 94.0, 36.0 - 21.0 * 0.82, 21.0, TEXT, true);
     let mut x = 94.0 + word_w + 18.0;
 
     // Vertical divider.
@@ -312,7 +317,7 @@ pub(super) fn draw_topbar(
     }
 }
 
-fn draw_page_head(
+pub(super) fn draw_page_head(
     c: &mut Canvas,
     text: &mut TextRenderer,
     view: ViewMode,
@@ -894,26 +899,175 @@ fn draw_selected_info(
         mx += text.measure(part, 14.0);
     }
 
-    // Pager dots, right-aligned with the content column.
-    let visible = 6usize;
-    let (start, count) = if total <= visible {
-        (0, total)
-    } else {
-        let start = idx.saturating_sub(2).min(total - visible);
-        (start, visible)
-    };
-    let total_w = count as f32 * 7.0 + (count.saturating_sub(1)) as f32 * 7.0 + 23.0;
-    let mut px = WIDTH as f32 - PAD_X - total_w;
-    let py = 592.0;
-    for i in start..start + count {
-        let w = if i == idx { 30.0 } else { 7.0 };
-        let color = if i == idx { CYAN } else { [255, 255, 255, 56] };
-        c.fill_rounded_rect(px, py - 3.5, w, 7.0, 3.5, color);
-        px += w + 7.0;
+    // Fixed-slot pager: a sliding cyan pill replaces the active dot instead of
+    // reflowing the row on every selection (matches the GPU switch animation).
+    let (start, count) = super::shelf_anim::pager_layout(total, idx);
+    if count > 0 {
+        let origin_x = super::shelf_anim::pager_origin_x(count);
+        let y = super::shelf_anim::pager_y();
+        for j in 0..count {
+            c.fill_circle(origin_x + 3.5 + j as f32 * super::shelf_anim::PAGER_PITCH, y, 3.5, [255, 255, 255, 56]);
+        }
+        let slot = idx.saturating_sub(start).min(count - 1);
+        let cx = super::shelf_anim::pager_slot_center(count, slot);
+        c.fill_rounded_rect(cx - 15.0, y - 3.5, 30.0, 7.0, 3.5, CYAN);
     }
 }
 
-fn draw_bottombar(c: &mut Canvas, text: &mut TextRenderer, empty: bool) {
+fn draw_host_menu(c: &mut Canvas, text: &mut TextRenderer, cursor: usize) {
+    const PANEL: [u8; 4] = [33, 40, 51, 255];
+    let px = 350.0f32;
+    let py = 136.0f32;
+    let pw = 580.0f32;
+    let ph = 448.0f32;
+    let cx = px + 28.0;
+    let cw = pw - 56.0;
+
+    // Dim the whole TV desktop and cast two soft panel shadows.
+    c.fill_rect(0.0, 0.0, WIDTH as f32, HEIGHT as f32, [8, 10, 14, 176]);
+    c.fill_rounded_rect(px - 20.0, py + 14.0, pw + 40.0, ph + 28.0, 40.0, [0, 0, 0, 76]);
+    c.fill_rounded_rect(px - 8.0, py + 18.0, pw + 16.0, ph + 14.0, 32.0, [0, 0, 0, 130]);
+    c.fill_rounded_rect(px, py, pw, ph, 26.0, PANEL);
+    c.stroke_rounded_rect(px, py, pw, ph, 26.0, 1.2, [255, 255, 255, 36]);
+
+    // Header: menu glyph + title + subtitle.
+    let hy = py + 28.0;
+    c.fill_rounded_rect(cx, hy, 44.0, 44.0, 14.0, [53, 208, 224, 28]);
+    c.stroke_rounded_rect(cx, hy, 44.0, 44.0, 14.0, 1.2, [53, 208, 224, 86]);
+    for (i, ln) in [18.0f32, 14.0, 18.0].iter().enumerate() {
+        let y = hy + 14.0 + i as f32 * 8.0;
+        c.fill_rounded_rect(cx + 13.0, y, *ln, 2.6, 1.3, CYAN_SOFT);
+    }
+    c.fill_circle(cx + 20.0, hy + 15.3, 2.4, CYAN);
+    text.draw_left_centered(c, "主机菜单", cx + 58.0, hy + 15.0, 23.0, TEXT, true);
+    text.draw_left_centered(c, "电视端设置与主机控制", cx + 59.0, hy + 36.0, 12.0, MUTED, false);
+
+    // Right M key hint.
+    let tag_w = 78.0f32;
+    let tag_x = px + pw - 28.0 - tag_w;
+    c.fill_rounded_rect(tag_x, hy + 9.0, tag_w, 28.0, 14.0, [255, 255, 255, 14]);
+    c.stroke_rounded_rect(tag_x, hy + 9.0, tag_w, 28.0, 14.0, 1.0, [255, 255, 255, 34]);
+    c.fill_circle(tag_x + 15.0, hy + 23.0, 9.5, [255, 255, 255, 22]);
+    c.stroke_circle(tag_x + 15.0, hy + 23.0, 9.5, 1.1, [255, 255, 255, 96]);
+    text.draw_centered(c, "M", tag_x + 15.0, hy + 23.0, 10.0, TEXT, true);
+    text.draw_left_centered(c, "收起", tag_x + 31.0, hy + 23.0, 12.0, [224, 230, 238, 255], false);
+
+    // Sections and rows.
+    let sec1_y = py + 100.0;
+    text.draw_left_centered(c, "设置", cx + 4.0, sec1_y, 12.0, FAINT, true);
+    let row_h = 66.0f32;
+    let r1y = py + 118.0;
+    let r2y = r1y + row_h + 10.0;
+    draw_menu_row(c, text, cx, cw, r1y, row_h, MenuIcon::Bluetooth, "蓝牙", "配对与管理蓝牙手柄、音频设备", false, cursor == 0);
+    draw_menu_row(c, text, cx, cw, r2y, row_h, MenuIcon::Controller, "手柄", "查看控制器分配与按键映射", false, cursor == 1);
+    let sec2_y = r2y + row_h + 23.0;
+    text.draw_left_centered(c, "主机模式", cx + 4.0, sec2_y, 12.0, FAINT, true);
+    let r3y = sec2_y + 15.0;
+    draw_menu_row(c, text, cx, cw, r3y, 62.0, MenuIcon::Exit, "退出主机模式", "关闭电视画面，切回掌机模式", true, cursor == 2);
+
+    // Footer key hints.
+    let fy = py + ph - 31.0;
+    let mut hx = cx + 4.0;
+    hx = draw_menu_key_hint(c, text, hx, fy, "A", "确认") + 26.0;
+    hx = draw_menu_key_hint(c, text, hx, fy, "B", "关闭") + 26.0;
+    let _ = draw_menu_key_hint(c, text, hx, fy, "↑↓", "选择");
+}
+
+#[derive(Clone, Copy)]
+enum MenuIcon {
+    Bluetooth,
+    Controller,
+    Exit,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_menu_row(
+    c: &mut Canvas,
+    text: &mut TextRenderer,
+    cx: f32,
+    cw: f32,
+    y: f32,
+    h: f32,
+    icon: MenuIcon,
+    title: &str,
+    sub: &str,
+    danger: bool,
+    selected: bool,
+) {
+    if selected {
+        c.fill_rounded_rect(cx, y, cw, h, 16.0, [53, 208, 224, 24]);
+        c.stroke_rounded_rect(cx, y, cw, h, 16.0, 1.4, [53, 208, 224, 185]);
+        c.fill_rounded_rect(cx + 1.0, y + 14.0, 3.0, h - 28.0, 1.5, CYAN);
+    } else {
+        c.fill_rounded_rect(cx, y, cw, h, 16.0, [255, 255, 255, 10]);
+        c.stroke_rounded_rect(cx, y, cw, h, 16.0, 1.0, [255, 255, 255, 30]);
+    }
+    let bs = 38.0f32;
+    let bx = cx + 16.0;
+    let by = y + (h - bs) / 2.0;
+    let (tile_bg, tile_bd, fg) = if danger {
+        ([255, 95, 109, 30], [255, 95, 109, 85], [255, 142, 152, 255])
+    } else {
+        ([53, 208, 224, 22], [53, 208, 224, 70], [156, 234, 242, 255])
+    };
+    c.fill_rounded_rect(bx, by, bs, bs, 12.0, tile_bg);
+    c.stroke_rounded_rect(bx, by, bs, bs, 12.0, 1.0, tile_bd);
+    let mid_x = bx + bs / 2.0;
+    let mid_y = by + bs / 2.0;
+    match icon {
+        MenuIcon::Bluetooth => {
+            c.draw_line(mid_x, mid_y - 10.0, mid_x, mid_y + 10.0, 2.0, fg);
+            c.draw_line(mid_x, mid_y - 10.0, mid_x + 6.0, mid_y - 5.5, 2.0, fg);
+            c.draw_line(mid_x + 6.0, mid_y - 5.5, mid_x - 5.0, mid_y + 3.5, 2.0, fg);
+            c.draw_line(mid_x, mid_y + 10.0, mid_x + 6.0, mid_y + 5.5, 2.0, fg);
+            c.draw_line(mid_x + 6.0, mid_y + 5.5, mid_x - 5.0, mid_y - 3.5, 2.0, fg);
+        }
+        MenuIcon::Controller => {
+            c.stroke_rounded_rect(mid_x - 12.0, mid_y - 7.5, 24.0, 15.0, 7.0, 2.0, fg);
+            c.draw_line(mid_x - 6.5, mid_y, mid_x - 2.5, mid_y, 1.8, fg);
+            c.draw_line(mid_x - 4.5, mid_y - 2.0, mid_x - 4.5, mid_y + 2.0, 1.8, fg);
+            c.fill_circle(mid_x + 4.2, mid_y - 1.8, 1.35, fg);
+            c.fill_circle(mid_x + 7.0, mid_y + 1.2, 1.35, fg);
+        }
+        MenuIcon::Exit => {
+            c.draw_line(mid_x, mid_y + 4.5, mid_x, mid_y - 8.5, 2.2, fg);
+            c.draw_line(mid_x - 4.5, mid_y - 4.0, mid_x, mid_y - 8.5, 2.2, fg);
+            c.draw_line(mid_x + 4.5, mid_y - 4.0, mid_x, mid_y - 8.5, 2.2, fg);
+            c.draw_line(mid_x - 9.5, mid_y + 9.5, mid_x + 9.5, mid_y + 9.5, 2.2, fg);
+            c.draw_line(mid_x, mid_y + 4.5, mid_x, mid_y + 9.5, 2.2, fg);
+        }
+    }
+    let tx = bx + bs + 16.0;
+    let (title_color, sub_color) = if danger {
+        ([255, 199, 203, 255], [213, 168, 174, 255])
+    } else {
+        (TEXT, MUTED)
+    };
+    text.draw_left_centered(c, title, tx, y + h / 2.0 - 10.0, 16.0, title_color, true);
+    text.draw_left_centered(c, sub, tx, y + h / 2.0 + 12.0, 12.0, sub_color, false);
+    let chx = cx + cw - 24.0;
+    let chy = y + h / 2.0;
+    let cc = if selected { CYAN_SOFT } else { [145, 156, 171, 255] };
+    c.draw_line(chx - 4.0, chy - 6.0, chx + 2.0, chy, 1.9, cc);
+    c.draw_line(chx + 2.0, chy, chx - 4.0, chy + 6.0, 1.9, cc);
+}
+
+fn draw_menu_key_hint(
+    c: &mut Canvas,
+    text: &mut TextRenderer,
+    x: f32,
+    y: f32,
+    key: &str,
+    label: &str,
+) -> f32 {
+    c.fill_circle(x + 10.0, y, 10.0, [255, 255, 255, 18]);
+    c.stroke_circle(x + 10.0, y, 10.0, 1.1, [255, 255, 255, 90]);
+    text.draw_centered(c, key, x + 10.0, y, if key.len() > 1 { 9.0 } else { 10.0 }, TEXT, true);
+    text.draw_left_centered(c, label, x + 26.0, y, 12.0, MUTED, false);
+    x + 26.0 + text.measure(label, 12.0)
+}
+
+pub(super) fn draw_bottombar(c: &mut Canvas, text: &mut TextRenderer, empty: bool) {
     c.fill_gradient_v(
         0.0,
         648.0,

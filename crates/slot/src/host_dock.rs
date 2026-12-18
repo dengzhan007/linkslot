@@ -15,6 +15,7 @@
 
 #![cfg(unix)]
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -29,11 +30,12 @@ use slot_host::hw::Device as _;
 use slot_host::session::{self, ActiveHostSession, Debounce, DEBOUNCE_MS};
 use slot_host::state::{self, Paths};
 use slot_host::ui::render::RenderContext;
+use slot_host::ui::shelf_anim;
 use slot_host::ui::transition::{
     HostTransitionAssets, Layer, BAND_H, COVER_PAD, COVER_SIZE, LAUNCH_RECT, PROGRESS_W,
     PULSE_PAD, PULSE_SIZE, SHEEN_H, SHEEN_W, SPINNER_SIZE,
 };
-use slot_host::ui::{Button, HostSession};
+use slot_host::ui::{Button, HostSession, SettingsPage};
 use slot_input::{Btn, InputSource, RawEvent, SourceEvent};
 use slot_power::DevicePlatform;
 
@@ -445,6 +447,402 @@ impl HostPresenter {
         if done {
             self.fade = None;
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// GPU shelf-switch compositor layers (Focus Glide)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+struct ShelfCommonTex {
+    shadow: TexId,
+    glow: TexId,
+    ring: TexId,
+    dim: TexId,
+    grad: TexId,
+    fade: TexId,
+    pill: TexId,
+}
+
+const SHELF_COVER_CACHE: usize = 16;
+const SHELF_TITLE_CACHE: usize = 8;
+
+#[derive(Default)]
+struct ShelfFx {
+    common: Option<ShelfCommonTex>,
+    base: Option<(TexId, String)>,
+    /// GPU cover/title caches with LRU eviction; a full 450 px cover is about
+    /// 0.8 MB of VRAM, so an unbounded cache would exhaust H700 memory after
+    /// flipping through a few platforms.
+    covers: HashMap<String, (TexId, u64)>,
+    titles: HashMap<String, (TexId, u32, u32, u64)>,
+    dots: HashMap<usize, (TexId, u32, u32)>,
+    tick: u64,
+    warm_sig: String,
+}
+
+impl ShelfFx {
+    fn next_tick(&mut self) -> u64 {
+        self.tick = self.tick.wrapping_add(1);
+        self.tick
+    }
+
+    fn evict_oldest_cover(&mut self, presenter: &mut HostPresenter) {
+        if self.covers.len() < SHELF_COVER_CACHE {
+            return;
+        }
+        if let Some(key) = self
+            .covers
+            .iter()
+            .min_by_key(|(_, (_, tick))| *tick)
+            .map(|(k, _)| k.clone())
+        {
+            if let Some((id, _)) = self.covers.remove(&key) {
+                presenter.delete_rgba(id);
+            }
+        }
+    }
+
+    fn evict_oldest_title(&mut self, presenter: &mut HostPresenter) {
+        if self.titles.len() < SHELF_TITLE_CACHE {
+            return;
+        }
+        if let Some(key) = self
+            .titles
+            .iter()
+            .min_by_key(|(_, (_, _, _, tick))| *tick)
+            .map(|(k, _)| k.clone())
+        {
+            if let Some((id, _, _, _)) = self.titles.remove(&key) {
+                presenter.delete_rgba(id);
+            }
+        }
+    }
+}
+
+fn upload_layer(presenter: &mut HostPresenter, layer: &Layer) -> (TexId, u32, u32) {
+    let id = presenter.upload_rgba(layer.width, layer.height, &layer.rgba);
+    (id, layer.width, layer.height)
+}
+
+impl ShelfFx {
+    fn ensure_common(&mut self, presenter: &mut HostPresenter) -> ShelfCommonTex {
+        if let Some(common) = self.common {
+            return common;
+        }
+        let assets = shelf_anim::build_common_assets();
+        let common = ShelfCommonTex {
+            shadow: presenter.upload_rgba(assets.shadow.width, assets.shadow.height, &assets.shadow.rgba),
+            glow: presenter.upload_rgba(assets.glow.width, assets.glow.height, &assets.glow.rgba),
+            ring: presenter.upload_rgba(assets.ring.width, assets.ring.height, &assets.ring.rgba),
+            dim: presenter.upload_rgba(assets.dim.width, assets.dim.height, &assets.dim.rgba),
+            grad: presenter.upload_rgba(assets.grad.width, assets.grad.height, &assets.grad.rgba),
+            fade: presenter.upload_rgba(assets.fade.width, assets.fade.height, &assets.fade.rgba),
+            pill: presenter.upload_rgba(assets.pill.width, assets.pill.height, &assets.pill.rgba),
+        };
+        self.common = Some(common);
+        common
+    }
+
+    fn cover_tex(&mut self, presenter: &mut HostPresenter, session: &mut HostSession, idx: usize) -> Option<TexId> {
+        let key = session.shelf_game_key(idx)?;
+        let tick = self.next_tick();
+        if let Some((id, stamp)) = self.covers.get_mut(&key) {
+            *stamp = tick;
+            return Some(*id);
+        }
+        self.evict_oldest_cover(presenter);
+        let layer = session.shelf_cover_layer(idx)?;
+        let id = presenter.upload_rgba(layer.width, layer.height, &layer.rgba);
+        self.covers.insert(key, (id, tick));
+        Some(id)
+    }
+
+    fn title_tex(
+        &mut self,
+        presenter: &mut HostPresenter,
+        session: &mut HostSession,
+        idx: usize,
+        now_secs: u64,
+    ) -> Option<(TexId, u32, u32)> {
+        let key = session.shelf_title_key(idx, now_secs)?;
+        let tick = self.next_tick();
+        if let Some((id, w, h, stamp)) = self.titles.get_mut(&key) {
+            *stamp = tick;
+            return Some((*id, *w, *h));
+        }
+        self.evict_oldest_title(presenter);
+        let layer = session.shelf_title_layer(idx, now_secs)?;
+        let id = presenter.upload_rgba(layer.layer.width, layer.layer.height, &layer.layer.rgba);
+        let hit = (id, layer.layer.width, layer.layer.height);
+        self.titles.insert(key, (id, hit.1, hit.2, tick));
+        Some(hit)
+    }
+
+    fn dots_tex(&mut self, presenter: &mut HostPresenter, count: usize) -> (TexId, u32, u32) {
+        if let Some(hit) = self.dots.get(&count) {
+            return *hit;
+        }
+        let layer = shelf_anim::build_pager_dots_layer(count);
+        let hit = upload_layer(presenter, &layer);
+        self.dots.insert(count, hit);
+        hit
+    }
+
+    fn ensure_base(
+        &mut self,
+        presenter: &mut HostPresenter,
+        session: &mut HostSession,
+        host: &ActiveHostSession,
+        external_power: bool,
+        now_secs: u64,
+    ) -> TexId {
+        let key = format!(
+            "{}|{}|{}|{}|{}|{}",
+            host.target,
+            session.platform().action_name(),
+            now_secs / 60,
+            external_power,
+            host.host_output.1,
+            session.shelf_game_count()
+        );
+        if let Some((id, current)) = self.base.as_ref() {
+            if *current == key {
+                return *id;
+            }
+        }
+        let ctx = RenderContext {
+            now_secs,
+            target: host.target,
+            external_power,
+            output_height: host.host_output.1,
+            input_connected: true,
+        };
+        let rgba = session.render_shelf_base(&ctx);
+        let id = if let Some((id, _)) = self.base.as_ref() {
+            let id = *id;
+            presenter.update_rgba(id, HOST_W, HOST_H, &rgba);
+            id
+        } else {
+            presenter.upload_rgba(HOST_W, HOST_H, &rgba)
+        };
+        self.base = Some((id, key));
+        id
+    }
+
+    /// Warm shared layers and nearby cover textures while the desktop is idle
+    /// so the first right/left press does not have to decode or copy 450 px
+    /// cover buffers inside the animation frame.
+    fn warm_covers(
+        &mut self,
+        presenter: &mut HostPresenter,
+        session: &mut HostSession,
+        now_secs: u64,
+    ) {
+        let total = session.shelf_game_count();
+        if total == 0 {
+            return;
+        }
+        // Skip the hash probes/string formatting on every 8 ms idle tick; only
+        // re-warm when selection, tab, clock minute or library size changes.
+        let sig = format!(
+            "{}|{}|{}|{}",
+            session.selected_index(),
+            session.platform().action_name(),
+            now_secs / 60,
+            total
+        );
+        if self.warm_sig == sig {
+            return;
+        }
+        self.ensure_common(presenter);
+        let selected = session.selected_index().min(total - 1);
+        let lo = selected.saturating_sub(1);
+        let hi = (selected + 6).min(total - 1);
+        for idx in lo..=hi {
+            let _ = self.cover_tex(presenter, session, idx);
+        }
+        let _ = self.title_tex(presenter, session, selected, now_secs);
+        for idx in [selected.saturating_sub(1), (selected + 1).min(total - 1)] {
+            let _ = self.title_tex(presenter, session, idx, now_secs);
+        }
+        self.warm_sig = sig;
+    }
+
+    fn compose(
+        &mut self,
+        presenter: &mut HostPresenter,
+        session: &mut HostSession,
+        frame: &shelf_anim::ShelfAnimFrame,
+        host: &ActiveHostSession,
+        external_power: bool,
+        now_secs: u64,
+    ) -> Vec<Draw> {
+        let common = self.ensure_common(presenter);
+        let base_tex = self.ensure_base(presenter, session, host, external_power, now_secs);
+        let mut cover_ids = Vec::with_capacity(frame.tiles.len());
+        for tile in &frame.tiles {
+            cover_ids.push(self.cover_tex(presenter, session, tile.idx));
+        }
+        let info_tex = frame.info.as_ref().map(|info| {
+            (
+                self.title_tex(presenter, session, info.old_sel, now_secs),
+                self.title_tex(presenter, session, info.new_sel, now_secs),
+            )
+        });
+        let dots = frame
+            .pager
+            .as_ref()
+            .map(|pager| self.dots_tex(presenter, pager.count));
+
+        let mut draws = Vec::with_capacity(frame.tiles.len() * 6 + 8);
+        draws.push(Draw::Tex {
+            x: 0.0,
+            y: 0.0,
+            w: HOST_W as f32,
+            h: HOST_H as f32,
+            tex: base_tex,
+            alpha: 1.0,
+        });
+
+        let ga = frame.alpha.clamp(0.0, 1.0);
+        for (tile, cover) in frame.tiles.iter().zip(cover_ids.into_iter()) {
+            let s = tile.size / 304.0;
+            let x = tile.x + frame.shift_x;
+            let y = tile.y;
+            let focus = tile.focus.clamp(0.0, 1.0);
+            let px = x - shelf_anim::CARD_FX_PAD * s;
+            let py = y - shelf_anim::CARD_FX_PAD * s;
+            let pw = shelf_anim::CARD_FX_SIZE * s;
+            // Soft shadow (neighbour + selected share one baked texture).
+            let shadow_a = ((0.5 + 0.5 * focus) * ga).clamp(0.0, 1.0);
+            if shadow_a > 0.002 {
+                draws.push(Draw::Tex {
+                    x: px,
+                    y: py,
+                    w: pw,
+                    h: pw,
+                    tex: common.shadow,
+                    alpha: shadow_a,
+                });
+            }
+            // Cyan glow: baked at max pulse 44, scaled 26→44 on landing.
+            let glow_a = (focus * (26.0 / 44.0 + (18.0 / 44.0) * tile.pulse) * ga).clamp(0.0, 1.0);
+            if glow_a > 0.002 {
+                draws.push(Draw::Tex {
+                    x: px,
+                    y: py,
+                    w: pw,
+                    h: pw,
+                    tex: common.glow,
+                    alpha: glow_a,
+                });
+            }
+            if let Some(tex) = cover {
+                draws.push(Draw::Tex {
+                    x,
+                    y,
+                    w: tile.size,
+                    h: tile.size,
+                    tex,
+                    alpha: ga,
+                });
+            }
+            draws.push(Draw::Tex {
+                x,
+                y,
+                w: tile.size,
+                h: tile.size,
+                tex: common.grad,
+                alpha: ga,
+            });
+            let dim_a = ((1.0 - focus) * ga).clamp(0.0, 1.0);
+            if dim_a > 0.002 {
+                draws.push(Draw::Tex {
+                    x,
+                    y,
+                    w: tile.size,
+                    h: tile.size,
+                    tex: common.dim,
+                    alpha: dim_a,
+                });
+            }
+            let ring_a = (tile.ring * ga).clamp(0.0, 1.0);
+            if ring_a > 0.002 {
+                draws.push(Draw::Tex {
+                    x: x - 3.0 * s,
+                    y: y - 3.0 * s,
+                    w: 310.0 * s,
+                    h: 310.0 * s,
+                    tex: common.ring,
+                    alpha: ring_a,
+                });
+            }
+        }
+
+        // Right-edge shelf fade above the cards, below title/pager (matches CPU).
+        draws.push(Draw::Tex {
+            x: 1130.0,
+            y: 170.0,
+            w: 150.0,
+            h: 362.0,
+            tex: common.fade,
+            alpha: 1.0,
+        });
+
+        if let (Some(info), Some((old_tex, new_tex))) = (frame.info.as_ref(), info_tex) {
+            if let Some((tex, tw, th)) = old_tex {
+                let alpha = (info.old_alpha * ga).clamp(0.0, 1.0);
+                if alpha > 0.002 {
+                    draws.push(Draw::Tex {
+                        x: shelf_anim::TITLE_ORIGIN_X + info.old_dx + frame.shift_x,
+                        y: shelf_anim::TITLE_ORIGIN_Y,
+                        w: tw as f32,
+                        h: th as f32,
+                        tex,
+                        alpha,
+                    });
+                }
+            }
+            if let Some((tex, tw, th)) = new_tex {
+                let alpha = (info.new_alpha * ga).clamp(0.0, 1.0);
+                if alpha > 0.002 {
+                    draws.push(Draw::Tex {
+                        x: shelf_anim::TITLE_ORIGIN_X + info.new_dx + frame.shift_x,
+                        y: shelf_anim::TITLE_ORIGIN_Y,
+                        w: tw as f32,
+                        h: th as f32,
+                        tex,
+                        alpha,
+                    });
+                }
+            }
+        }
+
+        if let (Some(pager), Some((dots_tex, dw, dh))) = (frame.pager.as_ref(), dots) {
+            let alpha = (pager.alpha * ga).clamp(0.0, 1.0);
+            if alpha > 0.002 {
+                draws.push(Draw::Tex {
+                    x: pager.origin_x + frame.shift_x,
+                    y: pager.y - 3.5,
+                    w: dw as f32,
+                    h: dh as f32,
+                    tex: dots_tex,
+                    alpha,
+                });
+            }
+            draws.push(Draw::Tex {
+                x: pager.active_x - pager.active_w / 2.0 + frame.shift_x,
+                y: pager.y - 3.5,
+                w: pager.active_w,
+                h: 7.0,
+                tex: common.pill,
+                alpha,
+            });
+        }
+
+        draws
     }
 }
 
@@ -1259,6 +1657,7 @@ fn begin_exit(
 
 enum Mode {
     Host,
+    Settings(SettingsPage),
     Game,
     Testcard,
 }
@@ -1377,6 +1776,10 @@ fn run_host_loop(
     let mut game: Option<GameState> = None;
     let mut game_cpu_mode: Option<slot_store::CpuPerformanceMode> = None;
     let mut testcard_deadline: Option<Instant> = None;
+    let mut shelf_fx = ShelfFx::default();
+    // True while the front buffer shows a GPU-composited shelf frame, so the
+    // presenter's 1280x720 desktop texture does not yet match the screen.
+    let mut desktop_from_gpu = false;
 
     // First frame as early as possible.
     match mode {
@@ -1401,7 +1804,7 @@ fn run_host_loop(
             let hold = opts.hold.unwrap_or(15);
             testcard_deadline = Some(Instant::now() + Duration::from_secs(hold));
         }
-        Mode::Game => {}
+        Mode::Game | Mode::Settings(_) => {}
     }
     slot::boot_time::mark("host first frame");
 
@@ -1472,6 +1875,7 @@ fn run_host_loop(
                 let mut want_render = false;
                 let mut fade = FADE_SELECT;
                 let mut launch_request: Option<slot_host::ui::ActionRequest> = None;
+                let mut settings_request: Option<SettingsPage> = None;
                 let mono = app_start.elapsed().as_millis() as u64;
                 let raw_events = input.poll(mono);
                 for event in raw_events {
@@ -1494,6 +1898,9 @@ fn run_host_loop(
                     }
                     match effect {
                         slot_host::ui::UiEffect::None => {}
+                        slot_host::ui::UiEffect::OpenSettings(page) => {
+                            settings_request = Some(page);
+                        }
                         slot_host::ui::UiEffect::Redraw => {
                             want_render = true;
                             fade = match button {
@@ -1515,11 +1922,29 @@ fn run_host_loop(
                             break 'outer;
                         }
                     }
-                    if launch_request.is_some() {
+                    if launch_request.is_some() || settings_request.is_some() {
                         break;
                     }
                 }
                 if let Some(request) = launch_request {
+                    // A GPU-composited shelf frame leaves the presenter's full
+                    // desktop texture stale; sync it to the settled selection
+                    // before the launch transition captures it as its backdrop.
+                    let was_gpu_anim = session
+                        .as_ref()
+                        .is_some_and(|ui| ui.shelf_anim_active());
+                    if let Some(ui) = session.as_mut() {
+                        if ui.shelf_anim_active() {
+                            ui.finish_shelf_anim();
+                        }
+                    }
+                    if desktop_from_gpu || was_gpu_anim {
+                        if let Some(ui) = session.as_mut() {
+                            let rgba = render_desktop_rgba(ui, host, external_power);
+                            presenter.publish(&rgba, Duration::ZERO);
+                        }
+                        desktop_from_gpu = false;
+                    }
                     // First A press: boot linkSlot's Frontend in this process.
                     if game.is_none() {
                         // Ensure the standalone cart-sfx PCM is closed before
@@ -1590,6 +2015,82 @@ fn run_host_loop(
                         }
                     }
                 }
+                if let Some(page) = settings_request {
+                    // Bluetooth / Controllers reuse linkSlot's existing full
+                    // screen pages; boot the Frontend on demand the same way a
+                    // launch does (and release the standalone cart-sfx PCM first).
+                    if game.is_none() {
+                        cart_sfx = None;
+                        std::thread::sleep(Duration::from_millis(80));
+                        match boot_game(root, surface) {
+                            Ok(state) => game = Some(state),
+                            Err(err) => eprintln!("slot: host: cannot boot settings frontend: {err}"),
+                        }
+                    }
+                    let mut opened = false;
+                    if let Some(g) = game.as_mut() {
+                        set_desktop_cpu(&mut g.frontend);
+                        g.started = false;
+                        g.pacer.reset();
+                        g.anim = GameAnim::Playing;
+                        g.shelf_tex = None;
+                        g.frontend.open_host_settings(page);
+                        opened = g.frontend.host_settings_open();
+                    }
+                    if opened {
+                        eprintln!("slot: host: M menu -> settings page ({page:?})");
+                        mode = Mode::Settings(page);
+                        continue 'outer;
+                    }
+                    eprintln!("slot: host: settings page unavailable; returning to M menu");
+                    if let Some(ui) = session.as_mut() {
+                        ui.open_menu();
+                    }
+                    want_render = true;
+                    fade = Duration::ZERO;
+                    desktop_from_gpu = false;
+                }
+
+                // GPU Focus Glide shelf switch: 60 Hz layer compositing while
+                // the float track position tweens and retargets on new input.
+                if let Some(gba) = session.as_mut() {
+                    if gba.shelf_anim_active() {
+                        let now = Instant::now();
+                        let now_secs = unix_secs();
+                        gba.shelf_anim_step(now);
+                        if let Some(frame) = gba.shelf_anim_frame() {
+                            let began = Instant::now();
+                            let draws = shelf_fx.compose(
+                                &mut presenter,
+                                gba,
+                                &frame,
+                                host,
+                                external_power,
+                                now_secs,
+                            );
+                            presenter.draw_scene(surface, &draws);
+                            if let Err(err) = surface.swap() {
+                                eprintln!("slot: host: swap failed: {err}");
+                                outcome = "swap_failed".into();
+                                break 'outer;
+                            }
+                            desktop_from_gpu = true;
+                            let done = gba.shelf_anim_done();
+                            if done {
+                                gba.finish_shelf_anim();
+                            }
+                            if let Some(left) =
+                                Duration::from_millis(16).checked_sub(began.elapsed())
+                            {
+                                std::thread::sleep(left);
+                            }
+                            continue 'outer;
+                        } else {
+                            gba.finish_shelf_anim();
+                        }
+                    }
+                }
+
                 if let Some(gba) = session.as_mut() {
                     let now_secs = unix_secs();
                     if !want_render
@@ -1599,7 +2100,11 @@ fn run_host_loop(
                         fade = Duration::ZERO;
                     }
                     if want_render {
-                        render_host(gba, &mut presenter, host, external_power, fade);
+                        // A cross-fade would blend from the presenter's stale
+                        // pre-GPU desktop texture; skip straight to the new frame.
+                        let duration = if desktop_from_gpu { Duration::ZERO } else { fade };
+                        render_host(gba, &mut presenter, host, external_power, duration);
+                        desktop_from_gpu = false;
                     }
                     let mut presented = false;
                     if want_render && !presenter.animating(Instant::now()) {
@@ -1633,8 +2138,76 @@ fn run_host_loop(
                             std::thread::sleep(left);
                         }
                     } else if !presented {
+                        if gba.view_mode() == slot_host::ui::library::ViewMode::Shelf
+                            && !gba.menu_open()
+                            && !gba.dialog_open()
+                            && gba.shelf_game_count() > 0
+                        {
+                            let now_secs = unix_secs();
+                            // Keep the cached base/cover/title textures warm so
+                            // the first switch frame does not pay decode/upload.
+                            shelf_fx.ensure_base(
+                                &mut presenter,
+                                gba,
+                                host,
+                                external_power,
+                                now_secs,
+                            );
+                            shelf_fx.warm_covers(&mut presenter, gba, now_secs);
+                        }
                         std::thread::sleep(Duration::from_millis(8));
                     }
+                }
+            }
+            Mode::Settings(_page) => {
+                let Some(g) = game.as_mut() else {
+                    mode = Mode::Host;
+                    if let Some(ui) = session.as_mut() {
+                        ui.open_menu();
+                        render_host(ui, &mut presenter, host, external_power, Duration::ZERO);
+                        presenter.draw(surface);
+                        let _ = surface.swap();
+                    }
+                    desktop_from_gpu = false;
+                    continue 'outer;
+                };
+                g.pacer.wait();
+                let began = Instant::now();
+                g.frontend.advance(&mut input);
+                if !g.frontend.host_settings_open() {
+                    eprintln!("slot: host: settings page closed; returning to M menu");
+                    g.anim = GameAnim::Playing;
+                    g.started = false;
+                    mode = Mode::Host;
+                    if let Some(ui) = session.as_mut() {
+                        ui.open_menu();
+                        render_host(ui, &mut presenter, host, external_power, Duration::ZERO);
+                    }
+                    desktop_from_gpu = false;
+                    presenter.draw(surface);
+                    if let Err(err) = surface.swap() {
+                        eprintln!("slot: host: swap failed: {err}");
+                        outcome = "swap_failed".into();
+                        break 'outer;
+                    }
+                    if let Some(left) = Duration::from_millis(16).checked_sub(began.elapsed()) {
+                        std::thread::sleep(left);
+                    }
+                    continue 'outer;
+                }
+                g.frontend.render(&mut g.compositor, window);
+                let swap_started = Instant::now();
+                if let Err(err) = surface.swap() {
+                    eprintln!("slot: host: settings swap failed: {err}");
+                    outcome = "swap_failed".into();
+                    break 'outer;
+                }
+                g.pacer.swapped(
+                    began.elapsed(),
+                    swap_started.elapsed() > Duration::from_millis(1),
+                );
+                if let Some(left) = MIN_FRAME.checked_sub(began.elapsed()) {
+                    std::thread::sleep(left);
                 }
             }
             Mode::Game => {
