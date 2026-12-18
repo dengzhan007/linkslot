@@ -652,17 +652,19 @@ fn synthetic_state(dev: &mut dyn Device, panel: (u32, u32)) -> State {
 // Restore sequence (shared by enter rollback, leave, stale recovery)
 // ---------------------------------------------------------------------------
 
-/// Raise CPU performance for the host session and persist the previous
-/// policy beside state.json so leave/rollback (even from another process) can
-/// always restore it.  Failure is logged but never blocks host mode.
+/// Put the CPU into the host-desktop Performance tier and persist the
+/// previous policy beside state.json so leave/rollback (even from another
+/// process) can always restore it.  Failure is logged but never blocks host
+/// mode.  Games switch to Max themselves through linkSlot's Frontend.
 fn boost_cpu(dev: &mut dyn Device, paths: &Paths, reporter: &mut dyn Reporter) {
     match dev.cpu_boost() {
         Ok(Some(boost)) => {
             let path = state::cpu_snapshot_path(paths);
             match state::save_cpu_snapshot(&path, &boost.snapshot) {
                 Ok(()) => reporter.log(&format!(
-                    "enter: CPU performance boosted to {} kHz, governor {} (saved governor {}, min {}, max {})",
-                    boost.target_khz,
+                    "enter: CPU desktop performance set to {}..{} kHz, governor {} (saved governor {}, min {}, max {})",
+                    boost.min_khz,
+                    boost.max_khz,
                     boost.governor,
                     boost.snapshot.governor,
                     boost.snapshot.min_freq,

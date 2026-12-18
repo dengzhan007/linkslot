@@ -473,6 +473,21 @@ struct GameState {
     pacer: Pacer,
 }
 
+fn set_desktop_cpu(frontend: &mut Frontend) {
+    // TV desktop only renders on input/animations, so stay in the Performance
+    // tier (1008-1200 MHz, ondemand/schedutil) instead of pinning the top
+    // 1512 MHz OPP.  The initial desktop policy is installed by slot-host's
+    // snapshotting CPU boost before this Frontend exists.
+    frontend.set_cpu_performance(slot_store::CpuPerformanceMode::Performance);
+    eprintln!("slot: host: CPU performance -> Performance (desktop)");
+}
+
+fn set_game_cpu(frontend: &mut Frontend) {
+    // Emulation keeps the existing Max policy: 1512 MHz, performance governor.
+    frontend.set_cpu_performance(slot_store::CpuPerformanceMode::Max);
+    eprintln!("slot: host game: CPU performance -> Max");
+}
+
 fn boot_game(root: &Path, surface: &FbdevSurface) -> Result<GameState, String> {
     // Route linkSlot's audio sink to the H700 HDMI card and draw its UI in the
     // normal 720x480 wide canvas, stretched to fill the 1280x720 TV window.
@@ -491,7 +506,6 @@ fn boot_game(root: &Path, surface: &FbdevSurface) -> Result<GameState, String> {
     frontend.upload_boot_faces(&mut compositor);
     frontend.upload_bezel(&mut compositor, window);
     frontend.drive_emulator();
-    frontend.set_cpu_performance(slot_store::CpuPerformanceMode::Max);
     slot::boot_time::mark("host game ready");
     Ok(GameState {
         frontend,
@@ -776,12 +790,14 @@ fn run_host_loop(
                         g.started = false;
                         g.began = Instant::now();
                         g.pacer.reset();
+                        set_game_cpu(&mut g.frontend);
                         if accept_host_action(&mut g.frontend, request) {
                             mode = Mode::Game;
                             slot::boot_time::mark("host game launch");
                             continue 'outer;
                         } else {
                             eprintln!("slot: host: action rejected; staying on host desktop");
+                            set_desktop_cpu(&mut g.frontend);
                             want_render = true;
                             fade = Duration::ZERO;
                         }
@@ -855,6 +871,7 @@ fn run_host_loop(
                 } else if matches!(phase, slot::app::Phase::Shelf) {
                     if g.started {
                         eprintln!("slot: host game: exited; returning to TV desktop");
+                        set_desktop_cpu(&mut g.frontend);
                         // Keep the Frontend alive so the next launch is fast;
                         // only refresh the TV desktop library (recents/core).
                         let _ = input.poll(app_start.elapsed().as_millis() as u64);
@@ -877,6 +894,7 @@ fn run_host_loop(
                         continue 'outer;
                     } else if g.began.elapsed() > Duration::from_secs(3) {
                         eprintln!("slot: host game: did not start; returning to TV desktop");
+                        set_desktop_cpu(&mut g.frontend);
                         // Keep the booted frontend for the next launch; drain
                         // input edges produced while it was booting.
                         let _ = input.poll(app_start.elapsed().as_millis() as u64);

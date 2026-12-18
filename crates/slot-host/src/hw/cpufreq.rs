@@ -1,11 +1,14 @@
 //! CPU performance control for the host-mode session.
 //!
 //! linkSlot leaves the CPU on its shelf Eco policy (roughly 0.8 GHz max) when
-//! it hands the display to linkdock.  The software 1280x720 renderer needs
-//! more headroom, so linkdock raises the policy to its highest available
-//! frequency for the duration of host mode and restores the original values
-//! on every exit path.  The snapshot is meant to be persisted by the session
-//! next to its state so a stale `linkdock leave` can recover it too.
+//! it hands the display to linkdock.  The software 1280x720 desktop renderer
+//! needs a little more headroom than Eco but does not need the top 1.5 GHz
+//! OPP: while the TV desktop is shown, keep the CPU in the Performance tier
+//! (1008-1200 MHz with ondemand/schedutil), and let linkSlot switch to Max
+//! (1512 MHz, performance) only while a game is actually running.  The
+//! previous hand-held policy is snapshotted and restored on every exit path;
+//! the snapshot is persisted by the session next to its state so a stale
+//! `linkdock leave` can recover it too.
 
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -13,8 +16,11 @@ use std::path::PathBuf;
 
 /// H700 policy0 cpufreq sysfs directory.
 pub const CPUFREQ_POLICY_DIR: &str = "/sys/devices/system/cpu/cpufreq/policy0";
-/// H700 maximum CPU frequency when the driver does not advertise a list.
-pub const FALLBACK_MAX_KHZ: u32 = 1_512_000;
+/// Host desktop tier: lower bound of the Performance range (same as
+/// `slot-power`'s `CpuPerformanceMode::Performance`).
+pub const HOST_DESKTOP_MIN_KHZ: u32 = 1_008_000;
+/// Host desktop tier: upper bound of the Performance range.
+pub const HOST_DESKTOP_MAX_KHZ: u32 = 1_200_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CpuPerfSnapshot {
@@ -26,7 +32,8 @@ pub struct CpuPerfSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CpuBoost {
     pub snapshot: CpuPerfSnapshot,
-    pub target_khz: u32,
+    pub min_khz: u32,
+    pub max_khz: u32,
     pub governor: String,
 }
 
@@ -56,34 +63,85 @@ impl CpuPerf {
         fs::write(&path, value).map_err(|err| format!("write {}={value}: {err}", path.display()))
     }
 
-    fn target_khz(&self) -> u32 {
-        let advertised = self.read("scaling_available_frequencies").and_then(|list| {
-            list.split_whitespace()
-                .filter_map(|value| value.parse::<u32>().ok())
-                .max()
-        });
-        advertised
-            .or_else(|| {
-                self.read("cpuinfo_max_freq")
-                    .and_then(|value| value.parse::<u32>().ok())
-            })
-            .unwrap_or(FALLBACK_MAX_KHZ)
+    fn align_frequency(target: u32, available: &[u32]) -> u32 {
+        let mut best = target;
+        let mut best_delta = u32::MAX;
+        for &freq in available {
+            let delta = freq.abs_diff(target);
+            if delta < best_delta || (delta == best_delta && freq < best) {
+                best = freq;
+                best_delta = delta;
+            }
+        }
+        best
     }
 
-    fn boost_governor(&self, original: &str) -> String {
+    fn available_frequencies(&self) -> Vec<u32> {
+        self.read("scaling_available_frequencies")
+            .map(|list| {
+                list.split_whitespace()
+                    .filter_map(|value| value.parse::<u32>().ok())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn target_range(&self) -> (u32, u32) {
+        let available = self.available_frequencies();
+        if available.is_empty() {
+            return (HOST_DESKTOP_MIN_KHZ, HOST_DESKTOP_MAX_KHZ);
+        }
+        // Never select an OPP above the desktop ceiling when a lower one is
+        // advertised: if 1200 MHz is missing, cap at the highest OPP <= 1200
+        // (e.g. 1008 MHz) instead of rounding up to the 1512 MHz Max OPP.
+        let max_khz = available
+            .iter()
+            .copied()
+            .filter(|freq| *freq <= HOST_DESKTOP_MAX_KHZ)
+            .max()
+            .unwrap_or_else(|| Self::align_frequency(HOST_DESKTOP_MAX_KHZ, &available));
+        let min_khz = Self::align_frequency(HOST_DESKTOP_MIN_KHZ, &available).min(max_khz);
+        (min_khz, max_khz)
+    }
+
+    fn desktop_governor(&self, original: &str) -> String {
         match self.read("scaling_available_governors") {
-            Some(list) if list.split_whitespace().any(|name| name == "performance") => {
-                "performance".to_string()
+            Some(list) => {
+                for want in ["ondemand", "schedutil"] {
+                    if list.split_whitespace().any(|name| name == want) {
+                        return want.to_string();
+                    }
+                }
+                original.to_string()
             }
-            Some(_) => original.to_string(),
-            None => "performance".to_string(),
+            None => original.to_string(),
         }
     }
 
-    /// Raise the policy to its highest available frequency.  Returns `Ok(None)`
-    /// when the host has no cpufreq policy (non-H700 or test host); errors are
-    /// real write failures after a partial change, with the snapshot already
-    /// restored best-effort.
+    fn write_limits(&self, min: &str, max: &str) -> Result<(), String> {
+        // Keep `min <= max` valid at every step: when the new minimum is
+        // above the current maximum, raise max first; otherwise lower min
+        // first before lowering max.
+        let current_max = self
+            .read("scaling_max_freq")
+            .and_then(|value| value.parse::<u32>().ok());
+        let raise_max_first = match (current_max, min.parse::<u32>().ok()) {
+            (Some(current_max), Some(new_min)) => new_min > current_max,
+            _ => false,
+        };
+        if raise_max_first {
+            self.write("scaling_max_freq", max)
+                .and_then(|()| self.write("scaling_min_freq", min))
+        } else {
+            self.write("scaling_min_freq", min)
+                .and_then(|()| self.write("scaling_max_freq", max))
+        }
+    }
+
+    /// Put the policy into the host desktop Performance tier (1008-1200 MHz,
+    /// ondemand/schedutil).  Returns `Ok(None)` when the host has no cpufreq
+    /// policy (non-H700 or test host); errors are real write failures after a
+    /// partial change, with the snapshot already restored best-effort.
     pub fn boost(&self) -> Result<Option<CpuBoost>, String> {
         let (Some(governor), Some(min_freq), Some(max_freq)) = (
             self.read("scaling_governor"),
@@ -97,17 +155,18 @@ impl CpuPerf {
             min_freq,
             max_freq,
         };
-        let target_khz = self.target_khz();
-        let target = target_khz.to_string();
-        let new_governor = self.boost_governor(&snapshot.governor);
+        let (min_khz, max_khz) = self.target_range();
+        let min = min_khz.to_string();
+        let max = max_khz.to_string();
+        let new_governor = self.desktop_governor(&snapshot.governor);
         let result = self
-            .write("scaling_max_freq", &target)
-            .and_then(|()| self.write("scaling_min_freq", &target))
-            .and_then(|()| self.write("scaling_governor", &new_governor));
+            .write("scaling_governor", &new_governor)
+            .and_then(|()| self.write_limits(&min, &max));
         match result {
             Ok(()) => Ok(Some(CpuBoost {
                 snapshot,
-                target_khz,
+                min_khz,
+                max_khz,
                 governor: new_governor,
             })),
             Err(err) => {
@@ -124,16 +183,11 @@ impl CpuPerf {
     /// attempted even if one write fails; the first error is returned.
     pub fn restore(&self, snapshot: &CpuPerfSnapshot) -> Result<(), String> {
         let mut errors = Vec::new();
-        // Lower min before max, otherwise a restored max below the boosted
-        // min would be rejected by the kernel.  Governor comes last.
-        for (name, value) in [
-            ("scaling_min_freq", snapshot.min_freq.as_str()),
-            ("scaling_max_freq", snapshot.max_freq.as_str()),
-            ("scaling_governor", snapshot.governor.as_str()),
-        ] {
-            if let Err(err) = self.write(name, value) {
-                errors.push(err);
-            }
+        if let Err(err) = self.write_limits(&snapshot.min_freq, &snapshot.max_freq) {
+            errors.push(err);
+        }
+        if let Err(err) = self.write("scaling_governor", snapshot.governor.as_str()) {
+            errors.push(err);
         }
         if errors.is_empty() {
             Ok(())
@@ -165,7 +219,7 @@ mod tests {
             ("scaling_max_freq", "792000"),
             (
                 "scaling_available_frequencies",
-                "408000 792000 1008000 1512000",
+                "408000 792000 1008000 1200000 1512000",
             ),
             (
                 "scaling_available_governors",
@@ -182,12 +236,13 @@ mod tests {
     }
 
     #[test]
-    fn boost_uses_max_available_frequency_and_restore_reverts_it() {
+    fn boost_uses_desktop_performance_range_and_restore_reverts_it() {
         let dir = fixture();
         let perf = CpuPerf::at(&dir);
         let boost = perf.boost().unwrap().expect("boost applies");
-        assert_eq!(boost.target_khz, 1_512_000);
-        assert_eq!(boost.governor, "performance");
+        assert_eq!(boost.min_khz, 1_008_000);
+        assert_eq!(boost.max_khz, 1_200_000);
+        assert_eq!(boost.governor, "ondemand");
         assert_eq!(
             boost.snapshot,
             CpuPerfSnapshot {
@@ -196,9 +251,9 @@ mod tests {
                 max_freq: "792000".into(),
             }
         );
-        assert_eq!(read(&dir, "scaling_max_freq"), "1512000");
-        assert_eq!(read(&dir, "scaling_min_freq"), "1512000");
-        assert_eq!(read(&dir, "scaling_governor"), "performance");
+        assert_eq!(read(&dir, "scaling_min_freq"), "1008000");
+        assert_eq!(read(&dir, "scaling_max_freq"), "1200000");
+        assert_eq!(read(&dir, "scaling_governor"), "ondemand");
 
         perf.restore(&boost.snapshot).unwrap();
         assert_eq!(read(&dir, "scaling_governor"), "ondemand");
@@ -208,19 +263,19 @@ mod tests {
     }
 
     #[test]
-    fn without_performance_governor_frequency_limits_are_still_locked_high() {
+    fn boost_prefers_schedutil_when_ondemand_is_missing() {
         let dir = fixture();
         fs::write(
             dir.join("scaling_available_governors"),
-            "ondemand schedutil",
+            "schedutil performance",
         )
         .unwrap();
         let perf = CpuPerf::at(&dir);
         let boost = perf.boost().unwrap().expect("boost applies");
-        assert_eq!(boost.governor, "ondemand");
-        assert_eq!(read(&dir, "scaling_governor"), "ondemand");
-        assert_eq!(read(&dir, "scaling_min_freq"), "1512000");
-        assert_eq!(read(&dir, "scaling_max_freq"), "1512000");
+        assert_eq!(boost.governor, "schedutil");
+        assert_eq!(read(&dir, "scaling_governor"), "schedutil");
+        assert_eq!(read(&dir, "scaling_min_freq"), "1008000");
+        assert_eq!(read(&dir, "scaling_max_freq"), "1200000");
         perf.restore(&boost.snapshot).unwrap();
         let _ = fs::remove_dir_all(&dir);
     }
@@ -234,12 +289,45 @@ mod tests {
     }
 
     #[test]
-    fn fallback_max_frequency_is_used_without_an_advertised_list() {
+    fn desktop_range_is_used_without_an_advertised_list() {
         let dir = fixture();
         fs::remove_file(dir.join("scaling_available_frequencies")).unwrap();
-        fs::write(dir.join("cpuinfo_max_freq"), "1512000").unwrap();
         let boost = CpuPerf::at(&dir).boost().unwrap().expect("boost applies");
-        assert_eq!(boost.target_khz, 1_512_000);
+        assert_eq!(boost.min_khz, 1_008_000);
+        assert_eq!(boost.max_khz, 1_200_000);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn desktop_range_never_rounds_up_to_the_max_opp() {
+        let dir = fixture();
+        fs::write(
+            dir.join("scaling_available_frequencies"),
+            "408000 792000 1008000 1512000",
+        )
+        .unwrap();
+        let boost = CpuPerf::at(&dir).boost().unwrap().expect("boost applies");
+        assert_eq!(boost.min_khz, 1_008_000);
+        assert_eq!(boost.max_khz, 1_008_000);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restore_raises_max_before_raising_min() {
+        let dir = fixture();
+        fs::write(dir.join("scaling_min_freq"), "1008000").unwrap();
+        fs::write(dir.join("scaling_max_freq"), "1200000").unwrap();
+        fs::write(dir.join("scaling_governor"), "ondemand").unwrap();
+        let perf = CpuPerf::at(&dir);
+        let snapshot = CpuPerfSnapshot {
+            governor: "performance".into(),
+            min_freq: "1512000".into(),
+            max_freq: "1512000".into(),
+        };
+        perf.restore(&snapshot).unwrap();
+        assert_eq!(read(&dir, "scaling_min_freq"), "1512000");
+        assert_eq!(read(&dir, "scaling_max_freq"), "1512000");
+        assert_eq!(read(&dir, "scaling_governor"), "performance");
         let _ = fs::remove_dir_all(&dir);
     }
 }
