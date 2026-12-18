@@ -11,7 +11,7 @@ use crate::switch_style;
 use crate::text;
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
-pub(crate) enum MenuIcon {
+pub enum MenuIcon {
     Clock,
     Globe,
     Calendar,
@@ -925,7 +925,7 @@ impl QuickRow {
         }
     }
 
-    fn menu_icon(self) -> MenuIcon {
+    pub fn menu_icon(self) -> MenuIcon {
         match self {
             QuickRow::FastForward | QuickRow::ShortcutFastForward => MenuIcon::FastForward,
             QuickRow::FastForwardSound

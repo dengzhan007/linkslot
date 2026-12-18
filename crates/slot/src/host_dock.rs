@@ -30,6 +30,7 @@ use slot_host::hw::Device as _;
 use slot_host::session::{self, ActiveHostSession, Debounce, DEBOUNCE_MS};
 use slot_host::state::{self, Paths};
 use slot_host::ui::render::RenderContext;
+use slot_host::ui::quick_menu::QuickMenuSnapshot;
 use slot_host::ui::shelf_anim;
 use slot_host::ui::transition::{
     HostTransitionAssets, Layer, BAND_H, COVER_PAD, COVER_SIZE, LAUNCH_RECT, PROGRESS_W,
@@ -918,6 +919,9 @@ struct GameState {
     last_clean_frame: Option<Vec<u8>>,
     /// Desktop cover rect the exit cover flies back to.
     exit_target: [f32; 4],
+    /// Cached native 1280x720 quick-menu frame (in-game M menu).
+    quick_tex: Option<TexId>,
+    quick_key: Option<QuickMenuSnapshot>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1125,6 +1129,8 @@ fn boot_game(root: &Path, surface: &FbdevSurface) -> Result<GameState, String> {
         shelf_rect: [64.0, 199.0, 304.0, 304.0],
         last_clean_frame: None,
         exit_target: [64.0, 199.0, 304.0, 304.0],
+        quick_tex: None,
+        quick_key: None,
     })
 }
 
@@ -2452,7 +2458,49 @@ fn run_host_loop(
                             g.frontend.repair();
                         }
                         let _ = g.frontend.step_emulator(g.pacer.period, STEP_TIMEOUT);
-                        g.frontend.render(&mut g.compositor, window);
+                        // In-game M menu: draw it natively at 1280x720 instead of
+                        // stretching the 720x480 slot-ui canvas.  Any modal layer
+                        // (confirm, picker, toast, volume bar…) makes the snapshot
+                        // return None and falls back to the original frontend.
+                        let host_quick = g.frontend.app().host_quick_menu_snapshot();
+                        let mut drew_host_quick = false;
+                        if let Some(snapshot) = host_quick {
+                            if let Some(session) = session.as_mut() {
+                                if g.quick_tex.is_none()
+                                    || g.quick_key.as_ref() != Some(&snapshot)
+                                {
+                                    let frame = session.render_quick_menu(&snapshot);
+                                    match g.quick_tex {
+                                        Some(tex) => presenter.update_rgba(
+                                            tex, HOST_W, HOST_H, &frame,
+                                        ),
+                                        None => {
+                                            g.quick_tex = Some(presenter.upload_rgba(
+                                                HOST_W, HOST_H, &frame,
+                                            ));
+                                        }
+                                    }
+                                    g.quick_key = Some(snapshot);
+                                }
+                                if let Some(tex) = g.quick_tex {
+                                    presenter.draw_scene(
+                                        surface,
+                                        &[Draw::Tex {
+                                            x: 0.0,
+                                            y: 0.0,
+                                            w: HOST_W as f32,
+                                            h: HOST_H as f32,
+                                            tex,
+                                            alpha: 1.0,
+                                        }],
+                                    );
+                                    drew_host_quick = true;
+                                }
+                            }
+                        }
+                        if !drew_host_quick {
+                            g.frontend.render(&mut g.compositor, window);
+                        }
                         let swap_started = Instant::now();
                         if let Err(err) = surface.swap() {
                             eprintln!("slot: host game: swap failed: {err}");
@@ -2483,6 +2531,10 @@ fn run_host_loop(
                             if let Some(tex) = g.tex.take() {
                                 tex.release(&mut presenter);
                             }
+                            if let Some(tex) = g.quick_tex.take() {
+                                presenter.delete_rgba(tex);
+                            }
+                            g.quick_key = None;
                             g.shelf_tex = None;
                             g.last_clean_frame = None;
                             g.anim = GameAnim::Playing;
@@ -2499,6 +2551,10 @@ fn run_host_loop(
                             continue 'outer;
                         }
                         let Some(tex) = g.tex.as_ref() else {
+                            if let Some(quick) = g.quick_tex.take() {
+                                presenter.delete_rgba(quick);
+                            }
+                            g.quick_key = None;
                             g.anim = GameAnim::Playing;
                             set_desktop_cpu(&mut g.frontend);
                             game_cpu_mode = None;

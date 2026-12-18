@@ -5,6 +5,7 @@
 pub mod canvas;
 pub mod input;
 pub mod library;
+pub mod quick_menu;
 pub mod render;
 pub mod shelf_anim;
 pub mod text;
@@ -350,6 +351,12 @@ impl HostSession {
         self.last_power = Some(ctx.external_power);
         self.last_output_height = Some(ctx.output_height);
         render::render_frame(self, ctx)
+    }
+
+    /// Render the in-game quick menu natively at 1280x720 over the host
+    /// background, reusing the session's text glyph cache.
+    pub fn render_quick_menu(&mut self, snapshot: &quick_menu::QuickMenuSnapshot) -> Vec<u8> {
+        quick_menu::render_quick_menu(snapshot, &self.background, &mut self.text)
     }
 
     /// Pre-render the GPU layers used by the host-mode game launch / exit

@@ -25,13 +25,16 @@ use slot_ui::{
     board_from_for, board_zoom, draw_backdrop_parallax, draw_empty_slot_with, draw_shelf_legend,
     draw_about, draw_slot_name, ease, grown, lid_at, lid_from_for, lift_of, on_board_for,
     shelf_cart_at, ClockPicker,
-    Draw, FfState, GbShell, Hud, HudKind, Icon, LinkBadge, Millis, Placed, Polaroids, PowerChoice,
-    QuickMenu, QuickMenuFaces, QuickRow, QuickValue, Refusal, Shelf, SlotChrome, StatusBar, TexId,
+    Draw, FfState, GbShell, Hud, HudKind, Icon, LinkBadge, MenuIcon, Millis, Placed, Polaroids,
+    PowerChoice, QuickMenu, QuickMenuFaces, QuickRow, QuickValue, Refusal, Shelf, SlotChrome, StatusBar, TexId,
     Toast, BOARD_W, BOARD_X, CART_W, CHIP_H, CHIP_U, CHIP_V, CHIP_W, HINT_EDGE, HINT_H, HOP_LIFT,
     SHADOW_H, SHADOW_W, SOCKET_H, SOCKET_U, SOCKET_V, SOCKET_W, TURN_PAD,
 };
 
 use crate::audio::Sfx;
+use slot_host::ui::quick_menu::{
+    QuickIcon, QuickLegendItem, QuickMenuRow, QuickMenuSnapshot,
+};
 
 /// Cartridge scan started while the GL context is still being created.
 static PREFETCH_SCAN: OnceLock<Mutex<Option<(PathBuf, std::thread::JoinHandle<Vec<Cart>>)>>> =
@@ -7841,6 +7844,175 @@ impl App {
             Some(platform) => 1 + Platform::ALL.iter().position(|p| *p == platform)?,
         };
         self.quick_platform_faces.get(index).copied()
+    }
+
+    /// Read-only snapshot of the in-game quick menu for the host-mode native
+    /// 1280x720 renderer.  Returns `None` outside the plain menu or whenever a
+    /// modal layer (confirm dialog, picker, keyboard, toast, volume bar, …)
+    /// must draw on top, so host_dock falls back to the 720x480 frontend in
+    /// those cases.
+    pub fn host_quick_menu_snapshot(&self) -> Option<QuickMenuSnapshot> {
+        let row = self.quick_menu()?;
+        let now = self.now();
+        if self.power_menu.is_some()
+            || self.game_intro.is_some()
+            || self.shutting_down()
+            || self.core_picker_shown().is_some()
+            || self.front_deck.is_some()
+            || self.game_menu.is_some()
+            || self.utility.is_some()
+            || self.transfer.is_some()
+            || self.hud.toast_visible(now)
+            || self.hud.visible(now)
+            || self.hud.alarmed()
+            || self.link_popup_open()
+            || self.cart_delete_confirm
+            || self.hostmode_confirm
+        {
+            return None;
+        }
+        let lang = self.language();
+        let hidden = self.quick_hidden_row();
+        let unavailable = self.quick_unavailable_row();
+        let page = row.page();
+        let visible: Vec<QuickRow> = page
+            .iter()
+            .copied()
+            .filter(|candidate| Some(*candidate) != hidden)
+            .collect();
+        let selected = visible.iter().position(|candidate| *candidate == row).unwrap_or(0);
+        let take = visible.len().min(6);
+        let offset = if take == 0 {
+            0
+        } else {
+            selected
+                .saturating_sub(5)
+                .min(visible.len().saturating_sub(take))
+        };
+        let rows = visible
+            .iter()
+            .skip(offset)
+            .take(take)
+            .map(|&candidate| {
+                let dimmed = unavailable == Some(candidate);
+                QuickMenuRow {
+                    label: candidate.label(lang).to_string(),
+                    value: if dimmed {
+                        None
+                    } else {
+                        self.host_quick_row_value(candidate, lang)
+                    },
+                    icon: host_quick_icon(candidate.menu_icon()),
+                    selected: candidate == row,
+                    dimmed,
+                }
+            })
+            .collect();
+        let title = self
+            .controller_mapping_title()
+            .unwrap_or_else(|| row.page_title(lang).to_string());
+        let legend_left = self.host_quick_legend_left(row, lang);
+        let legend_close = QuickLegendItem {
+            key: "M".to_string(),
+            label: slot_i18n::t(lang, "device.quick.legend.close").to_string(),
+        };
+        let chip = if QuickRow::CONTROLS.contains(&row) {
+            let index = match self.controls_platform {
+                None => Some(0),
+                Some(platform) => Platform::ALL
+                    .iter()
+                    .position(|candidate| *candidate == platform)
+                    .map(|pos| pos + 1),
+            };
+            index
+                .and_then(|idx| QuickRow::CONTROL_PLATFORMS.get(idx))
+                .map(|chip_row| chip_row.label(lang).to_string())
+        } else {
+            None
+        };
+        Some(QuickMenuSnapshot {
+            title,
+            rows,
+            legend_left,
+            legend_close,
+            page_len: visible.len(),
+            window_offset: offset,
+            window_take: take,
+            chip,
+        })
+    }
+
+    fn host_quick_legend_left(&self, row: QuickRow, lang: Language) -> Vec<QuickLegendItem> {
+        let mut items = vec![QuickLegendItem {
+            key: "B".to_string(),
+            label: slot_i18n::t(lang, "device.quick.legend.back").to_string(),
+        }];
+        if QuickRow::CPU_PERF.contains(&row) {
+            for (key, title) in [
+                ("←→", "device.quick.legend.adjust"),
+                ("X", "device.quick.legend.reset_default"),
+                ("Y", "device.quick.legend.reset_all"),
+            ] {
+                items.push(QuickLegendItem {
+                    key: key.to_string(),
+                    label: slot_i18n::t(lang, title).to_string(),
+                });
+            }
+        } else if row.is_adjust_only() {
+            items.push(QuickLegendItem {
+                key: "←→".to_string(),
+                label: slot_i18n::t(lang, "device.quick.legend.adjust").to_string(),
+            });
+        } else {
+            items.push(QuickLegendItem {
+                key: "A".to_string(),
+                label: slot_i18n::t(lang, "device.quick.legend.open").to_string(),
+            });
+        }
+        items
+    }
+
+    fn host_quick_row_value(&self, row: QuickRow, lang: Language) -> Option<String> {
+        match row {
+            QuickRow::DateTime => {
+                let stamp = format_stamp(self.wall_secs());
+                Some(if stamp.len() >= 16 {
+                    format!("{}-{} {}", &stamp[5..7], &stamp[8..10], &stamp[11..16])
+                } else {
+                    stamp
+                })
+            }
+            QuickRow::FcMask => Some(self.mask_label_for(Platform::Fc)),
+            QuickRow::GbMask => Some(self.mask_label_for(Platform::Gb)),
+            QuickRow::GbcMask => Some(self.mask_label_for(Platform::Gbc)),
+            QuickRow::SfcMask => Some(self.mask_label_for(Platform::Sfc)),
+            QuickRow::GbaMask => Some(self.mask_label_for(Platform::Gba)),
+            QuickRow::MdMask => Some(self.mask_label_for(Platform::Md)),
+            QuickRow::ArcadeMask => Some(self.mask_label_for(Platform::Arcade)),
+            QuickRow::NeogeoMask => Some(self.mask_label_for(Platform::Neogeo)),
+            QuickRow::Mods => {
+                let count = self.quick_mods_count();
+                let count_text = count.to_string();
+                Some(
+                    slot_i18n::t_args(lang, "device.quick.value.mods", &[("count", &count_text)])
+                        .to_string(),
+                )
+            }
+            QuickRow::SystemUpgrade => {
+                Some(format!("v{}", crate::build_info::Build::current().version))
+            }
+            QuickRow::BgmNext => Some(self.bgm_track_name().map(str::to_string).unwrap_or_else(
+                || slot_i18n::t(lang, "device.app.common.none").to_string(),
+            )),
+            QuickRow::ShelfSwitchSfx => Some(self.switch_sfx_display_label()),
+            QuickRow::ShelfCartSfx => Some(self.cart_sfx_display_label()),
+            _ => {
+                if let Some(chord) = self.control_chord_text(row) {
+                    return Some(chord);
+                }
+                self.quick_value(row).map(|value| value.text(lang).to_string())
+            }
+        }
     }
 
     pub fn quick_value(&self, row: QuickRow) -> Option<QuickValue> {
@@ -40547,5 +40719,46 @@ mod bt_input_tests {
         assert_eq!(app.output_volume(), 45);
         app.bt_audio_active = false;
         assert_eq!(app.output_volume(), 20, "the wired level did not come back");
+    }
+}
+
+/// Map the handheld quick-menu glyph set onto the coarser TV icon families
+/// drawn by `slot_host::ui::quick_menu`.
+fn host_quick_icon(icon: MenuIcon) -> QuickIcon {
+    use MenuIcon::{
+        Arrows, Bluetooth, Calendar, Cart, Chip, Clock, Cloud, Colour, Content, Cover, Dip, DPad,
+        Eject, FastForward, FavoritesJump, Gamepad, Gear, Globe, Grid, History, Home, Hotspot,
+        Info, Keyboard, Layout, Link, Load, Map, Mask, Monitor, MonitorSun, Moon, Next, Palette,
+        Prev, Reset, Rewind, Router, Rumble, Save, Shader, ShaderGb, ShaderGba, Shoulder, Speaker,
+        Star, Sun, Text, Theme, Transfer, Turbo, Update, Web, Wifi, Coin,
+    };
+    match icon {
+        Monitor | MonitorSun => QuickIcon::Display,
+        Home | Grid | Layout => QuickIcon::Shelf,
+        Cart | Cover | Coin | Chip | Dip => QuickIcon::Cart,
+        Gamepad => QuickIcon::Gamepad,
+        DPad | Shoulder | Turbo | Rumble => QuickIcon::DPad,
+        Router | Hotspot | Transfer => QuickIcon::Network,
+        Bluetooth => QuickIcon::Bluetooth,
+        Wifi => QuickIcon::Wifi,
+        Web | Globe => QuickIcon::Web,
+        Cloud | Content => QuickIcon::Cloud,
+        Speaker => QuickIcon::Speaker,
+        Clock | History => QuickIcon::Clock,
+        Calendar => QuickIcon::Calendar,
+        Save => QuickIcon::Save,
+        Load => QuickIcon::Load,
+        Keyboard | Text | Arrows => QuickIcon::Keyboard,
+        Map => QuickIcon::Map,
+        Gear | Shader | ShaderGba | ShaderGb | Colour | Theme | Sun | Moon => QuickIcon::Gear,
+        Info | Update => QuickIcon::Info,
+        Star | FavoritesJump | Prev | Next => QuickIcon::Star,
+        Mask => QuickIcon::Mask,
+        Palette => QuickIcon::Palette,
+        FastForward => QuickIcon::Forward,
+        Rewind => QuickIcon::Rewind,
+        Eject => QuickIcon::Power,
+        Link => QuickIcon::Link,
+        Reset => QuickIcon::Generic,
     }
 }
