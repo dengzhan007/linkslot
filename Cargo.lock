@@ -2550,6 +2550,7 @@ name = "slot-host"
 version = "1.4.0"
 dependencies = [
  "fontdue",
+ "jpeg-decoder",
  "libc",
  "libloading",
  "png 0.17.16",

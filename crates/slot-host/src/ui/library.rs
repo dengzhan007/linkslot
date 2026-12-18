@@ -2,9 +2,10 @@
 //!
 //! Host mode never imports ROMs or writes linkSlot's database.  It reads the
 //! supported platforms (GBA, FC, Arcade and NeoGeo) from
-//! `linkSlot/Metadata/library.db`, resolves the already imported cover files
-//! under `Labels/<platform>/` (with a `BoxFronts/<platform>/` fallback), and
-//! pulls optional metadata (recents, favourites, playtime, last selection, UTC
+//! `linkSlot/Metadata/library.db`, resolves the already imported cover files:
+//! `BoxFronts/<platform>/<stem>.{png,jpg,jpeg}` (retail box art) first, then
+//! the database `cover` path / `Labels/<platform>/<stem|title>.png` fallback,
+//! and pulls optional metadata (recents, favourites, playtime, last selection, UTC
 //! offset) from the companion app's files.  Missing or unreadable data is
 //! represented as an empty-state status instead of failing the host-mode
 //! session.
@@ -737,6 +738,13 @@ fn load_rows(db_path: &Path, root: &Path) -> Result<Vec<HostGame>, String> {
     Ok(games)
 }
 
+/// Resolve the image shown on a host-mode card.
+///
+/// Retail box art (`BoxFronts/<platform>/<stem>`) wins over the cartridge
+/// label / database cover so the TV shelf matches the Web detail page when a
+/// box front has been imported or copied onto the card.  PNG, JPEG and JPEG
+/// box fronts are supported by the host decoder; anything else falls back to
+/// the original database-cover / `Labels/` scheme.
 fn resolve_cover(
     root: &Path,
     platform: HostPlatform,
@@ -744,6 +752,15 @@ fn resolve_cover(
     title: &str,
     cover: Option<&str>,
 ) -> Option<PathBuf> {
+    if is_safe_component(stem) {
+        let box_dir = root.join("BoxFronts").join(platform.dir_name());
+        for ext in ["png", "jpg", "jpeg"] {
+            let path = box_dir.join(format!("{stem}.{ext}"));
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+    }
     if let Some(rel) = cover {
         let rel = rel.trim().trim_start_matches("./");
         if !rel.is_empty() {
@@ -768,15 +785,6 @@ fn resolve_cover(
         let path = label_dir.join(format!("{name}.png"));
         if path.is_file() {
             return Some(path);
-        }
-    }
-    if is_safe_component(stem) {
-        let box_path = root
-            .join("BoxFronts")
-            .join(platform.dir_name())
-            .join(format!("{stem}.png"));
-        if box_path.is_file() {
-            return Some(box_path);
         }
     }
     None
@@ -1023,6 +1031,70 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, bytes).unwrap();
         path
+    }
+
+    fn write_box_front_for(root: &Path, platform: HostPlatform, file: &str, bytes: &[u8]) -> PathBuf {
+        let path = root
+            .join("BoxFronts")
+            .join(platform.dir_name())
+            .join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    #[test]
+    fn box_fronts_take_priority_and_unsupported_formats_fall_back() {
+        let tmp = TempRoot::new("boxfronts");
+        let ct_label = write_cover_for(&tmp.0, HostPlatform::Gba, "ct", b"label");
+        let ct_box = write_box_front_for(&tmp.0, HostPlatform::Gba, "ct.png", b"box");
+        let aladdin_db = write_cover_for(&tmp.0, HostPlatform::Gba, "aladdin", b"db-cover");
+        write_cover_for(&tmp.0, HostPlatform::Gba, "aladdin", b"same");
+        let mario_box = write_box_front_for(&tmp.0, HostPlatform::Gba, "mario.jpg", b"box-jpg");
+        let zelda_label = write_cover_for(&tmp.0, HostPlatform::Gba, "zelda", b"label");
+        write_box_front_for(&tmp.0, HostPlatform::Gba, "zelda.webp", b"box-webp");
+        make_db(
+            &tmp.0,
+            &[
+                (
+                    "Roms/GBA/CT.gba",
+                    "GBA",
+                    "ct",
+                    "CT特种部队1",
+                    Some("Labels/GBA/ct.png"),
+                ),
+                (
+                    "Roms/GBA/Aladdin.gba",
+                    "GBA",
+                    "aladdin",
+                    "阿拉丁",
+                    Some("Labels/GBA/aladdin.png"),
+                ),
+                ("Roms/GBA/Mario.gba", "GBA", "mario", "马里奥", None),
+                ("Roms/GBA/Zelda.gba", "GBA", "zelda", "塞尔达", None),
+            ],
+        );
+        let mut lib = HostLibrary::load(&tmp.0);
+        let by_stem = |lib: &HostLibrary, stem: &str| {
+            lib.games_for(HostPlatform::Gba)
+                .iter()
+                .find(|g| g.stem == stem)
+                .unwrap()
+                .cover
+                .clone()
+        };
+        assert_eq!(by_stem(&lib, "ct").as_deref(), Some(ct_box.as_path()));
+        assert_eq!(
+            by_stem(&lib, "aladdin").as_deref(),
+            Some(aladdin_db.as_path())
+        );
+        assert_eq!(by_stem(&lib, "mario").as_deref(), Some(mario_box.as_path()));
+        assert_eq!(
+            by_stem(&lib, "zelda").as_deref(),
+            Some(zelda_label.as_path())
+        );
+        assert_ne!(by_stem(&lib, "ct").as_deref(), Some(ct_label.as_path()));
+        let _ = &mut lib;
     }
 
     #[test]

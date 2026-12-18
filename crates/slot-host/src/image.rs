@@ -106,11 +106,15 @@ pub fn decode(bytes: &[u8]) -> Result<DecodedImage, ImageError> {
     })
 }
 
-/// Decode any PNG into tightly packed RGBA8, regardless of its dimensions.
-/// Used for game box covers (e.g. 450x450 GBA box fronts), which are scaled
-/// into cards by the UI renderer.  Palette/indexed, grayscale and 16-bit
-/// sources are normalised to 8-bit RGB/RGBA before conversion.
+/// Decode any PNG or JPEG into tightly packed RGBA8, regardless of its
+/// dimensions.  Used for game box covers (retail box fronts, `BoxFronts/`
+/// PNG/JPEG uploads, and label fallbacks), which are scaled into cards by the
+/// UI renderer.  Palette/indexed, grayscale and 16-bit PNG sources are
+/// normalised to 8-bit RGB/RGBA before conversion.
 pub fn decode_any(bytes: &[u8]) -> Result<DecodedImage, ImageError> {
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return decode_jpeg_any(bytes);
+    }
     let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder
@@ -172,6 +176,63 @@ pub fn decode_any(bytes: &[u8]) -> Result<DecodedImage, ImageError> {
             return Err(ImageError::Format(format!("color type {other:?}")));
         }
     };
+    Ok(DecodedImage {
+        width,
+        height,
+        rgba,
+    })
+}
+
+fn decode_jpeg_any(bytes: &[u8]) -> Result<DecodedImage, ImageError> {
+    use jpeg_decoder::PixelFormat;
+    let mut decoder = jpeg_decoder::Decoder::new(std::io::Cursor::new(bytes));
+    let data = decoder
+        .decode()
+        .map_err(|err| ImageError::Format(format!("invalid JPEG: {err}")))?;
+    let info = decoder
+        .info()
+        .ok_or_else(|| ImageError::Format("JPEG has no frame info".into()))?;
+    let width = u32::from(info.width);
+    let height = u32::from(info.height);
+    if width == 0 || height == 0 {
+        return Err(ImageError::Format("zero-sized JPEG".into()));
+    }
+    let pixels = (width as usize)
+        .checked_mul(height as usize)
+        .ok_or_else(|| ImageError::PixelData("image dimensions overflow".into()))?;
+    let mut rgba = Vec::with_capacity(pixels * 4);
+    match info.pixel_format {
+        PixelFormat::RGB24 => {
+            if data.len() < pixels * 3 {
+                return Err(ImageError::PixelData("short JPEG RGB buffer".into()));
+            }
+            for chunk in data[..pixels * 3].chunks_exact(3) {
+                rgba.extend_from_slice(&[chunk[0], chunk[1], chunk[2], 0xFF]);
+            }
+        }
+        PixelFormat::L8 => {
+            if data.len() < pixels {
+                return Err(ImageError::PixelData("short JPEG grayscale buffer".into()));
+            }
+            for &g in &data[..pixels] {
+                rgba.extend_from_slice(&[g, g, g, 0xFF]);
+            }
+        }
+        PixelFormat::L16 => {
+            if data.len() < pixels * 2 {
+                return Err(ImageError::PixelData("short JPEG 16-bit buffer".into()));
+            }
+            for chunk in data[..pixels * 2].chunks_exact(2) {
+                let g = chunk[0];
+                rgba.extend_from_slice(&[g, g, g, 0xFF]);
+            }
+        }
+        other => {
+            return Err(ImageError::Format(format!(
+                "unsupported JPEG pixel format: {other:?}"
+            )));
+        }
+    }
     Ok(DecodedImage {
         width,
         height,
@@ -406,6 +467,17 @@ mod tests {
         assert_eq!(img.rgba.len(), 64);
         // `decode` keeps its strict 1280x720 RGB/RGBA contract for test cards.
         assert!(matches!(decode(&out), Err(ImageError::Dimensions { .. })));
+    }
+
+    #[test]
+    fn decode_any_dispatches_jpeg_by_magic() {
+        let jpeg = include_bytes!("../tests/fixtures/red.jpg");
+        let img = decode_any(jpeg).unwrap();
+        assert_eq!((img.width, img.height), (1, 1));
+        assert_eq!(img.rgba.len(), 4);
+        assert!(img.rgba[0] > 180 && img.rgba[1] < 80 && img.rgba[2] < 80, "{:?}", img.rgba);
+        assert_eq!(img.rgba[3], 0xFF);
+        assert!(decode_any(b"not an image").is_err());
     }
 
     #[test]
