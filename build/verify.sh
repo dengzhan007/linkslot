@@ -29,11 +29,7 @@ for f in \
 	[ -e "$DIR/$f" ] && ok "$f" || bad "缺少 $f"
 done
 if [ -f "$DIR/System/linkSlot/bin/linkdock" ]; then
-	ok "System/linkSlot/bin/linkdock"
-elif [ "$RELEASE" = 1 ]; then
-	bad "缺少 System/linkSlot/bin/linkdock"
-else
-	warn "缺少 System/linkSlot/bin/linkdock（主机模式入口不可用）"
+	warn "产物仍包含旧的独立 linkdock 二进制（主机模式现在集成在 linkslot --host 中）"
 fi
 
 echo "==> 核心（按清单）"
@@ -73,7 +69,7 @@ check_binary() {
 		fi
 	fi
 }
-for bin in "$DIR/System/linkSlot/bin/linkslot" "$DIR/System/linkSlot/bin/linksave" "$DIR/System/linkSlot/bin/linksave_ext" "$DIR/System/linkSlot/bin/linkdock" "$DIR"/System/linkSlot/cores/*/*_libretro.so; do
+for bin in "$DIR/System/linkSlot/bin/linkslot" "$DIR/System/linkSlot/bin/linksave" "$DIR/System/linkSlot/bin/linksave_ext" "$DIR"/System/linkSlot/cores/*/*_libretro.so; do
 	[ -e "$bin" ] && check_binary "$bin"
 done
 

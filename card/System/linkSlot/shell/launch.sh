@@ -4,17 +4,17 @@ SYS="$SD/System/linkSlot"
 RUN="${AGS_RUN:-/run}"
 LOGS="$SD/linkSlot/Logs"
 SESSION_MAX=65536
-LINKDOCK="${LINKDOCK_BIN:-$SYS/bin/linkdock}"
+SLOT_BIN="$SYS/bin/linkslot"
 LINKDOCK_RUN_DIR="${LINKDOCK_RUN_DIR:-$RUN/linkdock}"
 LINKDOCK_ACTIVE="${LINKDOCK_ACTIVE:-$(dirname "$LINKDOCK_RUN_DIR")/linkdock.active}"
 LOADER="${LINKS_LOADER:-/lib/ld-linux-aarch64.so.1}"
 REQUEST="$RUN/linkdock.request"
-ACTION="$LINKDOCK_RUN_DIR/action.json"
 LINK_STATE="$LINKDOCK_RUN_DIR/state.json"
 HOSTMODE_EXIT=75
-HOSTMODE_GAME_EXIT=76
 export SLOT_ROOT="$SD"
 export LINKDOCK_RUN_DIR LINKDOCK_ACTIVE
+export HOME="$SD/linkSlot"
+mkdir -p "$HOME" 2>/dev/null || true
 read -r BOOT_START_UP _ < /proc/uptime 2>/dev/null || BOOT_START_UP=0
 
 
@@ -41,17 +41,9 @@ log() {
 	echo "$(date '+%F %T') $*" >> "$LOGS/slot-session.log" 2>/dev/null
 }
 
-run_linkdock() {
-    [ -f "$LINKDOCK" ] || return 127
-    if [ -x "$LINKDOCK" ]; then
-        "$LINKDOCK" "$@" >> "$LOGS/slot.log" 2>&1
-        rc=$?
-        case "$rc" in
-            126 | 127) ;;
-            *) return "$rc" ;;
-        esac
-    fi
-    "$LOADER" "$LINKDOCK" "$@" >> "$LOGS/slot.log" 2>&1
+run_slot() {
+    [ -f "$SLOT_BIN" ] || return 127
+    "$LOADER" "$SLOT_BIN" "$@" >> "$LOGS/slot.log" 2>&1
 }
 
 req_val() {
@@ -60,11 +52,11 @@ req_val() {
 
 rm -f "$REQUEST.tmp"
 if [ -f "$REQUEST" ] || [ -f "$LINK_STATE" ] || [ -f "$LINKDOCK_ACTIVE" ]; then
-    log "stale linkdock session/request found; leaving before launch"
+    log "stale host session/request found; restoring before launch"
     rm -f "$REQUEST"
-    if [ -f "$LINKDOCK" ]; then
-        run_linkdock leave --json
-        log "linkdock pre-launch leave exit=$?"
+    if [ -f "$SLOT_BIN" ]; then
+        run_slot --host-restore --json
+        log "host-restore pre-launch exit=$?"
     fi
 fi
 
@@ -94,7 +86,7 @@ if [ -f "$RUN/slotlink.session" ]; then
 fi
 
 [ -f "$LOGS/slot.log" ] && mv -f "$LOGS/slot.log" "$LOGS/slot.log.1"
-log "exec $SYS/bin/linkslot"
+log "exec $SLOT_BIN"
 boot_trace "log files prepared"
 
 # r2: keep a shell-side record even if the new executable never reaches main.
@@ -105,7 +97,7 @@ export SLOT_BOOT_MARKER="$MARKER"
     date
     echo "root=$SD"
     uname -a
-    ls -l "$SYS/bin/linkslot" "$LOADER"
+    ls -l "$SLOT_BIN" "$LOADER"
     free
     # Threading on the H700 is only useful if the kernel actually exposes more
     # than one core; record it with the boot trace so the log answers that.
@@ -117,13 +109,11 @@ boot_trace "pre-read binary start"
 # Sequentially warm the 24 MB binary into the page cache before ld-linux runs
 # so cold boot avoids random 4 KB page faults on exFAT/TF cards; skip sync &
 # here so dirty-page writeback does not contend with the read.
-dd if="$SYS/bin/linkslot" of=/dev/null bs=1M 2>/dev/null
+dd if="$SLOT_BIN" of=/dev/null bs=1M 2>/dev/null
 boot_trace "pre-read binary done"
 # ALSA reads $HOME/.asoundrc; keep the Bluetooth route on the card instead of
 # the read-only system partition, and let slot-bt.sh write the same file.
-export HOME="$SD/linkSlot"
-mkdir -p "$HOME" 2>/dev/null || true
-"$LOADER" "$SYS/bin/linkslot" >> "$LOGS/slot.log" 2>&1 &
+"$LOADER" "$SLOT_BIN" >> "$LOGS/slot.log" 2>&1 &
 child=$!
 boot_trace "app launched pid=$child"
 echo "modified pid=$child" >> "$DIAG"
@@ -152,47 +142,32 @@ if [ -f "$MARKER" ]; then
         [ -n "$root" ] || root="$SD"
         log "hostmode handoff ui=$ui root=$root"
         rm -f "$REQUEST"
-        if [ -f "$LINKDOCK" ]; then
+        if [ -f "$SLOT_BIN" ]; then
+            # The host desktop and its games run inside the same linkslot
+            # binary on the HDMI output.  No linkdock binary or action-file
+            # handoff loop is needed anymore.
+            unset SLOT_BOOT_MARKER
             if [ "$ui" = "testcard" ]; then
                 [ -n "$hold" ] || hold=15
-                run_linkdock enter --ui testcard --hold "$hold" --root "$root" --json
+                run_slot --host --ui testcard --hold "$hold" --root "$root" --json
             else
                 # Interactive GBA host UI: never pass --hold, never auto-timeout.
-                run_linkdock enter --ui "$ui" --root "$root" --json
+                run_slot --host --ui "$ui" --root "$root" --json
             fi
-            dc=$?
-            log "linkdock enter exit=$dc"
-            if [ "$dc" -eq "$HOSTMODE_GAME_EXIT" ] && [ -f "$ACTION" ]; then
-                # Keep the host-mode HDMI session alive across games: when a host
-                # game exits, linkdock resume redraws the host desktop on the same
-                # HDMI output instead of restoring the handheld LCD.
-                while [ "$dc" -eq "$HOSTMODE_GAME_EXIT" ] && [ -f "$ACTION" ]; do
-                    # linkdock kept HDMI, fb0 1280x720, state/active markers and the
-                    # action handoff alive. Start linkSlot directly on that display
-                    # (do NOT call linkdock leave here) and let it launch the game.
-                    log "hostmode game handoff; launching linkSlot on HDMI"
-                    rm -f "$REQUEST"
-                    unset SLOT_BOOT_MARKER
-                    export HOME="$SD/linkSlot"
-                    mkdir -p "$HOME" 2>/dev/null || true
-                    SLOT_HOST_GAME=1 "$LOADER" "$SYS/bin/linkslot" >> "$LOGS/slot.log" 2>&1
-                    gc=$?
-                    log "hostmode game linkSlot exit=$gc"
-                    # Return to the host desktop on HDMI. If resume cannot run
-                    # (HDMI lost, state gone, etc.) it exits non-zero and the
-                    # follow-up linkdock leave restores the handheld LCD.
-                    run_linkdock resume --ui "$ui" --root "$root" --json
-                    dc=$?
-                    log "linkdock resume exit=$dc"
-                done
+            hc=$?
+            log "host exit=$hc"
+            # Safety net: if the host process died before restoring the panel,
+            # run the same binary's restore path to clean stale state.
+            if [ -f "$LINK_STATE" ] || [ -f "$LINKDOCK_ACTIVE" ]; then
+                log "host left stale state; running restore"
+                run_slot --host-restore --root "$root" --json
+                log "host-restore exit=$?"
             fi
-            run_linkdock leave --json
-            log "linkdock leave exit=$?"
         else
-            log "linkdock binary missing; skip host mode"
+            log "linkslot binary missing; skip host mode"
         fi
         rm -f "$REQUEST"
-        # Keep $ACTION: the freshly restarted linkSlot consumes launch/options.
+        # Exit 0 lets init/BaseOS respawn the launcher into normal handheld mode.
         exit 0
     fi
     if [ "$status" -eq "$HOSTMODE_EXIT" ]; then

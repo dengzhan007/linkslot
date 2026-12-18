@@ -26797,7 +26797,7 @@ impl App {
         self.clear_run_marker();
     }
 
-    fn apply_host_action(&mut self, action: HostAction) -> bool {
+    pub fn apply_host_action(&mut self, action: HostAction) -> bool {
         if !matches!(self.phase, Phase::Shelf) {
             eprintln!("slot: linkdock action ignored: not on shelf");
             return false;

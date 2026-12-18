@@ -106,21 +106,7 @@ pub fn run() {
     // Fast-Resume（检测到有正在运行的卡带）把字体、bootlogo、日志同步和菜单
     // 贴图推迟到游戏首帧之后；普通启动仍走完整的开机优化流程。
     let root = slot_model::resolve_root(None, std::env::var_os("SLOT_ROOT").map(PathBuf::from));
-    let host_game = std::env::var_os("SLOT_HOST_GAME").is_some();
-    if host_game {
-        // linkDock already owns the TV display for this run, so route game
-        // audio to the H700's HDMI sound card. The variable only affects this
-        // process; a later normal launch keeps using the handheld speaker.
-        std::env::set_var(slot::audio::HDMI_ENV, "1");
-        eprintln!("slot: host game mode: using existing HDMI framebuffer and HDMI audio");
-    }
-    // TV game launch starts from linkdock's action, never from a handheld
-    // Fast-Resume snapshot; force the normal action-consuming boot path.
-    let fast_resume_target = if host_game {
-        None
-    } else {
-        slot::boot_intro::fast_resume_target(&root)
-    };
+    let fast_resume_target = slot::boot_intro::fast_resume_target(&root);
     let fast_resume = fast_resume_target.is_some();
     let mut deferred: Option<PathBuf> = None;
     slot::boot_time::mark("root resolved");
@@ -219,9 +205,6 @@ pub fn run() {
             return;
         }
     };
-    if host_game {
-        compositor.set_fill_window(true);
-    }
     slot::boot_time::mark("compositor");
     let ccw = std::env::var("SLOT_ROTATE")
         .map(|v| v.trim().eq_ignore_ascii_case("ccw"))
@@ -268,9 +251,6 @@ pub fn run() {
     slot::boot_time::mark("drive emulator");
     frontend.drive_emulator();
     slot::boot_time::mark("drive emulator done");
-    if host_game {
-        frontend.set_cpu_performance(slot_store::CpuPerformanceMode::Max);
-    }
     let mut pacer = Pacer::new();
     let mut ui_frame = false;
     let mut deferred_faces = false;
@@ -279,8 +259,6 @@ pub fn run() {
     let mut first_render = true;
     let mut frame_no = 0u32;
     let mut game_marked = false;
-    let mut host_game_started = false;
-    let host_game_began = Instant::now();
     // The full face ships on the card; parse it once the first frame is up so
     // the boot path only ever pays for the embedded subset.
     let mut full_face: Option<slot::font_load::FullFace> = None;
@@ -300,30 +278,6 @@ pub fn run() {
         pacer.wait();
         let began = Instant::now();
         frontend.advance(&mut input);
-        if host_game {
-            let phase = frontend.app().phase();
-            if matches!(
-                phase,
-                slot::app::Phase::Inserting { .. } | slot::app::Phase::Playing { .. }
-            ) {
-                if !host_game_started {
-                    host_game_started = true;
-                    eprintln!("slot: host game started on HDMI display");
-                }
-            } else if !host_game_started
-                && matches!(phase, slot::app::Phase::Shelf)
-                && host_game_began.elapsed() > Duration::from_secs(3)
-            {
-                eprintln!("slot: host game did not start; returning to linkDock host desktop");
-                frontend.shutdown();
-                return;
-            }
-            if host_game_started && matches!(phase, slot::app::Phase::Shelf) {
-                eprintln!("slot: host game exited; returning to linkDock host desktop");
-                frontend.shutdown();
-                return;
-            }
-        }
         if first_advance {
             first_advance = false;
             slot::boot_time::mark("first advance");
@@ -397,7 +351,7 @@ pub fn run() {
         if boot_boost_until.is_some() && !boot_settling {
             boot_boost_until = None;
         }
-        let wanted = if host_game || now_ff || boot_settling || frontend.app().is_inserting() {
+        let wanted = if now_ff || boot_settling || frontend.app().is_inserting() {
             slot_store::CpuPerformanceMode::Max
         } else if let Some(mode) = game_mode {
             mode

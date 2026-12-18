@@ -1,0 +1,242 @@
+//! CJK-capable text rasterisation for the host-mode UI using the embedded
+//! GB2312/ASCII UI subset carried over from linkSlot's slot-ui assets.
+
+use fontdue::{Font, FontSettings};
+use std::collections::HashMap;
+
+use super::canvas::Canvas;
+
+/// Subset of Noto Sans SC carrying ASCII, GB2312 and the UI literals.  It is
+/// copied from linkSlot's `slot-ui/assets/SlotSimplifiedChinese-ui.ttf`.
+const EMBEDDED_FONT: &[u8] = include_bytes!("../../assets/SlotSimplifiedChinese-ui.ttf");
+
+#[derive(Debug)]
+pub enum TextError {
+    Font(String),
+}
+
+impl std::fmt::Display for TextError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TextError::Font(msg) => write!(f, "font parse failed: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for TextError {}
+
+pub struct TextRenderer {
+    font: Font,
+    cache: HashMap<(char, u32), (fontdue::Metrics, Vec<u8>)>,
+}
+
+impl TextRenderer {
+    pub fn new() -> Result<Self, TextError> {
+        let font = Font::from_bytes(
+            EMBEDDED_FONT,
+            FontSettings {
+                load_substitutions: false,
+                ..FontSettings::default()
+            },
+        )
+        .map_err(|err| TextError::Font(err.to_string()))?;
+        Ok(TextRenderer {
+            font,
+            cache: HashMap::new(),
+        })
+    }
+
+    pub fn measure(&self, text: &str, px: f32) -> f32 {
+        text.chars()
+            .map(|ch| self.font.metrics(ch, px).advance_width)
+            .sum()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_glyph(&self, ch: char) -> bool {
+        self.font.lookup_glyph_index(ch) != 0
+    }
+
+    /// Truncate `text` with a trailing ellipsis so it fits within `max_width`.
+    pub fn fit(&self, text: &str, px: f32, max_width: f32) -> String {
+        if self.measure(text, px) <= max_width {
+            return text.to_string();
+        }
+        let ellipsis = if self.font.lookup_glyph_index('…') != 0 {
+            "…"
+        } else {
+            "..."
+        };
+        let ell_w = self.measure(ellipsis, px);
+        let mut out = String::new();
+        let mut width = 0.0;
+        for ch in text.chars() {
+            let advance = self.font.metrics(ch, px).advance_width;
+            if width + advance + ell_w > max_width {
+                break;
+            }
+            out.push(ch);
+            width += advance;
+        }
+        out.push_str(ellipsis);
+        out
+    }
+
+    /// Draw one line of text with its top-left at `(x, top)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(
+        &mut self,
+        canvas: &mut Canvas,
+        text: &str,
+        x: f32,
+        top: f32,
+        px: f32,
+        color: [u8; 4],
+        bold: bool,
+    ) {
+        let ascent = self
+            .font
+            .horizontal_line_metrics(px)
+            .map(|m| m.ascent)
+            .unwrap_or(px);
+        let baseline = top + ascent;
+        let mut pen = x;
+        for ch in text.chars() {
+            let key = (ch, px.to_bits());
+            if !self.cache.contains_key(&key) {
+                let glyph = self.font.rasterize(ch, px);
+                self.cache.insert(key, glyph);
+            }
+            let (metrics, bitmap) = self.cache.get(&key).unwrap();
+            let gx = pen + metrics.xmin as f32;
+            let gy = baseline - (metrics.ymin + metrics.height as i32) as f32;
+            let gw = metrics.width as i32;
+            let gh = metrics.height as i32;
+            if gw > 0 && gh > 0 {
+                for row in 0..gh {
+                    for col in 0..gw {
+                        let coverage = bitmap[(row * gw + col) as usize];
+                        if coverage == 0 {
+                            continue;
+                        }
+                        let a = ((u16::from(color[3]) * u16::from(coverage)) / 255) as u8;
+                        let px_x = gx.round() as i32 + col;
+                        let px_y = gy.round() as i32 + row;
+                        canvas.blend_pixel(px_x, px_y, color[0], color[1], color[2], a);
+                        if bold {
+                            canvas.blend_pixel(px_x + 1, px_y, color[0], color[1], color[2], a / 2);
+                        }
+                    }
+                }
+            }
+            pen += metrics.advance_width;
+        }
+    }
+
+    /// Draw text centred inside a box; `top = cy - px * 0.82` is a good
+    /// approximation for the vertical optical centre of CJK/Latin glyphs in
+    /// the embedded Noto subset.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_centered(
+        &mut self,
+        canvas: &mut Canvas,
+        text: &str,
+        cx: f32,
+        cy: f32,
+        px: f32,
+        color: [u8; 4],
+        bold: bool,
+    ) {
+        let width = self.measure(text, px);
+        self.draw(
+            canvas,
+            text,
+            (cx - width / 2.0).round(),
+            cy - px * 0.82,
+            px,
+            color,
+            bold,
+        );
+    }
+
+    /// Draw left-aligned text whose optical centre is at `cy`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_left_centered(
+        &mut self,
+        canvas: &mut Canvas,
+        text: &str,
+        x: f32,
+        cy: f32,
+        px: f32,
+        color: [u8; 4],
+        bold: bool,
+    ) {
+        self.draw(canvas, text, x, cy - px * 0.82, px, color, bold);
+    }
+
+    /// Wrap at character boundaries to fit `max_width`; used by the exit
+    /// confirmation body copy.
+    pub fn wrap(&self, text: &str, px: f32, max_width: f32, max_lines: usize) -> Vec<String> {
+        let mut lines = Vec::new();
+        let mut current = String::new();
+        let mut width = 0.0;
+        for ch in text.chars() {
+            if ch == '\n' {
+                lines.push(std::mem::take(&mut current));
+                width = 0.0;
+                continue;
+            }
+            let advance = self.font.metrics(ch, px).advance_width;
+            if width + advance > max_width && !current.is_empty() {
+                lines.push(std::mem::take(&mut current));
+                width = 0.0;
+                if lines.len() == max_lines {
+                    break;
+                }
+            }
+            current.push(ch);
+            width += advance;
+        }
+        if !current.is_empty() && lines.len() < max_lines {
+            lines.push(current);
+        }
+        lines
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_font_loads_and_measures_cjk() {
+        let renderer = TextRenderer::new().unwrap();
+        assert!(renderer.measure("CT特种部队1", 35.0) > 100.0);
+        assert!(renderer.measure("退出主机模式？", 25.0) > 100.0);
+        assert!(renderer.measure("HDMI · 1080p", 13.0) > 50.0);
+    }
+
+    #[test]
+    fn fit_truncates_with_ellipsis() {
+        let renderer = TextRenderer::new().unwrap();
+        let fitted = renderer.fit("这是一个非常非常非常长的游戏标题需要被截断", 35.0, 200.0);
+        assert!(fitted.ends_with('…') || fitted.ends_with("..."));
+        assert!(renderer.measure(&fitted, 35.0) <= 220.0);
+    }
+
+    #[test]
+    fn wrap_breaks_long_copy() {
+        let renderer = TextRenderer::new().unwrap();
+        let lines = renderer.wrap(
+            "将关闭电视画面并把显示切回掌机内屏。当前游戏进度不会丢失，下次进入主机模式会回到这里。",
+            14.0,
+            436.0,
+            3,
+        );
+        assert!(!lines.is_empty());
+        assert!(lines.len() <= 3);
+        for line in &lines {
+            assert!(renderer.measure(line, 14.0) <= 436.0 + 1.0);
+        }
+    }
+}

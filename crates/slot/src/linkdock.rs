@@ -1,17 +1,16 @@
-//! Handoff protocol with the standalone `linkdock` host-mode binary.
+//! Host-mode handoff protocol inside the unified `linkslot` binary.
 //!
-//! linkSlot only owns two small pieces of the contract:
-//! - a read-only `probe` before leaving the shelf for host mode;
-//! - the request file that tells `launch.sh` to run `linkdock enter`.
+//! linkSlot owns two small pieces of the contract:
+//! - a read-only in-process `probe` before leaving the shelf for host mode;
+//! - the request file that tells `launch.sh` to run `linkslot --host`.
 //!
-//! On the way back, linkdock may leave an `action.json` next to its state
-//! file.  The next linkSlot boot consumes it exactly once and opens the
-//! chosen GBA cart through the normal shelf path.
+//! `launch.sh` runs the same `linkslot` executable with `--host`; the host
+//! desktop and games share one process, so no action handoff file is needed
+//! for normal play.  The action parser stays for compatibility with action
+//! files written by older versions or diagnostics.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-#[cfg(unix)]
-use std::time::Instant;
 
 pub const EXIT_HOSTMODE_REQUEST: i32 = 75;
 pub const REQUEST_SCHEMA: u32 = 1;
@@ -43,8 +42,8 @@ pub struct RequestDraft {
     final_path: PathBuf,
 }
 
-pub fn bin_path(root: &Path) -> PathBuf {
-    root.join("System/linkSlot/bin/linkdock")
+pub fn linkdock_run_dir() -> PathBuf {
+    run_dir()
 }
 
 fn non_empty(value: Option<String>) -> Option<String> {
@@ -167,88 +166,30 @@ pub fn probe(_root: &Path) -> HostModeProbe {
     }
 }
 
-#[cfg(unix)]
-pub fn probe(root: &Path) -> HostModeProbe {
-    probe_with_timeout(root, PROBE_TIMEOUT)
-}
-
-#[cfg(unix)]
-fn linkdock_command(bin: &Path, loader: bool) -> std::process::Command {
-    let mut cmd = if loader {
-        let mut cmd = std::process::Command::new("/lib/ld-linux-aarch64.so.1");
-        cmd.arg(bin);
-        cmd
+/// Convert a probe report into linkSlot's presentation type.
+pub fn probe_result(report: &slot_host::probe::ProbeReport) -> HostModeProbe {
+    if report.ready {
+        HostModeProbe::Ready
     } else {
-        std::process::Command::new(bin)
-    };
-    cmd.arg("probe")
-        .arg("--json")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .env("LINKDOCK_RUN_DIR", run_dir());
-    cmd
+        HostModeProbe::NotReady {
+            code: report
+                .reasons
+                .first()
+                .cloned()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "generic".into()),
+        }
+    }
 }
 
 #[cfg(unix)]
-fn probe_with_timeout(root: &Path, timeout: Duration) -> HostModeProbe {
-    let bin = bin_path(root);
-    if !bin.is_file() {
-        return HostModeProbe::Unavailable {
-            code: "unavailable".into(),
-        };
-    }
-    let mut child = match linkdock_command(&bin, false).spawn() {
-        Ok(child) => child,
-        Err(direct_err) => match linkdock_command(&bin, true).spawn() {
-            Ok(child) => child,
-            Err(loader_err) => {
-                eprintln!(
-                    "slot: linkdock probe: cannot start {}: direct={direct_err}, loader={loader_err}",
-                    bin.display()
-                );
-                return HostModeProbe::Unavailable {
-                    code: "unavailable".into(),
-                };
-            }
-        },
-    };
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    eprintln!("slot: linkdock probe: timed out after {timeout:?}");
-                    return HostModeProbe::Unavailable {
-                        code: "unavailable".into(),
-                    };
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Err(err) => {
-                eprintln!("slot: linkdock probe: wait failed: {err}");
-                let _ = child.kill();
-                let _ = child.wait();
-                return HostModeProbe::Unavailable {
-                    code: "unavailable".into(),
-                };
-            }
-        }
-    };
-    let output = match child.wait_with_output() {
-        Ok(output) => output,
-        Err(err) => {
-            eprintln!("slot: linkdock probe: cannot read stdout: {err}");
-            return HostModeProbe::Unavailable {
-                code: "unavailable".into(),
-            };
-        }
-    };
-    let text = String::from_utf8_lossy(&output.stdout);
-    parse_probe_json(&text, status.code())
+pub fn probe(_root: &Path) -> HostModeProbe {
+    // The host-mode core now lives in this process (slot-host crate): probe
+    // hardware/sysfs directly instead of spawning a separate linkdock binary.
+    let paths = slot_host::state::Paths::new(run_dir());
+    let mut dev = slot_host::hw::sys::SystemDevice::new(paths.clone());
+    let report = slot_host::probe::evaluate(&mut dev, &paths, false, false);
+    probe_result(&report)
 }
 
 fn write_request_tmp_in(root: &Path, ui: &str) -> std::io::Result<RequestDraft> {
@@ -535,10 +476,6 @@ mod tests {
             run_dir_from(Some("/tmp/custom".into()), Some("/tmp/run".into())),
             PathBuf::from("/tmp/custom")
         );
-        assert_eq!(
-            bin_path(Path::new("/mnt/sdcard")),
-            PathBuf::from("/mnt/sdcard/System/linkSlot/bin/linkdock")
-        );
     }
 
     #[test]
@@ -634,76 +571,38 @@ mod tests {
         assert!(!path.exists(), "malformed action is consumed too");
     }
 
-    #[cfg(unix)]
-    fn fake_linkdock(dir: &Path, body: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt as _;
-        let bin = dir.join("System/linkSlot/bin/linkdock");
-        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
-        std::fs::write(&bin, format!("#!/bin/sh\n{body}\n")).unwrap();
-        let mut perms = std::fs::metadata(&bin).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&bin, perms).unwrap();
-        bin
-    }
-
-    #[cfg(unix)]
     #[test]
-    fn probe_runs_fake_binary_and_parses_stdout() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
+    fn probe_report_maps_ready_and_first_reason() {
+        let mut report = slot_host::probe::ProbeReport {
+            schema: 1,
+            ready: true,
+            platform: "h700".into(),
+            target: Some("rg34xx".into()),
+            profile_status: "calibrated".into(),
+            panel: Some([720, 480]),
+            hdmi_connected: Some(true),
+            external_power: true,
+            output: "lcd".into(),
+            backlight: Some("class".into()),
+            state: "clean".into(),
+            reasons: Vec::new(),
+            message: None,
+        };
+        assert_eq!(probe_result(&report), HostModeProbe::Ready);
+        report.ready = false;
+        report.reasons = vec!["hdmi_disconnected".into(), "busy".into()];
         assert_eq!(
-            probe(root),
-            HostModeProbe::Unavailable {
-                code: "unavailable".into()
-            }
-        );
-        fake_linkdock(
-            root,
-            r#"printf '%s\n' '{"schema":1,"ready":true,"reasons":[]}'"#,
-        );
-        assert_eq!(
-            probe_with_timeout(root, Duration::from_millis(500)),
-            HostModeProbe::Ready
-        );
-        fake_linkdock(
-            root,
-            r#"printf '%s\n' '{"schema":1,"ready":false,"reasons":["hdmi_disconnected","busy"]}'"#,
-        );
-        // The fake exits 0 here, which does not match a NotReady report.
-        assert_eq!(
-            probe_with_timeout(root, Duration::from_millis(500)),
-            HostModeProbe::Unavailable {
-                code: "unavailable".into()
-            }
-        );
-        fake_linkdock(
-            root,
-            r#"printf '%s\n' '{"schema":1,"ready":false,"reasons":["hdmi_disconnected","busy"]}'; exit 2"#,
-        );
-        assert_eq!(
-            probe_with_timeout(root, Duration::from_millis(500)),
+            probe_result(&report),
             HostModeProbe::NotReady {
                 code: "hdmi_disconnected".into()
             }
         );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn probe_times_out_and_kills_a_hung_binary() {
-        let dir = tempfile::tempdir().unwrap();
-        fake_linkdock(dir.path(), "sleep 5");
-        let started = Instant::now();
-        let result = probe_with_timeout(dir.path(), Duration::from_millis(80));
+        report.reasons.clear();
         assert_eq!(
-            result,
-            HostModeProbe::Unavailable {
-                code: "unavailable".into()
+            probe_result(&report),
+            HostModeProbe::NotReady {
+                code: "generic".into()
             }
-        );
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "probe must not wait for sleep"
         );
     }
 }

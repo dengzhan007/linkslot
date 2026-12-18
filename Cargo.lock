@@ -2504,6 +2504,7 @@ dependencies = [
  "slot-cheevos",
  "slot-device",
  "slot-gfx",
+ "slot-host",
  "slot-i18n",
  "slot-input",
  "slot-model",
@@ -2542,6 +2543,19 @@ dependencies = [
  "libloading",
  "raw-window-handle",
  "winit",
+]
+
+[[package]]
+name = "slot-host"
+version = "1.4.0"
+dependencies = [
+ "fontdue",
+ "libc",
+ "libloading",
+ "png 0.17.16",
+ "rusqlite",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

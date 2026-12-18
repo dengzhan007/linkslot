@@ -1,0 +1,1395 @@
+//! Native 1280x720 renderer for the Switch-style GBA host home screen.
+//! The layout, colours and type sizes follow `mydoc/linkdock-home.html` and
+//! `mydoc/linkdock-home-design.md`.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
+
+use crate::image::{decode_any, DecodedImage};
+
+use super::canvas::Canvas;
+use super::library::{clock_text, core_info, GbaCoreInfo, GbaLibrary, ViewMode};
+use super::text::TextRenderer;
+use super::{GbaSession, OptionsPage, GRID_COLUMNS, GRID_PAGE_SIZE};
+
+pub const WIDTH: u32 = 1280;
+pub const HEIGHT: u32 = 720;
+
+const PAD_X: f32 = 56.0;
+const TEXT: [u8; 4] = [244, 247, 251, 255];
+const MUTED: [u8; 4] = [166, 177, 192, 255];
+const FAINT: [u8; 4] = [109, 121, 138, 255];
+const CYAN: [u8; 4] = [53, 208, 224, 255];
+const CYAN_SOFT: [u8; 4] = [156, 234, 242, 255];
+const CORAL: [u8; 4] = [255, 95, 109, 255];
+const WARM: [u8; 4] = [255, 207, 134, 255];
+
+#[derive(Debug, Clone, Copy)]
+pub struct RenderContext<'a> {
+    pub now_secs: u64,
+    pub target: &'a str,
+    pub external_power: bool,
+    pub output_height: u32,
+    pub input_connected: bool,
+}
+
+/// Render a frame into an RGBA buffer; part of the public host-UI API.
+pub fn render_rgba(session: &mut GbaSession, ctx: &RenderContext<'_>) -> Vec<u8> {
+    render_frame(session, ctx)
+}
+
+pub(crate) fn render_frame(session: &mut GbaSession, ctx: &RenderContext<'_>) -> Vec<u8> {
+    let GbaSession {
+        library,
+        selected,
+        dialog,
+        background,
+        text,
+        cover_cache,
+        options_page,
+        view,
+        ..
+    } = session;
+    let mut canvas = Canvas::from_rgba(WIDTH, HEIGHT, background.clone());
+    let target_label = target_label(ctx.target);
+    let clock = clock_text(ctx.now_secs, library.utc_offset_min);
+
+    draw_topbar(&mut canvas, text, &target_label, &clock, ctx);
+    if let Some(page) = options_page.as_ref() {
+        draw_options_page(&mut canvas, text, page);
+        draw_options_bottombar(&mut canvas, text);
+    } else {
+        draw_page_head(&mut canvas, text, *view, library.is_empty());
+
+        if library.is_empty() {
+            draw_empty_state(&mut canvas, text, library);
+        } else if *view == ViewMode::Grid {
+            draw_grid(&mut canvas, text, library, *selected, cover_cache);
+            draw_grid_footer(&mut canvas, text, library, *selected);
+        } else {
+            draw_shelf(&mut canvas, text, library, *selected, cover_cache);
+            draw_selected_info(&mut canvas, text, library, *selected, ctx.now_secs);
+        }
+
+        draw_bottombar(&mut canvas, text, library.is_empty());
+    }
+
+    if *dialog {
+        draw_exit_dialog(&mut canvas, text);
+    }
+    canvas.into_rgba()
+}
+
+pub fn build_background() -> Vec<u8> {
+    let mut rgba = vec![0u8; (WIDTH * HEIGHT * 4) as usize];
+    for y in 0..HEIGHT {
+        let fy = y as f32;
+        for x in 0..WIDTH {
+            let fx = x as f32;
+            // Base 160deg-ish gradient: #1b212b -> #161b23 -> #12161d.
+            let t = ((fx * 0.32 + fy * 0.68) / (WIDTH as f32 * 0.32 + HEIGHT as f32 * 0.68))
+                .clamp(0.0, 1.0);
+            let (mut r, mut g, mut b) = if t < 0.42 {
+                let u = t / 0.42;
+                (
+                    lerp_f(27.0, 22.0, u),
+                    lerp_f(33.0, 27.0, u),
+                    lerp_f(43.0, 35.0, u),
+                )
+            } else {
+                let u = (t - 0.42) / 0.58;
+                (
+                    lerp_f(22.0, 18.0, u),
+                    lerp_f(27.0, 22.0, u),
+                    lerp_f(35.0, 29.0, u),
+                )
+            };
+
+            // Soft radial glow behind the shelf.
+            let dx = (fx - 590.0) / 430.0;
+            let dy = (fy - 245.0) / 220.0;
+            let d = (dx * dx + dy * dy).sqrt();
+            if d < 1.0 {
+                let a = 0.46 * (1.0 - d).powi(2);
+                r = lerp_f(r, 54.0, a);
+                g = lerp_f(g, 66.0, a);
+                b = lerp_f(b, 88.0, a);
+            }
+
+            // Ambient cyan (left / bottom) and coral (right / top).
+            let acx = (fx + 40.0) / 290.0;
+            let acy = (fy - 450.0) / 290.0;
+            let ad = (acx * acx + acy * acy).sqrt();
+            if ad < 1.0 {
+                let a = 0.13 * (1.0 - ad).powi(2);
+                r = lerp_f(r, 53.0, a);
+                g = lerp_f(g, 208.0, a);
+                b = lerp_f(b, 224.0, a);
+            }
+            let bcx = (fx - 1310.0) / 310.0;
+            let bcy = (fy - 250.0) / 300.0;
+            let bd = (bcx * bcx + bcy * bcy).sqrt();
+            if bd < 1.0 {
+                let a = 0.11 * (1.0 - bd).powi(2);
+                r = lerp_f(r, 255.0, a);
+                g = lerp_f(g, 95.0, a);
+                b = lerp_f(b, 109.0, a);
+            }
+
+            // Faint 32 px grid fading toward the bottom.
+            let on_grid = x % 32 == 0 || y % 32 == 0;
+            if on_grid {
+                let fade = 1.0 - (fy / HEIGHT as f32) * 0.55;
+                let a = 0.028 * fade;
+                r = lerp_f(r, 255.0, a);
+                g = lerp_f(g, 255.0, a);
+                b = lerp_f(b, 255.0, a);
+            }
+
+            let idx = ((y * WIDTH + x) * 4) as usize;
+            rgba[idx] = r.round().clamp(0.0, 255.0) as u8;
+            rgba[idx + 1] = g.round().clamp(0.0, 255.0) as u8;
+            rgba[idx + 2] = b.round().clamp(0.0, 255.0) as u8;
+            rgba[idx + 3] = 255;
+        }
+    }
+
+    // 3 px top accent: cyan at the left, transparent in the middle, coral right.
+    let mut accent = Canvas::from_rgba(WIDTH, HEIGHT, rgba);
+    for x in 0..WIDTH {
+        let t = x as f32 / (WIDTH - 1) as f32;
+        if t < 0.42 {
+            let a = (1.0 - t / 0.42).powf(1.3);
+            for y in 0..3 {
+                accent.blend_pixel(x as i32, y, 53, 208, 224, (235.0 * a) as u8);
+            }
+        } else if t > 0.58 {
+            let a = ((t - 0.58) / 0.42).powf(1.3);
+            for y in 0..3 {
+                accent.blend_pixel(x as i32, y, 255, 95, 109, (235.0 * a) as u8);
+            }
+        }
+    }
+    accent.into_rgba()
+}
+
+fn lerp_f(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+fn target_label(target: &str) -> String {
+    let upper = target.to_uppercase();
+    if let Some(rest) = upper.strip_prefix("RG") {
+        if rest.is_empty() {
+            "RG".to_string()
+        } else {
+            format!("RG {rest}")
+        }
+    } else if upper.is_empty() {
+        "H700".to_string()
+    } else {
+        upper
+    }
+}
+
+fn draw_topbar(
+    c: &mut Canvas,
+    text: &mut TextRenderer,
+    target: &str,
+    clock: &str,
+    ctx: &RenderContext<'_>,
+) {
+    // Hairline under the topbar.
+    c.fill_gradient_h(
+        48.0,
+        71.0,
+        (WIDTH as f32 / 2.0) - 48.0,
+        1.0,
+        [255, 255, 255, 0],
+        [255, 255, 255, 26],
+    );
+    c.fill_gradient_h(
+        WIDTH as f32 / 2.0,
+        71.0,
+        (WIDTH as f32 / 2.0) - 48.0,
+        1.0,
+        [255, 255, 255, 26],
+        [255, 255, 255, 0],
+    );
+
+    // Logo tile.
+    draw_logo(c, 48.0, 18.0);
+
+    // Wordmark.
+    let word_w = text.measure("linkDock", 21.0);
+    text.draw(c, "linkDock", 94.0, 36.0 - 21.0 * 0.82, 21.0, TEXT, true);
+    let mut x = 94.0 + word_w + 18.0;
+
+    // Vertical divider.
+    c.fill_rect(x, 25.0, 1.0, 22.0, [255, 255, 255, 36]);
+    x += 20.0;
+
+    // Mode pill: dot + 主机模式.
+    let mode_w = text.measure("主机模式", 13.0);
+    let pill_w = 12.0 + 7.0 + 8.0 + mode_w + 12.0;
+    c.fill_rounded_rect(x, 21.0, pill_w, 30.0, 15.0, [53, 208, 224, 26]);
+    c.stroke_rounded_rect(x, 21.0, pill_w, 30.0, 15.0, 1.0, [53, 208, 224, 77]);
+    c.fill_circle(x + 15.5, 36.0, 3.5, CYAN);
+    text.draw_left_centered(c, "主机模式", x + 27.0, 36.0, 13.0, CYAN_SOFT, true);
+    x += pill_w + 10.0;
+
+    // Target chip.
+    let target_w = text.measure(target, 12.0);
+    let chip_w = target_w + 20.0;
+    c.fill_rounded_rect(x, 22.0, chip_w, 28.0, 8.0, [255, 255, 255, 14]);
+    c.stroke_rounded_rect(x, 22.0, chip_w, 28.0, 8.0, 1.0, [255, 255, 255, 23]);
+    text.draw_centered(
+        c,
+        target,
+        x + chip_w / 2.0,
+        36.0,
+        12.0,
+        [199, 209, 222, 255],
+        true,
+    );
+
+    // Right side, laid out from the right edge.
+    let mut right = WIDTH as f32 - 48.0;
+    let clock_w = text.measure(clock, 23.0);
+    let clock_x = right - clock_w;
+    text.draw(c, clock, clock_x, 36.0 - 23.0 * 0.82, 23.0, TEXT, false);
+    right = clock_x - 17.0;
+    c.fill_rect(right, 25.0, 1.0, 22.0, [255, 255, 255, 36]);
+    right -= 19.0;
+
+    // External power status.
+    let power_text = if ctx.external_power {
+        "外接电源"
+    } else {
+        "电池供电"
+    };
+    let power_w = text.measure(power_text, 13.0);
+    let power_x = right - (16.0 + 6.0 + power_w);
+    icon_bolt(c, power_x, 28.0, CYAN_SOFT);
+    text.draw_left_centered(
+        c,
+        power_text,
+        power_x + 22.0,
+        36.0,
+        13.0,
+        [197, 206, 219, 255],
+        false,
+    );
+    right = power_x - 22.0;
+
+    // HDMI output status.
+    let hdmi_text = format!("HDMI · {}p", ctx.output_height);
+    let hdmi_w = text.measure(&hdmi_text, 13.0);
+    let hdmi_x = right - (16.0 + 6.0 + hdmi_w);
+    icon_hdmi(c, hdmi_x, 28.0, WARM);
+    text.draw_left_centered(
+        c,
+        &hdmi_text,
+        hdmi_x + 22.0,
+        36.0,
+        13.0,
+        [197, 206, 219, 255],
+        false,
+    );
+    right = hdmi_x - 16.0;
+
+    // Controller chip.
+    let pad_x = right - 32.0;
+    c.fill_rounded_rect(pad_x, 22.0, 32.0, 28.0, 8.0, [255, 255, 255, 13]);
+    c.stroke_rounded_rect(pad_x, 22.0, 32.0, 28.0, 8.0, 1.0, [255, 255, 255, 20]);
+    icon_pad(c, pad_x + 7.0, 28.0, [184, 195, 210, 255]);
+    if ctx.input_connected {
+        c.fill_circle(pad_x + 27.0, 26.0, 2.2, CYAN);
+    }
+}
+
+fn draw_page_head(c: &mut Canvas, text: &mut TextRenderer, view: ViewMode, empty: bool) {
+    text.draw(c, "游戏库", PAD_X, 96.0, 30.0, TEXT, true);
+    text.draw(
+        c,
+        "选择游戏，在电视上继续",
+        PAD_X,
+        141.0,
+        13.0,
+        MUTED,
+        false,
+    );
+    if empty {
+        return;
+    }
+    // View pill on the right (Y switches between shelf and compact grid).
+    let label = view.label();
+    let label_w = text.measure(label, 13.0);
+    let inner_w = 14.0 + 8.0 + label_w + 8.0 + 10.0;
+    let w = inner_w + 26.0;
+    let x = WIDTH as f32 - PAD_X - w;
+    let y = 98.0;
+    let h = 34.0;
+    let cy = y + h / 2.0;
+    c.fill_rounded_rect(x, y, w, h, 17.0, [255, 255, 255, 14]);
+    c.stroke_rounded_rect(x, y, w, h, 17.0, 1.0, [255, 255, 255, 23]);
+    let icon_x = x + 13.0;
+    let icon_y = cy - 6.0;
+    icon_view(c, icon_x, icon_y, view, [142, 155, 171, 255]);
+    text.draw_left_centered(
+        c,
+        label,
+        icon_x + 22.0,
+        cy,
+        13.0,
+        [202, 211, 223, 255],
+        false,
+    );
+    let chev_x = icon_x + 14.0 + 8.0 + label_w + 8.0 + 5.0;
+    c.draw_line(
+        chev_x - 3.5,
+        cy - 2.0,
+        chev_x,
+        cy + 1.5,
+        1.6,
+        [142, 155, 171, 255],
+    );
+    c.draw_line(
+        chev_x,
+        cy + 1.5,
+        chev_x + 3.5,
+        cy - 2.0,
+        1.6,
+        [142, 155, 171, 255],
+    );
+}
+
+fn draw_logo(c: &mut Canvas, x: f32, y: f32) {
+    c.fill_rounded_rect(x, y, 36.0, 36.0, 10.0, [43, 51, 65, 255]);
+    c.stroke_rounded_rect(x, y, 36.0, 36.0, 10.0, 1.0, [255, 255, 255, 41]);
+    c.fill_rounded_rect(x + 6.0, y + 8.0, 5.0, 18.0, 2.5, CYAN);
+    c.fill_rounded_rect(x + 25.0, y + 8.0, 5.0, 18.0, 2.5, CORAL);
+    c.fill_rounded_rect(x + 13.5, y + 11.0, 7.0, 12.0, 2.0, TEXT);
+}
+
+fn icon_bolt(c: &mut Canvas, x: f32, y: f32, color: [u8; 4]) {
+    let pts = [
+        (9.0, 1.8),
+        (3.9, 9.0),
+        (7.4, 9.0),
+        (7.0, 14.2),
+        (12.1, 7.0),
+        (8.6, 7.0),
+    ];
+    let pts: Vec<(f32, f32)> = pts.iter().map(|(px, py)| (x + px, y + py)).collect();
+    c.fill_polygon(&pts, color);
+}
+
+fn icon_hdmi(c: &mut Canvas, x: f32, y: f32, color: [u8; 4]) {
+    c.stroke_rounded_rect(x + 1.7, y + 2.6, 12.6, 8.6, 1.6, 1.5, color);
+    c.draw_line(x + 8.0, y + 11.2, x + 8.0, y + 13.6, 1.5, color);
+    c.draw_line(x + 5.6, y + 13.6, x + 10.4, y + 13.6, 1.5, color);
+}
+
+fn icon_pad(c: &mut Canvas, x: f32, y: f32, color: [u8; 4]) {
+    c.stroke_rounded_rect(x, y + 1.0, 18.0, 14.0, 6.0, 1.5, color);
+    c.fill_rounded_rect(x + 4.4, y + 7.7, 6.0, 1.6, 0.8, color);
+    c.fill_rect(x + 6.6, y + 5.5, 1.6, 6.0, color);
+    c.fill_circle(x + 12.0, y + 8.8, 1.0, color);
+    c.fill_circle(x + 13.8, y + 10.6, 1.0, color);
+}
+
+fn icon_view(c: &mut Canvas, x: f32, y: f32, view: ViewMode, color: [u8; 4]) {
+    match view {
+        ViewMode::Shelf => {
+            c.stroke_rounded_rect(x + 0.5, y + 1.0, 5.0, 11.0, 1.2, 1.2, color);
+            c.fill_rounded_rect(x + 8.0, y + 0.5, 6.0, 12.0, 1.5, color);
+            c.stroke_rounded_rect(x + 16.5, y + 1.0, 5.0, 11.0, 1.2, 1.2, color);
+        }
+        ViewMode::Grid => {
+            for row in 0..2 {
+                for col in 0..3 {
+                    c.fill_rounded_rect(
+                        x + col as f32 * 6.0,
+                        y + row as f32 * 7.0,
+                        4.0,
+                        5.0,
+                        1.2,
+                        color,
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn draw_shelf(
+    c: &mut Canvas,
+    text: &mut TextRenderer,
+    library: &GbaLibrary,
+    selected: usize,
+    cover_cache: &mut HashMap<PathBuf, Option<DecodedImage>>,
+) {
+    let total = library.games.len();
+    let selected = selected.min(total.saturating_sub(1));
+    let mut tiles: Vec<(usize, f32, f32, f32, bool)> = Vec::new();
+    // Left slivers.
+    let mut k = 1usize;
+    loop {
+        if k > selected {
+            break;
+        }
+        let tx = 64.0 - 26.0 - 204.0 - (k as f32 - 1.0) * 230.0;
+        if tx + 204.0 <= 0.0 {
+            break;
+        }
+        tiles.push((selected - k, tx, 249.0, 204.0, false));
+        k += 1;
+    }
+    // Right neighbours.
+    let mut idx = selected + 1;
+    let mut tx = 64.0 + 304.0 + 26.0;
+    while idx < total && tx < WIDTH as f32 {
+        tiles.push((idx, tx, 249.0, 204.0, false));
+        idx += 1;
+        tx += 230.0;
+    }
+    // Selected last so its shadow sits above neighbours.
+    tiles.push((selected, 64.0, 199.0, 304.0, true));
+
+    for (idx, x, y, size, is_selected) in tiles {
+        let (path, title) = {
+            let game = &library.games[idx];
+            (game.cover.clone(), game.title.clone())
+        };
+        let radius = if is_selected { 24.0 } else { 18.0 };
+        // Shadow / glow behind the card.
+        if is_selected {
+            c.fill_rounded_rect(
+                x - 7.0,
+                y - 7.0,
+                size + 14.0,
+                size + 14.0,
+                radius + 7.0,
+                [53, 208, 224, 26],
+            );
+            c.fill_rounded_rect(
+                x - 3.0,
+                y + 8.0,
+                size + 6.0,
+                size + 10.0,
+                radius + 3.0,
+                [0, 0, 0, 70],
+            );
+            c.fill_rounded_rect(x, y + 18.0, size, size + 8.0, radius, [0, 0, 0, 100]);
+        } else {
+            c.fill_rounded_rect(
+                x - 2.0,
+                y + 8.0,
+                size + 4.0,
+                size + 10.0,
+                radius + 2.0,
+                [0, 0, 0, 55],
+            );
+        }
+
+        let image = load_cover(cover_cache, path.as_deref());
+        if let Some(img) = image {
+            c.draw_image_rounded(img, x, y, size, size, radius);
+            c.overlay_gradient_rounded(
+                x,
+                y,
+                size,
+                size,
+                radius,
+                [7, 10, 16, 0],
+                [7, 10, 16, if is_selected { 58 } else { 42 }],
+            );
+        } else {
+            draw_placeholder(c, text, &title, x, y, size, radius, is_selected);
+        }
+
+        if is_selected {
+            c.stroke_rounded_rect(
+                x - 3.0,
+                y - 3.0,
+                size + 6.0,
+                size + 6.0,
+                radius + 3.0,
+                3.0,
+                [246, 249, 252, 240],
+            );
+        } else {
+            c.stroke_rounded_rect(x, y, size, size, radius, 1.0, [255, 255, 255, 36]);
+            // A friendlier overall opacity for non-selected cards.
+            c.fill_rounded_rect(
+                x + 1.0,
+                y + 1.0,
+                size - 2.0,
+                size - 2.0,
+                radius - 1.0,
+                [18, 22, 29, 18],
+            );
+        }
+    }
+
+    // Right-edge shelf fade (#12161d) so cards dissolve into the background.
+    let fade_x = WIDTH as f32 - 150.0;
+    for x in 0..150 {
+        let t = x as f32 / 149.0;
+        let a = if t < 0.62 {
+            (t / 0.62) * 0.86
+        } else {
+            0.86 + ((t - 0.62) / 0.38) * 0.14
+        };
+        let alpha = (a * 255.0).round() as u8;
+        for y in 170..532 {
+            c.blend_pixel((fade_x as usize + x) as i32, y, 18, 22, 29, alpha);
+        }
+    }
+}
+
+const GRID_TILE: f32 = 120.0;
+const GRID_GAP_X: f32 = 44.0;
+const GRID_ROW_PITCH: f32 = 142.0;
+const GRID_TOP: f32 = 180.0;
+
+fn grid_geometry() -> (f32, f32) {
+    let width = GRID_COLUMNS as f32 * GRID_TILE + (GRID_COLUMNS as f32 - 1.0) * GRID_GAP_X;
+    let start_x = ((WIDTH as f32 - width) / 2.0).max(PAD_X);
+    (start_x, width)
+}
+
+/// Second main-screen layout: a compact 6x3 cover grid (18 games per page).
+/// The currently selected game keeps its identity when Y switches layouts; the
+/// page follows the selection and the footer repeats its title, core and page.
+fn draw_grid(
+    c: &mut Canvas,
+    text: &mut TextRenderer,
+    library: &GbaLibrary,
+    selected: usize,
+    cover_cache: &mut HashMap<PathBuf, Option<DecodedImage>>,
+) {
+    let total = library.games.len();
+    if total == 0 {
+        return;
+    }
+    let selected = selected.min(total - 1);
+    let page_start = (selected / GRID_PAGE_SIZE) * GRID_PAGE_SIZE;
+    let page_end = (page_start + GRID_PAGE_SIZE).min(total);
+    let (start_x, _) = grid_geometry();
+    for idx in page_start..page_end {
+        let pos = idx - page_start;
+        let row = pos / GRID_COLUMNS;
+        let col = pos % GRID_COLUMNS;
+        let x = start_x + col as f32 * (GRID_TILE + GRID_GAP_X);
+        let y = GRID_TOP + row as f32 * GRID_ROW_PITCH;
+        let game = &library.games[idx];
+        let is_selected = idx == selected;
+        let radius = 18.0;
+
+        if is_selected {
+            c.fill_rounded_rect(
+                x - 5.0,
+                y - 5.0,
+                GRID_TILE + 10.0,
+                GRID_TILE + 10.0,
+                radius + 5.0,
+                [53, 208, 224, 30],
+            );
+            c.fill_rounded_rect(
+                x - 2.0,
+                y + 7.0,
+                GRID_TILE + 4.0,
+                GRID_TILE + 6.0,
+                radius + 2.0,
+                [0, 0, 0, 70],
+            );
+        } else {
+            c.fill_rounded_rect(
+                x - 1.0,
+                y + 5.0,
+                GRID_TILE + 2.0,
+                GRID_TILE + 6.0,
+                radius + 1.0,
+                [0, 0, 0, 45],
+            );
+        }
+
+        let title = game.title.clone();
+        let image = load_cover(cover_cache, game.cover.as_deref());
+        if let Some(img) = image {
+            c.draw_image_rounded(img, x, y, GRID_TILE, GRID_TILE, radius);
+            c.overlay_gradient_rounded(
+                x,
+                y,
+                GRID_TILE,
+                GRID_TILE,
+                radius,
+                [7, 10, 16, 0],
+                [7, 10, 16, if is_selected { 46 } else { 72 }],
+            );
+        } else {
+            c.fill_rounded_rect(x, y, GRID_TILE, GRID_TILE, radius, [36, 44, 58, 255]);
+            c.overlay_gradient_rounded(
+                x,
+                y,
+                GRID_TILE,
+                GRID_TILE,
+                radius,
+                [52, 63, 82, 255],
+                [28, 34, 46, 255],
+            );
+            let initial: String = title.chars().take(2).collect();
+            text.draw_centered(
+                c,
+                &initial,
+                x + GRID_TILE / 2.0,
+                y + GRID_TILE / 2.0 - 4.0,
+                if is_selected { 42.0 } else { 34.0 },
+                [244, 247, 251, 90],
+                true,
+            );
+            text.draw(
+                c,
+                "GBA",
+                x + 12.0,
+                y + GRID_TILE - 26.0,
+                11.0,
+                [166, 177, 192, 170],
+                true,
+            );
+        }
+
+        if is_selected {
+            c.stroke_rounded_rect(
+                x - 2.5,
+                y - 2.5,
+                GRID_TILE + 5.0,
+                GRID_TILE + 5.0,
+                radius + 2.5,
+                3.0,
+                [246, 249, 252, 240],
+            );
+        } else {
+            c.stroke_rounded_rect(x, y, GRID_TILE, GRID_TILE, radius, 1.0, [255, 255, 255, 32]);
+            c.fill_rounded_rect(
+                x + 1.0,
+                y + 1.0,
+                GRID_TILE - 2.0,
+                GRID_TILE - 2.0,
+                radius - 1.0,
+                [18, 22, 29, 38],
+            );
+        }
+
+        let label = text.fit(&title, 14.0, GRID_TILE + 8.0);
+        text.draw_centered(
+            c,
+            &label,
+            x + GRID_TILE / 2.0,
+            y + GRID_TILE + 15.0,
+            14.0,
+            if is_selected { TEXT } else { MUTED },
+            is_selected,
+        );
+    }
+}
+
+fn draw_grid_footer(
+    c: &mut Canvas,
+    text: &mut TextRenderer,
+    library: &GbaLibrary,
+    selected: usize,
+) {
+    let total = library.games.len();
+    if total == 0 {
+        return;
+    }
+    let idx = selected.min(total - 1);
+    let game = &library.games[idx];
+    let (start_x, width) = grid_geometry();
+    c.fill_rect(start_x, 612.0, width, 1.0, [255, 255, 255, 20]);
+    let cy = 630.0;
+    let title = text.fit(&game.title, 16.0, 500.0);
+    text.draw_left_centered(c, &title, start_x, cy, 16.0, TEXT, true);
+    let page = idx / GRID_PAGE_SIZE + 1;
+    let pages = total.div_ceil(GRID_PAGE_SIZE);
+    let meta = format!(
+        "核心 {}  ·  第 {}/{} 页",
+        library.current_core(&game.stem).name,
+        page,
+        pages
+    );
+    let meta_w = text.measure(&meta, 13.0);
+    text.draw_left_centered(c, &meta, start_x + width - meta_w, cy, 13.0, MUTED, false);
+}
+
+fn load_cover<'a>(
+    cache: &'a mut HashMap<PathBuf, Option<DecodedImage>>,
+    path: Option<&std::path::Path>,
+) -> Option<&'a DecodedImage> {
+    let path = path?;
+    if !cache.contains_key(path) {
+        let decoded = fs::read(path)
+            .ok()
+            .and_then(|bytes| decode_any(&bytes).ok());
+        cache.insert(path.to_path_buf(), decoded);
+    }
+    cache.get(path).and_then(|entry| entry.as_ref())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_placeholder(
+    c: &mut Canvas,
+    text: &mut TextRenderer,
+    title: &str,
+    x: f32,
+    y: f32,
+    size: f32,
+    radius: f32,
+    selected: bool,
+) {
+    c.fill_rounded_rect(x, y, size, size, radius, [36, 44, 58, 255]);
+    c.overlay_gradient_rounded(
+        x,
+        y,
+        size,
+        size,
+        radius,
+        [52, 63, 82, 255],
+        [28, 34, 46, 255],
+    );
+    let initial: String = title.chars().take(2).collect();
+    let px = if selected { 68.0 } else { 46.0 };
+    text.draw_centered(
+        c,
+        &initial,
+        x + size / 2.0,
+        y + size / 2.0 - 4.0,
+        px,
+        [244, 247, 251, 90],
+        true,
+    );
+    text.draw(
+        c,
+        "GBA",
+        x + 16.0,
+        y + size - 34.0,
+        if selected { 14.0 } else { 11.0 },
+        [166, 177, 192, 170],
+        true,
+    );
+}
+
+fn draw_selected_info(
+    c: &mut Canvas,
+    text: &mut TextRenderer,
+    library: &GbaLibrary,
+    selected: usize,
+    now_secs: u64,
+) {
+    let total = library.games.len();
+    if total == 0 {
+        return;
+    }
+    let idx = selected.min(total - 1);
+    let game = library.games[idx].clone();
+
+    let title = text.fit(&game.title, 35.0, 900.0);
+    let title_w = text.measure(&title, 35.0);
+    text.draw(c, &title, 64.0, 536.0, 35.0, TEXT, true);
+
+    // Tag pill after the title.
+    let badge = game.badge();
+    let badge_w = text.measure(badge, 12.0);
+    let tag_x = 64.0 + title_w + 12.0;
+    let tag_y = 546.0;
+    let tag_w = badge_w + 18.0;
+    c.fill_rounded_rect(tag_x, tag_y, tag_w, 24.0, 7.0, [53, 208, 224, 28]);
+    c.stroke_rounded_rect(tag_x, tag_y, tag_w, 24.0, 7.0, 1.0, [53, 208, 224, 61]);
+    text.draw_centered(
+        c,
+        badge,
+        tag_x + tag_w / 2.0,
+        tag_y + 12.0,
+        12.0,
+        CYAN_SOFT,
+        true,
+    );
+
+    // Meta line, with wider gaps around the separators.
+    let meta = format!(
+        "{}  ·  核心 {}",
+        game.meta_line(now_secs, library.utc_offset_min),
+        library.current_core(&game.stem).name
+    );
+    let mut mx = 64.0;
+    let my = 584.0;
+    let sep = "  ·  ";
+    for (i, part) in meta.split(sep).enumerate() {
+        if i > 0 {
+            let sep_w = text.measure("·", 14.0);
+            text.draw(c, "·", mx + 2.0, my - 14.0 * 0.82, 14.0, FAINT, false);
+            mx += sep_w + 14.0;
+        }
+        text.draw(c, part, mx, my - 14.0 * 0.82, 14.0, MUTED, false);
+        mx += text.measure(part, 14.0);
+    }
+
+    // Pager dots, right-aligned with the content column.
+    let visible = 6usize;
+    let (start, count) = if total <= visible {
+        (0, total)
+    } else {
+        let start = idx.saturating_sub(2).min(total - visible);
+        (start, visible)
+    };
+    let total_w = count as f32 * 7.0 + (count.saturating_sub(1)) as f32 * 7.0 + 23.0;
+    let mut px = WIDTH as f32 - PAD_X - total_w;
+    let py = 592.0;
+    for i in start..start + count {
+        let w = if i == idx { 30.0 } else { 7.0 };
+        let color = if i == idx { CYAN } else { [255, 255, 255, 56] };
+        c.fill_rounded_rect(px, py - 3.5, w, 7.0, 3.5, color);
+        px += w + 7.0;
+    }
+}
+
+fn draw_bottombar(c: &mut Canvas, text: &mut TextRenderer, empty: bool) {
+    c.fill_gradient_v(
+        0.0,
+        648.0,
+        WIDTH as f32,
+        72.0,
+        [12, 15, 21, 51],
+        [11, 14, 19, 184],
+    );
+    c.fill_rect(0.0, 648.0, WIDTH as f32, 1.0, [255, 255, 255, 19]);
+
+    let cy = 684.0;
+    let mut x = 48.0;
+    let hints: [(&str, &str, bool); 4] = [
+        ("A", "启动", true),
+        ("B", "返回", false),
+        ("X", "选项", false),
+        ("Y", "切换视图", false),
+    ];
+    let dim = if empty { 0.35 } else { 1.0 };
+    for (key, label, primary) in hints {
+        draw_key_hint(c, text, x, cy, key, label, primary, dim);
+        let label_w = text.measure(label, 14.0);
+        x += 25.0 + 9.0 + label_w + 26.0;
+    }
+
+    draw_exit_pill(c, text);
+}
+
+fn draw_exit_pill(c: &mut Canvas, text: &mut TextRenderer) {
+    // Coral exit pill at the right.
+    let exit_text = "退出主机模式";
+    let exit_w = text.measure(exit_text, 14.0);
+    let pill_w = 10.0 + 24.0 + 10.0 + exit_w + 13.0;
+    let x = WIDTH as f32 - 48.0 - pill_w;
+    let y = 664.0;
+    c.fill_rounded_rect(x, y, pill_w, 40.0, 20.0, [255, 95, 109, 23]);
+    c.stroke_rounded_rect(x, y, pill_w, 40.0, 20.0, 1.0, [255, 95, 109, 61]);
+    c.fill_rounded_rect(x + 10.0, y + 8.0, 24.0, 24.0, 7.0, [255, 95, 109, 36]);
+    c.stroke_rounded_rect(x + 10.0, y + 8.0, 24.0, 24.0, 7.0, 1.0, [255, 95, 109, 107]);
+    draw_plus(c, x + 22.0, y + 20.0, [255, 154, 163, 255]);
+    text.draw_left_centered(
+        c,
+        exit_text,
+        x + 44.0,
+        y + 20.0,
+        14.0,
+        [255, 181, 187, 255],
+        true,
+    );
+}
+
+fn draw_options_bottombar(c: &mut Canvas, text: &mut TextRenderer) {
+    c.fill_gradient_v(
+        0.0,
+        648.0,
+        WIDTH as f32,
+        72.0,
+        [12, 15, 21, 51],
+        [11, 14, 19, 184],
+    );
+    c.fill_rect(0.0, 648.0, WIDTH as f32, 1.0, [255, 255, 255, 19]);
+
+    let cy = 684.0;
+    let mut x = 48.0;
+    let hints: [(&str, &str, bool); 3] = [
+        ("A", "保存并返回", true),
+        ("B", "取消", false),
+        ("X", "关闭选项", false),
+    ];
+    for (key, label, primary) in hints {
+        draw_key_hint(c, text, x, cy, key, label, primary, 1.0);
+        let label_w = text.measure(label, 14.0);
+        x += 25.0 + 9.0 + label_w + 26.0;
+    }
+    draw_exit_pill(c, text);
+}
+
+fn draw_core_chip(
+    c: &mut Canvas,
+    text: &mut TextRenderer,
+    cx: f32,
+    cy: f32,
+    core: GbaCoreInfo,
+    selected: bool,
+) {
+    let color = if selected {
+        CYAN_SOFT
+    } else {
+        [214, 222, 233, 255]
+    };
+    c.fill_rounded_rect(cx - 38.0, cy - 29.0, 76.0, 58.0, 14.0, [53, 208, 224, 22]);
+    c.stroke_rounded_rect(cx - 38.0, cy - 29.0, 76.0, 58.0, 14.0, 2.0, color);
+    for i in 0..4 {
+        let py = cy - 18.0 + i as f32 * 12.0;
+        c.draw_line(cx - 49.0, py, cx - 38.0, py, 2.5, color);
+        c.draw_line(cx + 38.0, py, cx + 49.0, py, 2.5, color);
+    }
+    let short = match core.id {
+        "mgba" => "m",
+        "gpsp" => "g",
+        "armgba" => "A",
+        _ => "G",
+    };
+    text.draw_centered(c, short, cx, cy, 26.0, color, true);
+}
+
+fn draw_options_page(c: &mut Canvas, text: &mut TextRenderer, page: &OptionsPage) {
+    // Page heading.
+    text.draw(c, "游戏选项", PAD_X, 96.0, 30.0, TEXT, true);
+    let subtitle = text.fit(&format!("{}  ·  选择运行核心", page.title), 13.0, 820.0);
+    text.draw(c, &subtitle, PAD_X, 141.0, 13.0, MUTED, false);
+
+    // Current saved core pill on the right, matching the shelf's sort pill.
+    let current = core_info(&page.saved_core).unwrap_or(super::library::GBA_CORES[0]);
+    let pill_label = format!("当前核心  {}", current.name);
+    let label_w = text.measure(&pill_label, 13.0);
+    let pill_w = 15.0 + 22.0 + label_w + 16.0;
+    let pill_x = WIDTH as f32 - PAD_X - pill_w;
+    let pill_y = 98.0;
+    c.fill_rounded_rect(pill_x, pill_y, pill_w, 34.0, 17.0, [255, 255, 255, 14]);
+    c.stroke_rounded_rect(pill_x, pill_y, pill_w, 34.0, 17.0, 1.0, [255, 255, 255, 23]);
+    c.fill_circle(pill_x + 17.0, pill_y + 17.0, 3.5, CYAN);
+    text.draw_left_centered(
+        c,
+        &pill_label,
+        pill_x + 28.0,
+        pill_y + 17.0,
+        13.0,
+        [202, 211, 223, 255],
+        true,
+    );
+
+    // Core cards.
+    let count = page.choices.len().max(1) as f32;
+    let card_w = 320.0;
+    let gap = 28.0;
+    let total_w = count * card_w + (count - 1.0) * gap;
+    let start_x = ((WIDTH as f32 - total_w) / 2.0).max(PAD_X);
+    let y = 194.0;
+    let card_h = 336.0;
+    for (index, choice) in page.choices.iter().enumerate() {
+        let x = start_x + index as f32 * (card_w + gap);
+        let selected = index == page.cursor;
+        let is_current = choice.info.id == page.saved_core;
+        if selected {
+            c.fill_rounded_rect(
+                x - 6.0,
+                y - 6.0,
+                card_w + 12.0,
+                card_h + 12.0,
+                30.0,
+                [53, 208, 224, 24],
+            );
+            c.fill_rounded_rect(
+                x - 2.0,
+                y + 10.0,
+                card_w + 4.0,
+                card_h + 8.0,
+                26.0,
+                [0, 0, 0, 70],
+            );
+        }
+        c.fill_rounded_rect(x, y, card_w, card_h, 24.0, [34, 41, 51, 255]);
+        c.overlay_gradient_rounded(
+            x,
+            y,
+            card_w,
+            card_h,
+            24.0,
+            if selected {
+                [45, 55, 70, 255]
+            } else {
+                [41, 49, 62, 255]
+            },
+            [27, 33, 43, 255],
+        );
+        if selected {
+            c.stroke_rounded_rect(x, y, card_w, card_h, 24.0, 2.5, [53, 208, 224, 230]);
+        } else {
+            c.stroke_rounded_rect(x, y, card_w, card_h, 24.0, 1.0, [255, 255, 255, 32]);
+        }
+
+        let cx = x + card_w / 2.0;
+        draw_core_chip(c, text, cx, y + 76.0, choice.info, selected);
+        text.draw_centered(
+            c,
+            choice.info.name,
+            cx,
+            y + 158.0,
+            34.0,
+            if selected { TEXT } else { [225, 232, 241, 255] },
+            true,
+        );
+        text.draw_centered(
+            c,
+            choice.info.note,
+            cx,
+            y + 208.0,
+            16.0,
+            if selected { CYAN_SOFT } else { MUTED },
+            selected,
+        );
+        c.fill_rect(x + 44.0, y + 248.0, card_w - 88.0, 1.0, [255, 255, 255, 24]);
+        let (status, status_color) = if !choice.installed {
+            ("未安装", CORAL)
+        } else if is_current {
+            ("当前使用", CYAN)
+        } else {
+            ("可选择", MUTED)
+        };
+        text.draw_centered(c, status, cx, y + 288.0, 14.0, status_color, is_current);
+        if is_current {
+            c.fill_circle(x + card_w - 28.0, y + 28.0, 4.0, CYAN);
+        }
+    }
+
+    // Footer hint or a save error.
+    let (message, color) = match page.notice.as_deref() {
+        Some(notice) => (notice, [255, 181, 187, 255]),
+        None => ("选择运行核心后按 A 保存，将在下次启动游戏时生效", FAINT),
+    };
+    text.draw_centered(
+        c,
+        &text.fit(message, 14.0, 1000.0),
+        WIDTH as f32 / 2.0,
+        582.0,
+        14.0,
+        color,
+        false,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_key_hint(
+    c: &mut Canvas,
+    text: &mut TextRenderer,
+    x: f32,
+    cy: f32,
+    key: &str,
+    label: &str,
+    primary: bool,
+    opacity: f32,
+) {
+    let alpha = |a: u8| ((a as f32) * opacity).round() as u8;
+    if primary {
+        c.fill_circle(x + 12.5, cy, 12.5, [244, 247, 251, alpha(255)]);
+        text.draw_centered(c, key, x + 12.5, cy, 12.0, [21, 26, 34, alpha(255)], true);
+    } else {
+        c.fill_circle(x + 12.5, cy, 12.5, [255, 255, 255, alpha(18)]);
+        c.stroke_circle(x + 12.5, cy, 11.75, 1.5, [255, 255, 255, alpha(87)]);
+        text.draw_centered(
+            c,
+            key,
+            x + 12.5,
+            cy,
+            12.0,
+            [238, 242, 248, alpha(255)],
+            true,
+        );
+    }
+    text.draw_left_centered(
+        c,
+        label,
+        x + 34.0,
+        cy,
+        14.0,
+        [214, 222, 233, alpha(255)],
+        false,
+    );
+}
+
+fn draw_plus(c: &mut Canvas, cx: f32, cy: f32, color: [u8; 4]) {
+    c.draw_line(cx - 5.0, cy, cx + 5.0, cy, 2.0, color);
+    c.draw_line(cx, cy - 5.0, cx, cy + 5.0, 2.0, color);
+}
+
+fn draw_empty_state(c: &mut Canvas, text: &mut TextRenderer, library: &GbaLibrary) {
+    // Ghost dock tile.
+    let gx = WIDTH as f32 / 2.0 - 48.0;
+    let gy = 260.0;
+    c.fill_rounded_rect(gx, gy, 96.0, 96.0, 28.0, [255, 255, 255, 9]);
+    draw_dashed_rounded_border(c, gx, gy, 96.0, 96.0, 28.0, [255, 255, 255, 62]);
+    // Mini dock logo inside.
+    c.fill_rounded_rect(gx + 29.0, gy + 31.0, 7.0, 34.0, 3.5, [53, 208, 224, 180]);
+    c.fill_rounded_rect(gx + 60.0, gy + 31.0, 7.0, 34.0, 3.5, [255, 95, 109, 180]);
+    c.fill_rounded_rect(gx + 43.0, gy + 37.0, 10.0, 22.0, 3.0, [244, 247, 251, 185]);
+
+    let title = library.status.empty_title();
+    text.draw_centered(
+        c,
+        title,
+        WIDTH as f32 / 2.0,
+        396.0,
+        24.0,
+        [232, 237, 245, 255],
+        true,
+    );
+
+    let body = library.status.empty_body();
+    let lines = text.wrap(&body, 14.0, 720.0, 2);
+    for (i, line) in lines.iter().enumerate() {
+        text.draw_centered(
+            c,
+            line,
+            WIDTH as f32 / 2.0,
+            430.0 + i as f32 * 22.0,
+            14.0,
+            MUTED,
+            false,
+        );
+    }
+}
+
+fn draw_dashed_rounded_border(
+    c: &mut Canvas,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    color: [u8; 4],
+) {
+    // Sample the rounded rect perimeter and draw short dashes every 8 px.
+    let straight_h = (w - 2.0 * radius).max(0.0);
+    let straight_v = (h - 2.0 * radius).max(0.0);
+    let arc = std::f32::consts::FRAC_PI_2 * radius;
+    let perimeter = 2.0 * straight_h + 2.0 * straight_v + 4.0 * arc;
+    let steps = (perimeter / 1.5).ceil() as usize;
+    let mut drawn_prev: Option<(f32, f32)> = None;
+    for i in 0..=steps {
+        let s = perimeter * i as f32 / steps as f32;
+        let p = rounded_rect_perimeter_point(x, y, w, h, radius, s);
+        let dash_on = ((i / 6) % 2) == 0;
+        if dash_on {
+            if let Some((px, py)) = drawn_prev {
+                c.draw_line(px, py, p.0, p.1, 1.2, color);
+            }
+        }
+        drawn_prev = if dash_on { Some(p) } else { None };
+    }
+}
+
+fn rounded_rect_perimeter_point(x: f32, y: f32, w: f32, h: f32, r: f32, mut s: f32) -> (f32, f32) {
+    let sh = (w - 2.0 * r).max(0.0);
+    let sv = (h - 2.0 * r).max(0.0);
+    let arc = std::f32::consts::FRAC_PI_2 * r;
+    // Top edge, left -> right.
+    if s <= sh {
+        return (x + r + s, y);
+    }
+    s -= sh;
+    if s <= arc {
+        let a = -std::f32::consts::FRAC_PI_2 + s / r;
+        return (x + w - r + a.cos() * r, y + r + a.sin() * r);
+    }
+    s -= arc;
+    if s <= sv {
+        return (x + w, y + r + s);
+    }
+    s -= sv;
+    if s <= arc {
+        let a = s / r;
+        return (x + w - r + a.cos() * r, y + h - r + a.sin() * r);
+    }
+    s -= arc;
+    if s <= sh {
+        return (x + w - r - s, y + h);
+    }
+    s -= sh;
+    if s <= arc {
+        let a = std::f32::consts::FRAC_PI_2 + s / r;
+        return (x + r + a.cos() * r, y + h - r + a.sin() * r);
+    }
+    s -= arc;
+    if s <= sv {
+        return (x, y + h - r - s);
+    }
+    s -= sv;
+    let a = std::f32::consts::PI + s.min(arc) / r;
+    (x + r + a.cos() * r, y + r + a.sin() * r)
+}
+
+fn draw_exit_dialog(c: &mut Canvas, text: &mut TextRenderer) {
+    // Dimmer.
+    c.fill_rect(0.0, 0.0, WIDTH as f32, HEIGHT as f32, [8, 10, 14, 168]);
+
+    let body =
+        "将关闭电视画面并把显示切回掌机内屏。当前游戏进度不会丢失，下次进入主机模式会回到这里。";
+    let lines = text.wrap(body, 14.0, 436.0, 2);
+    let dialog_w = 500.0;
+    let dialog_x = (WIDTH as f32 - dialog_w) / 2.0;
+    let pad_top = 30.0;
+    let body_h = lines.len() as f32 * 22.0;
+    let dialog_h = pad_top + 50.0 + 18.0 + 31.0 + 10.0 + body_h + 24.0 + 46.0 + 26.0;
+    let dialog_y = ((HEIGHT as f32 - dialog_h) / 2.0).round();
+
+    // Shadow layers.
+    c.fill_rounded_rect(
+        dialog_x - 20.0,
+        dialog_y + 10.0,
+        dialog_w + 40.0,
+        dialog_h + 26.0,
+        38.0,
+        [0, 0, 0, 55],
+    );
+    c.fill_rounded_rect(
+        dialog_x - 6.0,
+        dialog_y + 18.0,
+        dialog_w + 12.0,
+        dialog_h + 12.0,
+        30.0,
+        [0, 0, 0, 90],
+    );
+    c.fill_rounded_rect(
+        dialog_x,
+        dialog_y,
+        dialog_w,
+        dialog_h,
+        26.0,
+        [34, 41, 51, 255],
+    );
+    c.overlay_gradient_rounded(
+        dialog_x,
+        dialog_y,
+        dialog_w,
+        dialog_h,
+        26.0,
+        [43, 51, 65, 255],
+        [33, 40, 51, 255],
+    );
+    c.stroke_rounded_rect(
+        dialog_x,
+        dialog_y,
+        dialog_w,
+        dialog_h,
+        26.0,
+        1.0,
+        [255, 255, 255, 33],
+    );
+
+    let content_x = dialog_x + 32.0;
+    let content_w = dialog_w - 64.0;
+    let mut y = dialog_y + pad_top;
+
+    // Coral icon tile.
+    let icon = [255, 142, 152, 255];
+    c.fill_rounded_rect(content_x, y, 50.0, 50.0, 15.0, [255, 95, 109, 31]);
+    c.stroke_rounded_rect(content_x, y, 50.0, 50.0, 15.0, 1.0, [255, 95, 109, 71]);
+    draw_dock_icon(c, content_x + 12.0, y + 11.0, icon);
+    y += 50.0 + 18.0;
+
+    text.draw(c, "退出主机模式？", content_x, y, 25.0, TEXT, true);
+    y += 31.0 + 10.0;
+
+    for line in &lines {
+        text.draw(c, line, content_x, y + 2.0, 14.0, MUTED, false);
+        y += 22.0;
+    }
+    y += 24.0;
+
+    // Actions row.
+    let gap = 12.0;
+    let choice_w = (content_w - gap) / 2.0;
+    let choice_h = 46.0;
+    draw_dialog_choice(
+        c,
+        text,
+        content_x,
+        y,
+        choice_w,
+        choice_h,
+        "B",
+        "继续游玩",
+        false,
+    );
+    draw_dialog_choice(
+        c,
+        text,
+        content_x + choice_w + gap,
+        y,
+        choice_w,
+        choice_h,
+        "A",
+        "返回掌机模式",
+        true,
+    );
+}
+
+fn draw_dock_icon(c: &mut Canvas, x: f32, y: f32, color: [u8; 4]) {
+    // 26x26 icon: rounded device + up arrow over a base line.
+    c.stroke_rounded_rect(x + 8.0, y + 4.0, 10.0, 10.0, 2.0, 2.0, color);
+    c.draw_line(x + 3.0, y + 21.0, x + 23.0, y + 21.0, 2.0, color);
+    c.draw_line(x + 13.0, y + 15.0, x + 13.0, y + 21.0, 2.0, color);
+    c.draw_line(x + 9.0, y + 18.5, x + 13.0, y + 15.0, 2.0, color);
+    c.draw_line(x + 13.0, y + 15.0, x + 17.0, y + 18.5, 2.0, color);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_dialog_choice(
+    c: &mut Canvas,
+    text: &mut TextRenderer,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    key: &str,
+    label: &str,
+    danger: bool,
+) {
+    if danger {
+        c.fill_rounded_rect(x, y, w, h, 13.0, [255, 95, 109, 38]);
+        c.stroke_rounded_rect(x, y, w, h, 13.0, 1.0, [255, 95, 109, 133]);
+    } else {
+        c.fill_rounded_rect(x, y, w, h, 13.0, [255, 255, 255, 15]);
+        c.stroke_rounded_rect(x, y, w, h, 13.0, 1.0, [255, 255, 255, 36]);
+    }
+    let label_color = if danger {
+        [255, 192, 197, 255]
+    } else {
+        [233, 238, 245, 255]
+    };
+    let label_w = text.measure(label, 14.0);
+    let total_w = 22.0 + 9.0 + label_w;
+    let start_x = x + (w - total_w) / 2.0;
+    let cy = y + h / 2.0;
+    if danger {
+        c.fill_circle(start_x + 11.0, cy, 11.0, [244, 247, 251, 255]);
+        text.draw_centered(c, key, start_x + 11.0, cy, 11.0, [21, 26, 34, 255], true);
+    } else {
+        c.fill_circle(start_x + 11.0, cy, 11.0, [255, 255, 255, 18]);
+        c.stroke_circle(start_x + 11.0, cy, 10.25, 1.5, [255, 255, 255, 87]);
+        text.draw_centered(c, key, start_x + 11.0, cy, 11.0, [238, 242, 248, 255], true);
+    }
+    text.draw_left_centered(c, label, start_x + 31.0, cy, 14.0, label_color, true);
+}

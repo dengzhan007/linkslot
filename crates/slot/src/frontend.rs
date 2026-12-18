@@ -5330,6 +5330,18 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
         self.session.app_mut().prepare_hostmode_handoff();
     }
 
+    /// Apply a host-mode action (launch/options) to the already booted app.
+    pub fn apply_host_action(&mut self, action: crate::linkdock::HostAction) -> bool {
+        self.session.app_mut().apply_host_action(action)
+    }
+
+    /// Play the cartridge-switch tick through linkSlot's own audio sink (the
+    /// HDMI route set by the host-mode process).  Used by the TV desktop once
+    /// the Frontend has booted.
+    pub fn play_host_cart_sfx(&mut self) {
+        self.session.play_cart_switch_sfx(None);
+    }
+
     /// 热生效 CPU 性能档位。
     pub fn set_cpu_performance(&mut self, mode: slot_store::CpuPerformanceMode) {
         self.session.app_mut().set_cpu_performance(mode);

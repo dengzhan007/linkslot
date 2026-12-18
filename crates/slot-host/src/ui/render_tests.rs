@@ -1,0 +1,280 @@
+use super::*;
+use crate::ui::render::{RenderContext, HEIGHT, WIDTH};
+use rusqlite::Connection;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+static NEXT_TEMP: AtomicU32 = AtomicU32::new(0);
+
+struct TempRoot(PathBuf);
+impl TempRoot {
+    fn new(tag: &str) -> Self {
+        let n = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "linkdock-ui-render-{}-{tag}-{n}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).unwrap();
+        TempRoot(path)
+    }
+}
+impl Drop for TempRoot {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn write_png(path: &std::path::Path, size: u32, seed: u8) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    let mut rgba = Vec::with_capacity((size * size * 4) as usize);
+    for y in 0..size {
+        for x in 0..size {
+            rgba.extend_from_slice(&[
+                (x * 255 / size) as u8 ^ seed,
+                (y * 255 / size) as u8,
+                140,
+                255,
+            ]);
+        }
+    }
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, size, size);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut w = enc.write_header().unwrap();
+        w.write_image_data(&rgba).unwrap();
+    }
+    fs::write(path, out).unwrap();
+}
+
+fn make_library(root: &std::path::Path, empty: bool) {
+    let db = library::database_path(root);
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let conn = Connection::open(&db).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE carts (rom TEXT, platform TEXT, stem TEXT, title TEXT, cover TEXT);",
+    )
+    .unwrap();
+    if !empty {
+        write_png(&root.join("Labels/GBA/ct.png"), 64, 10);
+        write_png(&root.join("Labels/GBA/aladdin.png"), 48, 70);
+        conn.execute(
+            "INSERT INTO carts VALUES ('Roms/GBA/CT.gba','GBA','ct','CT特种部队1','Labels/GBA/ct.png')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO carts VALUES ('Roms/GBA/Aladdin.gba','GBA','aladdin','阿拉丁','Labels/GBA/aladdin.png')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO carts VALUES ('Roms/GBA/NoCover.gba','GBA','nocover','没有封面的游戏',NULL)",
+            [],
+        )
+        .unwrap();
+    }
+}
+
+fn install_core(root: &std::path::Path, id: &str) {
+    let path = root
+        .join(library::CORES_DIR_REL)
+        .join(id)
+        .join(format!("{id}_libretro.so"));
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, b"fake").unwrap();
+}
+
+fn ctx(now: u64) -> RenderContext<'static> {
+    RenderContext {
+        now_secs: now,
+        target: "rgsp",
+        external_power: true,
+        output_height: 1080,
+        input_connected: true,
+    }
+}
+
+fn avg_luma(rgba: &[u8]) -> f64 {
+    rgba.chunks_exact(4)
+        .map(|p| 0.2126 * f64::from(p[0]) + 0.7152 * f64::from(p[1]) + 0.0722 * f64::from(p[2]))
+        .sum::<f64>()
+        / (rgba.len() / 4) as f64
+}
+
+#[test]
+fn renders_main_dialog_and_empty_frames_at_1280x720() {
+    let tmp = TempRoot::new("frames");
+    make_library(&tmp.0, false);
+    let mut s = GbaSession::load(&tmp.0).unwrap();
+    let main = s.render(&ctx(1_700_000_000));
+    assert_eq!(main.len(), (WIDTH * HEIGHT * 4) as usize);
+    // Top accent line has cyan at the left and coral at the right.
+    assert!(main[1] > 150 && main[2] > 150);
+    let right_idx = ((WIDTH - 1) * 4) as usize;
+    assert!(main[right_idx] > 150 && main[right_idx + 1] < 140);
+    // Cover was decoded and composited: selected card centre is not background.
+    let center = ((350 * WIDTH + 216) * 4) as usize;
+    assert!(main[center..center + 3].iter().any(|&v| v > 100));
+    let luma_main = avg_luma(&main);
+
+    // Dialog dims the whole screen and adds a bright panel.
+    s.dialog = true;
+    let dialog = s.render(&ctx(1_700_000_060));
+    assert_ne!(main, dialog);
+    assert!(avg_luma(&dialog) < luma_main);
+    s.dialog = false;
+
+    // Minute change / power change triggers a redraw check.
+    assert!(s.needs_redraw(1_700_000_060 + 60, true, 1080));
+    assert!(s.needs_redraw(1_700_000_000, false, 1080));
+    let rendered_again = s.render(&ctx(1_700_000_060));
+    assert!(!s.needs_redraw(1_700_000_060, true, 1080));
+    assert_ne!(main, rendered_again);
+
+    // Empty-state rendering also produces a complete frame.
+    let empty_tmp = TempRoot::new("empty");
+    make_library(&empty_tmp.0, true);
+    let mut empty = GbaSession::load(&empty_tmp.0).unwrap();
+    let empty_frame = empty.render(&ctx(1_700_000_000));
+    assert_eq!(empty_frame.len(), (WIDTH * HEIGHT * 4) as usize);
+    assert!(empty_frame.iter().any(|&v| v > 100));
+}
+
+#[test]
+fn missing_library_shows_helpful_empty_state_without_failing() {
+    let tmp = TempRoot::new("missing");
+    let mut s = GbaSession::load(&tmp.0).unwrap();
+    assert_eq!(s.library.status, library::LibraryStatus::Missing);
+    let frame = s.render(&ctx(1_700_000_000));
+    assert_eq!(frame.len(), (WIDTH * HEIGHT * 4) as usize);
+}
+
+#[test]
+fn placeholder_cover_and_navigation_render_without_panicking() {
+    let tmp = TempRoot::new("placeholder");
+    make_library(&tmp.0, false);
+    let mut s = GbaSession::load(&tmp.0).unwrap();
+    // Move to the no-cover game and render placeholder card.
+    // Recent order with no recents falls back to title order: ct, nocover, aladdin.
+    s.handle_button(Button::Right);
+    let idx = s.selected_index();
+    assert_eq!(s.library.games[idx].stem, "nocover");
+    let frame = s.render(&ctx(1_700_000_000));
+    assert_eq!(frame.len(), (WIDTH * HEIGHT * 4) as usize);
+    assert!(avg_luma(&frame) > 5.0);
+}
+
+#[test]
+fn options_page_renders_all_literals_and_moved_selection() {
+    let tmp = TempRoot::new("options-frame");
+    make_library(&tmp.0, false);
+    for id in ["mgba", "gpsp", "armgba"] {
+        install_core(&tmp.0, id);
+    }
+    let config = tmp.0.join("linkSlot/Config");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("selected_core.txt"), "ct = gpsp\n").unwrap();
+    let mut s = GbaSession::load(&tmp.0).unwrap();
+    let main = s.render(&ctx(1_700_000_000));
+    assert_eq!(s.handle_button(Button::Options), UiEffect::Redraw);
+    let page = s.options_page.as_ref().expect("TV options page open");
+    assert_eq!(page.saved_core, "gpsp");
+    assert_eq!(page.cursor, 1);
+    let options = s.render(&ctx(1_700_000_000));
+    assert_eq!(options.len(), (WIDTH * HEIGHT * 4) as usize);
+    assert_ne!(options, main, "options page replaces the shelf frame");
+    assert!(avg_luma(&options) > 5.0);
+
+    let literals = [
+        "游戏选项",
+        "选择运行核心",
+        "当前核心",
+        "默认核心",
+        "高速核心",
+        "备用核心",
+        "当前使用",
+        "可选择",
+        "未安装",
+        "保存并返回",
+        "取消",
+        "关闭选项",
+        "选择运行核心后按 A 保存，将在下次启动游戏时生效",
+    ];
+    for ch in literals.concat().chars().filter(|ch| !ch.is_whitespace()) {
+        assert!(s.text.has_glyph(ch), "embedded UI font lacks glyph {ch:?}");
+    }
+
+    // Moving the cursor redraws a visibly different highlight.
+    assert_eq!(s.handle_button(Button::Right), UiEffect::Redraw);
+    assert_eq!(s.options_page.as_ref().unwrap().cursor, 2);
+    let moved = s.render(&ctx(1_700_000_060));
+    assert_ne!(moved, options);
+
+    // A missing-core fallback card also renders (with its unavailable notice).
+    let empty_tmp = TempRoot::new("options-frame-missing");
+    make_library(&empty_tmp.0, false);
+    let mut missing = GbaSession::load(&empty_tmp.0).unwrap();
+    assert_eq!(missing.handle_button(Button::Options), UiEffect::Redraw);
+    assert_eq!(missing.handle_button(Button::Confirm), UiEffect::Redraw);
+    let fallback = missing.render(&ctx(1_700_000_000));
+    assert_eq!(fallback.len(), (WIDTH * HEIGHT * 4) as usize);
+    assert_ne!(fallback, main);
+}
+
+#[test]
+fn grid_view_renders_compact_cards_pages_and_partial_last_page() {
+    let tmp = TempRoot::new("grid-frame");
+    make_library(&tmp.0, false);
+    // Extend the 3 cover-bearing fixture rows to 25 games (page 2 holds 7).
+    let conn = Connection::open(library::database_path(&tmp.0)).unwrap();
+    for i in 0..22 {
+        conn.execute(
+            "INSERT INTO carts VALUES (?1,'GBA',?2,?3,NULL)",
+            rusqlite::params![
+                format!("extra{i}.gba"),
+                format!("extra{i}"),
+                format!("Extra {i}")
+            ],
+        )
+        .unwrap();
+    }
+    drop(conn);
+    let mut s = GbaSession::load(&tmp.0).unwrap();
+    assert_eq!(s.library.games.len(), 25);
+    let shelf = s.render(&ctx(1_700_000_000));
+    assert_eq!(s.handle_button(Button::ToggleView), UiEffect::Redraw);
+    assert_eq!(s.view_mode(), library::ViewMode::Grid);
+    let grid = s.render(&ctx(1_700_000_000));
+    assert_eq!(grid.len(), (WIDTH * HEIGHT * 4) as usize);
+    assert_ne!(grid, shelf, "Y switches to the compact grid layout");
+    assert!(avg_luma(&grid) > 5.0);
+
+    for ch in "封面货架紧凑网格核心第页切换视图"
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+    {
+        assert!(s.text.has_glyph(ch), "embedded UI font lacks glyph {ch:?}");
+    }
+
+    // Index 19 lands on page 2 (indices 18..24, a partial last row).
+    s.selected = 19;
+    let page2 = s.render(&ctx(1_700_000_060));
+    assert_eq!(page2.len(), (WIDTH * HEIGHT * 4) as usize);
+    assert_ne!(page2, grid);
+    assert!(avg_luma(&page2) > 5.0);
+
+    // Switching back restores the shelf without losing the selected game.
+    let selected_stem = s.library.games[s.selected].stem.clone();
+    assert_eq!(s.handle_button(Button::ToggleView), UiEffect::Redraw);
+    assert_eq!(s.view_mode(), library::ViewMode::Shelf);
+    assert_eq!(s.library.games[s.selected].stem, selected_stem);
+    let shelf_again = s.render(&ctx(1_700_000_060));
+    assert_eq!(shelf_again.len(), (WIDTH * HEIGHT * 4) as usize);
+    assert_ne!(shelf_again, page2);
+}

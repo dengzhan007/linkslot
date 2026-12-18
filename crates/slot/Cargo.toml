@@ -24,6 +24,7 @@ slot-state-lock = { path = "../slot-state-lock" }
 slot-ui = { path = "../slot-ui" }
 slot-mods = { path = "../slot-mods" }
 slot-model = { path = "../slot-model" }
+slot-host = { path = "../slot-host" }
 winit = { workspace = true, optional = true }
 cpal = { workspace = true, optional = true }
 gilrs = { workspace = true, optional = true }
