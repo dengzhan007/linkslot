@@ -355,3 +355,75 @@ fn host_transition_assets_render_layers_and_selected_cover_rect() {
     assert_eq!(rect[2], render::GRID_TILE);
     assert!(rect[0] >= start_x);
 }
+
+#[test]
+fn native_1080p_renders_frames_menu_and_layers_at_1920x1080() {
+    let tmp = TempRoot::new("native-1080p");
+    make_library(&tmp.0, false);
+    let mut s = HostSession::load_with_resolution(&tmp.0, HostResolution::P1080).unwrap();
+    assert_eq!(s.resolution(), HostResolution::P1080);
+    assert_eq!(s.scale(), 1.5);
+    assert_eq!(s.resolution.fb_size(), (1920, 1080));
+
+    let frame = s.render(&ctx(1_700_000_000));
+    assert_eq!(frame.len(), 1920 * 1080 * 4);
+    assert!(avg_luma(&frame) > 5.0);
+
+    // The host M menu stays readable at 1080p and includes the resolution row.
+    assert_eq!(s.handle_button(Button::Exit), UiEffect::Redraw);
+    assert_eq!(s.handle_button(Button::Down), UiEffect::Redraw);
+    assert_eq!(s.handle_button(Button::Down), UiEffect::Redraw);
+    assert_eq!(s.menu_cursor(), 2);
+    assert_eq!(
+        s.handle_button(Button::Left),
+        UiEffect::SwitchResolution(HostResolution::P720)
+    );
+    assert!(s.menu_open());
+    let menu_frame = s.render(&ctx(1_700_000_000));
+    assert_eq!(menu_frame.len(), 1920 * 1080 * 4);
+    assert_ne!(menu_frame, frame);
+
+    // Native quick menu uses the same logical layout at 1.5x glyph resolution.
+    let snapshot = quick_menu::QuickMenuSnapshot {
+        title: "设置".into(),
+        rows: vec![quick_menu::QuickMenuRow {
+            label: "画面".into(),
+            value: None,
+            icon: quick_menu::QuickIcon::Display,
+            selected: true,
+            dimmed: false,
+        }],
+        legend_left: vec![quick_menu::QuickLegendItem {
+            key: "B".into(),
+            label: "返回".into(),
+        }],
+        legend_close: quick_menu::QuickLegendItem {
+            key: "M".into(),
+            label: "关闭".into(),
+        },
+        page_len: 1,
+        window_offset: 0,
+        window_take: 1,
+        chip: None,
+    };
+    let quick = s.render_quick_menu(&snapshot);
+    assert_eq!(quick.len(), 1920 * 1080 * 4);
+
+    // Transition assets are backed by scaled textures while keeping logical
+    // 1280x720 layout dimensions for draw lists.
+    let assets = s.transition_assets(&ctx(1_700_000_000));
+    assert_eq!(assets.card.len(), 1920 * 1080 * 4);
+    assert_eq!(assets.cover.width, 480);
+    assert_eq!(assets.cover.pixel_width, 720);
+    assert_eq!(assets.cover.rgba.len(), 720 * 720 * 4);
+    assert_eq!(assets.band.width, transition::BAND_W);
+    assert_eq!(assets.band.pixel_height, (transition::BAND_H as f32 * 1.5) as u32);
+    assert_eq!(
+        assets.band.rgba.len(),
+        (assets.band.pixel_width * assets.band.pixel_height * 4) as usize
+    );
+
+    // A 720p session still renders exactly 1280x720.
+    let mut s720 = HostSession::load(&tmp.0).unwrap();
+    assert_eq!(s720.render(&ctx(1_700_000_000)).len(), 1280 * 720 * 4);
+}

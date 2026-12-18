@@ -78,11 +78,69 @@ pub enum SettingsPage {
     Controllers,
 }
 
+/// Host-mode TV render/output resolution.  The logical UI layout stays
+/// 1280x720 in both modes; 1080p renders all native UI textures at 1.5x.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HostResolution {
+    #[default]
+    P720,
+    P1080,
+}
+
+impl HostResolution {
+    pub const ALL: [HostResolution; 2] = [HostResolution::P720, HostResolution::P1080];
+
+    pub fn scale(self) -> f32 {
+        match self {
+            HostResolution::P720 => 1.0,
+            HostResolution::P1080 => 1.5,
+        }
+    }
+
+    pub fn fb_size(self) -> (u32, u32) {
+        match self {
+            HostResolution::P720 => (1280, 720),
+            HostResolution::P1080 => (1920, 1080),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            HostResolution::P720 => "720P",
+            HostResolution::P1080 => "1080P",
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HostResolution::P720 => "720p",
+            HostResolution::P1080 => "1080p",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "720" | "720p" | "1280x720" => Some(HostResolution::P720),
+            "1080" | "1080p" | "1920x1080" => Some(HostResolution::P1080),
+            _ => None,
+        }
+    }
+
+    pub fn toggled(self) -> Self {
+        match self {
+            HostResolution::P720 => HostResolution::P1080,
+            HostResolution::P1080 => HostResolution::P720,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UiEffect {
     None,
     Redraw,
     OpenSettings(SettingsPage),
+    /// Ask the host loop to switch fb0/EGL output to another resolution.
+    SwitchResolution(HostResolution),
     Leave(&'static str),
 }
 
@@ -116,9 +174,11 @@ pub struct HostSession {
     pub(crate) sort: SortMode,
     pub(crate) view: ViewMode,
     pub(crate) dialog: bool,
-    /// M menu overlay state: 0 = Bluetooth, 1 = Controllers, 2 = Exit host mode.
+    /// M menu overlay state: 0 = Bluetooth, 1 = Controllers, 2 = 输出分辨率,
+    /// 3 = Exit host mode.
     pub(crate) menu_open: bool,
     pub(crate) menu_cursor: usize,
+    pub(crate) resolution: HostResolution,
     /// Continuous floating shelf position (mid-transition) and its tween.
     pub(crate) shelf_pos: f32,
     pub(crate) shelf_anim: Option<shelf_anim::ShelfAnimState>,
@@ -136,6 +196,13 @@ pub struct HostSession {
 
 impl HostSession {
     pub fn load(root: impl Into<PathBuf>) -> Result<Self, String> {
+        Self::load_with_resolution(root, HostResolution::P720)
+    }
+
+    pub fn load_with_resolution(
+        root: impl Into<PathBuf>,
+        resolution: HostResolution,
+    ) -> Result<Self, String> {
         let mut library = HostLibrary::load(root);
         if library.is_empty() {
             if let Some(first) = HostPlatform::ALL
@@ -150,6 +217,10 @@ impl HostSession {
         let mut platform_memory = [0usize; 4];
         platform_memory[library.platform().index()] = selected;
         let text = TextRenderer::new().map_err(|err| err.to_string())?;
+        let background = match resolution {
+            HostResolution::P720 => render::build_background(),
+            HostResolution::P1080 => render::build_background_scaled(resolution.scale()),
+        };
         Ok(HostSession {
             library,
             selected,
@@ -159,10 +230,11 @@ impl HostSession {
             dialog: false,
             menu_open: false,
             menu_cursor: 0,
+            resolution,
             shelf_pos: selected as f32,
             shelf_anim: None,
             shelf_wrap: None,
-            background: render::build_background(),
+            background,
             text,
             cover_cache: HashMap::new(),
             options_page: None,
@@ -172,6 +244,14 @@ impl HostSession {
             last_power: None,
             last_output_height: None,
         })
+    }
+
+    pub fn resolution(&self) -> HostResolution {
+        self.resolution
+    }
+
+    pub fn scale(&self) -> f32 {
+        self.resolution.scale()
     }
 
     pub fn root(&self) -> &Path {
@@ -356,7 +436,8 @@ impl HostSession {
     /// Render the in-game quick menu natively at 1280x720 over the host
     /// background, reusing the session's text glyph cache.
     pub fn render_quick_menu(&mut self, snapshot: &quick_menu::QuickMenuSnapshot) -> Vec<u8> {
-        quick_menu::render_quick_menu(snapshot, &self.background, &mut self.text)
+        let scale = self.scale();
+        quick_menu::render_quick_menu_scaled(snapshot, &self.background, scale, &mut self.text)
     }
 
     /// Pre-render the GPU layers used by the host-mode game launch / exit
@@ -487,12 +568,15 @@ impl HostSession {
         if self.menu_open {
             return match button {
                 Button::Up => {
-                    self.menu_cursor = (self.menu_cursor + 2) % 3;
+                    self.menu_cursor = (self.menu_cursor + 3) % 4;
                     UiEffect::Redraw
                 }
                 Button::Down => {
-                    self.menu_cursor = (self.menu_cursor + 1) % 3;
+                    self.menu_cursor = (self.menu_cursor + 1) % 4;
                     UiEffect::Redraw
+                }
+                Button::Left | Button::Right if self.menu_cursor == 2 => {
+                    UiEffect::SwitchResolution(self.resolution.toggled())
                 }
                 Button::Confirm => match self.menu_cursor {
                     0 => {
@@ -503,6 +587,7 @@ impl HostSession {
                         self.menu_open = false;
                         UiEffect::OpenSettings(SettingsPage::Controllers)
                     }
+                    2 => UiEffect::SwitchResolution(self.resolution.toggled()),
                     _ => {
                         self.dialog = true;
                         UiEffect::Redraw
@@ -850,8 +935,9 @@ mod tests {
         assert!(s.menu_open());
         assert_eq!(s.handle_button(Button::NextPlatform), UiEffect::None);
         assert_eq!(s.platform(), HostPlatform::Neogeo);
-        // M menu: Down twice -> 退出主机模式 -> existing confirm dialog, Back
+        // M menu: Down x3 -> 退出主机模式 -> existing confirm dialog, Back
         // returns to the M menu instead of dropping straight to the desktop.
+        assert_eq!(s.handle_button(Button::Down), UiEffect::Redraw);
         assert_eq!(s.handle_button(Button::Down), UiEffect::Redraw);
         assert_eq!(s.handle_button(Button::Down), UiEffect::Redraw);
         assert_eq!(s.handle_button(Button::Confirm), UiEffect::Redraw);
@@ -932,9 +1018,19 @@ mod tests {
         assert_eq!(s.handle_button(Button::Confirm), UiEffect::OpenSettings(SettingsPage::Controllers));
         assert!(!s.menu_open());
         s.open_menu();
-        // Menu remembers the last cursor (Controllers); jump to Exit and confirm.
+        // Menu remembers the last cursor (Controllers); Down skips the resolution
+        // row, then another Down lands on Exit and confirms.
         assert_eq!(s.menu_cursor(), 1);
         assert_eq!(s.handle_button(Button::Down), UiEffect::Redraw);
+        assert_eq!(s.menu_cursor(), 2);
+        assert_eq!(
+            s.handle_button(Button::Confirm),
+            UiEffect::SwitchResolution(HostResolution::P1080)
+        );
+        assert_eq!(s.resolution(), HostResolution::P720);
+        assert!(s.menu_open());
+        assert_eq!(s.handle_button(Button::Down), UiEffect::Redraw);
+        assert_eq!(s.menu_cursor(), 3);
         assert_eq!(s.handle_button(Button::Confirm), UiEffect::Redraw);
         assert!(s.dialog_open());
         assert!(s.menu_open());
@@ -987,7 +1083,7 @@ mod tests {
         // M opens the menu; the remembered cursor is on 退出主机模式.
         assert_eq!(s.handle_button(Button::Exit), UiEffect::Redraw);
         assert!(s.menu_open());
-        assert_eq!(s.menu_cursor(), 2);
+        assert_eq!(s.menu_cursor(), 3);
         assert_eq!(s.handle_button(Button::Confirm), UiEffect::Redraw);
         assert!(s.dialog_open());
         assert_eq!(s.handle_button(Button::Confirm), UiEffect::Leave("ui_exit"));
@@ -1012,6 +1108,22 @@ mod tests {
     }
 
     #[test]
+    fn host_resolution_scale_labels_and_parse() {
+        assert_eq!(HostResolution::default(), HostResolution::P720);
+        assert_eq!(HostResolution::P720.scale(), 1.0);
+        assert_eq!(HostResolution::P1080.scale(), 1.5);
+        assert_eq!(HostResolution::P720.fb_size(), (1280, 720));
+        assert_eq!(HostResolution::P1080.fb_size(), (1920, 1080));
+        assert_eq!(HostResolution::P720.label(), "720P");
+        assert_eq!(HostResolution::P1080.label(), "1080P");
+        assert_eq!(HostResolution::P720.toggled(), HostResolution::P1080);
+        assert_eq!(HostResolution::P1080.toggled(), HostResolution::P720);
+        assert_eq!(HostResolution::parse("720p\n"), Some(HostResolution::P720));
+        assert_eq!(HostResolution::parse("1920x1080"), Some(HostResolution::P1080));
+        assert_eq!(HostResolution::parse("4k"), None);
+    }
+
+    #[test]
     fn empty_library_only_allows_exit_dialog() {
         let tmp = TempRoot::new("empty");
         let mut s = HostSession::load(&tmp.0).unwrap();
@@ -1021,6 +1133,7 @@ mod tests {
         assert_eq!(s.handle_button(Button::Exit), UiEffect::Redraw);
         assert!(s.menu_open());
         assert!(!s.dialog_open());
+        assert_eq!(s.handle_button(Button::Down), UiEffect::Redraw);
         assert_eq!(s.handle_button(Button::Down), UiEffect::Redraw);
         assert_eq!(s.handle_button(Button::Down), UiEffect::Redraw);
         assert_eq!(s.handle_button(Button::Confirm), UiEffect::Redraw);

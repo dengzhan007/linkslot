@@ -41,16 +41,22 @@ const CYAN_SOFT: [u8; 4] = [156, 234, 242, 255];
 
 #[derive(Debug, Clone)]
 pub struct Layer {
+    /// Logical layout size used by GPU draw lists.
     pub width: u32,
     pub height: u32,
+    /// Physical texture size (1x at 720p, 1.5x at 1080p).
+    pub pixel_width: u32,
+    pub pixel_height: u32,
     pub rgba: Vec<u8>,
 }
 
 impl Layer {
-    fn from_canvas(canvas: Canvas) -> Self {
+    pub fn from_canvas(canvas: Canvas) -> Self {
         Layer {
             width: canvas.width,
             height: canvas.height,
+            pixel_width: canvas.pixel_width(),
+            pixel_height: canvas.pixel_height(),
             rgba: canvas.into_rgba(),
         }
     }
@@ -131,6 +137,7 @@ pub fn selected_cover_rect(session: &HostSession) -> [f32; 4] {
 }
 
 pub fn build_assets(session: &mut HostSession, ctx: &RenderContext<'_>) -> HostTransitionAssets {
+    let scale = session.scale();
     let HostSession {
         library,
         selected,
@@ -143,18 +150,13 @@ pub fn build_assets(session: &mut HostSession, ctx: &RenderContext<'_>) -> HostT
     let idx = (*selected).min(total.saturating_sub(1));
     let game = library.games().get(idx).cloned();
 
-    let card = build_card(
-        library,
-        background,
-        text,
-        game.as_ref(),
-        ctx,
-    );
+    let card = build_card(library, background, text, game.as_ref(), ctx, scale);
     let cover = match game.as_ref() {
-        Some(game) => build_cover_layer(cover_cache, text, game),
-        None => Layer::from_canvas(Canvas::new_layer(
+        Some(game) => build_cover_layer(cover_cache, text, game, scale),
+        None => Layer::from_canvas(Canvas::new_layer_scaled(
             (COVER_SIZE + COVER_PAD * 2.0) as u32,
             (COVER_SIZE + COVER_PAD * 2.0) as u32,
+            scale,
         )),
     };
 
@@ -162,7 +164,7 @@ pub fn build_assets(session: &mut HostSession, ctx: &RenderContext<'_>) -> HostT
         .map(|step| {
             let label = format!("{}%", step * 10);
             let w = text.measure(&label, 12.0).ceil() as u32 + 4;
-            let mut layer = Canvas::new_layer(w, 18);
+            let mut layer = Canvas::new_layer_scaled(w, 18, scale);
             text.draw_left_centered(&mut layer, &label, 1.0, 9.0, 12.0, [142, 155, 171, 255], true);
             Layer::from_canvas(layer)
         })
@@ -171,17 +173,17 @@ pub fn build_assets(session: &mut HostSession, ctx: &RenderContext<'_>) -> HostT
     HostTransitionAssets {
         card,
         cover,
-        progress_tip: build_progress_tip(),
-        sheen: build_sheen(),
-        spinner: build_spinner(),
-        band: build_band(),
-        vignette: build_vignette(),
-        pulse: build_pulse(),
-        pill_return: build_pill(text, "正在返回主机桌面", PillIcon::Home),
-        pill_home: build_pill(text, "已返回主机桌面", PillIcon::Home),
-        pill_cancel: build_pill(text, "已取消启动", PillIcon::None),
-        reveal_title: text_layer(text, "游戏画面已就绪", 22.0, true, TEXT),
-        reveal_sub: text_layer(text, "正在进入游戏", 14.0, false, MUTED),
+        progress_tip: build_progress_tip(scale),
+        sheen: build_sheen(scale),
+        spinner: build_spinner(scale),
+        band: build_band(scale),
+        vignette: build_vignette(scale),
+        pulse: build_pulse(scale),
+        pill_return: build_pill(text, "正在返回主机桌面", PillIcon::Home, scale),
+        pill_home: build_pill(text, "已返回主机桌面", PillIcon::Home, scale),
+        pill_cancel: build_pill(text, "已取消启动", PillIcon::None, scale),
+        reveal_title: text_layer(text, "游戏画面已就绪", 22.0, true, TEXT, scale),
+        reveal_sub: text_layer(text, "正在进入游戏", 14.0, false, MUTED, scale),
         percent,
     }
 }
@@ -192,10 +194,11 @@ fn text_layer(
     px: f32,
     bold: bool,
     color: [u8; 4],
+    scale: f32,
 ) -> Layer {
     let w = text.measure(label, px).ceil() as u32 + 8;
     let h = (px * 1.5).ceil() as u32;
-    let mut c = Canvas::new_layer(w, h);
+    let mut c = Canvas::new_layer_scaled(w, h, scale);
     text.draw_left_centered(&mut c, label, 4.0, h as f32 * 0.5, px, color, bold);
     Layer::from_canvas(c)
 }
@@ -206,19 +209,26 @@ fn build_card(
     text: &mut super::text::TextRenderer,
     game: Option<&super::library::HostGame>,
     ctx: &RenderContext<'_>,
+    scale: f32,
 ) -> Vec<u8> {
-    let mut card = Canvas::from_rgba(1280, 720, background.to_vec());
+    let mut card = Canvas::from_rgba_scaled(1280, 720, scale, background.to_vec());
 
     // Soft spotlight behind the big cover on the left.
-    for y in 40..680u32 {
-        let dy = (y as f32 + 0.5 - 360.0) / 330.0;
-        for x in 20..680u32 {
-            let dx = (x as f32 + 0.5 - 348.0) / 340.0;
+    let sx0 = (20.0 * scale).round() as i32;
+    let sx1 = (680.0 * scale).round() as i32;
+    let sy0 = (40.0 * scale).round() as i32;
+    let sy1 = (680.0 * scale).round() as i32;
+    for py in sy0..sy1 {
+        let y = (py as f32 + 0.5) / scale - 0.5;
+        let dy = (y + 0.5 - 360.0) / 330.0;
+        for px in sx0..sx1 {
+            let x = (px as f32 + 0.5) / scale - 0.5;
+            let dx = (x + 0.5 - 348.0) / 340.0;
             let d = (dx * dx + dy * dy).sqrt();
             if d < 1.0 {
                 let a = ((1.0 - d).powi(2) * 46.0).round() as u8;
                 if a > 0 {
-                    card.blend_pixel(x as i32, y as i32, 53, 208, 224, a);
+                    card.blend_pixel(px, py, 53, 208, 224, a);
                 }
             }
         }
@@ -345,9 +355,10 @@ fn build_cover_layer(
     >,
     text: &mut super::text::TextRenderer,
     game: &super::library::HostGame,
+    scale: f32,
 ) -> Layer {
     let side = (COVER_SIZE + COVER_PAD * 2.0) as u32;
-    let mut c = Canvas::new_layer(side, side);
+    let mut c = Canvas::new_layer_scaled(side, side, scale);
     let x = COVER_PAD;
     let y = COVER_PAD;
     let size = COVER_SIZE;
@@ -386,8 +397,8 @@ fn build_cover_layer(
     Layer::from_canvas(c)
 }
 
-fn build_progress_tip() -> Layer {
-    let mut c = Canvas::new_layer(PROGRESS_TIP, PROGRESS_TIP);
+fn build_progress_tip(scale: f32) -> Layer {
+    let mut c = Canvas::new_layer_scaled(PROGRESS_TIP, PROGRESS_TIP, scale);
     let center = PROGRESS_TIP as f32 * 0.5;
     c.fill_circle(center, center, 9.0, [53, 208, 224, 36]);
     c.fill_circle(center, center, 5.2, [232, 251, 255, 255]);
@@ -395,18 +406,22 @@ fn build_progress_tip() -> Layer {
     Layer::from_canvas(c)
 }
 
-fn build_sheen() -> Layer {
-    let mut c = Canvas::new_layer(SHEEN_W, SHEEN_H);
-    for y in 0..SHEEN_H {
-        let fy = y as f32 + 0.5;
-        let edge_y = smoothstep(0.0, 26.0, fy) * (1.0 - smoothstep(SHEEN_H as f32 - 26.0, SHEEN_H as f32, fy));
+fn build_sheen(scale: f32) -> Layer {
+    let mut c = Canvas::new_layer_scaled(SHEEN_W, SHEEN_H, scale);
+    let pw = c.pixel_width();
+    let ph = c.pixel_height();
+    for py in 0..ph {
+        let fy = (py as f32 + 0.5) / scale;
+        let edge_y = smoothstep(0.0, 26.0, fy)
+            * (1.0 - smoothstep(SHEEN_H as f32 - 26.0, SHEEN_H as f32, fy));
         let cx = SHEEN_W as f32 * 0.5 + (fy - SHEEN_H as f32 * 0.5) * 0.16;
-        for x in 0..SHEEN_W {
-            let dx = (x as f32 + 0.5 - cx) / 42.0;
+        for px in 0..pw {
+            let x = (px as f32 + 0.5) / scale;
+            let dx = (x - cx) / 42.0;
             let a = (-dx * dx).exp() * 0.24 * edge_y;
             let alpha = (a * 255.0).round() as u8;
             if alpha > 0 {
-                let idx = ((y * SHEEN_W + x) * 4) as usize;
+                let idx = ((py * pw + px) * 4) as usize;
                 c.rgba[idx] = 255;
                 c.rgba[idx + 1] = 255;
                 c.rgba[idx + 2] = 255;
@@ -417,8 +432,8 @@ fn build_sheen() -> Layer {
     Layer::from_canvas(c)
 }
 
-fn build_spinner() -> Layer {
-    let mut c = Canvas::new_layer(SPINNER_SIZE, SPINNER_SIZE);
+fn build_spinner(scale: f32) -> Layer {
+    let mut c = Canvas::new_layer_scaled(SPINNER_SIZE, SPINNER_SIZE, scale);
     let center = SPINNER_SIZE as f32 * 0.5;
     for i in 0..10 {
         let angle = i as f32 / 10.0 * TAU - TAU * 0.25;
@@ -431,11 +446,14 @@ fn build_spinner() -> Layer {
     Layer::from_canvas(c)
 }
 
-fn build_band() -> Layer {
-    let mut c = Canvas::new_layer(BAND_W, BAND_H);
+fn build_band(scale: f32) -> Layer {
+    let mut c = Canvas::new_layer_scaled(BAND_W, BAND_H, scale);
+    let pw = c.pixel_width();
+    let ph = c.pixel_height();
     let cy = BAND_H as f32 * 0.5;
-    for y in 0..BAND_H {
-        let dy = y as f32 + 0.5 - cy;
+    for py in 0..ph {
+        let y = (py as f32 + 0.5) / scale;
+        let dy = y - cy;
         let core = (-(dy * dy) / (2.0 * 1.25 * 1.25)).exp();
         let glow = (-(dy * dy) / (2.0 * 8.5 * 8.5)).exp();
         let halo = (-(dy * dy) / (2.0 * 30.0 * 30.0)).exp();
@@ -448,13 +466,13 @@ fn build_band() -> Layer {
         let r = (178.0 + 76.0 * white).min(255.0) as u8;
         let g = (236.0 + 18.0 * white).min(255.0) as u8;
         let b = (247.0 + 8.0 * white).min(255.0) as u8;
-        for x in 0..BAND_W {
-            let fx = x as f32 + 0.5;
+        for px in 0..pw {
+            let fx = (px as f32 + 0.5) / scale;
             // Softly fade both ends like a CRT signal line.
             let edge = smoothstep(110.0, 205.0, fx) * (1.0 - smoothstep(1075.0, 1170.0, fx));
             let a = (alpha_y as f32 * edge).round() as u8;
             if a > 0 {
-                let idx = ((y * BAND_W + x) * 4) as usize;
+                let idx = ((py * pw + px) * 4) as usize;
                 c.rgba[idx] = r;
                 c.rgba[idx + 1] = g;
                 c.rgba[idx + 2] = b;
@@ -465,16 +483,18 @@ fn build_band() -> Layer {
     Layer::from_canvas(c)
 }
 
-fn build_vignette() -> Layer {
-    let mut c = Canvas::new_layer(VIGNETTE_W, VIGNETTE_H);
-    for y in 0..VIGNETTE_H {
-        let ny = ((y as f32 + 0.5) / VIGNETTE_H as f32) * 2.0 - 1.0;
-        for x in 0..VIGNETTE_W {
-            let nx = ((x as f32 + 0.5) / VIGNETTE_W as f32) * 2.0 - 1.0;
+fn build_vignette(scale: f32) -> Layer {
+    let mut c = Canvas::new_layer_scaled(VIGNETTE_W, VIGNETTE_H, scale);
+    let pw = c.pixel_width();
+    let ph = c.pixel_height();
+    for py in 0..ph {
+        let ny = ((py as f32 + 0.5) / ph as f32) * 2.0 - 1.0;
+        for px in 0..pw {
+            let nx = ((px as f32 + 0.5) / pw as f32) * 2.0 - 1.0;
             let d = (nx * nx + ny * ny).sqrt();
             let a = 0.68 * ((d - 0.42) / 0.92).clamp(0.0, 1.0).powf(1.5);
             let alpha = (a * 255.0).round() as u8;
-            let idx = ((y * VIGNETTE_W + x) * 4) as usize;
+            let idx = ((py * pw + px) * 4) as usize;
             c.rgba[idx] = 3;
             c.rgba[idx + 1] = 5;
             c.rgba[idx + 2] = 9;
@@ -484,8 +504,8 @@ fn build_vignette() -> Layer {
     Layer::from_canvas(c)
 }
 
-fn build_pulse() -> Layer {
-    let mut c = Canvas::new_layer(PULSE_SIZE, PULSE_SIZE);
+fn build_pulse(scale: f32) -> Layer {
+    let mut c = Canvas::new_layer_scaled(PULSE_SIZE, PULSE_SIZE, scale);
     for (offset, alpha) in [(14.0, 88.0), (28.0, 58.0), (44.0, 32.0)] {
         let x = PULSE_PAD - offset;
         let y = PULSE_PAD - offset;
@@ -512,6 +532,7 @@ fn build_pill(
     text: &mut super::text::TextRenderer,
     label: &str,
     icon: PillIcon,
+    scale: f32,
 ) -> Layer {
     let label_w = text.measure(label, 14.0);
     let icon_w = match icon {
@@ -519,7 +540,7 @@ fn build_pill(
         PillIcon::None => 8.0,
     };
     let width = (14.0 + 7.0 + icon_w + label_w + 18.0).ceil();
-    let mut c = Canvas::new_layer(width as u32, 40);
+    let mut c = Canvas::new_layer_scaled(width as u32, 40, scale);
     c.fill_rounded_rect(0.5, 0.5, width - 1.0, 39.0, 19.5, [12, 16, 22, 224]);
     c.stroke_rounded_rect(0.5, 0.5, width - 1.0, 39.0, 19.5, 1.0, [255, 255, 255, 36]);
 

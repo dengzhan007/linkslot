@@ -94,17 +94,24 @@ impl TextRenderer {
         color: [u8; 4],
         bold: bool,
     ) {
+        // Rasterise glyphs at the canvas's physical pixel size so 1080p mode
+        // gets native 1.5x glyph bitmaps instead of an upscaled 720p mask.
+        let scale = canvas.scale();
+        let physical_px = px * scale;
+        let x = x * scale;
+        let top = top * scale;
         let ascent = self
             .font
-            .horizontal_line_metrics(px)
+            .horizontal_line_metrics(physical_px)
             .map(|m| m.ascent)
-            .unwrap_or(px);
+            .unwrap_or(physical_px);
         let baseline = top + ascent;
+        let bold_step = scale.round().max(1.0) as i32;
         let mut pen = x;
         for ch in text.chars() {
-            let key = (ch, px.to_bits());
+            let key = (ch, physical_px.to_bits());
             if !self.cache.contains_key(&key) {
-                let glyph = self.font.rasterize(ch, px);
+                let glyph = self.font.rasterize(ch, physical_px);
                 self.cache.insert(key, glyph);
             }
             let (metrics, bitmap) = self.cache.get(&key).unwrap();
@@ -124,7 +131,14 @@ impl TextRenderer {
                         let px_y = gy.round() as i32 + row;
                         canvas.blend_pixel(px_x, px_y, color[0], color[1], color[2], a);
                         if bold {
-                            canvas.blend_pixel(px_x + 1, px_y, color[0], color[1], color[2], a / 2);
+                            canvas.blend_pixel(
+                                px_x + bold_step,
+                                px_y,
+                                color[0],
+                                color[1],
+                                color[2],
+                                a / 2,
+                            );
                         }
                     }
                 }

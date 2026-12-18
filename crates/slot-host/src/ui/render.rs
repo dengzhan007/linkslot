@@ -14,7 +14,7 @@ use super::library::{
     clock_text, core_info, HostCoreInfo, HostLibrary, HostPlatform, ViewMode, HOST_CORES,
 };
 use super::text::TextRenderer;
-use super::{HostSession, OptionsPage, GRID_COLUMNS, GRID_PAGE_SIZE};
+use super::{HostResolution, HostSession, OptionsPage, GRID_COLUMNS, GRID_PAGE_SIZE};
 
 pub const WIDTH: u32 = 1280;
 pub const HEIGHT: u32 = 720;
@@ -43,6 +43,7 @@ pub fn render_rgba(session: &mut HostSession, ctx: &RenderContext<'_>) -> Vec<u8
 }
 
 pub(crate) fn render_frame(session: &mut HostSession, ctx: &RenderContext<'_>) -> Vec<u8> {
+    let scale = session.scale();
     let HostSession {
         library,
         selected,
@@ -54,9 +55,10 @@ pub(crate) fn render_frame(session: &mut HostSession, ctx: &RenderContext<'_>) -
         cover_cache,
         options_page,
         view,
+        resolution,
         ..
     } = session;
-    let mut canvas = Canvas::from_rgba(WIDTH, HEIGHT, background.clone());
+    let mut canvas = Canvas::from_rgba_scaled(WIDTH, HEIGHT, scale, background.clone());
     let target_label = target_label(ctx.target);
     let clock = clock_text(ctx.now_secs, library.utc_offset_min);
 
@@ -81,7 +83,7 @@ pub(crate) fn render_frame(session: &mut HostSession, ctx: &RenderContext<'_>) -
     }
 
     if *menu_open {
-        draw_host_menu(&mut canvas, text, *menu_cursor);
+        draw_host_menu(&mut canvas, text, *menu_cursor, *resolution);
     }
     if *dialog {
         draw_exit_dialog(&mut canvas, text);
@@ -180,6 +182,106 @@ pub fn build_background() -> Vec<u8> {
         }
     }
     accent.into_rgba()
+}
+
+/// Native-scaled variant of [`build_background`] used by the optional 1080p
+/// output (`scale = 1.5`).  Uses the same logical 1280x720 coordinates so the
+/// gradient, glow and 32 px grid line up exactly with the 720p version.
+pub fn build_background_scaled(scale: f32) -> Vec<u8> {
+    let pw = (WIDTH as f32 * scale).round() as u32;
+    let ph = (HEIGHT as f32 * scale).round() as u32;
+    let mut rgba = vec![0u8; (pw * ph * 4) as usize];
+    let grid_step = (32.0 * scale).round().max(1.0) as u32;
+    let grid_w = scale.round().max(1.0) as u32;
+    for py in 0..ph {
+        let fy = (py as f32 + 0.5) / scale - 0.5;
+        for px in 0..pw {
+            let fx = (px as f32 + 0.5) / scale - 0.5;
+            let t = ((fx * 0.32 + fy * 0.68)
+                / (WIDTH as f32 * 0.32 + HEIGHT as f32 * 0.68))
+                .clamp(0.0, 1.0);
+            let (mut r, mut g, mut b) = if t < 0.42 {
+                let u = t / 0.42;
+                (
+                    lerp_f(27.0, 22.0, u),
+                    lerp_f(33.0, 27.0, u),
+                    lerp_f(43.0, 35.0, u),
+                )
+            } else {
+                let u = (t - 0.42) / 0.58;
+                (
+                    lerp_f(22.0, 18.0, u),
+                    lerp_f(27.0, 22.0, u),
+                    lerp_f(35.0, 29.0, u),
+                )
+            };
+
+            let dx = (fx - 590.0) / 430.0;
+            let dy = (fy - 245.0) / 220.0;
+            let d = (dx * dx + dy * dy).sqrt();
+            if d < 1.0 {
+                let a = 0.46 * (1.0 - d).powi(2);
+                r = lerp_f(r, 54.0, a);
+                g = lerp_f(g, 66.0, a);
+                b = lerp_f(b, 88.0, a);
+            }
+
+            let acx = (fx + 40.0) / 290.0;
+            let acy = (fy - 450.0) / 290.0;
+            let ad = (acx * acx + acy * acy).sqrt();
+            if ad < 1.0 {
+                let a = 0.13 * (1.0 - ad).powi(2);
+                r = lerp_f(r, 53.0, a);
+                g = lerp_f(g, 208.0, a);
+                b = lerp_f(b, 224.0, a);
+            }
+            let bcx = (fx - 1310.0) / 310.0;
+            let bcy = (fy - 250.0) / 300.0;
+            let bd = (bcx * bcx + bcy * bcy).sqrt();
+            if bd < 1.0 {
+                let a = 0.11 * (1.0 - bd).powi(2);
+                r = lerp_f(r, 255.0, a);
+                g = lerp_f(g, 95.0, a);
+                b = lerp_f(b, 109.0, a);
+            }
+
+            let on_grid = px % grid_step < grid_w || py % grid_step < grid_w;
+            if on_grid {
+                let fade = 1.0 - (fy / HEIGHT as f32).clamp(0.0, 1.0) * 0.55;
+                let a = 0.028 * fade;
+                r = lerp_f(r, 255.0, a);
+                g = lerp_f(g, 255.0, a);
+                b = lerp_f(b, 255.0, a);
+            }
+
+            // 3 px logical top accent: cyan at the left, coral at the right.
+            let accent_rows = (3.0 * scale).ceil() as u32;
+            if py < accent_rows {
+                let lx = (px as f32 + 0.5) / scale;
+                let t = (lx / (WIDTH - 1) as f32).clamp(0.0, 1.0);
+                let accent = if t < 0.42 {
+                    Some(((1.0 - t / 0.42).powf(1.3), 53.0, 208.0, 224.0))
+                } else if t > 0.58 {
+                    Some((((t - 0.58) / 0.42).powf(1.3), 255.0, 95.0, 109.0))
+                } else {
+                    None
+                };
+                if let Some((a, ar, ag, ab)) = accent {
+                    let a = (235.0 * a).clamp(0.0, 255.0);
+                    r = lerp_f(r, ar, a / 255.0);
+                    g = lerp_f(g, ag, a / 255.0);
+                    b = lerp_f(b, ab, a / 255.0);
+                }
+            }
+
+            let idx = ((py * pw + px) * 4) as usize;
+            rgba[idx] = r.round().clamp(0.0, 255.0) as u8;
+            rgba[idx + 1] = g.round().clamp(0.0, 255.0) as u8;
+            rgba[idx + 2] = b.round().clamp(0.0, 255.0) as u8;
+            rgba[idx + 3] = 255;
+        }
+    }
+    rgba
 }
 
 fn lerp_f(a: f32, b: f32, t: f32) -> f32 {
@@ -595,17 +697,22 @@ fn draw_shelf(
     }
 
     // Right-edge shelf fade (#12161d) so cards dissolve into the background.
+    let s = c.scale();
     let fade_x = WIDTH as f32 - 150.0;
-    for x in 0..150 {
-        let t = x as f32 / 149.0;
+    let fade_cols = (150.0 * s).round() as i32;
+    let fade_top = (170.0 * s).round() as i32;
+    let fade_bottom = (532.0 * s).round() as i32;
+    let fade_left = (fade_x * s).round() as i32;
+    for x in 0..fade_cols {
+        let t = x as f32 / (fade_cols - 1).max(1) as f32;
         let a = if t < 0.62 {
             (t / 0.62) * 0.86
         } else {
             0.86 + ((t - 0.62) / 0.38) * 0.14
         };
         let alpha = (a * 255.0).round() as u8;
-        for y in 170..532 {
-            c.blend_pixel((fade_x as usize + x) as i32, y, 18, 22, 29, alpha);
+        for y in fade_top..fade_bottom {
+            c.blend_pixel(fade_left + x, y, 18, 22, 29, alpha);
         }
     }
 }
@@ -914,12 +1021,17 @@ fn draw_selected_info(
     }
 }
 
-fn draw_host_menu(c: &mut Canvas, text: &mut TextRenderer, cursor: usize) {
+fn draw_host_menu(
+    c: &mut Canvas,
+    text: &mut TextRenderer,
+    cursor: usize,
+    resolution: HostResolution,
+) {
     const PANEL: [u8; 4] = [33, 40, 51, 255];
     let px = 350.0f32;
-    let py = 136.0f32;
+    let py = 100.0f32;
     let pw = 580.0f32;
-    let ph = 448.0f32;
+    let ph = 520.0f32;
     let cx = px + 28.0;
     let cw = pw - 56.0;
 
@@ -956,19 +1068,34 @@ fn draw_host_menu(c: &mut Canvas, text: &mut TextRenderer, cursor: usize) {
     let sec1_y = py + 100.0;
     text.draw_left_centered(c, "设置", cx + 4.0, sec1_y, 12.0, FAINT, true);
     let row_h = 66.0f32;
-    let r1y = py + 118.0;
+    let r1y = py + 116.0;
     let r2y = r1y + row_h + 10.0;
-    draw_menu_row(c, text, cx, cw, r1y, row_h, MenuIcon::Bluetooth, "蓝牙", "配对与管理蓝牙手柄、音频设备", false, cursor == 0);
-    draw_menu_row(c, text, cx, cw, r2y, row_h, MenuIcon::Controller, "手柄", "查看控制器分配与按键映射", false, cursor == 1);
-    let sec2_y = r2y + row_h + 23.0;
+    let r3y = r2y + row_h + 10.0;
+    draw_menu_row(
+        c, text, cx, cw, r1y, row_h, MenuIcon::Bluetooth, "蓝牙",
+        "配对与管理蓝牙手柄、音频设备", false, cursor == 0, None,
+    );
+    draw_menu_row(
+        c, text, cx, cw, r2y, row_h, MenuIcon::Controller, "手柄",
+        "查看控制器分配与按键映射", false, cursor == 1, None,
+    );
+    draw_menu_row(
+        c, text, cx, cw, r3y, row_h, MenuIcon::Display, "输出分辨率",
+        "原生 720P / 1080P 渲染，切换时短暂黑屏", false, cursor == 2,
+        Some(resolution.label()),
+    );
+    let sec2_y = r3y + row_h + 23.0;
     text.draw_left_centered(c, "主机模式", cx + 4.0, sec2_y, 12.0, FAINT, true);
-    let r3y = sec2_y + 15.0;
-    draw_menu_row(c, text, cx, cw, r3y, 62.0, MenuIcon::Exit, "退出主机模式", "关闭电视画面，切回掌机模式", true, cursor == 2);
+    let r4y = sec2_y + 15.0;
+    draw_menu_row(
+        c, text, cx, cw, r4y, 62.0, MenuIcon::Exit, "退出主机模式",
+        "关闭电视画面，切回掌机模式", true, cursor == 3, None,
+    );
 
     // Footer key hints.
-    let fy = py + ph - 31.0;
+    let fy = py + ph - 29.0;
     let mut hx = cx + 4.0;
-    hx = draw_menu_key_hint(c, text, hx, fy, "A", "确认") + 26.0;
+    hx = draw_menu_key_hint(c, text, hx, fy, "A", if cursor == 2 { "切换" } else { "确认" }) + 26.0;
     hx = draw_menu_key_hint(c, text, hx, fy, "B", "关闭") + 26.0;
     let _ = draw_menu_key_hint(c, text, hx, fy, "↑↓", "选择");
 }
@@ -977,6 +1104,7 @@ fn draw_host_menu(c: &mut Canvas, text: &mut TextRenderer, cursor: usize) {
 enum MenuIcon {
     Bluetooth,
     Controller,
+    Display,
     Exit,
 }
 
@@ -993,6 +1121,7 @@ fn draw_menu_row(
     sub: &str,
     danger: bool,
     selected: bool,
+    value: Option<&str>,
 ) {
     if selected {
         c.fill_rounded_rect(cx, y, cw, h, 16.0, [53, 208, 224, 24]);
@@ -1029,6 +1158,13 @@ fn draw_menu_row(
             c.fill_circle(mid_x + 4.2, mid_y - 1.8, 1.35, fg);
             c.fill_circle(mid_x + 7.0, mid_y + 1.2, 1.35, fg);
         }
+        MenuIcon::Display => {
+            c.stroke_rounded_rect(mid_x - 11.0, mid_y - 9.0, 22.0, 15.0, 3.0, 1.9, fg);
+            c.draw_line(mid_x - 5.0, mid_y + 9.0, mid_x + 5.0, mid_y + 9.0, 2.0, fg);
+            c.draw_line(mid_x, mid_y + 6.0, mid_x, mid_y + 9.0, 2.0, fg);
+            c.draw_line(mid_x - 6.0, mid_y - 4.5, mid_x - 2.0, mid_y - 4.5, 1.4, fg);
+            c.draw_line(mid_x - 6.0, mid_y - 1.5, mid_x + 2.0, mid_y - 1.5, 1.4, fg);
+        }
         MenuIcon::Exit => {
             c.draw_line(mid_x, mid_y + 4.5, mid_x, mid_y - 8.5, 2.2, fg);
             c.draw_line(mid_x - 4.5, mid_y - 4.0, mid_x, mid_y - 8.5, 2.2, fg);
@@ -1047,9 +1183,26 @@ fn draw_menu_row(
     text.draw_left_centered(c, sub, tx, y + h / 2.0 + 12.0, 12.0, sub_color, false);
     let chx = cx + cw - 24.0;
     let chy = y + h / 2.0;
-    let cc = if selected { CYAN_SOFT } else { [145, 156, 171, 255] };
-    c.draw_line(chx - 4.0, chy - 6.0, chx + 2.0, chy, 1.9, cc);
-    c.draw_line(chx + 2.0, chy, chx - 4.0, chy + 6.0, 1.9, cc);
+    if let Some(value) = value {
+        let vw = text.measure(value, 13.0).max(42.0) + 22.0;
+        let vx = cx + cw - 34.0 - vw;
+        let vh = 27.0;
+        let vy = chy - vh / 2.0;
+        c.fill_rounded_rect(vx, vy, vw, vh, 13.5, [53, 208, 224, 26]);
+        c.stroke_rounded_rect(vx, vy, vw, vh, 13.5, 1.0, [53, 208, 224, 120]);
+        text.draw_centered(c, value, vx + vw / 2.0, chy, 13.0, CYAN_SOFT, true);
+        // Small left/right chevrons hint that the value is adjustable.
+        let ac = if selected { CYAN_SOFT } else { [145, 156, 171, 255] };
+        c.draw_line(vx - 13.0, chy - 4.0, vx - 17.0, chy, 1.6, ac);
+        c.draw_line(vx - 17.0, chy, vx - 13.0, chy + 4.0, 1.6, ac);
+        c.draw_line(vx + vw + 13.0, chy - 4.0, vx + vw + 17.0, chy, 1.6, ac);
+        c.draw_line(vx + vw + 17.0, chy, vx + vw + 13.0, chy + 4.0, 1.6, ac);
+    }
+    if value.is_none() {
+        let cc = if selected { CYAN_SOFT } else { [145, 156, 171, 255] };
+        c.draw_line(chx - 4.0, chy - 6.0, chx + 2.0, chy, 1.9, cc);
+        c.draw_line(chx + 2.0, chy, chx - 4.0, chy + 6.0, 1.9, cc);
+    }
 }
 
 fn draw_menu_key_hint(

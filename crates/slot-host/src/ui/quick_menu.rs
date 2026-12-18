@@ -98,12 +98,25 @@ pub fn render_quick_menu(
     background: &[u8],
     text: &mut TextRenderer,
 ) -> Vec<u8> {
-    let expected = (WIDTH * HEIGHT * 4) as usize;
+    render_quick_menu_scaled(snapshot, background, 1.0, text)
+}
+
+/// Scaled variant: `scale = 1.5` renders native 1920x1080 while keeping all
+/// menu layout coordinates in the logical 1280x720 space.
+pub fn render_quick_menu_scaled(
+    snapshot: &QuickMenuSnapshot,
+    background: &[u8],
+    scale: f32,
+    text: &mut TextRenderer,
+) -> Vec<u8> {
+    let pw = (WIDTH as f32 * scale).round() as u32;
+    let ph = (HEIGHT as f32 * scale).round() as u32;
+    let expected = (pw * ph * 4) as usize;
     let mut canvas = if background.len() == expected {
-        Canvas::from_rgba(WIDTH, HEIGHT, background.to_vec())
+        Canvas::from_rgba_scaled(WIDTH, HEIGHT, scale, background.to_vec())
     } else {
-        let fallback = super::render::build_background();
-        Canvas::from_rgba(WIDTH, HEIGHT, fallback)
+        let fallback = super::render::build_background_scaled(scale);
+        Canvas::from_rgba_scaled(WIDTH, HEIGHT, scale, fallback)
     };
     // A light dim keeps the TV grid visible but separates the menu from the
     // shelf glow behind it.

@@ -533,6 +533,12 @@ impl Scene {
         };
         match effect {
             UiEffect::None => Ok(ButtonReaction::Unchanged),
+            UiEffect::SwitchResolution(_) => {
+                // The standalone --ui launcher has no in-process host display
+                // loop to rebuild fb0/EGL; linkSlot's host mode handles it.
+                reporter.log("ui: resolution switch requested outside linkSlot host loop");
+                Ok(ButtonReaction::Unchanged)
+            }
             UiEffect::OpenSettings(_) => {
                 // The standalone --ui launcher has no linkSlot Frontend to host
                 // the Bluetooth / controller pages; keep the M menu open.
@@ -2170,6 +2176,74 @@ impl ActiveHostSession {
             Err(message) => reporter.log(&format!("host: restore failed: {message}")),
         }
         result
+    }
+
+    /// Resize fb0 while host mode is already active (720p <-> 1080p) and
+    /// re-commit the video layer.  The caller must have dropped its EGL
+    /// surface/GL resources first, then reopens them at the new geometry.
+    pub fn set_host_fb(
+        &mut self,
+        dev: &mut dyn Device,
+        paths: &Paths,
+        reporter: &mut dyn Reporter,
+        fb: (u32, u32),
+    ) -> Result<(), String> {
+        if fb == self.host_fb {
+            return Ok(());
+        }
+        let old = self.host_fb;
+        let output = self.host_output;
+        reporter.log(&format!(
+            "host: switching fb0 geometry {}x{} -> {}x{}",
+            old.0, old.1, fb.0, fb.1
+        ));
+
+        let apply = |dev: &mut dyn Device, size: (u32, u32)| -> Result<(), String> {
+            dev.set_fb_blank(profile::FB_BLANK_POWERDOWN)
+                .map_err(|err| format!("blank failed: {err}"))?;
+            dev.clear_framebuffer()
+                .map_err(|err| format!("clear failed: {err}"))?;
+            dev.set_fb_geometry(size.0, size.1)
+                .map_err(|err| format!("fb geometry failed: {err}"))?;
+            match dev.fb_geometry() {
+                Some(geometry) if geometry == size => {}
+                Some(geometry) => {
+                    return Err(format!(
+                        "fb0 readback {geometry:?} != requested {size:?}"
+                    ));
+                }
+                None => return Err("fb0 readback unavailable".into()),
+            }
+            dev.commit_layer(size.0, size.1, output.0, output.1)
+                .map_err(|err| format!("layer commit failed: {err}"))?;
+            dev.set_fb_blank(profile::FB_BLANK_UNBLANK)
+                .map_err(|err| format!("unblank failed: {err}"))?;
+            dev.sleep_ms(POST_UNBLANK_MS);
+            dev.commit_layer(size.0, size.1, output.0, output.1)
+                .map_err(|err| format!("layer commit failed: {err}"))?;
+            Ok(())
+        };
+
+        if let Err(err) = apply(dev, fb) {
+            reporter.log(&format!(
+                "host: fb geometry switch failed ({err}); reverting to {}x{}",
+                old.0, old.1
+            ));
+            if let Err(revert_err) = apply(dev, old) {
+                return Err(format!("{err}; revert failed: {revert_err}"));
+            }
+            return Err(err);
+        }
+
+        self.host_fb = fb;
+        self.state.host_fb = state::Size::new(fb.0, fb.1);
+        if let Err(err) = state::save_state_atomic(&paths.state, &self.state) {
+            reporter.log(&format!(
+                "host: warning: could not persist fb geometry state: {err}"
+            ));
+        }
+        reporter.log(&format!("host: fb0 geometry now {}x{}", fb.0, fb.1));
+        Ok(())
     }
 }
 

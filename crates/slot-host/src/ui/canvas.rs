@@ -1,33 +1,63 @@
 //! Small RGBA canvas with anti-aliased rounded rectangles, lines and bilinear
 //! cover scaling.  The whole 1280x720 frame is composed in memory and then
 //! packed into the framebuffer's native 32 bpp layout by `image::pack_frame`.
+//!
+//! The canvas keeps its public coordinate system at the logical 1280x720 host
+//! layout.  For the optional 1080p output (`scale = 1.5`) the backing RGBA
+//! buffer becomes 1920x1080 while every drawing primitive and text run scales
+//! into physical pixels, keeping all layout math in one coordinate space.
 
 use crate::image::DecodedImage;
 
 #[derive(Debug, Clone)]
 pub struct Canvas {
+    /// Logical layout width (still 1280 for the 1280x720 / 1920x1080 modes).
     pub width: u32,
+    /// Logical layout height (still 720).
     pub height: u32,
+    /// Physical RGBA buffer (`pixel_width * pixel_height * 4`).
     pub rgba: Vec<u8>,
     /// When true, blending preserves straight (non-premultiplied) alpha, so
     /// drawings on a transparent canvas become a composable RGBA layer.
     alpha_layer: bool,
+    pixel_width: u32,
+    pixel_height: u32,
+    scale: f32,
 }
 
 impl Canvas {
     pub fn from_rgba(width: u32, height: u32, rgba: Vec<u8>) -> Self {
-        assert_eq!(rgba.len(), width as usize * height as usize * 4);
+        Self::from_rgba_scaled(width, height, 1.0, rgba)
+    }
+
+    /// Build a canvas whose logical layout is `width x height` but whose
+    /// backing buffer is `scale` times larger (1.0 = 720p, 1.5 = 1080p).
+    pub fn from_rgba_scaled(width: u32, height: u32, scale: f32, rgba: Vec<u8>) -> Self {
+        let (pixel_width, pixel_height) = scaled_size(width, height, scale);
+        assert_eq!(
+            rgba.len(),
+            pixel_width as usize * pixel_height as usize * 4,
+            "canvas rgba buffer must match scaled pixel size"
+        );
         Canvas {
             width,
             height,
             rgba,
             alpha_layer: false,
+            pixel_width,
+            pixel_height,
+            scale,
         }
     }
 
     pub fn new(width: u32, height: u32, color: [u8; 4]) -> Self {
-        let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
-        for _ in 0..(width as usize * height as usize) {
+        Self::new_scaled(width, height, 1.0, color)
+    }
+
+    pub fn new_scaled(width: u32, height: u32, scale: f32, color: [u8; 4]) -> Self {
+        let (pixel_width, pixel_height) = scaled_size(width, height, scale);
+        let mut rgba = Vec::with_capacity(pixel_width as usize * pixel_height as usize * 4);
+        for _ in 0..(pixel_width as usize * pixel_height as usize) {
             rgba.extend_from_slice(&color);
         }
         Canvas {
@@ -35,29 +65,63 @@ impl Canvas {
             height,
             rgba,
             alpha_layer: false,
+            pixel_width,
+            pixel_height,
+            scale,
         }
     }
 
     /// Transparent layer canvas for host transition sprites (launch/exit).
     pub fn new_layer(width: u32, height: u32) -> Self {
+        Self::new_layer_scaled(width, height, 1.0)
+    }
+
+    pub fn new_layer_scaled(width: u32, height: u32, scale: f32) -> Self {
+        let (pixel_width, pixel_height) = scaled_size(width, height, scale);
         Canvas {
             width,
             height,
-            rgba: vec![0u8; width as usize * height as usize * 4],
+            rgba: vec![0u8; pixel_width as usize * pixel_height as usize * 4],
             alpha_layer: true,
+            pixel_width,
+            pixel_height,
+            scale,
         }
+    }
+
+    #[inline]
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    #[inline]
+    pub fn pixel_width(&self) -> u32 {
+        self.pixel_width
+    }
+
+    #[inline]
+    pub fn pixel_height(&self) -> u32 {
+        self.pixel_height
     }
 
     pub fn into_rgba(self) -> Vec<u8> {
         self.rgba
     }
 
+    /// Blend one physical pixel.  Drawing primitives take logical coordinates
+    /// and convert internally; only text rasterisation and a few pre-baked
+    /// gradient builders call this directly.
     #[inline]
     pub fn blend_pixel(&mut self, x: i32, y: i32, r: u8, g: u8, b: u8, a: u8) {
-        if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 || a == 0 {
+        if x < 0
+            || y < 0
+            || x >= self.pixel_width as i32
+            || y >= self.pixel_height as i32
+            || a == 0
+        {
             return;
         }
-        let idx = ((y as u32 * self.width + x as u32) * 4) as usize;
+        let idx = ((y as u32 * self.pixel_width + x as u32) * 4) as usize;
         let dst = &mut self.rgba[idx..idx + 4];
         if a == 255 {
             dst[0] = r;
@@ -98,10 +162,12 @@ impl Canvas {
     }
 
     pub fn fill_rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: [u8; 4]) {
+        let s = self.scale;
+        let (x, y, w, h) = (x * s, y * s, w * s, h * s);
         let x0 = (x.floor() as i32).max(0);
         let y0 = (y.floor() as i32).max(0);
-        let x1 = ((x + w).ceil() as i32).min(self.width as i32);
-        let y1 = ((y + h).ceil() as i32).min(self.height as i32);
+        let x1 = ((x + w).ceil() as i32).min(self.pixel_width as i32);
+        let y1 = ((y + h).ceil() as i32).min(self.pixel_height as i32);
         for py in y0..y1 {
             for px in x0..x1 {
                 let dx0 = x - px as f32;
@@ -134,10 +200,12 @@ impl Canvas {
         if w <= 0.0 || h <= 0.0 {
             return;
         }
+        let s = self.scale;
+        let (x, y, w, h) = (x * s, y * s, w * s, h * s);
         let x0 = (x.floor() as i32).max(0);
-        let x1 = ((x + w).ceil() as i32).min(self.width as i32);
+        let x1 = ((x + w).ceil() as i32).min(self.pixel_width as i32);
         let y0 = (y.floor() as i32).max(0);
-        let y1 = ((y + h).ceil() as i32).min(self.height as i32);
+        let y1 = ((y + h).ceil() as i32).min(self.pixel_height as i32);
         for px in x0..x1 {
             let t = ((px as f32 + 0.5 - x) / w).clamp(0.0, 1.0);
             let r = lerp_u8(left[0], right[0], t);
@@ -162,10 +230,12 @@ impl Canvas {
         if w <= 0.0 || h <= 0.0 {
             return;
         }
+        let s = self.scale;
+        let (x, y, w, h) = (x * s, y * s, w * s, h * s);
         let x0 = (x.floor() as i32).max(0);
-        let x1 = ((x + w).ceil() as i32).min(self.width as i32);
+        let x1 = ((x + w).ceil() as i32).min(self.pixel_width as i32);
         let y0 = (y.floor() as i32).max(0);
-        let y1 = ((y + h).ceil() as i32).min(self.height as i32);
+        let y1 = ((y + h).ceil() as i32).min(self.pixel_height as i32);
         for py in y0..y1 {
             let t = ((py as f32 + 0.5 - y) / h).clamp(0.0, 1.0);
             let r = lerp_u8(top[0], bottom[0], t);
@@ -187,11 +257,13 @@ impl Canvas {
         radius: f32,
         color: [u8; 4],
     ) {
+        let s = self.scale;
+        let (x, y, w, h, radius) = (x * s, y * s, w * s, h * s, radius * s);
         let r = radius.min(w / 2.0).min(h / 2.0).max(0.0);
         let x0 = (x.floor() as i32 - 1).max(0);
         let y0 = (y.floor() as i32 - 1).max(0);
-        let x1 = ((x + w).ceil() as i32 + 1).min(self.width as i32);
-        let y1 = ((y + h).ceil() as i32 + 1).min(self.height as i32);
+        let x1 = ((x + w).ceil() as i32 + 1).min(self.pixel_width as i32);
+        let y1 = ((y + h).ceil() as i32 + 1).min(self.pixel_height as i32);
         for py in y0..y1 {
             for px in x0..x1 {
                 let sdf = rounded_rect_sdf(px as f32 + 0.5, py as f32 + 0.5, x, y, w, h, r);
@@ -212,11 +284,20 @@ impl Canvas {
         thickness: f32,
         color: [u8; 4],
     ) {
+        let s = self.scale;
+        let (x, y, w, h, radius, thickness) = (
+            x * s,
+            y * s,
+            w * s,
+            h * s,
+            radius * s,
+            thickness * s,
+        );
         let r = radius.min(w / 2.0).min(h / 2.0).max(0.0);
         let x0 = (x.floor() as i32 - 1).max(0);
         let y0 = (y.floor() as i32 - 1).max(0);
-        let x1 = ((x + w).ceil() as i32 + 1).min(self.width as i32);
-        let y1 = ((y + h).ceil() as i32 + 1).min(self.height as i32);
+        let x1 = ((x + w).ceil() as i32 + 1).min(self.pixel_width as i32);
+        let y1 = ((y + h).ceil() as i32 + 1).min(self.pixel_height as i32);
         let ix = x + thickness;
         let iy = y + thickness;
         let iw = (w - thickness * 2.0).max(0.0);
@@ -237,10 +318,12 @@ impl Canvas {
     }
 
     pub fn fill_circle(&mut self, cx: f32, cy: f32, radius: f32, color: [u8; 4]) {
+        let s = self.scale;
+        let (cx, cy, radius) = (cx * s, cy * s, radius * s);
         let x0 = ((cx - radius).floor() as i32 - 1).max(0);
         let y0 = ((cy - radius).floor() as i32 - 1).max(0);
-        let x1 = ((cx + radius).ceil() as i32 + 1).min(self.width as i32);
-        let y1 = ((cy + radius).ceil() as i32 + 1).min(self.height as i32);
+        let x1 = ((cx + radius).ceil() as i32 + 1).min(self.pixel_width as i32);
+        let y1 = ((cy + radius).ceil() as i32 + 1).min(self.pixel_height as i32);
         for py in y0..y1 {
             for px in x0..x1 {
                 let dx = px as f32 + 0.5 - cx;
@@ -252,11 +335,13 @@ impl Canvas {
     }
 
     pub fn stroke_circle(&mut self, cx: f32, cy: f32, radius: f32, thickness: f32, color: [u8; 4]) {
+        let s = self.scale;
+        let (cx, cy, radius, thickness) = (cx * s, cy * s, radius * s, thickness * s);
         let outer = radius + thickness / 2.0;
         let x0 = ((cx - outer).floor() as i32 - 1).max(0);
         let y0 = ((cy - outer).floor() as i32 - 1).max(0);
-        let x1 = ((cx + outer).ceil() as i32 + 1).min(self.width as i32);
-        let y1 = ((cy + outer).ceil() as i32 + 1).min(self.height as i32);
+        let x1 = ((cx + outer).ceil() as i32 + 1).min(self.pixel_width as i32);
+        let y1 = ((cy + outer).ceil() as i32 + 1).min(self.pixel_height as i32);
         for py in y0..y1 {
             for px in x0..x1 {
                 let dx = px as f32 + 0.5 - cx;
@@ -277,6 +362,9 @@ impl Canvas {
         thickness: f32,
         color: [u8; 4],
     ) {
+        let s = self.scale;
+        let (x1, y1, x2, y2, thickness) =
+            (x1 * s, y1 * s, x2 * s, y2 * s, thickness * s);
         let half = thickness / 2.0;
         let min_x = (x1.min(x2) - half - 1.0).floor() as i32;
         let max_x = (x1.max(x2) + half + 1.0).ceil() as i32;
@@ -285,8 +373,8 @@ impl Canvas {
         let vx = x2 - x1;
         let vy = y2 - y1;
         let len2 = vx * vx + vy * vy;
-        for py in min_y.max(0)..max_y.min(self.height as i32) {
-            for px in min_x.max(0)..max_x.min(self.width as i32) {
+        for py in min_y.max(0)..max_y.min(self.pixel_height as i32) {
+            for px in min_x.max(0)..max_x.min(self.pixel_width as i32) {
                 let x = px as f32 + 0.5;
                 let y = py as f32 + 0.5;
                 let t = if len2 <= f32::EPSILON {
@@ -307,19 +395,21 @@ impl Canvas {
         if points.len() < 3 {
             return;
         }
-        let min_x = points.iter().map(|p| p.0).fold(f32::MAX, f32::min).floor() as i32;
-        let max_x = points.iter().map(|p| p.0).fold(f32::MIN, f32::max).ceil() as i32;
-        let min_y = points.iter().map(|p| p.1).fold(f32::MAX, f32::min).floor() as i32;
-        let max_y = points.iter().map(|p| p.1).fold(f32::MIN, f32::max).ceil() as i32;
-        for py in min_y.max(0)..max_y.min(self.height as i32) {
-            for px in min_x.max(0)..max_x.min(self.width as i32) {
+        let s = self.scale;
+        let scaled: Vec<(f32, f32)> = points.iter().map(|&(x, y)| (x * s, y * s)).collect();
+        let min_x = scaled.iter().map(|p| p.0).fold(f32::MAX, f32::min).floor() as i32;
+        let max_x = scaled.iter().map(|p| p.0).fold(f32::MIN, f32::max).ceil() as i32;
+        let min_y = scaled.iter().map(|p| p.1).fold(f32::MAX, f32::min).floor() as i32;
+        let max_y = scaled.iter().map(|p| p.1).fold(f32::MIN, f32::max).ceil() as i32;
+        for py in min_y.max(0)..max_y.min(self.pixel_height as i32) {
+            for px in min_x.max(0)..max_x.min(self.pixel_width as i32) {
                 let x = px as f32 + 0.5;
                 let y = py as f32 + 0.5;
                 let mut inside = false;
-                let mut j = points.len() - 1;
-                for i in 0..points.len() {
-                    let (xi, yi) = points[i];
-                    let (xj, yj) = points[j];
+                let mut j = scaled.len() - 1;
+                for i in 0..scaled.len() {
+                    let (xi, yi) = scaled[i];
+                    let (xj, yj) = scaled[j];
                     if ((yi > y) != (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi) {
                         inside = !inside;
                     }
@@ -346,11 +436,13 @@ impl Canvas {
         if img.width == 0 || img.height == 0 || w <= 0.0 || h <= 0.0 {
             return;
         }
+        let s = self.scale;
+        let (x, y, w, h, radius) = (x * s, y * s, w * s, h * s, radius * s);
         let r = radius.min(w / 2.0).min(h / 2.0).max(0.0);
         let x0 = (x.floor() as i32).max(0);
         let y0 = (y.floor() as i32).max(0);
-        let x1 = ((x + w).ceil() as i32).min(self.width as i32);
-        let y1 = ((y + h).ceil() as i32).min(self.height as i32);
+        let x1 = ((x + w).ceil() as i32).min(self.pixel_width as i32);
+        let y1 = ((y + h).ceil() as i32).min(self.pixel_height as i32);
         // Source square crop matching CSS object-fit: cover.
         let src_side = img.width.min(img.height) as f32;
         let src_x = (img.width as f32 - src_side) / 2.0;
@@ -414,11 +506,13 @@ impl Canvas {
         top: [u8; 4],
         bottom: [u8; 4],
     ) {
+        let s = self.scale;
+        let (x, y, w, h, radius) = (x * s, y * s, w * s, h * s, radius * s);
         let r = radius.min(w / 2.0).min(h / 2.0).max(0.0);
         let x0 = (x.floor() as i32).max(0);
         let y0 = (y.floor() as i32).max(0);
-        let x1 = ((x + w).ceil() as i32).min(self.width as i32);
-        let y1 = ((y + h).ceil() as i32).min(self.height as i32);
+        let x1 = ((x + w).ceil() as i32).min(self.pixel_width as i32);
+        let y1 = ((y + h).ceil() as i32).min(self.pixel_height as i32);
         for py in y0..y1 {
             let t = ((py as f32 + 0.5 - y) / h).clamp(0.0, 1.0);
             let r_c = lerp_u8(top[0], bottom[0], t);
@@ -435,6 +529,13 @@ impl Canvas {
             }
         }
     }
+}
+
+fn scaled_size(width: u32, height: u32, scale: f32) -> (u32, u32) {
+    (
+        ((width as f32 * scale).round() as u32).max(1),
+        ((height as f32 * scale).round() as u32).max(1),
+    )
 }
 
 pub fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
@@ -524,5 +625,18 @@ mod tests {
         c.blend_pixel(0, 0, 200, 100, 50, 128);
         assert_eq!(c.rgba[3], 255);
         assert!(c.rgba[0] > 90 && c.rgba[0] < 120);
+    }
+
+    #[test]
+    fn scaled_canvas_keeps_logical_size_and_doubles_backing_pixels() {
+        let mut c = Canvas::new_scaled(16, 9, 1.5, [0, 0, 0, 255]);
+        assert_eq!((c.width, c.height), (16, 9));
+        assert_eq!((c.pixel_width(), c.pixel_height()), (24, 14));
+        assert_eq!(c.rgba.len(), 24 * 14 * 4);
+        c.fill_rect(0.0, 0.0, 8.0, 4.5, [255, 255, 255, 255]);
+        // Logical (7,4) maps inside the physical top-left half (10,5).
+        assert!(c.rgba[(5 * 24 + 10) * 4] > 250);
+        // Logical (8,0) maps outside the filled rect.
+        assert_eq!(c.rgba[(1 * 24 + 12) * 4], 0);
     }
 }

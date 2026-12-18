@@ -113,6 +113,8 @@ fn layer_from_canvas(canvas: Canvas) -> Layer {
     Layer {
         width: canvas.width,
         height: canvas.height,
+        pixel_width: canvas.pixel_width(),
+        pixel_height: canvas.pixel_height(),
         rgba: canvas.into_rgba(),
     }
 }
@@ -393,21 +395,23 @@ pub fn frame_for_session(session: &HostSession) -> Option<ShelfAnimFrame> {
 // Layer assets for the GPU compositor
 // ---------------------------------------------------------------------------
 
-pub fn build_common_assets() -> ShelfCommonAssets {
+pub fn build_common_assets(scale: f32) -> ShelfCommonAssets {
     // Right-edge shelf fade (#12161d) matching render::draw_shelf.
     let fade_w = 150u32;
     let fade_h = 362u32;
-    let mut fade = vec![0u8; (fade_w * fade_h * 4) as usize];
-    for x in 0..fade_w {
-        let t = x as f32 / (fade_w - 1) as f32;
+    let fade_pw = (fade_w as f32 * scale).round().max(1.0) as u32;
+    let fade_ph = (fade_h as f32 * scale).round().max(1.0) as u32;
+    let mut fade = vec![0u8; (fade_pw * fade_ph * 4) as usize];
+    for px in 0..fade_pw {
+        let t = px as f32 / (fade_pw - 1).max(1) as f32;
         let a = if t < 0.62 {
             (t / 0.62) * 0.86
         } else {
             0.86 + ((t - 0.62) / 0.38) * 0.14
         };
         let alpha = (a * 255.0).round() as u8;
-        for y in 0..fade_h {
-            let i = ((y * fade_w + x) * 4) as usize;
+        for py in 0..fade_ph {
+            let i = ((py * fade_pw + px) * 4) as usize;
             fade[i] = 18;
             fade[i + 1] = 22;
             fade[i + 2] = 29;
@@ -417,25 +421,25 @@ pub fn build_common_assets() -> ShelfCommonAssets {
 
     // Selected card shadow (28 px pad around a 304 px cover so the bottom
     // falloff at y+330 is not clipped).
-    let mut shadow_c = Canvas::new_layer(360, 360);
+    let mut shadow_c = Canvas::new_layer_scaled(360, 360, scale);
     shadow_c.fill_rounded_rect(25.0, 36.0, 310.0, 314.0, 27.0, [0, 0, 0, 70]);
     shadow_c.fill_rounded_rect(28.0, 46.0, 304.0, 312.0, 24.0, [0, 0, 0, 100]);
 
     // Cyan glow at max pulse alpha (host_dock scales it between 26 and 44).
-    let mut glow_c = Canvas::new_layer(360, 360);
+    let mut glow_c = Canvas::new_layer_scaled(360, 360, scale);
     glow_c.fill_rounded_rect(21.0, 21.0, 318.0, 318.0, 31.0, [53, 208, 224, 44]);
 
     // White selected focus ring (310x310 = 304 cover + 3 px outside each side).
-    let mut ring_c = Canvas::new_layer(310, 310);
+    let mut ring_c = Canvas::new_layer_scaled(310, 310, scale);
     ring_c.stroke_rounded_rect(0.0, 0.0, 310.0, 310.0, 27.0, 3.0, [246, 249, 252, 240]);
 
     // Neighbour dim + 1 px border, faded with (1 - focus).
-    let mut dim_c = Canvas::new_layer(304, 304);
+    let mut dim_c = Canvas::new_layer_scaled(304, 304, scale);
     dim_c.fill_rounded_rect(0.0, 0.0, 304.0, 304.0, 24.0, [18, 22, 29, 18]);
     dim_c.stroke_rounded_rect(0.0, 0.0, 304.0, 304.0, 24.0, 1.0, [255, 255, 255, 36]);
 
     // Bottom gradient overlay baked once (selected 58 vs neighbour 42).
-    let mut grad_c = Canvas::new_layer(304, 304);
+    let mut grad_c = Canvas::new_layer_scaled(304, 304, scale);
     grad_c.overlay_gradient_rounded(
         0.0,
         0.0,
@@ -446,13 +450,15 @@ pub fn build_common_assets() -> ShelfCommonAssets {
         [7, 10, 16, 48],
     );
 
-    let mut pill_c = Canvas::new_layer(30, 7);
+    let mut pill_c = Canvas::new_layer_scaled(30, 7, scale);
     pill_c.fill_rounded_rect(0.0, 0.0, 30.0, 7.0, 3.5, CYAN);
 
     ShelfCommonAssets {
         fade: Layer {
             width: fade_w,
             height: fade_h,
+            pixel_width: fade_pw,
+            pixel_height: fade_ph,
             rgba: fade,
         },
         shadow: layer_from_canvas(shadow_c),
@@ -464,10 +470,10 @@ pub fn build_common_assets() -> ShelfCommonAssets {
     }
 }
 
-pub fn build_pager_dots_layer(count: usize) -> Layer {
+pub fn build_pager_dots_layer(count: usize, scale: f32) -> Layer {
     let count = count.max(1) as u32;
     let w = (PAGER_PITCH as u32) * count - 7;
-    let mut c = Canvas::new_layer(w.max(7), 7);
+    let mut c = Canvas::new_layer_scaled(w.max(7), 7, scale);
     for j in 0..count {
         c.fill_circle(3.5 + j as f32 * PAGER_PITCH, 3.5, 3.5, [255, 255, 255, 56]);
     }
@@ -492,7 +498,7 @@ pub fn build_cover_layer(session: &mut HostSession, idx: usize) -> Option<Layer>
         }
     }
     // Placeholder cover (same two-character initial card as the desktop).
-    let mut c = Canvas::new_layer(304, 304);
+    let mut c = Canvas::new_layer_scaled(304, 304, session.scale());
     render::draw_placeholder(
         &mut c,
         &mut session.text,
@@ -547,6 +553,8 @@ fn build_masked_cover(rgba: &[u8], w: u32, h: u32) -> Layer {
     Layer {
         width: side,
         height: side,
+        pixel_width: side,
+        pixel_height: side,
         rgba: out,
     }
 }
@@ -556,8 +564,9 @@ pub fn build_title_layer(session: &mut HostSession, idx: usize, now_secs: u64) -
     let game = session.library.games().get(idx)?.clone();
     let core_name = session.library.current_core(&game.stem).name;
     let utc_offset_min = session.library.utc_offset_min;
+    let scale = session.scale();
     let text = &mut session.text;
-    let mut c = Canvas::new_layer(1024, 84);
+    let mut c = Canvas::new_layer_scaled(1024, 84, scale);
 
     let title = text.fit(&game.title, 35.0, 900.0);
     let title_w = text.measure(&title, 35.0);
@@ -605,7 +614,8 @@ pub fn build_title_layer(session: &mut HostSession, idx: usize, now_secs: u64) -
 }
 
 pub fn render_shelf_base(session: &mut HostSession, ctx: &RenderContext<'_>) -> Vec<u8> {
-    let mut canvas = Canvas::from_rgba(WIDTH, HEIGHT, session.background.clone());
+    let scale = session.scale();
+    let mut canvas = Canvas::from_rgba_scaled(WIDTH, HEIGHT, scale, session.background.clone());
     let target_label = render::target_label(ctx.target);
     let clock = clock_text(ctx.now_secs, session.library.utc_offset_min);
     render::draw_topbar(&mut canvas, &mut session.text, &target_label, &clock, ctx);

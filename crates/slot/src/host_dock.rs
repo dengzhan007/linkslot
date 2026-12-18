@@ -16,6 +16,7 @@
 #![cfg(unix)]
 
 use std::collections::HashMap;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -36,7 +37,8 @@ use slot_host::ui::transition::{
     HostTransitionAssets, Layer, BAND_H, COVER_PAD, COVER_SIZE, LAUNCH_RECT, PROGRESS_W,
     PULSE_PAD, PULSE_SIZE, SHEEN_H, SHEEN_W, SPINNER_SIZE,
 };
-use slot_host::ui::{Button, HostSession, SettingsPage};
+use slot_host::ui::library::HostPlatform;
+use slot_host::ui::{Button, HostResolution, HostSession, SettingsPage};
 use slot_input::{Btn, InputSource, RawEvent, SourceEvent};
 use slot_power::DevicePlatform;
 
@@ -167,6 +169,29 @@ fn resolve_root(opts: &HostOptions) -> PathBuf {
     }
 }
 
+fn saved_resolution_path(root: &Path) -> PathBuf {
+    root.join("linkSlot/Metadata/host_resolution")
+}
+
+/// Read the persisted host output preference (`720p` by default).
+fn load_saved_resolution(root: &Path) -> HostResolution {
+    fs::read_to_string(saved_resolution_path(root))
+        .ok()
+        .and_then(|text| HostResolution::parse(&text))
+        .unwrap_or(HostResolution::P720)
+}
+
+/// Persist the selected host output resolution for the next `--host` launch.
+fn save_saved_resolution(root: &Path, resolution: HostResolution) -> Result<(), String> {
+    let path = saved_resolution_path(root);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    }
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, format!("{}\n", resolution.as_str())).map_err(|err| err.to_string())?;
+    fs::rename(&tmp, &path).map_err(|err| err.to_string())
+}
+
 fn install_panic_restore(paths: &Paths) {
     let prev = std::panic::take_hook();
     let panic_paths = paths.clone();
@@ -220,25 +245,93 @@ pub fn run_host(args: &[String]) -> i32 {
     install_panic_restore(&paths);
     slot::boot_time::mark("host display ready");
 
-    let outcome = match open_surface(egl_libs) {
-        Ok(mut surface) => {
-            // Lock host-mode presentation to HDMI vblank.  Without this the
-            // fbdev EGL swap can flip mid-scanout and tear during transitions
-            // and gameplay; hand-held mode keeps its existing pacing.
-            surface.set_vblank_sync(true);
-            eprintln!("slot: host: vblank-locked presentation enabled");
-            slot::boot_time::mark("host surface");
-            let window = surface.window_size();
+    // 720p is the safe default; users can opt into native 1080p from the
+    // host M menu and the preference is remembered for the next launch.
+    let mut resolution = if opts.ui == "testcard" {
+        HostResolution::P720
+    } else {
+        load_saved_resolution(&root)
+    };
+    if resolution != HostResolution::P720 {
+        let target = resolution.fb_size();
+        if let Err(err) = host.set_host_fb(&mut dev, &paths, &mut reporter, target) {
             eprintln!(
-                "slot: host: EGL surface {}x{} on {} (target {})",
-                window.0, window.1, paths.run_dir.display(), host.target
+                "slot: host: saved {} output unavailable ({err}); using 720P",
+                resolution.label()
             );
-            run_host_loop(&host, &mut dev, &paths, &mut surface, &root, &opts)
+            resolution = HostResolution::P720;
         }
-        Err(err) => {
-            eprintln!("slot: host: EGL/fbdev surface unavailable: {err}");
-            "surface_failed".to_string()
+    }
+
+    let mut resume: Option<(HostPlatform, String)> = None;
+    let mut pending_egl = egl_libs;
+    let outcome = loop {
+        let mut surface = match open_surface(pending_egl.take()) {
+            Ok(surface) => surface,
+            Err(err) => {
+                eprintln!("slot: host: EGL/fbdev surface unavailable: {err}");
+                break "surface_failed".to_string();
+            }
+        };
+        // Lock host-mode presentation to HDMI vblank.  Without this the
+        // fbdev EGL swap can flip mid-scanout and tear during transitions
+        // and gameplay; hand-held mode keeps its existing pacing.
+        surface.set_vblank_sync(true);
+        eprintln!("slot: host: vblank-locked presentation enabled");
+        slot::boot_time::mark("host surface");
+        let window = surface.window_size();
+        eprintln!(
+            "slot: host: EGL surface {}x{} on {} (target {} resolution {})",
+            window.0,
+            window.1,
+            paths.run_dir.display(),
+            host.target,
+            resolution.label()
+        );
+        let exit = run_host_loop(
+            &host,
+            &mut dev,
+            &paths,
+            &mut surface,
+            &root,
+            &opts,
+            resolution,
+            resume.take(),
+        );
+        drop(surface);
+
+        if let Some(target) = exit.switch_to {
+            // Start loading EGL again while fb0 is resized and re-committed.
+            let spawned = std::thread::Builder::new()
+                .name("slot-egl-libs".into())
+                .spawn(slot_gfx::EglLibs::load)
+                .ok();
+            match host.set_host_fb(&mut dev, &paths, &mut reporter, target.fb_size()) {
+                Ok(()) => {
+                    resolution = target;
+                    if let Err(err) = save_saved_resolution(&root, resolution) {
+                        eprintln!("slot: host: could not persist {} preference: {err}", resolution.label());
+                    }
+                    eprintln!(
+                        "slot: host: switched output to {} ({}x{})",
+                        resolution.label(),
+                        resolution.fb_size().0,
+                        resolution.fb_size().1
+                    );
+                }
+                Err(err) => {
+                    eprintln!(
+                        "slot: host: switch to {} failed ({err}); staying on {}",
+                        target.label(),
+                        resolution.label()
+                    );
+                }
+            }
+            resume = exit.resume;
+            pending_egl = spawned;
+            continue;
         }
+        break exit.outcome;
     };
     slot::boot_time::mark("host loop done");
     eprintln!("slot: host: leaving host mode ({outcome})");
@@ -299,35 +392,105 @@ struct Fade {
     from: Option<usize>,
 }
 
+/// Map a logical 1280x720 draw command into the physical presenter canvas.
+fn scale_draw(draw: &Draw, s: f32) -> Draw {
+    match *draw {
+        Draw::Rect {
+            x,
+            y,
+            w,
+            h,
+            colour,
+        } => Draw::Rect {
+            x: x * s,
+            y: y * s,
+            w: w * s,
+            h: h * s,
+            colour,
+        },
+        Draw::Tex {
+            x,
+            y,
+            w,
+            h,
+            tex,
+            alpha,
+        } => Draw::Tex {
+            x: x * s,
+            y: y * s,
+            w: w * s,
+            h: h * s,
+            tex,
+            alpha,
+        },
+        Draw::Turned {
+            x,
+            y,
+            w,
+            h,
+            tex,
+            alpha,
+            turn,
+        } => Draw::Turned {
+            x: x * s,
+            y: y * s,
+            w: w * s,
+            h: h * s,
+            tex,
+            alpha,
+            turn,
+        },
+        // Host scenes never emit the frontend-only Game/Glow/Shot variants;
+        // keep them pass-through so future variants don't break the build.
+        other => other,
+    }
+}
+
 struct HostPresenter {
     comp: Compositor,
     tex: [TexId; 2],
     current: usize,
     fade: Option<Fade>,
     has_frame: bool,
+    /// Physical/logical scale: 1.0 at 720p, 1.5 at 1080p.
+    scale: f32,
+    physical_w: u32,
+    physical_h: u32,
 }
 
 impl HostPresenter {
     fn new(surface: &FbdevSurface) -> Result<Self, String> {
-        let canvas = Canvas::new(HOST_W, HOST_H, Class::Wide);
+        let window = surface.window_size();
+        let scale = window.0 as f32 / HOST_W as f32;
+        // The presenter's compositor canvas matches the physical fb0 so the
+        // final blit is 1:1; logical 1280x720 draw lists are scaled below.
+        let canvas = Canvas::new(window.0, window.1, Class::Wide);
         let mut comp = Compositor::new(surface, canvas).map_err(|e| e.to_string())?;
-        let black = vec![0u8; (HOST_W * HOST_H * 4) as usize];
-        let a = comp.create_texture(HOST_W, HOST_H, &black);
-        let b = comp.create_texture(HOST_W, HOST_H, &black);
+        let black = vec![0u8; (window.0 * window.1 * 4) as usize];
+        let a = comp.create_texture(window.0, window.1, &black);
+        let b = comp.create_texture(window.0, window.1, &black);
         Ok(HostPresenter {
             comp,
             tex: [a, b],
             current: 0,
             fade: None,
             has_frame: false,
+            scale,
+            physical_w: window.0,
+            physical_h: window.1,
         })
     }
 
-    /// Upload a newly rendered 1280x720 RGBA frame and start a transition
-    /// from the previous frame (or from black on the first frame).
+    fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    /// Upload a newly rendered RGBA frame (1280x720 @ 720p, 1920x1080 @
+    /// 1080p) and start a transition from the previous frame.
     fn publish(&mut self, rgba: &[u8], duration: Duration) {
         let next = 1 - self.current;
-        self.comp.update_texture(self.tex[next], HOST_W, HOST_H, rgba);
+        self.comp
+            .update_texture(self.tex[next], self.physical_w, self.physical_h, rgba);
         let now = Instant::now();
         if !self.has_frame {
             self.has_frame = true;
@@ -379,8 +542,12 @@ impl HostPresenter {
     /// scenes) through the presenter's own compositor.
     fn draw_scene(&mut self, surface: &mut FbdevSurface, draws: &[Draw]) {
         let window = surface.window_size();
+        let mapped: Vec<Draw> = draws
+            .iter()
+            .map(|draw| scale_draw(draw, self.scale))
+            .collect();
         self.comp.begin_frame();
-        self.comp.draw_list(draws);
+        self.comp.draw_list(&mapped);
         self.comp.end_frame(window);
     }
 
@@ -399,11 +566,13 @@ impl HostPresenter {
             }
             None => (None, 1.0),
         };
+        let pw = self.physical_w as f32;
+        let ph = self.physical_h as f32;
         let full = Draw::Tex {
             x: 0.0,
             y: 0.0,
-            w: HOST_W as f32,
-            h: HOST_H as f32,
+            w: pw,
+            h: ph,
             tex: self.tex[self.current],
             alpha: 1.0,
         };
@@ -414,8 +583,8 @@ impl HostPresenter {
             let old_draw = Draw::Tex {
                 x: 0.0,
                 y: 0.0,
-                w: HOST_W as f32,
-                h: HOST_H as f32,
+                w: pw,
+                h: ph,
                 tex: self.tex[old],
                 alpha: 1.0 - alpha,
             };
@@ -424,15 +593,15 @@ impl HostPresenter {
             let black = Draw::Rect {
                 x: 0.0,
                 y: 0.0,
-                w: HOST_W as f32,
-                h: HOST_H as f32,
+                w: pw,
+                h: ph,
                 colour: [0.0, 0.0, 0.0, 1.0],
             };
             let first = Draw::Tex {
                 x: 0.0,
                 y: 0.0,
-                w: HOST_W as f32,
-                h: HOST_H as f32,
+                w: pw,
+                h: ph,
                 tex: self.tex[self.current],
                 alpha,
             };
@@ -523,7 +692,7 @@ impl ShelfFx {
 }
 
 fn upload_layer(presenter: &mut HostPresenter, layer: &Layer) -> (TexId, u32, u32) {
-    let id = presenter.upload_rgba(layer.width, layer.height, &layer.rgba);
+    let id = presenter.upload_rgba(layer.pixel_width, layer.pixel_height, &layer.rgba);
     (id, layer.width, layer.height)
 }
 
@@ -532,15 +701,18 @@ impl ShelfFx {
         if let Some(common) = self.common {
             return common;
         }
-        let assets = shelf_anim::build_common_assets();
+        let assets = shelf_anim::build_common_assets(presenter.scale());
+        let upload = |presenter: &mut HostPresenter, layer: &Layer| {
+            presenter.upload_rgba(layer.pixel_width, layer.pixel_height, &layer.rgba)
+        };
         let common = ShelfCommonTex {
-            shadow: presenter.upload_rgba(assets.shadow.width, assets.shadow.height, &assets.shadow.rgba),
-            glow: presenter.upload_rgba(assets.glow.width, assets.glow.height, &assets.glow.rgba),
-            ring: presenter.upload_rgba(assets.ring.width, assets.ring.height, &assets.ring.rgba),
-            dim: presenter.upload_rgba(assets.dim.width, assets.dim.height, &assets.dim.rgba),
-            grad: presenter.upload_rgba(assets.grad.width, assets.grad.height, &assets.grad.rgba),
-            fade: presenter.upload_rgba(assets.fade.width, assets.fade.height, &assets.fade.rgba),
-            pill: presenter.upload_rgba(assets.pill.width, assets.pill.height, &assets.pill.rgba),
+            shadow: upload(presenter, &assets.shadow),
+            glow: upload(presenter, &assets.glow),
+            ring: upload(presenter, &assets.ring),
+            dim: upload(presenter, &assets.dim),
+            grad: upload(presenter, &assets.grad),
+            fade: upload(presenter, &assets.fade),
+            pill: upload(presenter, &assets.pill),
         };
         self.common = Some(common);
         common
@@ -555,7 +727,7 @@ impl ShelfFx {
         }
         self.evict_oldest_cover(presenter);
         let layer = session.shelf_cover_layer(idx)?;
-        let id = presenter.upload_rgba(layer.width, layer.height, &layer.rgba);
+        let id = presenter.upload_rgba(layer.pixel_width, layer.pixel_height, &layer.rgba);
         self.covers.insert(key, (id, tick));
         Some(id)
     }
@@ -575,7 +747,11 @@ impl ShelfFx {
         }
         self.evict_oldest_title(presenter);
         let layer = session.shelf_title_layer(idx, now_secs)?;
-        let id = presenter.upload_rgba(layer.layer.width, layer.layer.height, &layer.layer.rgba);
+        let id = presenter.upload_rgba(
+            layer.layer.pixel_width,
+            layer.layer.pixel_height,
+            &layer.layer.rgba,
+        );
         let hit = (id, layer.layer.width, layer.layer.height);
         self.titles.insert(key, (id, hit.1, hit.2, tick));
         Some(hit)
@@ -585,7 +761,7 @@ impl ShelfFx {
         if let Some(hit) = self.dots.get(&count) {
             return *hit;
         }
-        let layer = shelf_anim::build_pager_dots_layer(count);
+        let layer = shelf_anim::build_pager_dots_layer(count, presenter.scale());
         let hit = upload_layer(presenter, &layer);
         self.dots.insert(count, hit);
         hit
@@ -621,12 +797,14 @@ impl ShelfFx {
             input_connected: true,
         };
         let rgba = session.render_shelf_base(&ctx);
+        let pw = presenter.physical_w;
+        let ph = presenter.physical_h;
         let id = if let Some((id, _)) = self.base.as_ref() {
             let id = *id;
-            presenter.update_rgba(id, HOST_W, HOST_H, &rgba);
+            presenter.update_rgba(id, pw, ph, &rgba);
             id
         } else {
-            presenter.upload_rgba(HOST_W, HOST_H, &rgba)
+            presenter.upload_rgba(pw, ph, &rgba)
         };
         self.base = Some((id, key));
         id
@@ -958,22 +1136,20 @@ impl TransitionTex {
         game_size: (u32, u32),
     ) -> Self {
         let upload = |presenter: &mut HostPresenter, layer: &Layer| {
-            let id = presenter.upload_rgba(layer.width, layer.height, &layer.rgba);
+            let id = presenter.upload_rgba(layer.pixel_width, layer.pixel_height, &layer.rgba);
             (id, layer.width as f32, layer.height as f32)
         };
-        let card = presenter.upload_rgba(HOST_W, HOST_H, &assets.card);
-        let cover = presenter.upload_rgba(assets.cover.width, assets.cover.height, &assets.cover.rgba);
+        let upload_tex = |presenter: &mut HostPresenter, layer: &Layer| {
+            presenter.upload_rgba(layer.pixel_width, layer.pixel_height, &layer.rgba)
+        };
+        let card = presenter.upload_rgba(presenter.physical_w, presenter.physical_h, &assets.card);
+        let cover = upload_tex(presenter, &assets.cover);
         let progress_tip = upload(presenter, &assets.progress_tip);
-        let sheen = presenter.upload_rgba(assets.sheen.width, assets.sheen.height, &assets.sheen.rgba);
-        let spinner =
-            presenter.upload_rgba(assets.spinner.width, assets.spinner.height, &assets.spinner.rgba);
-        let band = presenter.upload_rgba(assets.band.width, assets.band.height, &assets.band.rgba);
-        let vignette = presenter.upload_rgba(
-            assets.vignette.width,
-            assets.vignette.height,
-            &assets.vignette.rgba,
-        );
-        let pulse = presenter.upload_rgba(assets.pulse.width, assets.pulse.height, &assets.pulse.rgba);
+        let sheen = upload_tex(presenter, &assets.sheen);
+        let spinner = upload_tex(presenter, &assets.spinner);
+        let band = upload_tex(presenter, &assets.band);
+        let vignette = upload_tex(presenter, &assets.vignette);
+        let pulse = upload_tex(presenter, &assets.pulse);
         let pill_return = upload(presenter, &assets.pill_return);
         let pill_home = upload(presenter, &assets.pill_home);
         let pill_cancel = upload(presenter, &assets.pill_cancel);
@@ -1617,7 +1793,11 @@ fn begin_exit(
         let previous = session
             .as_ref()
             .map(|ui| (ui.platform(), ui.current_stem().map(str::to_string)));
-        match HostSession::load(root) {
+        let resolution = session
+            .as_ref()
+            .map(|ui| ui.resolution())
+            .unwrap_or(HostResolution::P720);
+        match HostSession::load_with_resolution(root, resolution) {
             Ok(mut loaded) => {
                 if let Some((platform, Some(stem))) = previous {
                     loaded.restore_selection(platform, &stem);
@@ -1630,7 +1810,7 @@ fn begin_exit(
 
     let desktop = match session.as_mut() {
         Some(ui) => render_desktop_rgba(ui, host, external_power),
-        None => vec![0u8; (HOST_W * HOST_H * 4) as usize],
+        None => vec![0u8; (window.0 * window.1 * 4) as usize],
     };
     presenter.publish(&desktop, Duration::ZERO);
 
@@ -1739,6 +1919,23 @@ fn accept_host_action(
     })
 }
 
+struct LoopExit {
+    outcome: String,
+    switch_to: Option<HostResolution>,
+    resume: Option<(HostPlatform, String)>,
+}
+
+impl LoopExit {
+    fn done(outcome: impl Into<String>) -> Self {
+        LoopExit {
+            outcome: outcome.into(),
+            switch_to: None,
+            resume: None,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run_host_loop(
     host: &ActiveHostSession,
     dev: &mut SystemDevice,
@@ -1746,13 +1943,15 @@ fn run_host_loop(
     surface: &mut FbdevSurface,
     root: &Path,
     opts: &HostOptions,
-) -> String {
+    resolution: HostResolution,
+    resume: Option<(HostPlatform, String)>,
+) -> LoopExit {
     let window = surface.window_size();
     let mut presenter = match HostPresenter::new(surface) {
         Ok(presenter) => presenter,
         Err(err) => {
             eprintln!("slot: host: presenter unavailable: {err}");
-            return "presenter_failed".into();
+            return LoopExit::done("presenter_failed");
         }
     };
     let mut input = DeviceInput::open(root);
@@ -1768,14 +1967,17 @@ fn run_host_loop(
     };
     let mut session: Option<HostSession> = None;
     if matches!(mode, Mode::Host) {
-        match HostSession::load(root) {
-            Ok(loaded) => {
-                eprintln!("slot: host: TV home UI loaded");
+        match HostSession::load_with_resolution(root, resolution) {
+            Ok(mut loaded) => {
+                if let Some((platform, stem)) = resume.as_ref() {
+                    loaded.restore_selection(*platform, stem);
+                }
+                eprintln!("slot: host: TV home UI loaded ({})", resolution.label());
                 session = Some(loaded);
             }
             Err(err) => {
                 eprintln!("slot: host: TV home UI unavailable: {err}");
-                return "ui_load_failed".into();
+                return LoopExit::done("ui_load_failed");
             }
         }
     }
@@ -1801,7 +2003,7 @@ fn run_host_loop(
                 Ok(image) => image.rgba,
                 Err(err) => {
                     eprintln!("slot: host: test card decode failed: {err}");
-                    return "testcard_failed".into();
+                    return LoopExit::done("testcard_failed");
                 }
             };
             presenter.publish(&rgba, FADE_STARTUP);
@@ -1816,6 +2018,8 @@ fn run_host_loop(
 
     let app_start = Instant::now();
     let mut outcome = String::from("normal");
+    let mut switch_to: Option<HostResolution> = None;
+    let mut resume_out: Option<(HostPlatform, String)> = None;
     'outer: loop {
         let now = Instant::now();
 
@@ -1882,6 +2086,7 @@ fn run_host_loop(
                 let mut fade = FADE_SELECT;
                 let mut launch_request: Option<slot_host::ui::ActionRequest> = None;
                 let mut settings_request: Option<SettingsPage> = None;
+                let mut switch_request: Option<HostResolution> = None;
                 let mono = app_start.elapsed().as_millis() as u64;
                 let raw_events = input.poll(mono);
                 for event in raw_events {
@@ -1907,6 +2112,13 @@ fn run_host_loop(
                         slot_host::ui::UiEffect::OpenSettings(page) => {
                             settings_request = Some(page);
                         }
+                        slot_host::ui::UiEffect::SwitchResolution(target) => {
+                            switch_request = Some(target);
+                            resume_out = Some((
+                                gba.platform(),
+                                gba.current_stem().map(str::to_string).unwrap_or_default(),
+                            ));
+                        }
                         slot_host::ui::UiEffect::Redraw => {
                             want_render = true;
                             fade = match button {
@@ -1928,9 +2140,14 @@ fn run_host_loop(
                             break 'outer;
                         }
                     }
-                    if launch_request.is_some() || settings_request.is_some() {
+                    if launch_request.is_some() || settings_request.is_some() || switch_request.is_some() {
                         break;
                     }
+                }
+                if let Some(target) = switch_request {
+                    switch_to = Some(target);
+                    outcome = "switch_resolution".into();
+                    break 'outer;
                 }
                 if let Some(request) = launch_request {
                     // A GPU-composited shelf frame leaves the presenter's full
@@ -2470,13 +2687,15 @@ fn run_host_loop(
                                     || g.quick_key.as_ref() != Some(&snapshot)
                                 {
                                     let frame = session.render_quick_menu(&snapshot);
+                                    let pw = presenter.physical_w;
+                                    let ph = presenter.physical_h;
                                     match g.quick_tex {
                                         Some(tex) => presenter.update_rgba(
-                                            tex, HOST_W, HOST_H, &frame,
+                                            tex, pw, ph, &frame,
                                         ),
                                         None => {
                                             g.quick_tex = Some(presenter.upload_rgba(
-                                                HOST_W, HOST_H, &frame,
+                                                pw, ph, &frame,
                                             ));
                                         }
                                     }
@@ -2592,5 +2811,9 @@ fn run_host_loop(
         g.frontend.shutdown();
     }
     slot::boot_time::mark("host game shutdown");
-    outcome
+    LoopExit {
+        outcome,
+        switch_to,
+        resume: resume_out,
+    }
 }
