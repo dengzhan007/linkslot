@@ -5,7 +5,7 @@ use crate::grade::blue_light_gain;
 use crate::pipeline::GamePass;
 use crate::quad::Quad;
 use crate::shaders::{BEZEL_FRAG, BLIT_FRAG, BLIT_VERT, TURN_VERT};
-use crate::surface::{blit_rect, GfxError, Surface};
+use crate::surface::{blit_rect, fill_rect, GfxError, Surface};
 
 pub const BACKDROP: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
@@ -28,6 +28,7 @@ pub struct Compositor {
     split: Option<f32>,
     gain: [f32; 3],
     shake: f32,
+    fill_window: bool,
     lift: f32,
     screen: f32,
     quad: Quad,
@@ -145,6 +146,7 @@ impl Compositor {
                 split: None,
                 gain: blue_light_gain(0),
                 shake: 0.0,
+                fill_window: false,
                 lift: 1.0,
                 screen: 0.0,
                 quad: Quad::new(),
@@ -381,6 +383,13 @@ impl Compositor {
         self.game.set_power(t);
     }
 
+    /// Host-game/TV output: allow fractional aspect-preserving scaling to the
+    /// HDMI framebuffer window (1280x720 window renders the 720x480 canvas as
+    /// 1080x720, filling TV height instead of a small centered 1x picture).
+    pub fn set_fill_window(&mut self, on: bool) {
+        self.fill_window = on;
+    }
+
     pub fn set_game_source_rect(&mut self, rect: [f32; 4]) {
         self.game.set_source_rect(rect);
     }
@@ -528,7 +537,11 @@ impl Compositor {
         // 原生画布：1:1 全屏，抬屏/断屏这些"4:3 遮罩"特效一律不参与。
         let native = self.canvas.is_native(window);
         let framed = !native && self.canvas.is_wide() && crate::bezel::framed(window);
-        let (x, mut y, w, h) = blit_rect(self.canvas, window, self.shake);
+        let (x, mut y, w, h) = if self.fill_window {
+            fill_rect(self.canvas, window, self.shake)
+        } else {
+            blit_rect(self.canvas, window, self.shake)
+        };
         let drop = if framed {
             crate::bezel::lifted_rect(window, self.lift).1
         } else {

@@ -330,13 +330,15 @@ pub enum QuickRow {
     PowerManage,
     /// 系统 → 维护与更新：导入整合包 / 重新扫描 / 插件管理 / 安装更新。
     Maintenance,
+    /// 系统设置 → 主机模式：切到电视上的 linkDock 主机界面。
+    HostMode,
     /// The link session page: who is on the other end, and start/stop.  This
     /// row is intentionally absent from QuickRow::ALL.
     SplitLink,
 }
 
 impl QuickRow {
-    pub const ALL: [QuickRow; 148] = [
+    pub const ALL: [QuickRow; 149] = [
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Screen,
@@ -479,6 +481,7 @@ impl QuickRow {
         QuickRow::LinkTransfer,
         QuickRow::PowerManage,
         QuickRow::Maintenance,
+        QuickRow::HostMode,
     ];
 
     pub const MAIN: [QuickRow; 6] = [
@@ -564,9 +567,10 @@ impl QuickRow {
         QuickRow::CpuPerfFc, QuickRow::CpuPerfSfc, QuickRow::CpuPerfMd,
         QuickRow::CpuPerfArcade, QuickRow::CpuPerfNeogeo,
     ];
-    pub const SYSTEM_SETTINGS: [QuickRow; 6] = [
+    pub const SYSTEM_SETTINGS: [QuickRow; 7] = [
         QuickRow::DateTime,
         QuickRow::Language,
+        QuickRow::HostMode,
         QuickRow::PowerManage,
         QuickRow::CpuPerfAuto,
         QuickRow::Maintenance,
@@ -815,6 +819,7 @@ impl QuickRow {
             | QuickRow::DpadGuard => &QuickRow::BUTTON_SETTINGS,
             QuickRow::DateTime
             | QuickRow::Language
+            | QuickRow::HostMode
             | QuickRow::PowerManage
             | QuickRow::CpuPerfAuto
             | QuickRow::Maintenance
@@ -939,6 +944,7 @@ impl QuickRow {
             QuickRow::DisplayPanel => MenuIcon::MonitorSun,
             QuickRow::Rumble => MenuIcon::Rumble,
             QuickRow::DateTime => MenuIcon::Clock,
+            QuickRow::HostMode => MenuIcon::Monitor,
             QuickRow::Recents => MenuIcon::History,
             QuickRow::Mods => MenuIcon::Grid,
             QuickRow::About => MenuIcon::Info,
@@ -1133,6 +1139,7 @@ impl QuickRow {
             QuickRow::Screen => "device.quick.label.screen",
             QuickRow::Rumble => "device.quick.label.rumble",
             QuickRow::DateTime => "device.quick.label.date_time",
+            QuickRow::HostMode => "device.quick.label.host_mode",
             QuickRow::Mods => "device.quick.label.mods",
             QuickRow::About => "device.quick.label.about",
             QuickRow::CpuPerfAuto => "device.quick.label.cpu_perf_auto",
@@ -1448,6 +1455,7 @@ impl QuickRow {
             QuickRow::CartTransfer | QuickRow::HotspotBand => Some(QuickRow::LinkTransfer),
             QuickRow::DateTime
             | QuickRow::Language
+            | QuickRow::HostMode
             | QuickRow::PowerManage
             | QuickRow::CpuPerfAuto
             | QuickRow::Maintenance
@@ -2661,10 +2669,14 @@ mod tests {
             &QuickRow::GAME[..],
             &QuickRow::BUTTON_SETTINGS[..],
             &QuickRow::NETWORK[..],
-            &QuickRow::SYSTEM_SETTINGS[..],
         ] {
             assert!(page.len() <= MAX_ROWS, "{page:?} would scroll");
         }
+        // 系统设置 gained 主机模式 as a seventh row: it scrolls one row at
+        // the bottom while keeping 日期与时间 pinned as the first visible row.
+        assert_eq!(QuickRow::SYSTEM_SETTINGS.len(), 7);
+        assert_eq!(page_window(&QuickRow::SYSTEM_SETTINGS, 0), (0, 6));
+        assert_eq!(page_window(&QuickRow::SYSTEM_SETTINGS, 6), (1, 6));
     }
 
     #[test]

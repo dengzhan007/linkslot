@@ -641,7 +641,7 @@ fn open_core_reaches_a_gpsp_named_dylib_under_the_content_roots_system_directory
 }
 
 #[test]
-fn a_game_boy_carts_gpsp_line_is_dropped_and_it_runs_on_the_platform_default() {
+fn a_game_boy_cart_runs_recorded_gpsp_and_keeps_the_platform_default_state_separate() {
     let default = Core::default_for(Platform::Gb);
     use slot::app::Phase;
     use slot::persist;
@@ -649,10 +649,12 @@ fn a_game_boy_carts_gpsp_line_is_dropped_and_it_runs_on_the_platform_default() {
     use slot_store::{StateRing, SELECTED_CORE_FILE};
     use std::time::{Duration, Instant};
 
+    assert_eq!(default, Core::Mgba);
     let d = common::tmp_root_with_gb_carts(&["Tetris", "Zzz"]);
     std::fs::write(d.path().join(SELECTED_CORE_FILE), "Tetris = gpsp\n").unwrap();
+    let seeded = 700_000u64.to_le_bytes();
     StateRing::new(d.path(), Platform::Gb, default, "Tetris")
-        .write_resume(&700_000u64.to_le_bytes())
+        .write_resume(&seeded)
         .unwrap();
 
     common::clocked(d.path());
@@ -669,35 +671,37 @@ fn a_game_boy_carts_gpsp_line_is_dropped_and_it_runs_on_the_platform_default() {
         s.update(1.0 / 60.0);
         std::thread::sleep(Duration::from_millis(1));
     }
-
-    let counter = |core| {
-        persist::read_resume(d.path(), Platform::Gb, core, "Tetris")
-            .map(|b| u64::from_le_bytes(b.try_into().expect("the mock's state is 8 bytes")))
-    };
+    assert_eq!(
+        s.app().core(),
+        Core::Gpsp,
+        "GB / GBC share the companion board slots, so a recorded gpSP is honoured"
+    );
 
     let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        if counter(default).is_some_and(|n| n > 700_000) {
-            break;
+    let gpsp_state = loop {
+        s.app_mut().flush_resume();
+        if let Some(state) = persist::read_resume(d.path(), Platform::Gb, Core::Gpsp, "Tetris")
+            .filter(|state| !state.is_empty())
+        {
+            break state;
         }
         assert!(
             Instant::now() < deadline,
-            "the ini's `Tetris = gpsp` was honoured for a Game Boy cart: States/GB/{} still \
-             reads {:?} and States/GB/gpsp reads {:?}",
-            default.as_str(),
-            counter(default),
-            counter(Core::Gpsp)
+            "no gpSP resume state appeared under States/GB/gpsp"
         );
         now += 16;
         s.feed([], now);
         s.update(1.0 / 60.0);
         std::thread::sleep(Duration::from_millis(1));
-        s.app_mut().flush_resume();
-    }
+    };
+    assert_ne!(
+        gpsp_state, seeded,
+        "gpSP state must not be the mGBA mock counter"
+    );
     assert_eq!(
-        counter(Core::Gpsp),
-        None,
-        "a Game Boy cart's state was filed under States/GB/gpsp"
+        persist::read_resume(d.path(), Platform::Gb, default, "Tetris"),
+        Some(seeded.to_vec()),
+        "running a GB cart on gpSP must leave the platform default's state untouched"
     );
 }
 

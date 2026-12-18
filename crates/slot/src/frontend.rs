@@ -1944,6 +1944,7 @@ impl Frontend {
         let link_confirm = up(faces.link_confirm);
         let library_rescan = up(faces.library_rescan);
         let cart_delete = up(faces.cart_delete);
+        let hostmode_confirm = up(faces.hostmode_confirm);
         let link_legend = faces
             .link_legend
             .into_iter()
@@ -2007,6 +2008,7 @@ impl Frontend {
         app.set_link_dialog_faces(link_confirm);
         app.set_library_rescan_face(library_rescan);
         app.set_cart_delete_face(cart_delete);
+        app.set_hostmode_confirm_face(hostmode_confirm);
         app.set_link_legend_faces(link_legend);
         app.set_link_step_faces(steps);
         app.set_link_fail_faces(fails);
@@ -5023,6 +5025,7 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
     /// Called once before the process leaves the main loop.
     pub fn shutdown(&mut self) {
         self.session.app_mut().flush_playtime_now();
+        self.session.app_mut().flush_state();
         self.session.app_mut().stop_web();
     }
 
@@ -5309,6 +5312,22 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
 
     pub fn poweroff(&mut self) {
         self.session.app_mut().poweroff();
+    }
+
+    pub fn hostmode_requested(&self) -> bool {
+        self.session.app().hostmode_requested()
+    }
+
+    pub fn take_hostmode_request(&mut self) -> bool {
+        self.session.app_mut().take_hostmode_request()
+    }
+
+    pub fn refuse_hostmode(&mut self, code: &str) {
+        self.session.app_mut().refuse_hostmode(code);
+    }
+
+    pub fn prepare_hostmode_handoff(&mut self) {
+        self.session.app_mut().prepare_hostmode_handoff();
     }
 
     /// 热生效 CPU 性能档位。
@@ -5980,6 +5999,7 @@ struct UiFaces {
     link_confirm: UndoFace,
     library_rescan: UndoFace,
     cart_delete: UndoFace,
+    hostmode_confirm: UndoFace,
     link_legend: Vec<UndoFace>,
     link_steps: Vec<UndoFace>,
     link_fails: Vec<UndoFace>,
@@ -6253,6 +6273,7 @@ impl UiFaces {
             link_confirm: slot_ui::link_dialog::end_link(lang),
             library_rescan: slot_ui::link_dialog::library_rescan(lang),
             cart_delete: slot_ui::link_dialog::cart_delete(lang),
+            hostmode_confirm: slot_ui::link_dialog::hostmode(lang),
             link_legend: vec![
                 hint_face("B", slot_i18n::t(lang, "device.app.core.cancel")),
                 hint_face("SELECT", slot_i18n::t(lang, "device.app.link.mode")),

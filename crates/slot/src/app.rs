@@ -49,6 +49,7 @@ use crate::link_start::{
     RoomStarter,
 };
 use crate::linkcfg;
+use crate::linkdock::{HostAction, HostActionKind, HostModeProbe};
 use crate::picture_aspect::ConsoleAspect;
 use crate::rom_id::{self, Digest};
 use crate::persist::{self, Snapshot};
@@ -2541,6 +2542,11 @@ pub struct App {
     power_icons: Vec<[(TexId, u32, u32); 2]>,
     power_title: Option<(TexId, u32, u32)>,
     power_panel: Option<(TexId, u32, u32)>,
+    hostmode_probe: Option<HostModeProbe>,
+    hostmode_probe_rx: Option<Receiver<HostModeProbe>>,
+    hostmode_confirm: bool,
+    hostmode_confirm_face: Option<(TexId, u32, u32)>,
+    hostmode_requested: bool,
     core_picker: Option<CorePicker>,
     core_board_face: Option<TexId>,
     core_lid_face: Option<TexId>,
@@ -3750,6 +3756,11 @@ impl App {
             power_icons: Vec::new(),
             power_title: None,
             power_panel: None,
+            hostmode_probe: None,
+            hostmode_probe_rx: None,
+            hostmode_confirm: false,
+            hostmode_confirm_face: None,
+            hostmode_requested: false,
             core_picker: None,
             core_board_face: None,
             core_lid_face: None,
@@ -4303,6 +4314,15 @@ impl App {
         crate::boot_time::mark("shelf started");
         app.refresh_masks();
         crate::boot_time::mark("masks");
+        if let Some(action) = crate::linkdock::take_action() {
+            if app.apply_host_action(action) {
+                eprintln!("slot: linkdock action applied");
+            } else {
+                let title = slot_i18n::t(app.language, "device.app.hostmode.title").to_string();
+                let detail = slot_i18n::t(app.language, "device.app.hostmode.action_missing").to_string();
+                app.say_notice(title, detail);
+            }
+        }
         app
     }
 
@@ -8028,7 +8048,8 @@ impl App {
             | QuickRow::SavePlatformMd
             | QuickRow::LinkTransfer
             | QuickRow::PowerManage
-            | QuickRow::Maintenance => None,
+            | QuickRow::Maintenance
+            | QuickRow::HostMode => None,
         }
     }
 
@@ -12648,6 +12669,13 @@ impl App {
 
     /// 快捷菜单「GB 色板」这一行在当前卡上是不是不可用（画成灰色、按了给提示）。
     fn quick_unavailable_row(&self) -> Option<QuickRow> {
+        let hostmode_page = matches!(
+            self.phase,
+            Phase::QuickMenu { row } if QuickRow::SYSTEM_SETTINGS.contains(&row)
+        );
+        if hostmode_page && !self.hostmode_menu_ready() {
+            return Some(QuickRow::HostMode);
+        }
         // 只在"卡正在跑"的时候置灰；书架上这一行仍然可以用来预先设定。
         (self.game_visible() && !self.gb_palette_possible()).then_some(QuickRow::GbPalettes)
     }
@@ -14298,6 +14326,16 @@ impl App {
                 Action::LidClose => return self.doze(),
                 Action::LidOpen => return self.wake(),
                 _ => return self.power_menu_input(action),
+            }
+        }
+        if self.hostmode_confirm {
+            match action {
+                Action::LidClose => {
+                    self.hostmode_confirm = false;
+                    return self.doze();
+                }
+                Action::LidOpen => return self.wake(),
+                _ => return self.hostmode_confirm_input(action),
             }
         }
         if self.upgrade_ui.is_some() {
@@ -16366,6 +16404,9 @@ impl App {
         if row == QuickRow::Masks {
             self.refresh_masks();
         }
+        if row == QuickRow::SystemSettings {
+            self.start_hostmode_probe();
+        }
         if let Some(shortcut) = Self::shortcut_row(row) {
             return self.begin_shortcut_capture(shortcut, row);
         }
@@ -16466,6 +16507,7 @@ impl App {
             | QuickRow::ArcadeMask
             | QuickRow::NeogeoMask => {}
             QuickRow::SplitLink => self.open_link_admin(),
+            QuickRow::HostMode => self.open_hostmode_confirm(),
             QuickRow::ShortcutReset => self.reset_shortcuts(),
             QuickRow::Screen
             | QuickRow::Shelf
@@ -19349,7 +19391,8 @@ impl App {
             | QuickRow::SavePlatformMd
             | QuickRow::LinkTransfer
             | QuickRow::PowerManage
-            | QuickRow::Maintenance => return,
+            | QuickRow::Maintenance
+            | QuickRow::HostMode => return,
         }
         self.persist();
     }
@@ -19587,6 +19630,7 @@ impl App {
     }
 
     pub fn update(&mut self, dt: f32) {
+        self.poll_hostmode_probe();
         // 街机主界面的动画（插板 / attract 闪烁 / token）只在这里推进。
         if let Phase::Arcade { screen } = &mut self.phase {
             screen.tick(dt);
@@ -21293,6 +21337,25 @@ impl App {
         if self.cart_delete_confirm {
             self.draw_cart_delete_confirm(out);
         }
+        if self.hostmode_confirm {
+            self.draw_hostmode_confirm(out);
+        }
+    }
+
+    fn draw_hostmode_confirm(&self, out: &mut Vec<Draw>) {
+        if !self.hostmode_confirm {
+            return;
+        }
+        if let Some((tex, _, _)) = self.hostmode_confirm_face {
+            out.push(Draw::Tex {
+                x: 0.0,
+                y: 0.0,
+                w: slot_ui::out_w() as f32,
+                h: slot_ui::out_h() as f32,
+                tex,
+                alpha: 1.0,
+            });
+        }
     }
 
     fn draw_cart_delete_confirm(&self, out: &mut Vec<Draw>) {
@@ -21845,6 +21908,10 @@ impl App {
 
     pub fn set_cart_delete_face(&mut self, face: (TexId, u32, u32)) {
         self.cart_delete_face = Some(face);
+    }
+
+    pub fn set_hostmode_confirm_face(&mut self, face: (TexId, u32, u32)) {
+        self.hostmode_confirm_face = Some(face);
     }
 
     pub fn link_popup_open(&self) -> bool {
@@ -26564,6 +26631,209 @@ impl App {
         match self.phase {
             Phase::Doze { .. } => self.wake(),
             _ => self.doze(),
+        }
+    }
+
+    /// Only the shelf (or its system-settings quick-menu page) may hand the
+    /// display over to linkdock.  Anything else returns a stable UI reason.
+    fn hostmode_context_reason(&self) -> Option<&'static str> {
+        let shelf_context = matches!(self.phase, Phase::Shelf)
+            || matches!(
+                self.phase,
+                Phase::QuickMenu { row } if QuickRow::SYSTEM_SETTINGS.contains(&row)
+            );
+        if !shelf_context || self.arcade_paused.is_some() {
+            return Some("not_on_shelf");
+        }
+        if self.link_active()
+            || !matches!(self.shelf_sync, ShelfSync::Idle)
+            || self.sync_insert.is_some()
+            || self.game_intro.is_some()
+            || self.utility.is_some()
+            || self.transfer.is_some()
+            || self.upgrade_ui.is_some()
+            || self.cart_delete_confirm
+            || self.restarting
+            || self.powering_off
+            || self.repairing
+            || self.web.as_ref().is_some_and(|web| web.busy())
+            || self.web_starting.is_some()
+        {
+            return Some("busy");
+        }
+        None
+    }
+
+    fn show_hostmode_reason(&mut self, code: &str) {
+        let title = slot_i18n::t(self.language, "device.app.hostmode.title").to_string();
+        let detail =
+            slot_i18n::t(self.language, crate::linkdock::reason_key(code)).to_string();
+        self.close_game_menu();
+        self.say_notice(title, detail);
+    }
+
+    fn start_hostmode_probe(&mut self) {
+        self.hostmode_probe = None;
+        self.hostmode_probe_rx = None;
+        if self.hostmode_context_reason().is_some() {
+            return;
+        }
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        if std::thread::Builder::new()
+            .name("slot-linkdock-probe".into())
+            .spawn(move || {
+                let _ = tx.send(crate::linkdock::probe(&root));
+            })
+            .is_ok()
+        {
+            self.hostmode_probe_rx = Some(rx);
+        } else {
+            self.hostmode_probe = Some(HostModeProbe::Unavailable {
+                code: "unavailable".into(),
+            });
+        }
+    }
+
+    fn poll_hostmode_probe(&mut self) {
+        let Some(rx) = &self.hostmode_probe_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(probe) => {
+                self.hostmode_probe = Some(probe);
+                self.hostmode_probe_rx = None;
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                self.hostmode_probe = Some(HostModeProbe::Unavailable {
+                    code: "unavailable".into(),
+                });
+                self.hostmode_probe_rx = None;
+            }
+        }
+    }
+
+    fn hostmode_menu_ready(&self) -> bool {
+        self.hostmode_context_reason().is_none()
+            && matches!(self.hostmode_probe, Some(HostModeProbe::Ready))
+    }
+
+    fn open_hostmode_confirm(&mut self) {
+        if let Some(code) = self.hostmode_context_reason() {
+            self.show_hostmode_reason(code);
+            return;
+        }
+        match self.hostmode_probe.clone() {
+            Some(HostModeProbe::Ready) => self.hostmode_confirm = true,
+            Some(HostModeProbe::NotReady { code })
+            | Some(HostModeProbe::Unavailable { code }) => self.show_hostmode_reason(&code),
+            None => {
+                self.show_hostmode_reason("detecting");
+                self.start_hostmode_probe();
+            }
+        }
+    }
+
+    fn hostmode_confirm_input(&mut self, action: Action) {
+        match action {
+            Action::GbaDown(Btn::A) | Action::Insert => {
+                self.hostmode_confirm = false;
+                if let Some(code) = self.hostmode_context_reason() {
+                    self.show_hostmode_reason(code);
+                } else if matches!(self.hostmode_probe, Some(HostModeProbe::Ready)) {
+                    self.hostmode_requested = true;
+                } else {
+                    self.show_hostmode_reason("detecting");
+                    self.start_hostmode_probe();
+                }
+            }
+            Action::GbaDown(Btn::B) | Action::QuickMenu | Action::PowerHold => {
+                self.hostmode_confirm = false;
+            }
+            _ => {}
+        }
+    }
+
+    pub fn hostmode_requested(&self) -> bool {
+        self.hostmode_requested
+    }
+
+    pub fn take_hostmode_request(&mut self) -> bool {
+        std::mem::take(&mut self.hostmode_requested)
+    }
+
+    pub fn refuse_hostmode(&mut self, code: &str) {
+        self.hostmode_confirm = false;
+        self.show_hostmode_reason(code);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn force_hostmode_probe(&mut self, probe: HostModeProbe) {
+        self.hostmode_probe_rx = None;
+        self.hostmode_probe = Some(probe);
+    }
+
+    /// Flush the shelf handoff state before linkSlot exits with code 75.
+    /// No poweroff/restart, no backlight write, no manual ALSA close: the
+    /// process exit releases audio and the EGL/fbdev surface naturally.
+    pub fn prepare_hostmode_handoff(&mut self) {
+        self.hostmode_confirm = false;
+        self.hostmode_requested = false;
+        self.hostmode_probe_rx = None;
+        // Host mode starts from the shelf; make sure the next boot does not
+        // treat this as an interrupted game session.
+        self.state.cart = None;
+        self.state.cart_platform = None;
+        self.remember_shelf();
+        self.persist();
+        self.flush_playtime_now();
+        self.cancel_shelf_sync();
+        self.stop_web();
+        self.settle_saves();
+        self.flush_state();
+        self.clear_run_marker();
+    }
+
+    fn apply_host_action(&mut self, action: HostAction) -> bool {
+        if !matches!(self.phase, Phase::Shelf) {
+            eprintln!("slot: linkdock action ignored: not on shelf");
+            return false;
+        }
+        self.abandon_folder_mode();
+        let Some((at, index)) = self.seat_of(&action.stem, Some(Platform::Gba)) else {
+            eprintln!(
+                "slot: linkdock action {}: cart {} not found",
+                match action.kind {
+                    HostActionKind::Launch => "launch",
+                    HostActionKind::Options => "options",
+                },
+                action.stem
+            );
+            return false;
+        };
+        self.shelf_at = at;
+        self.shelves[at].1.select(index);
+        self.shelf_platform = slot_ui::Printed::default();
+        self.slot_letter = None;
+        self.shelf_named = None;
+        self.name_pending = true;
+        match action.kind {
+            HostActionKind::Launch => {
+                eprintln!(
+                    "slot: linkdock action launch stem={} rom={}",
+                    action.stem, action.rom
+                );
+                self.insert(false);
+                matches!(self.phase, Phase::Inserting { .. })
+            }
+            HostActionKind::Options => {
+                eprintln!("slot: linkdock action options stem={}", action.stem);
+                self.open_core_picker();
+                self.core_picker.is_some()
+            }
         }
     }
 
@@ -34250,6 +34520,154 @@ mod gb_palette_row_tests {
         app.change_setting(QuickRow::GbPalettes, true);
         assert_eq!(app.toast(), Some(Toast::PaletteUnsupported));
         assert!(!app.state.gb_palettes, "the row changed anyway");
+    }
+}
+
+#[cfg(test)]
+mod hostmode_tests {
+    use super::*;
+
+    fn cart(stem: &str) -> Cart {
+        Cart {
+            platform: Platform::Gba,
+            stem: stem.to_string(),
+            rom: PathBuf::from(format!("Games/GBA/{stem}.gba")),
+            label: None,
+            title: stem.to_uppercase(),
+            code: String::new(),
+            shell: None,
+            model: Default::default(),
+            front: None,
+        }
+    }
+
+    fn shelf_app_with_hostmode(probe: HostModeProbe) -> App {
+        let mut app = App::new(vec![cart("Emerald")]);
+        app.phase = Phase::QuickMenu {
+            row: QuickRow::HostMode,
+        };
+        app.force_hostmode_probe(probe);
+        app
+    }
+
+    #[test]
+    fn hostmode_is_only_offered_on_the_shelf_settings_page() {
+        let mut shelf = shelf_app_with_hostmode(HostModeProbe::Ready);
+        assert!(shelf.hostmode_menu_ready());
+
+        let mut playing = shelf_app_with_hostmode(HostModeProbe::Ready);
+        playing.phase = Phase::Playing {
+            cart: "Emerald".into(),
+        };
+        assert_eq!(playing.hostmode_context_reason(), Some("not_on_shelf"));
+        playing.open_hostmode_confirm();
+        assert!(!playing.hostmode_confirm);
+        assert!(!playing.hostmode_requested());
+
+        let mut other_page = shelf_app_with_hostmode(HostModeProbe::Ready);
+        other_page.phase = Phase::QuickMenu {
+            row: QuickRow::Screen,
+        };
+        assert_eq!(other_page.hostmode_context_reason(), Some("not_on_shelf"));
+        shelf.phase = Phase::QuickMenu {
+            row: QuickRow::Language,
+        };
+        assert!(shelf.hostmode_context_reason().is_none());
+    }
+
+    #[test]
+    fn ready_probe_shows_confirm_and_confirm_requests_handoff() {
+        let mut app = shelf_app_with_hostmode(HostModeProbe::Ready);
+        assert_eq!(app.hostmode_context_reason(), None);
+        app.apply(Action::GbaDown(Btn::A));
+        assert!(app.hostmode_confirm, "A on HostMode with Ready opens confirm");
+        assert!(!app.hostmode_requested(), "confirm is not yet accepted");
+        let face = (TexId::from_raw(77), 640, 480);
+        app.set_hostmode_confirm_face(face);
+        let mut out = Vec::new();
+        app.draw(&mut out);
+        assert!(out.iter().any(|draw| matches!(
+            draw,
+            Draw::Tex { tex, w, h, .. }
+                if *tex == face.0
+                    && *w == slot_ui::out_w() as f32
+                    && *h == slot_ui::out_h() as f32
+        )));
+
+        app.apply(Action::GbaDown(Btn::B));
+        assert!(!app.hostmode_confirm);
+        assert!(!app.hostmode_requested());
+
+        app.open_hostmode_confirm();
+        assert!(app.hostmode_confirm);
+        app.apply(Action::GbaDown(Btn::A));
+        assert!(!app.hostmode_confirm);
+        assert!(app.hostmode_requested());
+    }
+
+    #[test]
+    fn not_ready_or_unavailable_probe_explains_instead_of_confirming() {
+        for probe in [
+            HostModeProbe::NotReady {
+                code: "hdmi_disconnected".into(),
+            },
+            HostModeProbe::Unavailable {
+                code: "unavailable".into(),
+            },
+        ] {
+            let mut app = shelf_app_with_hostmode(probe);
+            app.open_hostmode_confirm();
+            assert!(!app.hostmode_confirm);
+            assert!(!app.hostmode_requested());
+            assert!(app.notice_view().is_some(), "the refusal is visible");
+        }
+    }
+
+    #[test]
+    fn prepare_handoff_clears_the_seated_cart_without_shutdown() {
+        let mut app = shelf_app_with_hostmode(HostModeProbe::Ready);
+        app.state.cart = Some("Emerald".into());
+        app.state.cart_platform = Some(Platform::Gba);
+        app.hostmode_requested = true;
+        app.hostmode_confirm = true;
+        app.prepare_hostmode_handoff();
+        assert!(app.state.cart.is_none());
+        assert!(app.state.cart_platform.is_none());
+        assert!(!app.hostmode_requested);
+        assert!(!app.hostmode_confirm);
+        assert!(!app.restarting);
+        assert!(!app.powering_off);
+        assert!(!app.repairing);
+    }
+
+    #[test]
+    fn host_action_selects_the_gba_cart_for_launch_and_options() {
+        let mut launch = App::new(vec![cart("Emerald"), cart("Zzz")]);
+        assert!(launch.apply_host_action(HostAction {
+            kind: HostActionKind::Launch,
+            stem: "Emerald".into(),
+            rom: "Games/GBA/Emerald.gba".into(),
+        }));
+        assert!(matches!(launch.phase, Phase::Inserting { .. }));
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut options = App::new(vec![cart("Emerald"), cart("Zzz")]);
+        options.root = Some(dir.path().to_path_buf());
+        assert!(options.apply_host_action(HostAction {
+            kind: HostActionKind::Options,
+            stem: "Zzz".into(),
+            rom: String::new(),
+        }));
+        assert!(options.core_picker.is_some());
+        assert_eq!(options.shelf().carts[options.shelf().index].stem, "Zzz");
+
+        let mut missing = App::new(vec![cart("Emerald")]);
+        assert!(!missing.apply_host_action(HostAction {
+            kind: HostActionKind::Launch,
+            stem: "Nope".into(),
+            rom: String::new(),
+        }));
+        assert!(matches!(missing.phase, Phase::Shelf));
     }
 }
 

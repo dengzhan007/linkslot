@@ -28,6 +28,13 @@ for f in \
 	"README-ZH-CN.md" "linkSlot/version.json" "linkSlot/mods/README.txt"; do
 	[ -e "$DIR/$f" ] && ok "$f" || bad "缺少 $f"
 done
+if [ -f "$DIR/System/linkSlot/bin/linkdock" ]; then
+	ok "System/linkSlot/bin/linkdock"
+elif [ "$RELEASE" = 1 ]; then
+	bad "缺少 System/linkSlot/bin/linkdock"
+else
+	warn "缺少 System/linkSlot/bin/linkdock（主机模式入口不可用）"
+fi
 
 echo "==> 核心（按清单）"
 for core in $(python3 "$ROOT/build/manifest.py" list); do
@@ -66,7 +73,7 @@ check_binary() {
 		fi
 	fi
 }
-for bin in "$DIR/System/linkSlot/bin/linkslot" "$DIR/System/linkSlot/bin/linksave" "$DIR/System/linkSlot/bin/linksave_ext" "$DIR"/System/linkSlot/cores/*/*_libretro.so; do
+for bin in "$DIR/System/linkSlot/bin/linkslot" "$DIR/System/linkSlot/bin/linksave" "$DIR/System/linkSlot/bin/linksave_ext" "$DIR/System/linkSlot/bin/linkdock" "$DIR"/System/linkSlot/cores/*/*_libretro.so; do
 	[ -e "$bin" ] && check_binary "$bin"
 done
 
@@ -109,6 +116,10 @@ if [ "$RELEASE" = 1 ]; then
 		ok "snes9x 对应源码" || bad "缺少 snes9x 对应源码"
 	[ -f "$DIR/System/linkSlot/licenses/rcheevos-MIT.txt" ] &&
 		ok "rcheevos 许可证" || bad "缺少 rcheevos 许可证"
+	[ -f "$DIR/System/linkSlot/licenses/linkdock-GPL-3.0.txt" ] &&
+		ok "linkdock 许可证" || bad "缺少 linkdock 许可证"
+	[ -f "$DIR/System/linkSlot/licenses/linkdock-NOTICE.txt" ] &&
+		ok "linkdock NOTICE" || bad "缺少 linkdock NOTICE"
 fi
 
 if [ "$fail" -gt 0 ]; then

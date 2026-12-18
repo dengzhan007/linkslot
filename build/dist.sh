@@ -150,6 +150,9 @@ if [ "$NATIVE" = 0 ] && [ "$IN_CONTAINER" = 0 ]; then
 		elif [ -n "${LINKSAVE_SRC:-}" ]; then
 			printf '  源码挂载：-v %s:/linksave-src -e LINKSAVE_SRC=/linksave-src\n' "$LINKSAVE_SRC"
 		fi
+		if [ -n "${LINKDOCK_BIN:-}" ]; then
+			printf '  主机模式挂载：-v %s:/linkdock-bin:ro -e LINKDOCK_BIN=/linkdock-bin\n' "$LINKDOCK_BIN"
+		fi
 		exit 0
 	fi
 	command -v docker >/dev/null 2>&1 ||
@@ -162,10 +165,12 @@ if [ "$NATIVE" = 0 ] && [ "$IN_CONTAINER" = 0 ]; then
 	conv_root=$ROOT
 	conv_link_bin=${LINKSAVE_BIN:-}
 	conv_link_src=${LINKSAVE_SRC:-}
+	conv_linkdock_bin=${LINKDOCK_BIN:-}
 	if command -v cygpath >/dev/null 2>&1; then
 		conv_root=$(cygpath -w "$ROOT")
 		[ -n "$conv_link_bin" ] && conv_link_bin=$(cygpath -w "$conv_link_bin")
 		[ -n "$conv_link_src" ] && conv_link_src=$(cygpath -w "$conv_link_src")
+		[ -n "$conv_linkdock_bin" ] && conv_linkdock_bin=$(cygpath -w "$conv_linkdock_bin")
 		MSYS2_ARG_CONV_EXCL='*'
 		MSYS_NO_PATHCONV=1
 		export MSYS2_ARG_CONV_EXCL MSYS_NO_PATHCONV
@@ -180,6 +185,9 @@ if [ "$NATIVE" = 0 ] && [ "$IN_CONTAINER" = 0 ]; then
 		set -- "$@" -v "$conv_link_bin:/linksave-bin:ro" -e LINKSAVE_BIN=/linksave-bin
 	elif [ -n "$conv_link_src" ]; then
 		set -- "$@" -v "$conv_link_src:/linksave-src" -e LINKSAVE_SRC=/linksave-src
+	fi
+	if [ -n "$conv_linkdock_bin" ]; then
+		set -- "$@" -v "$conv_linkdock_bin:/linkdock-bin:ro" -e LINKDOCK_BIN=/linkdock-bin
 	fi
 	if [ -n "${SLOT_GIT_HASH:-}" ]; then
 		set -- "$@" -e "SLOT_GIT_HASH=$SLOT_GIT_HASH"
@@ -274,6 +282,13 @@ fi
 run cp "$BUILD/release/slot" "$OUT/System/linkSlot/bin/linkslot"
 run cp "$SYNC_BIN" "$OUT/System/linkSlot/bin/linksave"
 run cp "$BUILD/linkslot/linksave-ext" "$OUT/System/linkSlot/bin/linksave_ext"
+if [ -n "${LINKDOCK_BIN:-}" ]; then
+	[ -f "$LINKDOCK_BIN" ] || die "LINKDOCK_BIN 不存在：$LINKDOCK_BIN"
+	run cp "$LINKDOCK_BIN" "$OUT/System/linkSlot/bin/linkdock"
+	run chmod 755 "$OUT/System/linkSlot/bin/linkdock"
+else
+	warn "未提供 LINKDOCK_BIN：产物不含 linkdock，主机模式入口不可用"
+fi
 run cp -R "$ROOT/card/System/." "$OUT/System/"
 # 完整字体只在首帧之后由前端从卡上按需解析，开机只解析内嵌的 2.1 MB 子集。
 run mkdir -p "$OUT/System/linkSlot/assets/fonts"

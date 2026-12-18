@@ -4,7 +4,17 @@ SYS="$SD/System/linkSlot"
 RUN="${AGS_RUN:-/run}"
 LOGS="$SD/linkSlot/Logs"
 SESSION_MAX=65536
+LINKDOCK="${LINKDOCK_BIN:-$SYS/bin/linkdock}"
+LINKDOCK_RUN_DIR="${LINKDOCK_RUN_DIR:-$RUN/linkdock}"
+LINKDOCK_ACTIVE="${LINKDOCK_ACTIVE:-$(dirname "$LINKDOCK_RUN_DIR")/linkdock.active}"
+LOADER="${LINKS_LOADER:-/lib/ld-linux-aarch64.so.1}"
+REQUEST="$RUN/linkdock.request"
+ACTION="$LINKDOCK_RUN_DIR/action.json"
+LINK_STATE="$LINKDOCK_RUN_DIR/state.json"
+HOSTMODE_EXIT=75
+HOSTMODE_GAME_EXIT=76
 export SLOT_ROOT="$SD"
+export LINKDOCK_RUN_DIR LINKDOCK_ACTIVE
 read -r BOOT_START_UP _ < /proc/uptime 2>/dev/null || BOOT_START_UP=0
 
 
@@ -30,6 +40,33 @@ boot_trace "log rotation done"
 log() {
 	echo "$(date '+%F %T') $*" >> "$LOGS/slot-session.log" 2>/dev/null
 }
+
+run_linkdock() {
+    [ -f "$LINKDOCK" ] || return 127
+    if [ -x "$LINKDOCK" ]; then
+        "$LINKDOCK" "$@" >> "$LOGS/slot.log" 2>&1
+        rc=$?
+        case "$rc" in
+            126 | 127) ;;
+            *) return "$rc" ;;
+        esac
+    fi
+    "$LOADER" "$LINKDOCK" "$@" >> "$LOGS/slot.log" 2>&1
+}
+
+req_val() {
+    sed -n "s/^$1=//p" "$REQUEST" 2>/dev/null | tail -n 1
+}
+
+rm -f "$REQUEST.tmp"
+if [ -f "$REQUEST" ] || [ -f "$LINK_STATE" ] || [ -f "$LINKDOCK_ACTIVE" ]; then
+    log "stale linkdock session/request found; leaving before launch"
+    rm -f "$REQUEST"
+    if [ -f "$LINKDOCK" ]; then
+        run_linkdock leave --json
+        log "linkdock pre-launch leave exit=$?"
+    fi
+fi
 
 pid="$(cat "$RUN/slot-led.pid" 2>/dev/null)"
 if [ -z "$pid" ] || [ ! -d "/proc/$pid" ]; then
@@ -68,7 +105,7 @@ export SLOT_BOOT_MARKER="$MARKER"
     date
     echo "root=$SD"
     uname -a
-    ls -l "$SYS/bin/linkslot" /lib/ld-linux-aarch64.so.1
+    ls -l "$SYS/bin/linkslot" "$LOADER"
     free
     # Threading on the H700 is only useful if the kernel actually exposes more
     # than one core; record it with the boot trace so the log answers that.
@@ -86,7 +123,7 @@ boot_trace "pre-read binary done"
 # the read-only system partition, and let slot-bt.sh write the same file.
 export HOME="$SD/linkSlot"
 mkdir -p "$HOME" 2>/dev/null || true
-/lib/ld-linux-aarch64.so.1 "$SYS/bin/linkslot" >> "$LOGS/slot.log" 2>&1 &
+"$LOADER" "$SYS/bin/linkslot" >> "$LOGS/slot.log" 2>&1 &
 child=$!
 boot_trace "app launched pid=$child"
 echo "modified pid=$child" >> "$DIAG"
@@ -106,6 +143,58 @@ if [ -f "$MARKER" ]; then
     status=$?
     rm -f "$MARKER"
     echo "modified exit=$status (after successful boot)" >> "$DIAG"
+    if [ "$status" -eq "$HOSTMODE_EXIT" ] && [ -f "$REQUEST" ]; then
+        ui="$(req_val ui)"
+        case "$ui" in auto | gba | testcard) ;; *) ui="auto" ;; esac
+        hold="$(req_val hold_seconds)"
+        case "$hold" in '' | *[!0-9]*) hold="" ;; esac
+        root="$(req_val root)"
+        [ -n "$root" ] || root="$SD"
+        log "hostmode handoff ui=$ui root=$root"
+        rm -f "$REQUEST"
+        if [ -f "$LINKDOCK" ]; then
+            if [ "$ui" = "testcard" ]; then
+                [ -n "$hold" ] || hold=15
+                run_linkdock enter --ui testcard --hold "$hold" --root "$root" --json
+            else
+                # Interactive GBA host UI: never pass --hold, never auto-timeout.
+                run_linkdock enter --ui "$ui" --root "$root" --json
+            fi
+            dc=$?
+            log "linkdock enter exit=$dc"
+            if [ "$dc" -eq "$HOSTMODE_GAME_EXIT" ] && [ -f "$ACTION" ]; then
+                # linkdock kept HDMI, fb0 1280x720, state/active markers and the
+                # action handoff alive. Start linkSlot directly on that display
+                # (do NOT call linkdock leave here) and let it launch the game.
+                log "hostmode game handoff; launching linkSlot on HDMI"
+                rm -f "$REQUEST"
+                unset SLOT_BOOT_MARKER
+                export HOME="$SD/linkSlot"
+                mkdir -p "$HOME" 2>/dev/null || true
+                SLOT_HOST_GAME=1 "$LOADER" "$SYS/bin/linkslot" >> "$LOGS/slot.log" 2>&1
+                gc=$?
+                log "hostmode game linkSlot exit=$gc"
+                run_linkdock leave --json
+                log "linkdock leave exit=$?"
+                rm -f "$REQUEST"
+                # Leave 0 so BaseOS relaunches linkSlot on the restored LCD.
+                exit 0
+            fi
+            run_linkdock leave --json
+            log "linkdock leave exit=$?"
+        else
+            log "linkdock binary missing; skip host mode"
+        fi
+        rm -f "$REQUEST"
+        # Keep $ACTION: the freshly restarted linkSlot consumes launch/options.
+        exit 0
+    fi
+    if [ "$status" -eq "$HOSTMODE_EXIT" ]; then
+        log "hostmode exit without request; restarting linkSlot"
+        rm -f "$REQUEST"
+        exit 0
+    fi
+    rm -f "$REQUEST"
     exit "$status"
 fi
 boot_trace "first frame marker timeout"
@@ -120,5 +209,6 @@ status=$?
 boot_trace "modified exit=$status (before first frame)"
 echo "modified exit=$status (before first frame)" >> "$DIAG"
 rm -f "$MARKER"
+rm -f "$REQUEST"
 unset SLOT_BOOT_MARKER
 exit 1

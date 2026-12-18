@@ -757,7 +757,7 @@ impl RhythmTracker {
         if flux > 0.24 && since_beat >= 320.0 {
             self.last_beat_ms = self.elapsed_ms;
             self.beat_count = self.beat_count.wrapping_add(1);
-            if self.beat_count % 2 == 0 {
+            if self.beat_count.is_multiple_of(2) {
                 self.alt_target = if self.alt_target < 0.5 { 1.0 } else { 0.0 };
                 self.last_alt_flip_ms = self.elapsed_ms;
             }

@@ -159,6 +159,7 @@
     "device.quick.label.control_up": "上",
     "device.quick.label.controllers": "手柄管理",
     "device.quick.label.date_time": "日期与时间",
+    "device.quick.label.host_mode": "主机模式",
     "device.quick.label.default_load": "默认插入时加载",
     "device.quick.label.default_save": "默认退出时保存",
     "device.quick.label.display_effects": "画面效果",

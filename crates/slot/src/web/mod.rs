@@ -79,6 +79,9 @@ const IO_TIMEOUT: Duration = Duration::from_secs(10);
 /// frontend draws it at, which differs per panel.
 pub const DEFAULT_CANVAS: (u32, u32) = (720, 480);
 
+/// Cached `/api/roms` answer: `(generation, language, built_at, json)`.
+type LibraryCacheEntry = (u64, slot_i18n::Language, Instant, Vec<u8>);
+
 /// State shared by the listener and every connection thread.
 pub(crate) struct Shared {
     pub(crate) root: PathBuf,
@@ -117,8 +120,8 @@ pub(crate) struct Shared {
     /// Bumped whenever the Web page changes the library, so the browser's
     /// game list can be reused instead of rescanning the card per request.
     pub(crate) library_generation: Arc<AtomicU64>,
-    /// `(generation, language, built_at, json)` of the last `/api/roms` answer.
-    pub(crate) library_cache: Mutex<Option<(u64, slot_i18n::Language, Instant, Vec<u8>)>>,
+    /// Last `/api/roms` answer, keyed by library generation and language.
+    pub(crate) library_cache: Mutex<Option<LibraryCacheEntry>>,
     /// `(built_at, network json)`: the Wi-Fi probe forks a script, so page
     /// polls must not reach it every time.
     pub(crate) network_cache: Mutex<Option<(Instant, serde_json::Value)>>,

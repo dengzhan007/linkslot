@@ -2299,7 +2299,8 @@ fn cpu_perf_x_resets_current_platform_and_y_resets_all() {
         a.apply(Action::GbaDown(Btn::Down));
     }
     a.apply(Action::GbaDown(Btn::A)); // open SystemSettings
-    for _ in 0..3 {
+    // DateTime, Language, HostMode, PowerManage, then CpuPerfAuto.
+    for _ in 0..4 {
         a.apply(Action::GbaDown(Btn::Down));
     }
     a.apply(Action::GbaDown(Btn::A)); // open CpuPerfGba

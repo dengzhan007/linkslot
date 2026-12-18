@@ -163,11 +163,15 @@ fi
 
 # 非原生 aarch64 Linux：用 Docker 的 arm64 容器重新执行本脚本。
 if [ "$NATIVE" = 0 ] && [ "$IN_CONTAINER" = 0 ]; then
+	linkdock_args=""
+	if [ -n "${LINKDOCK_BIN:-}" ]; then
+		linkdock_args="-v $LINKDOCK_BIN:/linkdock-bin:ro -e LINKDOCK_BIN=/linkdock-bin"
+	fi
 	container_cmd="docker run --rm --platform $DOCKER_PLATFORM -v $ROOT:/src -w /src \
 -v slot-aarch64-cargo-registry:/usr/local/cargo/registry \
 -v slot-aarch64-cargo-git:/usr/local/cargo/git \
 -v slot-aarch64-rustup:/usr/local/rustup \
--e CARGO_HOME=/usr/local/cargo $DOCKER_IMAGE \
+-e CARGO_HOME=/usr/local/cargo $linkdock_args $DOCKER_IMAGE \
 bash build/aarch64-linux.sh --in-container"
 	if [ "$DRY" = 1 ]; then
 		say "当前主机 $HOST_OS/$HOST_ARCH 不是 aarch64 Linux，将在容器中构建："
@@ -186,6 +190,7 @@ bash build/aarch64-linux.sh --in-container"
 		-v slot-aarch64-cargo-git:/usr/local/cargo/git \
 		-v slot-aarch64-rustup:/usr/local/rustup \
 		-e CARGO_HOME=/usr/local/cargo \
+		$linkdock_args \
 		"$DOCKER_IMAGE" \
 		bash build/aarch64-linux.sh --in-container "$@"; then
 		die "容器构建失败。若日志提示 exec format error，请先安装 arm64 binfmt：docker run --privileged --rm tonistiigi/binfmt --install arm64；或改在 aarch64 Linux 上构建。"
@@ -390,6 +395,13 @@ run "$BUILD/release/slot" --init-root "$OUT"
 run cp "$BUILD/release/slot" "$OUT/System/linkSlot/bin/linkslot"
 run cp "$SYNC_BIN" "$OUT/System/linkSlot/bin/linksave"
 run cp "$BUILD/linkslot/linksave-ext" "$OUT/System/linkSlot/bin/linksave_ext"
+if [ -n "${LINKDOCK_BIN:-}" ]; then
+	[ -f "$LINKDOCK_BIN" ] || die "LINKDOCK_BIN 不存在：$LINKDOCK_BIN"
+	run cp "$LINKDOCK_BIN" "$OUT/System/linkSlot/bin/linkdock"
+	run chmod 755 "$OUT/System/linkSlot/bin/linkdock"
+else
+	warn "未提供 LINKDOCK_BIN：产物不含 linkdock，主机模式入口不可用"
+fi
 run cp -R "$ROOT/card/System/." "$OUT/System/"
 run mkdir -p "$OUT/System/linkSlot/assets/carts"
 # 完整字体只在首帧之后由前端从卡上按需解析，开机只解析内嵌的子集。
@@ -539,6 +551,11 @@ if [ "$DRY" = 0 ]; then
 	verify_arch "$OUT/System/linkSlot/bin/linkslot"
 	verify_arch "$OUT/System/linkSlot/bin/linksave"
 	verify_arch "$OUT/System/linkSlot/bin/linksave_ext"
+	if [ -f "$OUT/System/linkSlot/bin/linkdock" ]; then
+		verify_arch "$OUT/System/linkSlot/bin/linkdock"
+	else
+		warn "产物不含 linkdock：主机模式入口不可用"
+	fi
 	# LinkSave 0.0.3 renamed the private data dir and made the local layout
 	# profile-driven; the card passes `--profile linkslot --data-dir linkSlot`
 	# on every sync.  An older engine would reject both flags, so refuse to

@@ -153,6 +153,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
         [
             "日期与时间",
             "语言",
+            "主机模式",
             "电源管理",
             "性能模式",
             "维护与更新",
