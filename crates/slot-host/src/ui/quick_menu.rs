@@ -21,7 +21,82 @@ const CYAN_SOFT: [u8; 4] = [156, 234, 242, 255];
 const ROW_TOP: f32 = 150.0;
 const ROW_H: f32 = 70.0;
 const ROW_PITCH: f32 = 80.0;
-const MAX_ROWS: usize = 6;
+/// The host in-game menu has eight rows instead of the six-row settings page;
+/// it switches to a compact rhythm that still ends above the footer bar.
+const IN_GAME_ROW_TOP: f32 = 146.0;
+const IN_GAME_ROW_H: f32 = 54.0;
+const IN_GAME_ROW_PITCH: f32 = 60.0;
+const MAX_ROWS: usize = 8;
+
+#[derive(Clone, Copy)]
+struct RowMetrics {
+    top: f32,
+    height: f32,
+    pitch: f32,
+    radius: f32,
+    tile: f32,
+    tile_x: f32,
+    accent_x: f32,
+    accent_y: f32,
+    accent_w: f32,
+    accent_h: f32,
+    chevron_cx: f32,
+    chevron_r: f32,
+    chevron_half_h: f32,
+    chevron_thickness: f32,
+    label_px: f32,
+    label_gap: f32,
+    value_px: f32,
+    glow: [(f32, u8); 4],
+}
+
+impl RowMetrics {
+    fn for_rows(count: usize) -> Self {
+        if count > 6 {
+            RowMetrics {
+                top: IN_GAME_ROW_TOP,
+                height: IN_GAME_ROW_H,
+                pitch: IN_GAME_ROW_PITCH,
+                radius: 15.0,
+                tile: 36.0,
+                tile_x: 18.0,
+                accent_x: 10.0,
+                accent_y: 11.0,
+                accent_w: 3.5,
+                accent_h: 32.0,
+                chevron_cx: 38.0,
+                chevron_r: 12.5,
+                chevron_half_h: 4.4,
+                chevron_thickness: 2.0,
+                label_px: 19.0,
+                label_gap: 14.0,
+                value_px: 15.0,
+                glow: [(6.0, 4), (5.0, 5), (4.0, 7), (3.0, 9)],
+            }
+        } else {
+            RowMetrics {
+                top: ROW_TOP,
+                height: ROW_H,
+                pitch: ROW_PITCH,
+                radius: 18.0,
+                tile: 44.0,
+                tile_x: 22.0,
+                accent_x: 14.0,
+                accent_y: 13.0,
+                accent_w: 4.0,
+                accent_h: ROW_H - 26.0,
+                chevron_cx: 42.0,
+                chevron_r: 15.5,
+                chevron_half_h: 5.2,
+                chevron_thickness: 2.3,
+                label_px: 21.0,
+                label_gap: 18.0,
+                value_px: 17.0,
+                glow: [(10.0, 4), (8.0, 5), (6.0, 7), (4.0, 9)],
+            }
+        }
+    }
+}
 
 /// Coarse icon families used by the TV quick menu.  `slot-ui`'s detailed
 /// 18px glyphs are mapped onto these by the snapshot builder.
@@ -173,20 +248,29 @@ fn draw_header(c: &mut Canvas, text: &mut TextRenderer, snapshot: &QuickMenuSnap
 fn draw_rows(c: &mut Canvas, text: &mut TextRenderer, snapshot: &QuickMenuSnapshot) {
     let row_x = PAD_X;
     let row_w = WIDTH as f32 - PAD_X * 2.0;
+    let metrics = RowMetrics::for_rows(snapshot.rows.len());
     for (index, row) in snapshot.rows.iter().take(MAX_ROWS).enumerate() {
-        let y = ROW_TOP + index as f32 * ROW_PITCH;
-        draw_row(c, text, row_x, y, row_w, row);
+        let y = metrics.top + index as f32 * metrics.pitch;
+        draw_row(c, text, row_x, y, row_w, row, &metrics);
     }
 }
 
-fn draw_row(c: &mut Canvas, text: &mut TextRenderer, x: f32, y: f32, w: f32, row: &QuickMenuRow) {
-    let h = ROW_H;
-    let radius = 18.0;
+fn draw_row(
+    c: &mut Canvas,
+    text: &mut TextRenderer,
+    x: f32,
+    y: f32,
+    w: f32,
+    row: &QuickMenuRow,
+    m: &RowMetrics,
+) {
+    let h = m.height;
+    let radius = m.radius;
     let cy = y + h / 2.0;
 
     if row.selected {
         // Soft outer glow (stacked translucent rounded rects).
-        for (grow, alpha) in [(10.0, 4u8), (8.0, 5), (6.0, 7), (4.0, 9)] {
+        for (grow, alpha) in m.glow {
             c.fill_rounded_rect(
                 x - grow,
                 y - grow,
@@ -207,7 +291,14 @@ fn draw_row(c: &mut Canvas, text: &mut TextRenderer, x: f32, y: f32, w: f32, row
             [10, 28, 36, 64],
         );
         c.stroke_rounded_rect(x, y, w, h, radius, 2.0, [53, 208, 224, 205]);
-        c.fill_rounded_rect(x + 14.0, y + 13.0, 4.0, h - 26.0, 2.0, CYAN);
+        c.fill_rounded_rect(
+            x + m.accent_x,
+            y + m.accent_y,
+            m.accent_w,
+            m.accent_h,
+            m.accent_w / 2.0,
+            CYAN,
+        );
     } else {
         c.fill_rounded_rect(x, y, w, h, radius, [255, 255, 255, 9]);
         c.stroke_rounded_rect(x, y, w, h, radius, 1.2, [255, 255, 255, 27]);
@@ -216,16 +307,17 @@ fn draw_row(c: &mut Canvas, text: &mut TextRenderer, x: f32, y: f32, w: f32, row
     let dim = row.dimmed;
     let icon_alpha = |a: u8| if dim { (a as f32 * 0.38).round() as u8 } else { a };
 
-    // 44x44 rounded icon tile.
-    let tile = 44.0f32;
-    let tx = x + 22.0;
+    // Rounded icon tile.
+    let tile = m.tile;
+    let tx = x + m.tile_x;
     let ty = y + (h - tile) / 2.0;
+    let tile_radius = if tile >= 44.0 { 12.0 } else { 10.0 };
     if row.selected {
-        c.fill_rounded_rect(tx, ty, tile, tile, 12.0, [53, 208, 224, icon_alpha(46)]);
-        c.stroke_rounded_rect(tx, ty, tile, tile, 12.0, 1.2, [53, 208, 224, icon_alpha(130)]);
+        c.fill_rounded_rect(tx, ty, tile, tile, tile_radius, [53, 208, 224, icon_alpha(46)]);
+        c.stroke_rounded_rect(tx, ty, tile, tile, tile_radius, 1.2, [53, 208, 224, icon_alpha(130)]);
     } else {
-        c.fill_rounded_rect(tx, ty, tile, tile, 12.0, [255, 255, 255, icon_alpha(12)]);
-        c.stroke_rounded_rect(tx, ty, tile, tile, 12.0, 1.0, [255, 255, 255, icon_alpha(28)]);
+        c.fill_rounded_rect(tx, ty, tile, tile, tile_radius, [255, 255, 255, icon_alpha(12)]);
+        c.stroke_rounded_rect(tx, ty, tile, tile, tile_radius, 1.0, [255, 255, 255, icon_alpha(28)]);
     }
     let icon_color = if dim {
         [126, 136, 150, 110]
@@ -237,11 +329,11 @@ fn draw_row(c: &mut Canvas, text: &mut TextRenderer, x: f32, y: f32, w: f32, row
     draw_icon(c, row.icon, tx + tile / 2.0, ty + tile / 2.0, icon_color);
 
     // Label and value.
-    let label_x = tx + tile + 18.0;
-    let chevron_cx = x + w - 42.0;
-    let value_right = chevron_cx - 15.0 - 16.0;
-    let label_px = 21.0;
-    let value_px = 17.0;
+    let label_x = tx + tile + m.label_gap;
+    let chevron_cx = x + w - m.chevron_cx;
+    let value_right = chevron_cx - m.chevron_r - 14.0;
+    let label_px = m.label_px;
+    let value_px = m.value_px;
 
     let (value_text, value_w) = if dim {
         (None, 0.0)
@@ -260,7 +352,7 @@ fn draw_row(c: &mut Canvas, text: &mut TextRenderer, x: f32, y: f32, w: f32, row
     } else if dim {
         (x + w - 28.0 - label_x).max(120.0)
     } else {
-        (chevron_cx - 15.0 - 18.0 - label_x).max(120.0)
+        (chevron_cx - m.chevron_r - 18.0 - label_x).max(120.0)
     };
     let label = text.fit(&row.label, label_px, label_max);
     let label_color = if dim {
@@ -283,13 +375,27 @@ fn draw_row(c: &mut Canvas, text: &mut TextRenderer, x: f32, y: f32, w: f32, row
 
     if !dim {
         if row.selected {
-            c.fill_circle(chevron_cx, cy, 15.5, CYAN);
-            c.stroke_circle(chevron_cx, cy, 15.5, 1.2, [188, 243, 250, 255]);
-            draw_right_chevron(c, chevron_cx, cy, 5.2, 2.3, [12, 32, 38, 255]);
+            c.fill_circle(chevron_cx, cy, m.chevron_r, CYAN);
+            c.stroke_circle(chevron_cx, cy, m.chevron_r, 1.2, [188, 243, 250, 255]);
+            draw_right_chevron(
+                c,
+                chevron_cx + 0.6,
+                cy,
+                m.chevron_half_h,
+                m.chevron_thickness,
+                [12, 32, 38, 255],
+            );
         } else {
-            c.fill_circle(chevron_cx, cy, 15.5, [255, 255, 255, 12]);
-            c.stroke_circle(chevron_cx, cy, 15.5, 1.2, [255, 255, 255, 34]);
-            draw_right_chevron(c, chevron_cx, cy, 5.0, 2.0, [142, 155, 171, 255]);
+            c.fill_circle(chevron_cx, cy, m.chevron_r, [255, 255, 255, 12]);
+            c.stroke_circle(chevron_cx, cy, m.chevron_r, 1.2, [255, 255, 255, 34]);
+            draw_right_chevron(
+                c,
+                chevron_cx + 0.6,
+                cy,
+                m.chevron_half_h - 0.2,
+                m.chevron_thickness - 0.3,
+                [142, 155, 171, 255],
+            );
         }
     }
 }
@@ -304,9 +410,10 @@ fn draw_scrollbar(c: &mut Canvas, snapshot: &QuickMenuSnapshot) {
     if snapshot.page_len <= take || take == 0 {
         return;
     }
+    let m = RowMetrics::for_rows(snapshot.page_len.max(take));
     let track_x = WIDTH as f32 - 30.0;
-    let track_top = ROW_TOP;
-    let track_h = ROW_PITCH * (take.saturating_sub(1)) as f32 + ROW_H;
+    let track_top = m.top;
+    let track_h = m.pitch * (take.saturating_sub(1)) as f32 + m.height;
     c.fill_rounded_rect(track_x, track_top, 4.0, track_h, 2.0, [255, 255, 255, 34]);
     let thumb_h = (track_h * take as f32 / snapshot.page_len as f32).max(30.0);
     let travel = (track_h - thumb_h).max(0.0);
@@ -694,6 +801,59 @@ mod tests {
         // The row card background differs from the raw background pixels.
         let card_idx = ((180 * WIDTH + 300) * 4) as usize;
         assert_ne!(&rgba[card_idx..card_idx + 3], &bg[card_idx..card_idx + 3]);
+    }
+
+    #[test]
+    fn renders_eight_row_in_game_menu_compactly_in_720p_and_1080p() {
+        let mut snapshot = sample_snapshot();
+        snapshot.title = "游戏菜单".into();
+        snapshot.rows = vec![
+            ("即时存档相册", QuickIcon::Save, None),
+            ("金手指", QuickIcon::Star, None),
+            ("查看攻略", QuickIcon::Map, None),
+            ("联机", QuickIcon::Link, None),
+            ("快捷键一览", QuickIcon::Keyboard, None),
+            ("性能模式", QuickIcon::Forward, Some("默认")),
+            ("重新开始游戏", QuickIcon::Rewind, None),
+            ("退出游戏", QuickIcon::Power, None),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (label, icon, value))| QuickMenuRow {
+            label: label.into(),
+            value: value.map(str::to_string),
+            icon,
+            selected: index == 7,
+            dimmed: false,
+        })
+        .collect();
+        snapshot.page_len = 8;
+        snapshot.window_take = 8;
+
+        for (scale, w, h) in [(1.0f32, 1280u32, 720u32), (1.5f32, 1920u32, 1080u32)] {
+            let mut text = TextRenderer::new().unwrap();
+            let bg = super::super::render::build_background_scaled(scale);
+            let rgba = render_quick_menu_scaled(&snapshot, &bg, scale, &mut text);
+            assert_eq!(rgba.len(), (w * h * 4) as usize);
+            // The eighth row sits at y=566..620 in logical space; its selected
+            // accent bar is cyan and its card differs from the background.
+            let accent_x = ((66.0 * scale) as u32).min(w - 1);
+            let accent_y = ((593.0 * scale) as u32).min(h - 1);
+            let i = ((accent_y * w + accent_x) * 4) as usize;
+            assert!(
+                rgba[i] < 120 && rgba[i + 1] > 150 && rgba[i + 2] > 170,
+                "last row accent missing at scale {scale}: {:?}",
+                &rgba[i..i + 4]
+            );
+            let card_x = ((300.0 * scale) as u32).min(w - 1);
+            let card_y = ((593.0 * scale) as u32).min(h - 1);
+            let j = ((card_y * w + card_x) * 4) as usize;
+            assert_ne!(
+                &rgba[j..j + 3],
+                &bg[j..j + 3],
+                "last row is not visible above the footer at scale {scale}"
+            );
+        }
     }
 
     #[test]

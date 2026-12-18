@@ -7852,7 +7852,6 @@ impl App {
     /// must draw on top, so host_dock falls back to the 720x480 frontend in
     /// those cases.
     pub fn host_quick_menu_snapshot(&self) -> Option<QuickMenuSnapshot> {
-        let row = self.quick_menu()?;
         let now = self.now();
         if self.power_menu.is_some()
             || self.game_intro.is_some()
@@ -7860,7 +7859,6 @@ impl App {
             || self.core_picker_shown().is_some()
             || self.front_deck.is_some()
             || self.game_menu.is_some()
-            || self.utility.is_some()
             || self.transfer.is_some()
             || self.hud.toast_visible(now)
             || self.hud.visible(now)
@@ -7872,6 +7870,82 @@ impl App {
             return None;
         }
         let lang = self.language();
+        // In-game menu opened by M while a game is running: `utility == Some((0, _))`.
+        // It is an eight-row flat list (即时存档相册/金手指/查看攻略/联机/快捷键一览/
+        // 性能模式/重新开始游戏/退出游戏) with its own host layout; all sub-pages
+        // and modals switch `utility` to another kind and keep the legacy fallback.
+        if let Some((0, index)) = self.utility {
+            if matches!(self.phase, Phase::Playing { .. }) {
+                let all = self.game_menu_rows();
+                if all.is_empty() {
+                    return None;
+                }
+                let selected = index.min(all.len().saturating_sub(1));
+                let take = all.len().min(8);
+                let offset = selected.saturating_sub(take.saturating_sub(1));
+                let link_blocked = self.link_row_blocked();
+                let rows = all
+                    .iter()
+                    .skip(offset)
+                    .take(take)
+                    .enumerate()
+                    .map(|(i, &candidate)| {
+                        let label = if candidate == GameMenuRow::Link && link_blocked {
+                            slot_i18n::t(lang, "device.app.menu.link_off").to_string()
+                        } else {
+                            candidate.label(lang).to_string()
+                        };
+                        let value = if candidate == GameMenuRow::CpuPerf {
+                            Some(
+                                Self::perf_label(self.game_performance_override(), lang)
+                                    .to_string(),
+                            )
+                        } else {
+                            None
+                        };
+                        QuickMenuRow {
+                            label,
+                            value,
+                            icon: host_game_menu_icon(candidate),
+                            selected: offset + i == selected,
+                            dimmed: false,
+                        }
+                    })
+                    .collect();
+                let legend_left = vec![
+                    QuickLegendItem {
+                        key: "B".to_string(),
+                        label: slot_i18n::t(lang, "device.quick.legend.back").to_string(),
+                    },
+                    QuickLegendItem {
+                        key: "A".to_string(),
+                        label: slot_i18n::t(lang, "device.quick.legend.open").to_string(),
+                    },
+                    QuickLegendItem {
+                        key: "←→".to_string(),
+                        label: slot_i18n::t(lang, "device.quick.legend.adjust").to_string(),
+                    },
+                ];
+                let legend_close = QuickLegendItem {
+                    key: "M".to_string(),
+                    label: slot_i18n::t(lang, "device.quick.legend.close").to_string(),
+                };
+                return Some(QuickMenuSnapshot {
+                    title: slot_i18n::t(lang, "device.app.menu.title").to_string(),
+                    rows,
+                    legend_left,
+                    legend_close,
+                    page_len: all.len(),
+                    window_offset: offset,
+                    window_take: take,
+                    chip: None,
+                });
+            }
+        }
+        let row = self.quick_menu()?;
+        if self.utility.is_some() {
+            return None;
+        }
         let hidden = self.quick_hidden_row();
         let unavailable = self.quick_unavailable_row();
         let page = row.page();
@@ -40724,6 +40798,19 @@ mod bt_input_tests {
 
 /// Map the handheld quick-menu glyph set onto the coarser TV icon families
 /// drawn by `slot_host::ui::quick_menu`.
+fn host_game_menu_icon(row: GameMenuRow) -> QuickIcon {
+    match row {
+        GameMenuRow::Album => QuickIcon::Save,
+        GameMenuRow::Cheats => QuickIcon::Star,
+        GameMenuRow::Guide => QuickIcon::Map,
+        GameMenuRow::Link => QuickIcon::Link,
+        GameMenuRow::Shortcuts => QuickIcon::Keyboard,
+        GameMenuRow::CpuPerf => QuickIcon::Forward,
+        GameMenuRow::Restart => QuickIcon::Rewind,
+        GameMenuRow::Exit => QuickIcon::Power,
+    }
+}
+
 fn host_quick_icon(icon: MenuIcon) -> QuickIcon {
     use MenuIcon::{
         Arrows, Bluetooth, Calendar, Cart, Chip, Clock, Cloud, Colour, Content, Cover, Dip, DPad,
