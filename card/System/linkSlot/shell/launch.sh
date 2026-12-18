@@ -50,6 +50,11 @@ req_val() {
     sed -n "s/^$1=//p" "$REQUEST" 2>/dev/null | tail -n 1
 }
 
+# Relaunch the handheld frontend inside this launcher after host mode exits.
+# Exiting and waiting for BaseOS to respawn the frontend can leave the restored
+# LCD blank for up to ~2 minutes; keeping the launcher alive returns to the
+# shelf immediately.
+while :; do
 rm -f "$REQUEST.tmp"
 if [ -f "$REQUEST" ] || [ -f "$LINK_STATE" ] || [ -f "$LINKDOCK_ACTIVE" ]; then
     log "stale host session/request found; restoring before launch"
@@ -165,15 +170,24 @@ if [ -f "$MARKER" ]; then
             fi
         else
             log "linkslot binary missing; skip host mode"
+            rm -f "$REQUEST"
+            # Let BaseOS respawn/recover when there is no binary to relaunch.
+            exit 0
         fi
         rm -f "$REQUEST"
-        # Exit 0 lets init/BaseOS respawn the launcher into normal handheld mode.
-        exit 0
+        if [ -f "$LINK_STATE" ] || [ -f "$LINKDOCK_ACTIVE" ]; then
+            log "host restore incomplete; exiting for recovery"
+            exit 1
+        fi
+        # Relaunch the handheld linkSlot directly instead of exiting 0 and
+        # waiting for BaseOS's respawn loop (which may take ~2 minutes).
+        log "hostmode finished; relaunching handheld linkSlot"
+        continue
     fi
     if [ "$status" -eq "$HOSTMODE_EXIT" ]; then
         log "hostmode exit without request; restarting linkSlot"
         rm -f "$REQUEST"
-        exit 0
+        continue
     fi
     rm -f "$REQUEST"
     exit "$status"
@@ -193,3 +207,4 @@ rm -f "$MARKER"
 rm -f "$REQUEST"
 unset SLOT_BOOT_MARKER
 exit 1
+done

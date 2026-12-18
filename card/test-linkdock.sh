@@ -15,7 +15,8 @@ fail() {
 }
 
 setup() {
-	rm -rf "$TMP/card" "$TMP/run" "$TMP/bin" "$TMP/slot.log" "$TMP/poweroff.log" "$TMP/host.call"
+	rm -rf "$TMP/card" "$TMP/run" "$TMP/bin" "$TMP/slot.log" "$TMP/poweroff.log" "$TMP/host.call" \
+		"$TMP/once" "$TMP/normal.log"
 	mkdir -p "$TMP/card/System/linkSlot/bin" "$TMP/card/System/linkSlot/shell" \
 		"$TMP/card/linkSlot/Logs" "$TMP/run/linkdock" "$TMP/bin"
 	: > "$TMP/card/System/linkSlot/shell/led.sh"
@@ -26,15 +27,26 @@ exec "$@"
 EOF
 	cat > "$TMP/card/System/linkSlot/bin/linkslot" <<'EOF'
 #!/bin/sh
-if [ "${1:-}" = "--host" ] || [ "${1:-}" = "--host-restore" ]; then
+if [ "${1:-}" = "--host" ]; then
 	echo "$*" >> "$FAKE_SLOT_LOG"
-	if [ "${1:-}" = "--host" ] && [ "${FAKE_HOST_LEAVE_STATE:-0}" = 1 ]; then
+	if [ "${FAKE_HOST_LEAVE_STATE:-0}" = 1 ]; then
 		echo '{}' > "$AGS_RUN/linkdock/state.json"
 	fi
 	exit "${FAKE_HOST_EXIT:-0}"
 fi
+if [ "${1:-}" = "--host-restore" ]; then
+	echo "$*" >> "$FAKE_SLOT_LOG"
+	rm -f "$AGS_RUN/linkdock/state.json"
+	exit "${FAKE_HOST_EXIT:-0}"
+fi
+echo normal >> "$FAKE_NORMAL_LOG"
+first=0
+if [ ! -f "$FAKE_ONCE_FILE" ]; then
+	: > "$FAKE_ONCE_FILE"
+	first=1
+fi
 [ -n "${SLOT_BOOT_MARKER:-}" ] && : > "$SLOT_BOOT_MARKER"
-if [ "${FAKE_REQUEST:-0}" = 1 ]; then
+if [ "$first" = 1 ] && [ "${FAKE_REQUEST:-0}" = 1 ]; then
 	{
 		echo "schema=1"
 		echo "ui=${FAKE_UI:-auto}"
@@ -44,6 +56,10 @@ if [ "${FAKE_REQUEST:-0}" = 1 ]; then
 	if [ "${FAKE_REMOVE_BIN:-0}" = 1 ]; then
 		rm -f "$0"
 	fi
+	exit 75
+fi
+if [ "$first" = 1 ] && [ -n "${FAKE_FIRST_EXIT:-}" ]; then
+	exit "$FAKE_FIRST_EXIT"
 fi
 exit "${FAKE_EXIT:-0}"
 EOF
@@ -53,10 +69,12 @@ EOF
 launch() {
 	# Extra env assignments are passed by the caller.
 	SLOT_ROOT="$TMP/card" AGS_RUN="$TMP/run" LINKS_LOADER="$TMP/bin/loader" \
-		FAKE_SLOT_LOG="$TMP/slot.log" \
+		FAKE_SLOT_LOG="$TMP/slot.log" FAKE_ONCE_FILE="$TMP/once" \
+		FAKE_NORMAL_LOG="$TMP/normal.log" \
 		FAKE_REQUEST="${FAKE_REQUEST:-0}" FAKE_UI="${FAKE_UI:-auto}" \
 		FAKE_HOLD="${FAKE_HOLD:-}" FAKE_ROOT_OVERRIDE="${FAKE_ROOT_OVERRIDE:-}" \
-		FAKE_EXIT="${FAKE_EXIT:-0}" FAKE_HOST_EXIT="${FAKE_HOST_EXIT:-0}" \
+		FAKE_EXIT="${FAKE_EXIT:-0}" FAKE_FIRST_EXIT="${FAKE_FIRST_EXIT:-}" \
+		FAKE_HOST_EXIT="${FAKE_HOST_EXIT:-0}" \
 		FAKE_HOST_LEAVE_STATE="${FAKE_HOST_LEAVE_STATE:-0}" \
 		FAKE_REMOVE_BIN="${FAKE_REMOVE_BIN:-0}" \
 		sh "$LAUNCHER" >/dev/null 2>&1
@@ -74,28 +92,34 @@ expect_log() {
 	}
 }
 
-# --- 1. ui=auto writes request -> linkslot --host (no --hold); request consumed ---
+# --- 1. ui=auto writes request -> linkslot --host (no --hold) -> relaunches handheld ---
 setup
 : > "$TMP/run/linkdock/action.json"
-rc=$(FAKE_REQUEST=1 FAKE_UI=auto FAKE_HOLD=9 FAKE_EXIT=75 launch)
+rc=$(FAKE_REQUEST=1 FAKE_UI=auto FAKE_HOLD=9 launch)
 [ "$rc" = "0" ] || fail "auto handoff should make launcher exit 0, got $rc"
 expect_log "--host --ui auto --root $TMP/card --json" \
 	"auto handoff called wrong linkslot host arguments"
 [ -f "$TMP/run/linkdock/action.json" ] || fail "handoff unexpectedly touched legacy action.json"
 [ ! -e "$TMP/run/linkdock.request" ] || fail "request was not consumed"
+[ "$(wc -l < "$TMP/normal.log")" -eq 2 ] ||
+	fail "launcher did not relaunch handheld linkSlot directly after host exit"
+grep -q "relaunching handheld linkSlot" "$TMP/card/linkSlot/Logs/slot-session.log" ||
+	fail "direct handheld relaunch was not logged"
 
 # --- 2. ui=testcard passes --hold N and --root ---
 setup
-rc=$(FAKE_REQUEST=1 FAKE_UI=testcard FAKE_HOLD=7 FAKE_EXIT=75 launch)
+rc=$(FAKE_REQUEST=1 FAKE_UI=testcard FAKE_HOLD=7 launch)
 [ "$rc" = "0" ] || fail "testcard handoff should exit 0, got $rc"
 expect_log "--host --ui testcard --hold 7 --root $TMP/card --json" \
 	"testcard handoff called wrong linkslot host arguments"
 
-# --- 3. exit 75 without a request: no host call, exit 0 ---
+# --- 3. exit 75 without a request: no host call, relaunch handheld, exit 0 ---
 setup
-rc=$(FAKE_REQUEST=0 FAKE_EXIT=75 launch)
+rc=$(FAKE_REQUEST=0 FAKE_FIRST_EXIT=75 launch)
 [ "$rc" = "0" ] || fail "75 without request should be normalised to 0, got $rc"
 [ ! -s "$TMP/slot.log" ] || fail "75 without request must not invoke linkslot --host"
+[ "$(wc -l < "$TMP/normal.log")" -eq 2 ] ||
+	fail "75 without request did not relaunch handheld linkSlot"
 
 # --- 4. ordinary exit codes pass through unchanged ---
 setup
@@ -118,14 +142,16 @@ grep -q -- "--host-restore --json" "$TMP/slot.log" ||
 
 # --- 6. host left stale state after abnormal exit -> follow-up --host-restore ---
 setup
-rc=$(FAKE_REQUEST=1 FAKE_UI=auto FAKE_EXIT=75 FAKE_HOST_LEAVE_STATE=1 launch)
+rc=$(FAKE_REQUEST=1 FAKE_UI=auto FAKE_HOST_LEAVE_STATE=1 launch)
 [ "$rc" = "0" ] || fail "host handoff with stale state should exit 0, got $rc"
 expect_log "--host --ui auto --root $TMP/card --json
 --host-restore --root $TMP/card --json" "stale state after host exit must trigger --host-restore"
+[ "$(wc -l < "$TMP/normal.log")" -eq 2 ] ||
+	fail "stale-state recovery did not relaunch handheld linkSlot"
 
 # --- 7. missing linkslot binary after request: no hang, normal restart (exit 0) ---
 setup
-rc=$(FAKE_REQUEST=1 FAKE_UI=auto FAKE_EXIT=75 FAKE_REMOVE_BIN=1 launch)
+rc=$(FAKE_REQUEST=1 FAKE_UI=auto FAKE_REMOVE_BIN=1 launch)
 [ "$rc" = "0" ] || fail "missing host binary should still exit 0 for relaunch, got $rc"
 grep -q "linkslot binary missing" "$TMP/card/linkSlot/Logs/slot-session.log" ||
 	fail "missing host binary was not logged"
