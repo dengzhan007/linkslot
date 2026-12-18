@@ -1,11 +1,13 @@
-//! Read-only view of linkSlot's GBA library.
+//! Read-only view of linkSlot's game library for host mode.
 //!
-//! linkDock never imports ROMs or writes linkSlot's database.  It reads the
-//! GBA rows from `linkSlot/Metadata/library.db`, resolves the already imported
-//! cover files under `Labels/GBA/`, and pulls optional metadata (recents,
-//! favourites, playtime, last selection, UTC offset) from the companion
-//! app's files.  Missing or unreadable data is represented as an empty-state
-//! status instead of failing the host-mode session.
+//! Host mode never imports ROMs or writes linkSlot's database.  It reads the
+//! supported platforms (GBA, FC, Arcade and NeoGeo) from
+//! `linkSlot/Metadata/library.db`, resolves the already imported cover files
+//! under `Labels/<platform>/` (with a `BoxFronts/<platform>/` fallback), and
+//! pulls optional metadata (recents, favourites, playtime, last selection, UTC
+//! offset) from the companion app's files.  Missing or unreadable data is
+//! represented as an empty-state status instead of failing the host-mode
+//! session.
 
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
@@ -14,72 +16,194 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub const PLATFORM: &str = "GBA";
 pub const SLOT_ROOT_ENV: &str = "SLOT_ROOT";
 pub const DEFAULT_SLOT_ROOT: &str = "/mnt/sdcard";
 pub const DB_REL_PATH: &str = "linkSlot/Metadata/library.db";
-pub const COVER_DIR_REL: &str = "Labels/GBA";
 pub const SELECTED_CORE_FILE: &str = "linkSlot/Config/selected_core.txt";
 pub const CORES_DIR_REL: &str = "System/linkSlot/cores";
-pub const DEFAULT_CORE_ID: &str = "mgba";
+
+/// Platforms shown by the host-mode desktop, in tab order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HostPlatform {
+    Gba,
+    Fc,
+    Arcade,
+    Neogeo,
+}
+
+impl HostPlatform {
+    pub const ALL: [HostPlatform; 4] = [
+        HostPlatform::Gba,
+        HostPlatform::Fc,
+        HostPlatform::Arcade,
+        HostPlatform::Neogeo,
+    ];
+
+    pub fn index(self) -> usize {
+        match self {
+            HostPlatform::Gba => 0,
+            HostPlatform::Fc => 1,
+            HostPlatform::Arcade => 2,
+            HostPlatform::Neogeo => 3,
+        }
+    }
+
+    /// Directory name used by linkSlot's card layout and SQLite `carts.platform`.
+    pub fn dir_name(self) -> &'static str {
+        match self {
+            HostPlatform::Gba => "GBA",
+            HostPlatform::Fc => "FC",
+            HostPlatform::Arcade => "Arcade",
+            HostPlatform::Neogeo => "NeoGeo",
+        }
+    }
+
+    /// Platform string sent in the legacy `action.json` handoff.
+    pub fn action_name(self) -> &'static str {
+        match self {
+            HostPlatform::Gba => "GBA",
+            HostPlatform::Fc => "FC",
+            HostPlatform::Arcade => "ARCADE",
+            HostPlatform::Neogeo => "NEOGEO",
+        }
+    }
+
+    /// Compact label used on the platform tabs and placeholder cards.
+    pub fn label(self) -> &'static str {
+        match self {
+            HostPlatform::Gba => "GBA",
+            HostPlatform::Fc => "FC",
+            HostPlatform::Arcade => "街机",
+            HostPlatform::Neogeo => "NEO",
+        }
+    }
+
+    /// Full display name used in metadata and empty-state copy.
+    pub fn display_name(self) -> &'static str {
+        match self {
+            HostPlatform::Gba => "GBA",
+            HostPlatform::Fc => "FC",
+            HostPlatform::Arcade => "街机",
+            HostPlatform::Neogeo => "NEO GEO",
+        }
+    }
+
+    pub fn is_arcade(self) -> bool {
+        matches!(self, HostPlatform::Arcade | HostPlatform::Neogeo)
+    }
+
+    pub fn default_core_id(self) -> &'static str {
+        match self {
+            HostPlatform::Gba => "mgba",
+            HostPlatform::Fc => "fceumm",
+            HostPlatform::Arcade | HostPlatform::Neogeo => "fbneo",
+        }
+    }
+
+    /// Cores linkSlot lets the user pick for this platform, in display order.
+    pub fn core_ids(self) -> &'static [&'static str] {
+        const GBA: [&str; 3] = ["mgba", "gpsp", "armgba"];
+        const FC: [&str; 2] = ["fceumm", "nestopia"];
+        const FBNEO: [&str; 1] = ["fbneo"];
+        match self {
+            HostPlatform::Gba => &GBA,
+            HostPlatform::Fc => &FC,
+            HostPlatform::Arcade | HostPlatform::Neogeo => &FBNEO,
+        }
+    }
+
+    pub fn from_token(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "gba" => Some(HostPlatform::Gba),
+            "fc" | "nes" | "famicom" => Some(HostPlatform::Fc),
+            "arcade" => Some(HostPlatform::Arcade),
+            "neogeo" | "neo-geo" | "neo" => Some(HostPlatform::Neogeo),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GbaCoreInfo {
+pub struct HostCoreInfo {
     pub id: &'static str,
     pub name: &'static str,
     pub note: &'static str,
 }
 
-pub const GBA_CORES: [GbaCoreInfo; 3] = [
-    GbaCoreInfo {
+pub const HOST_CORES: [HostCoreInfo; 6] = [
+    HostCoreInfo {
         id: "mgba",
         name: "mGBA",
         note: "默认核心",
     },
-    GbaCoreInfo {
+    HostCoreInfo {
         id: "gpsp",
         name: "gpSP",
         note: "高速核心",
     },
-    GbaCoreInfo {
+    HostCoreInfo {
         id: "armgba",
         name: "armGBA",
         note: "备用核心",
+    },
+    HostCoreInfo {
+        id: "fceumm",
+        name: "FCEUmm",
+        note: "默认核心",
+    },
+    HostCoreInfo {
+        id: "nestopia",
+        name: "Nestopia",
+        note: "高兼容核心",
+    },
+    HostCoreInfo {
+        id: "fbneo",
+        name: "FBNeo",
+        note: "街机核心",
     },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CoreChoice {
-    pub info: GbaCoreInfo,
+    pub info: HostCoreInfo,
     pub installed: bool,
 }
 
-pub fn core_info(id: &str) -> Option<GbaCoreInfo> {
-    GBA_CORES.iter().copied().find(|core| core.id == id)
+pub fn core_info(id: &str) -> Option<HostCoreInfo> {
+    let wanted = id.trim().to_ascii_lowercase();
+    let wanted = wanted.strip_suffix("_libretro").unwrap_or(&wanted);
+    HOST_CORES.iter().copied().find(|core| core.id == wanted)
 }
 
-/// Same policy as linkSlot's `available_options(root, Platform::Gba)`:
-/// offer installed GBA cores in the canonical order; if none is installed,
-/// keep mGBA visible as a disabled fallback entry so the page is never blank.
-pub fn gba_core_options(root: &Path) -> Vec<CoreChoice> {
-    let mut choices: Vec<CoreChoice> = GBA_CORES
+fn core_installed(root: &Path, id: &str) -> bool {
+    root.join(CORES_DIR_REL)
+        .join(id)
+        .join(format!("{id}_libretro.so"))
+        .is_file()
+}
+
+/// Same policy as linkSlot's `available_options(root, Platform)`:
+/// offer installed cores in the canonical order.  GBA/FC keep the default
+/// core visible as a disabled fallback when nothing is installed; Arcade and
+/// NeoGeo have no manual core picker until FBNeo is present.
+pub fn core_options_for(root: &Path, platform: HostPlatform) -> Vec<CoreChoice> {
+    let mut choices: Vec<CoreChoice> = platform
+        .core_ids()
         .iter()
-        .copied()
+        .filter_map(|id| core_info(id))
         .map(|info| CoreChoice {
             info,
-            installed: root
-                .join(CORES_DIR_REL)
-                .join(info.id)
-                .join(format!("{}_libretro.so", info.id))
-                .is_file(),
+            installed: core_installed(root, info.id),
         })
         .filter(|choice| choice.installed)
         .collect();
-    if choices.is_empty() {
-        choices.push(CoreChoice {
-            info: GBA_CORES[0],
-            installed: false,
-        });
+    if choices.is_empty() && !platform.is_arcade() {
+        if let Some(info) = core_info(platform.default_core_id()) {
+            choices.push(CoreChoice {
+                info,
+                installed: false,
+            });
+        }
     }
     choices
 }
@@ -105,13 +229,10 @@ fn read_selected_cores(root: &Path) -> HashMap<String, String> {
         if key.is_empty() {
             continue;
         }
-        let core = match value.trim().to_ascii_lowercase().as_str() {
-            "mgba" => "mgba",
-            "gpsp" => "gpsp",
-            "armgba" | "armgba_libretro" => "armgba",
-            _ => continue,
+        let Some(core) = core_info(value) else {
+            continue;
         };
-        out.insert(key.to_string(), core.to_string());
+        out.insert(key.to_string(), core.id.to_string());
     }
     out
 }
@@ -251,21 +372,26 @@ pub enum LibraryStatus {
 }
 
 impl LibraryStatus {
-    pub fn empty_title(&self) -> &'static str {
+    pub fn empty_title(&self, platform: HostPlatform) -> String {
         match self {
-            LibraryStatus::Ready => "",
-            LibraryStatus::Empty => "游戏库为空",
-            LibraryStatus::Missing => "未读取到 linkSlot 游戏库",
-            LibraryStatus::Error(_) => "读取游戏库失败",
+            LibraryStatus::Ready => String::new(),
+            LibraryStatus::Empty => format!("还没有 {} 游戏", platform.display_name()),
+            LibraryStatus::Missing => "未读取到 linkSlot 游戏库".to_string(),
+            LibraryStatus::Error(_) => "读取游戏库失败".to_string(),
         }
     }
 
-    pub fn empty_body(&self) -> String {
+    pub fn empty_body(&self, platform: HostPlatform) -> String {
         match self {
             LibraryStatus::Ready => String::new(),
-            LibraryStatus::Empty => {
-                "请先在掌机模式通过 linkSlot 导入 GBA 游戏，再重新进入主机模式。".to_string()
-            }
+            LibraryStatus::Empty if platform.is_arcade() => format!(
+                "请先在掌机模式通过 linkSlot 启用 {} 平台包并导入游戏，再重新进入主机模式。",
+                platform.display_name()
+            ),
+            LibraryStatus::Empty => format!(
+                "请先在掌机模式通过 linkSlot 导入 {} 游戏，再重新进入主机模式。",
+                platform.display_name()
+            ),
             LibraryStatus::Missing => {
                 "未找到 linkSlot/Metadata/library.db，请确认 SD 卡已挂载并在掌机模式导入过游戏。"
                     .to_string()
@@ -278,7 +404,8 @@ impl LibraryStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GbaGame {
+pub struct HostGame {
+    pub platform: HostPlatform,
     pub rom: String,
     pub stem: String,
     pub title: String,
@@ -289,7 +416,7 @@ pub struct GbaGame {
     pub last_played_at: Option<u64>,
 }
 
-impl GbaGame {
+impl HostGame {
     pub fn has_stats(&self) -> bool {
         self.playtime_seconds > 0 || self.last_played_at.is_some()
     }
@@ -298,12 +425,12 @@ impl GbaGame {
         match (self.recent_rank, self.favorite) {
             (Some(_), _) => "最近游玩",
             (None, true) => "收藏",
-            _ => "GBA",
+            _ => self.platform.label(),
         }
     }
 
     pub fn meta_line(&self, now_secs: u64, utc_offset_min: i32) -> String {
-        let mut parts = vec![PLATFORM.to_string()];
+        let mut parts = vec![self.platform.display_name().to_string()];
         if self.playtime_seconds > 0 {
             parts.push(format!("已游玩 {}", format_duration(self.playtime_seconds)));
         } else {
@@ -320,14 +447,15 @@ impl GbaGame {
 }
 
 #[derive(Debug, Clone)]
-pub struct GbaLibrary {
+pub struct HostLibrary {
     pub root: PathBuf,
-    pub games: Vec<GbaGame>,
-    pub status: LibraryStatus,
     pub utc_offset_min: i32,
-    pub preferred_stem: Option<String>,
-    pub core_options: Vec<CoreChoice>,
+    pub preferred: Option<(HostPlatform, String)>,
     pub selected_cores: HashMap<String, String>,
+    platform: HostPlatform,
+    games: [Vec<HostGame>; 4],
+    statuses: [LibraryStatus; 4],
+    core_options: [Vec<CoreChoice>; 4],
 }
 
 pub fn resolve_root(explicit: Option<&str>) -> PathBuf {
@@ -350,104 +478,158 @@ pub fn database_exists(root: &Path) -> bool {
     database_path(root).is_file()
 }
 
-impl GbaLibrary {
-    /// Load the GBA library under `root`.  Never fails: a missing/corrupt
-    /// database becomes an empty-state [`LibraryStatus`] so the UI can still
-    /// explain the situation on the TV.
+impl HostLibrary {
+    /// Load the supported platforms under `root`.  Never fails: a
+    /// missing/corrupt database becomes an empty-state [`LibraryStatus`] so
+    /// the UI can still explain the situation on the TV.
     pub fn load(root: impl Into<PathBuf>) -> Self {
         let root = root.into();
-        let mut library = GbaLibrary {
+        let mut library = HostLibrary {
             root: root.clone(),
-            games: Vec::new(),
-            status: LibraryStatus::Empty,
             utc_offset_min: 480,
-            preferred_stem: None,
-            core_options: gba_core_options(&root),
+            preferred: None,
             selected_cores: read_selected_cores(&root),
+            platform: HostPlatform::Gba,
+            games: std::array::from_fn(|_| Vec::new()),
+            statuses: std::array::from_fn(|_| LibraryStatus::Empty),
+            core_options: std::array::from_fn(|index| {
+                core_options_for(&root, HostPlatform::ALL[index])
+            }),
         };
         let db_path = database_path(&root);
         if !db_path.is_file() {
-            library.status = LibraryStatus::Missing;
+            for status in &mut library.statuses {
+                *status = LibraryStatus::Missing;
+            }
             return library;
         }
-        match load_rows(&db_path) {
+        match load_rows(&db_path, &root) {
             Ok(rows) => {
-                library.games = rows;
-                library.status = if library.games.is_empty() {
-                    LibraryStatus::Empty
-                } else {
-                    LibraryStatus::Ready
-                };
-                if matches!(library.status, LibraryStatus::Empty) {
-                    return library;
+                for game in rows {
+                    library.games[game.platform.index()].push(game);
                 }
             }
             Err(err) => {
-                library.status = LibraryStatus::Error(err);
+                for status in &mut library.statuses {
+                    *status = LibraryStatus::Error(err.clone());
+                }
                 return library;
             }
         }
 
         let config_dir = root.join("linkSlot/Config");
         let recents = read_ranked_list(&config_dir.join("recents.txt"));
-        let favorites: HashSet<String> = read_ranked_list(&config_dir.join("favorites.txt"))
-            .into_keys()
-            .collect();
+        let favorites: HashSet<(HostPlatform, String)> =
+            read_ranked_list(&config_dir.join("favorites.txt"))
+                .into_keys()
+                .collect();
         let stats = read_playtime_stats(&root);
         let (preferred, offset) = read_slot_state(&config_dir.join("slot.state"));
         if let Some(offset) = offset {
             library.utc_offset_min = offset;
         }
-        library.preferred_stem = preferred;
+        library.preferred = preferred;
 
-        for game in &mut library.games {
-            game.recent_rank = recents.get(&game.stem).copied();
-            game.favorite = favorites.contains(&game.stem);
-            if let Some((seconds, last)) = stats.get(&game.stem) {
-                game.playtime_seconds = *seconds;
-                game.last_played_at = *last;
+        for platform in HostPlatform::ALL {
+            let games = &mut library.games[platform.index()];
+            for game in games.iter_mut() {
+                let key = (game.platform, game.stem.clone());
+                game.recent_rank = recents.get(&key).copied();
+                game.favorite = favorites.contains(&key);
+                if let Some((seconds, last)) = stats.get(&key) {
+                    game.playtime_seconds = *seconds;
+                    game.last_played_at = *last;
+                }
             }
+            sort_games_vec(games, SortMode::Recent);
+            library.statuses[platform.index()] = if games.is_empty() {
+                LibraryStatus::Empty
+            } else {
+                LibraryStatus::Ready
+            };
         }
-        library.sort_games(SortMode::Recent);
         library
     }
 
+    pub fn platform(&self) -> HostPlatform {
+        self.platform
+    }
+
+    pub fn set_platform(&mut self, platform: HostPlatform) {
+        self.platform = platform;
+    }
+
+    pub fn games(&self) -> &[HostGame] {
+        &self.games[self.platform.index()]
+    }
+
+    pub fn games_for(&self, platform: HostPlatform) -> &[HostGame] {
+        &self.games[platform.index()]
+    }
+
+    pub fn status(&self) -> &LibraryStatus {
+        &self.statuses[self.platform.index()]
+    }
+
+    pub fn status_for(&self, platform: HostPlatform) -> &LibraryStatus {
+        &self.statuses[platform.index()]
+    }
+
+    pub fn core_options(&self) -> &[CoreChoice] {
+        &self.core_options[self.platform.index()]
+    }
+
+    pub fn core_options_for(&self, platform: HostPlatform) -> &[CoreChoice] {
+        &self.core_options[platform.index()]
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.games.is_empty()
+        self.games().is_empty()
     }
 
     /// Core id linkSlot would launch this game with: the saved choice when it
-    /// is still installed, otherwise the default mGBA (or the first installed
-    /// choice if mGBA is absent).
+    /// is still installed and valid for the platform, otherwise the platform
+    /// default (or the first installed choice if the default is absent).
     pub fn current_core_id(&self, stem: &str) -> &'static str {
+        self.current_core_id_for(self.platform, stem)
+    }
+
+    pub fn current_core_id_for(&self, platform: HostPlatform, stem: &str) -> &'static str {
+        let options = self.core_options_for(platform);
         let recorded = self
             .selected_cores
             .get(stem)
             .and_then(|id| core_info(id))
+            .filter(|info| platform.core_ids().contains(&info.id))
             .filter(|info| {
-                self.core_options
+                options
                     .iter()
                     .any(|choice| choice.installed && choice.info.id == info.id)
             });
         if let Some(info) = recorded {
             return info.id;
         }
-        if self
-            .core_options
+        let default_id = platform.default_core_id();
+        if options
             .iter()
-            .any(|choice| choice.installed && choice.info.id == DEFAULT_CORE_ID)
+            .any(|choice| choice.installed && choice.info.id == default_id)
         {
-            return DEFAULT_CORE_ID;
+            return default_id;
         }
-        self.core_options
+        options
             .iter()
             .find(|choice| choice.installed)
             .map(|choice| choice.info.id)
-            .unwrap_or(DEFAULT_CORE_ID)
+            .or_else(|| core_info(default_id).map(|info| info.id))
+            .unwrap_or(default_id)
     }
 
-    pub fn current_core(&self, stem: &str) -> GbaCoreInfo {
-        core_info(self.current_core_id(stem)).unwrap_or(GBA_CORES[0])
+    pub fn current_core(&self, stem: &str) -> HostCoreInfo {
+        core_info(self.current_core_id(stem)).unwrap_or(HOST_CORES[0])
+    }
+
+    pub fn current_core_for(&self, platform: HostPlatform, stem: &str) -> HostCoreInfo {
+        core_info(self.current_core_id_for(platform, stem)).unwrap_or(HOST_CORES[0])
     }
 
     pub fn set_current_core(&mut self, stem: &str, core_id: &str) {
@@ -456,28 +638,42 @@ impl GbaLibrary {
     }
 
     pub fn sort_games(&mut self, mode: SortMode) {
-        match mode {
-            SortMode::Recent => self.games.sort_by(|a, b| {
-                let rank_a = a.recent_rank.unwrap_or(usize::MAX);
-                let rank_b = b.recent_rank.unwrap_or(usize::MAX);
-                rank_a
-                    .cmp(&rank_b)
-                    .then_with(|| title_key(&a.title).cmp(&title_key(&b.title)))
-                    .then_with(|| a.stem.cmp(&b.stem))
-            }),
-            SortMode::Title => self.games.sort_by(|a, b| {
-                title_key(&a.title)
-                    .cmp(&title_key(&b.title))
-                    .then_with(|| a.stem.cmp(&b.stem))
-            }),
-        }
+        let platform = self.platform;
+        sort_games_vec(&mut self.games[platform.index()], mode);
     }
 
     pub fn initial_selection(&self) -> usize {
-        self.preferred_stem
-            .as_deref()
-            .and_then(|stem| self.games.iter().position(|g| g.stem == stem))
+        self.initial_selection_for(self.platform)
+    }
+
+    pub fn initial_selection_for(&self, platform: HostPlatform) -> usize {
+        self.preferred
+            .as_ref()
+            .filter(|(pref_platform, _)| *pref_platform == platform)
+            .and_then(|(_, stem)| {
+                self.games_for(platform)
+                    .iter()
+                    .position(|game| game.stem == *stem)
+            })
             .unwrap_or(0)
+    }
+}
+
+fn sort_games_vec(games: &mut [HostGame], mode: SortMode) {
+    match mode {
+        SortMode::Recent => games.sort_by(|a, b| {
+            let rank_a = a.recent_rank.unwrap_or(usize::MAX);
+            let rank_b = b.recent_rank.unwrap_or(usize::MAX);
+            rank_a
+                .cmp(&rank_b)
+                .then_with(|| title_key(&a.title).cmp(&title_key(&b.title)))
+                .then_with(|| a.stem.cmp(&b.stem))
+        }),
+        SortMode::Title => games.sort_by(|a, b| {
+            title_key(&a.title)
+                .cmp(&title_key(&b.title))
+                .then_with(|| a.stem.cmp(&b.stem))
+        }),
     }
 }
 
@@ -485,7 +681,7 @@ fn title_key(title: &str) -> String {
     title.trim().to_lowercase()
 }
 
-fn load_rows(db_path: &Path) -> Result<Vec<GbaGame>, String> {
+fn load_rows(db_path: &Path, root: &Path) -> Result<Vec<HostGame>, String> {
     let conn = Connection::open_with_flags(
         db_path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -493,26 +689,24 @@ fn load_rows(db_path: &Path) -> Result<Vec<GbaGame>, String> {
     .map_err(|err| err.to_string())?;
     let _ = conn.busy_timeout(Duration::from_millis(750));
     let mut stmt = conn
-        .prepare("SELECT rom, stem, title, cover FROM carts WHERE platform = 'GBA'")
+        .prepare("SELECT rom, platform, stem, title, cover FROM carts")
         .map_err(|err| err.to_string())?;
-    let root = db_path
-        .parent()
-        .and_then(Path::parent)
-        .and_then(Path::parent)
-        .unwrap_or_else(|| Path::new("."))
-        .to_path_buf();
     let rows = stmt
         .query_map([], |row| {
             let rom: String = row.get(0)?;
-            let stem: String = row.get(1)?;
-            let title: Option<String> = row.get(2)?;
-            let cover: Option<String> = row.get(3)?;
-            Ok((rom, stem, title, cover))
+            let platform: String = row.get(1)?;
+            let stem: String = row.get(2)?;
+            let title: Option<String> = row.get(3)?;
+            let cover: Option<String> = row.get(4)?;
+            Ok((rom, platform, stem, title, cover))
         })
         .map_err(|err| err.to_string())?;
     let mut games = Vec::new();
     for row in rows {
-        let (rom, stem, title, cover) = row.map_err(|err| err.to_string())?;
+        let (rom, platform, stem, title, cover) = row.map_err(|err| err.to_string())?;
+        let Some(platform) = HostPlatform::from_token(&platform) else {
+            continue;
+        };
         let stem = if stem.trim().is_empty() {
             Path::new(&rom)
                 .file_stem()
@@ -528,8 +722,9 @@ fn load_rows(db_path: &Path) -> Result<Vec<GbaGame>, String> {
             .map(|t| t.trim().to_string())
             .filter(|t| !t.is_empty())
             .unwrap_or_else(|| stem.clone());
-        games.push(GbaGame {
-            cover: resolve_cover(&root, &stem, cover.as_deref()),
+        games.push(HostGame {
+            platform,
+            cover: resolve_cover(root, platform, &stem, &title, cover.as_deref()),
             rom,
             stem,
             title,
@@ -542,7 +737,13 @@ fn load_rows(db_path: &Path) -> Result<Vec<GbaGame>, String> {
     Ok(games)
 }
 
-fn resolve_cover(root: &Path, stem: &str, cover: Option<&str>) -> Option<PathBuf> {
+fn resolve_cover(
+    root: &Path,
+    platform: HostPlatform,
+    stem: &str,
+    title: &str,
+    cover: Option<&str>,
+) -> Option<PathBuf> {
     if let Some(rel) = cover {
         let rel = rel.trim().trim_start_matches("./");
         if !rel.is_empty() {
@@ -559,10 +760,23 @@ fn resolve_cover(root: &Path, stem: &str, cover: Option<&str>) -> Option<PathBuf
             }
         }
     }
-    if is_safe_component(stem) {
-        let path = root.join(COVER_DIR_REL).join(format!("{stem}.png"));
+    let label_dir = root.join("Labels").join(platform.dir_name());
+    for name in [stem, title] {
+        if !is_safe_component(name) {
+            continue;
+        }
+        let path = label_dir.join(format!("{name}.png"));
         if path.is_file() {
             return Some(path);
+        }
+    }
+    if is_safe_component(stem) {
+        let box_path = root
+            .join("BoxFronts")
+            .join(platform.dir_name())
+            .join(format!("{stem}.png"));
+        if box_path.is_file() {
+            return Some(box_path);
         }
     }
     None
@@ -572,32 +786,32 @@ fn is_safe_component(name: &str) -> bool {
     !name.is_empty() && !name.contains('/') && !name.contains('\\') && name != "." && name != ".."
 }
 
-fn parse_platform_key(line: &str) -> Option<String> {
+fn parse_platform_key(line: &str) -> Option<(HostPlatform, String)> {
     let (platform, stem) = line.trim().split_once('/')?;
-    if platform.eq_ignore_ascii_case(PLATFORM) {
-        let stem = stem.trim();
-        if !stem.is_empty() {
-            return Some(stem.to_string());
-        }
+    let platform = HostPlatform::from_token(platform)?;
+    let stem = stem.trim();
+    if stem.is_empty() {
+        None
+    } else {
+        Some((platform, stem.to_string()))
     }
-    None
 }
 
-fn read_ranked_list(path: &Path) -> HashMap<String, usize> {
+fn read_ranked_list(path: &Path) -> HashMap<(HostPlatform, String), usize> {
     let mut map = HashMap::new();
     let Ok(text) = fs::read_to_string(path) else {
         return map;
     };
     for line in text.lines() {
-        if let Some(stem) = parse_platform_key(line) {
+        if let Some(key) = parse_platform_key(line) {
             let next = map.len();
-            map.entry(stem).or_insert(next);
+            map.entry(key).or_insert(next);
         }
     }
     map
 }
 
-fn read_slot_state(path: &Path) -> (Option<String>, Option<i32>) {
+fn read_slot_state(path: &Path) -> (Option<(HostPlatform, String)>, Option<i32>) {
     let Ok(text) = fs::read_to_string(path) else {
         return (None, None);
     };
@@ -614,8 +828,8 @@ fn read_slot_state(path: &Path) -> (Option<String>, Option<i32>) {
         let key = key.trim();
         let value = value.trim().trim_matches('"').trim_matches('\'');
         if key == "shelf_cart" {
-            if let Some(stem) = parse_platform_key(value) {
-                preferred = Some(stem);
+            if let Some(key) = parse_platform_key(value) {
+                preferred = Some(key);
             }
         } else if key == "utc_offset_min" {
             if let Ok(min) = value.parse::<i32>() {
@@ -626,59 +840,62 @@ fn read_slot_state(path: &Path) -> (Option<String>, Option<i32>) {
     (preferred, offset)
 }
 
-/// Aggregate `States/GBA/<core>/<stem>/playtime.json` across cores.  A single
-/// walk of the state tree is cheaper on the SD card than probing every game.
-fn read_playtime_stats(root: &Path) -> HashMap<String, (u64, Option<u64>)> {
-    let mut stats: HashMap<String, (u64, Option<u64>)> = HashMap::new();
-    let states_root = root.join("States/GBA");
-    let Ok(cores) = fs::read_dir(&states_root) else {
-        return stats;
-    };
-    for core in cores.flatten() {
-        let core_path = core.path();
-        if !core_path.is_dir() {
-            continue;
-        }
-        let Ok(games) = fs::read_dir(&core_path) else {
+/// Aggregate `States/<platform>/<core>/<stem>/playtime.json` across cores for
+/// every host-supported platform.  A single walk of each state tree is cheaper
+/// on the SD card than probing every game.
+fn read_playtime_stats(root: &Path) -> HashMap<(HostPlatform, String), (u64, Option<u64>)> {
+    let mut stats: HashMap<(HostPlatform, String), (u64, Option<u64>)> = HashMap::new();
+    for platform in HostPlatform::ALL {
+        let states_root = root.join("States").join(platform.dir_name());
+        let Ok(cores) = fs::read_dir(&states_root) else {
             continue;
         };
-        for game in games.flatten() {
-            let game_path = game.path();
-            if !game_path.is_dir() {
+        for core in cores.flatten() {
+            let core_path = core.path();
+            if !core_path.is_dir() {
                 continue;
             }
-            let Ok(bytes) = fs::read(game_path.join("playtime.json")) else {
+            let Ok(games) = fs::read_dir(&core_path) else {
                 continue;
             };
-            let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
-                continue;
-            };
-            if value
-                .get("schema")
-                .and_then(Value::as_u64)
-                .is_some_and(|schema| schema > 1)
-            {
-                continue;
+            for game in games.flatten() {
+                let game_path = game.path();
+                if !game_path.is_dir() {
+                    continue;
+                }
+                let Ok(bytes) = fs::read(game_path.join("playtime.json")) else {
+                    continue;
+                };
+                let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
+                    continue;
+                };
+                if value
+                    .get("schema")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|schema| schema > 1)
+                {
+                    continue;
+                }
+                let seconds = value
+                    .get("total_seconds")
+                    .and_then(Value::as_u64)
+                    .or_else(|| value.get("seconds").and_then(Value::as_u64))
+                    .unwrap_or(0);
+                let last = value
+                    .get("last_played_at")
+                    .and_then(Value::as_u64)
+                    .filter(|v| *v > 0);
+                if seconds == 0 && last.is_none() {
+                    continue;
+                }
+                let stem = game.file_name().to_string_lossy().to_string();
+                let entry = stats.entry((platform, stem)).or_insert((0, None));
+                entry.0 = entry.0.max(seconds);
+                entry.1 = match (entry.1, last) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    (a, b) => a.or(b),
+                };
             }
-            let seconds = value
-                .get("total_seconds")
-                .and_then(Value::as_u64)
-                .or_else(|| value.get("seconds").and_then(Value::as_u64))
-                .unwrap_or(0);
-            let last = value
-                .get("last_played_at")
-                .and_then(Value::as_u64)
-                .filter(|v| *v > 0);
-            if seconds == 0 && last.is_none() {
-                continue;
-            }
-            let stem = game.file_name().to_string_lossy().to_string();
-            let entry = stats.entry(stem).or_insert((0, None));
-            entry.0 = entry.0.max(seconds);
-            entry.1 = match (entry.1, last) {
-                (Some(a), Some(b)) => Some(a.max(b)),
-                (a, b) => a.or(b),
-            };
         }
     }
     stats
@@ -798,8 +1015,11 @@ mod tests {
         }
     }
 
-    fn write_cover(root: &Path, stem: &str, bytes: &[u8]) -> PathBuf {
-        let path = root.join(COVER_DIR_REL).join(format!("{stem}.png"));
+    fn write_cover_for(root: &Path, platform: HostPlatform, name: &str, bytes: &[u8]) -> PathBuf {
+        let path = root
+            .join("Labels")
+            .join(platform.dir_name())
+            .join(format!("{name}.png"));
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, bytes).unwrap();
         path
@@ -808,17 +1028,23 @@ mod tests {
     #[test]
     fn missing_database_is_an_empty_state_not_an_error() {
         let tmp = TempRoot::new("missing");
-        let lib = GbaLibrary::load(&tmp.0);
-        assert_eq!(lib.status, LibraryStatus::Missing);
+        let lib = HostLibrary::load(&tmp.0);
+        assert_eq!(lib.status_for(HostPlatform::Gba), &LibraryStatus::Missing);
+        assert_eq!(lib.status_for(HostPlatform::Fc), &LibraryStatus::Missing);
         assert!(lib.is_empty());
-        assert!(lib.status.empty_body().contains("library.db"));
+        assert!(lib
+            .status_for(HostPlatform::Gba)
+            .empty_body(HostPlatform::Gba)
+            .contains("library.db"));
     }
 
     #[test]
-    fn loads_only_gba_rows_and_resolves_covers() {
+    fn loads_supported_platforms_and_resolves_covers() {
         let tmp = TempRoot::new("load");
-        let cover_path = write_cover(&tmp.0, "ct", b"fake");
-        let fallback_path = write_cover(&tmp.0, "aladdin", b"fake");
+        let cover_path = write_cover_for(&tmp.0, HostPlatform::Gba, "ct", b"fake");
+        let fallback_path = write_cover_for(&tmp.0, HostPlatform::Gba, "aladdin", b"fake");
+        let fc_path = write_cover_for(&tmp.0, HostPlatform::Fc, "mario", b"fake");
+        let arcade_path = write_cover_for(&tmp.0, HostPlatform::Arcade, "SF2 Title", b"fake");
         make_db(
             &tmp.0,
             &[
@@ -831,29 +1057,74 @@ mod tests {
                 ),
                 ("Roms/GBA/Aladdin.gba", "GBA", "aladdin", "", None),
                 ("Roms/FC/Mario.nes", "FC", "mario", "马里奥", None),
+                ("Roms/Arcade/sf2.zip", "Arcade", "sf2", "SF2 Title", None),
+                ("Roms/NeoGeo/kof.zip", "NeoGeo", "kof", "KOF", None),
+                ("Roms/GB/Tetris.gb", "GB", "tetris", "Tetris", None),
             ],
         );
-        let lib = GbaLibrary::load(&tmp.0);
-        assert_eq!(lib.status, LibraryStatus::Ready);
-        assert_eq!(lib.games.len(), 2);
-        let ct = lib.games.iter().find(|g| g.stem == "ct").unwrap();
+        let mut lib = HostLibrary::load(&tmp.0);
+        assert_eq!(lib.status_for(HostPlatform::Gba), &LibraryStatus::Ready);
+        assert_eq!(lib.games_for(HostPlatform::Gba).len(), 2);
+        let ct = lib
+            .games_for(HostPlatform::Gba)
+            .iter()
+            .find(|g| g.stem == "ct")
+            .unwrap();
         assert_eq!(ct.title, "CT特种部队1");
         assert_eq!(ct.cover.as_deref(), Some(cover_path.as_path()));
-        let aladdin = lib.games.iter().find(|g| g.stem == "aladdin").unwrap();
+        let aladdin = lib
+            .games_for(HostPlatform::Gba)
+            .iter()
+            .find(|g| g.stem == "aladdin")
+            .unwrap();
         assert_eq!(aladdin.title, "aladdin");
         assert_eq!(aladdin.cover.as_deref(), Some(fallback_path.as_path()));
+
+        lib.set_platform(HostPlatform::Fc);
+        let fc = &lib.games()[0];
+        assert_eq!(fc.platform, HostPlatform::Fc);
+        assert_eq!(fc.title, "马里奥");
+        assert_eq!(fc.cover.as_deref(), Some(fc_path.as_path()));
+        assert_eq!(fc.badge(), "FC");
+        assert!(fc.meta_line(0, 480).starts_with("FC  ·  "));
+
+        lib.set_platform(HostPlatform::Arcade);
+        let arcade = &lib.games()[0];
+        assert_eq!(arcade.platform, HostPlatform::Arcade);
+        assert_eq!(arcade.badge(), "街机");
+        assert_eq!(arcade.cover.as_deref(), Some(arcade_path.as_path()));
+
+        lib.set_platform(HostPlatform::Neogeo);
+        assert_eq!(lib.status_for(HostPlatform::Neogeo), &LibraryStatus::Ready);
+        assert_eq!(lib.games()[0].badge(), "NEO");
     }
 
     #[test]
-    fn empty_gba_table_has_empty_status() {
+    fn empty_platform_has_its_own_empty_state_while_others_stay_ready() {
         let tmp = TempRoot::new("empty");
         make_db(
             &tmp.0,
             &[("Roms/FC/Mario.nes", "FC", "mario", "马里奥", None)],
         );
-        let lib = GbaLibrary::load(&tmp.0);
-        assert_eq!(lib.status, LibraryStatus::Empty);
-        assert!(lib.games.is_empty());
+        let mut lib = HostLibrary::load(&tmp.0);
+        assert_eq!(lib.status_for(HostPlatform::Gba), &LibraryStatus::Empty);
+        assert!(lib.games().is_empty());
+        assert!(lib
+            .status_for(HostPlatform::Gba)
+            .empty_title(HostPlatform::Gba)
+            .contains("GBA"));
+        assert!(lib
+            .status_for(HostPlatform::Gba)
+            .empty_body(HostPlatform::Gba)
+            .contains("GBA"));
+        lib.set_platform(HostPlatform::Fc);
+        assert_eq!(lib.status_for(HostPlatform::Fc), &LibraryStatus::Ready);
+        assert_eq!(lib.games().len(), 1);
+        lib.set_platform(HostPlatform::Arcade);
+        assert!(lib
+            .status_for(HostPlatform::Arcade)
+            .empty_body(HostPlatform::Arcade)
+            .contains("平台包"));
     }
 
     #[test]
@@ -862,9 +1133,14 @@ mod tests {
         let db = database_path(&tmp.0);
         fs::create_dir_all(db.parent().unwrap()).unwrap();
         fs::write(&db, b"not sqlite").unwrap();
-        let lib = GbaLibrary::load(&tmp.0);
-        assert!(matches!(lib.status, LibraryStatus::Error(_)));
-        assert!(lib.games.is_empty());
+        let lib = HostLibrary::load(&tmp.0);
+        for platform in HostPlatform::ALL {
+            assert!(matches!(
+                lib.status_for(platform),
+                LibraryStatus::Error(_)
+            ));
+            assert!(lib.games_for(platform).is_empty());
+        }
     }
 
     #[test]
@@ -876,12 +1152,17 @@ mod tests {
                 ("a.gba", "GBA", "a", "Alpha", None),
                 ("b.gba", "GBA", "b", "Beta", None),
                 ("c.gba", "GBA", "c", "Gamma", None),
+                ("m.nes", "FC", "m", "Mario", None),
             ],
         );
         let config = tmp.0.join("linkSlot/Config");
         fs::create_dir_all(&config).unwrap();
-        fs::write(config.join("recents.txt"), "GBA/b\nGBA/a\nFC/other\n").unwrap();
-        fs::write(config.join("favorites.txt"), "GBA/c\n").unwrap();
+        fs::write(
+            config.join("recents.txt"),
+            "GBA/b\nGBA/a\nFC/other\nFC/m\n",
+        )
+        .unwrap();
+        fs::write(config.join("favorites.txt"), "GBA/c\nFC/m\n").unwrap();
         fs::write(
             config.join("slot.state"),
             "utc_offset_min=540\nshelf_cart=GBA/c\n",
@@ -894,22 +1175,41 @@ mod tests {
             r#"{"schema":1,"seconds":1200,"last_played_at":1700000000}"#,
         )
         .unwrap();
+        let fc_state = tmp.0.join("States/FC/fceumm/m");
+        fs::create_dir_all(&fc_state).unwrap();
+        fs::write(
+            fc_state.join("playtime.json"),
+            r#"{"schema":1,"seconds":300,"last_played_at":1700000100}"#,
+        )
+        .unwrap();
 
-        let lib = GbaLibrary::load(&tmp.0);
+        let mut lib = HostLibrary::load(&tmp.0);
         assert_eq!(lib.utc_offset_min, 540);
-        assert_eq!(lib.preferred_stem.as_deref(), Some("c"));
+        assert_eq!(
+            lib.preferred,
+            Some((HostPlatform::Gba, "c".to_string()))
+        );
         assert_eq!(lib.initial_selection(), 2);
-        let order: Vec<_> = lib.games.iter().map(|g| g.stem.as_str()).collect();
+        assert_eq!(lib.initial_selection_for(HostPlatform::Fc), 0);
+        let order: Vec<_> = lib.games().iter().map(|g| g.stem.as_str()).collect();
         assert_eq!(order, vec!["b", "a", "c"]);
-        let a = lib.games.iter().find(|g| g.stem == "a").unwrap();
+        let a = lib.games().iter().find(|g| g.stem == "a").unwrap();
         assert_eq!(a.playtime_seconds, 1200);
         assert_eq!(a.last_played_at, Some(1_700_000_000));
         assert_eq!(a.recent_rank, Some(1));
-        let c = lib.games.iter().find(|g| g.stem == "c").unwrap();
+        let c = lib.games().iter().find(|g| g.stem == "c").unwrap();
         assert!(c.favorite);
         assert_eq!(c.badge(), "收藏");
-        let b = lib.games.iter().find(|g| g.stem == "b").unwrap();
+        let b = lib.games().iter().find(|g| g.stem == "b").unwrap();
         assert_eq!(b.badge(), "最近游玩");
+
+        lib.set_platform(HostPlatform::Fc);
+        let m = &lib.games()[0];
+        assert_eq!(m.stem, "m");
+        assert_eq!(m.playtime_seconds, 300);
+        assert_eq!(m.last_played_at, Some(1_700_000_100));
+        assert!(m.favorite);
+        assert_eq!(m.recent_rank, Some(3));
     }
 
     #[test]
@@ -923,9 +1223,9 @@ mod tests {
                 ("m.gba", "GBA", "m", "mario", None),
             ],
         );
-        let mut lib = GbaLibrary::load(&tmp.0);
+        let mut lib = HostLibrary::load(&tmp.0);
         lib.sort_games(SortMode::Title);
-        let order: Vec<_> = lib.games.iter().map(|g| g.stem.as_str()).collect();
+        let order: Vec<_> = lib.games().iter().map(|g| g.stem.as_str()).collect();
         assert_eq!(order, vec!["a", "m", "z"]);
         assert_eq!(SortMode::Recent.toggled(), SortMode::Title);
         assert_eq!(SortMode::Title.toggled(), SortMode::Recent);
@@ -970,33 +1270,56 @@ mod tests {
             &[
                 ("a.gba", "GBA", "a", "Alpha", None),
                 ("b.gba", "GBA", "b", "Beta", None),
+                ("m.nes", "FC", "m", "Mario", None),
             ],
         );
         install_core(&tmp.0, "mgba");
         install_core(&tmp.0, "armgba");
+        install_core(&tmp.0, "fceumm");
         let config = tmp.0.join("linkSlot/Config");
         fs::create_dir_all(&config).unwrap();
         fs::write(
             config.join("selected_core.txt"),
-            "# keep me\na = armgba\nb = gpsp\n",
+            "# keep me\na = armgba\nb = gpsp\nm = nestopia\n",
         )
         .unwrap();
-        let lib = GbaLibrary::load(&tmp.0);
-        let ids: Vec<_> = lib.core_options.iter().map(|c| c.info.id).collect();
+        let mut lib = HostLibrary::load(&tmp.0);
+        let ids: Vec<_> = lib.core_options().iter().map(|c| c.info.id).collect();
         assert_eq!(ids, vec!["mgba", "armgba"], "uninstalled gpSP is hidden");
         assert_eq!(lib.current_core_id("a"), "armgba");
         // Recorded gpSP is no longer installed on this card -> default mGBA.
         assert_eq!(lib.current_core_id("b"), "mgba");
         assert_eq!(lib.current_core("a").name, "armGBA");
+
+        lib.set_platform(HostPlatform::Fc);
+        let fc_ids: Vec<_> = lib.core_options().iter().map(|c| c.info.id).collect();
+        assert_eq!(fc_ids, vec!["fceumm"]);
+        assert_eq!(lib.current_core_id("m"), "fceumm");
+        assert_eq!(lib.current_core("m").name, "FCEUmm");
+
+        lib.set_platform(HostPlatform::Arcade);
+        assert!(lib.core_options().is_empty());
+        assert_eq!(lib.current_core_id("sf2"), "fbneo");
+        install_core(&tmp.0, "fbneo");
+        let mut lib = HostLibrary::load(&tmp.0);
+        lib.set_platform(HostPlatform::Neogeo);
+        let neo_ids: Vec<_> = lib.core_options().iter().map(|c| c.info.id).collect();
+        assert_eq!(neo_ids, vec!["fbneo"]);
+        assert_eq!(lib.current_core("kof").name, "FBNeo");
     }
 
     #[test]
-    fn no_installed_cores_keeps_a_disabled_mgba_fallback() {
+    fn no_installed_cores_keeps_a_disabled_fallback_only_for_cart_platforms() {
         let tmp = TempRoot::new("no-cores");
-        let choices = gba_core_options(&tmp.0);
+        let choices = core_options_for(&tmp.0, HostPlatform::Gba);
         assert_eq!(choices.len(), 1);
         assert_eq!(choices[0].info.id, "mgba");
         assert!(!choices[0].installed);
+        let fc = core_options_for(&tmp.0, HostPlatform::Fc);
+        assert_eq!(fc.len(), 1);
+        assert_eq!(fc[0].info.id, "fceumm");
+        assert!(!fc[0].installed);
+        assert!(core_options_for(&tmp.0, HostPlatform::Arcade).is_empty());
     }
 
     #[test]
@@ -1025,6 +1348,8 @@ mod tests {
             fs::read_to_string(&path).unwrap(),
             "# comment\nalpha = gpsp\nbeta = mgba\ngamma = armgba\n"
         );
+        write_selected_core(&tmp.0, "mario", "nestopia").unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains("mario = nestopia\n"));
         assert!(!config.join("selected_core.txt.tmp").exists());
     }
 

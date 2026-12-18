@@ -1,5 +1,6 @@
-//! Host-mode GBA home UI: read-only linkSlot library view, native 1280x720
-//! renderer, controller input and the small navigation/action state machine.
+//! Host-mode TV home UI: read-only linkSlot library view (GBA / FC / Arcade /
+//! NeoGeo), native 1280x720 renderer, controller input and the small
+//! navigation/action state machine.
 
 pub mod canvas;
 pub mod input;
@@ -15,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use crate::image::DecodedImage;
-use library::{CoreChoice, GbaLibrary, SortMode, ViewMode};
+use library::{CoreChoice, HostLibrary, HostPlatform, SortMode, ViewMode};
 use render::RenderContext;
 use text::TextRenderer;
 
@@ -95,9 +96,11 @@ pub(crate) struct OptionsPage {
 pub(crate) const GRID_COLUMNS: usize = 6;
 pub(crate) const GRID_PAGE_SIZE: usize = 18;
 
-pub struct GbaSession {
-    pub(crate) library: GbaLibrary,
+pub struct HostSession {
+    pub(crate) library: HostLibrary,
     pub(crate) selected: usize,
+    /// Per-platform cursor remembered while cycling platforms with L1/R1.
+    pub(crate) platform_memory: [usize; 4],
     pub(crate) sort: SortMode,
     pub(crate) view: ViewMode,
     pub(crate) dialog: bool,
@@ -112,14 +115,26 @@ pub struct GbaSession {
     last_output_height: Option<u32>,
 }
 
-impl GbaSession {
+impl HostSession {
     pub fn load(root: impl Into<PathBuf>) -> Result<Self, String> {
-        let library = GbaLibrary::load(root);
+        let mut library = HostLibrary::load(root);
+        if library.is_empty() {
+            if let Some(first) = HostPlatform::ALL
+                .iter()
+                .copied()
+                .find(|platform| !library.games_for(*platform).is_empty())
+            {
+                library.set_platform(first);
+            }
+        }
         let selected = library.initial_selection();
+        let mut platform_memory = [0usize; 4];
+        platform_memory[library.platform().index()] = selected;
         let text = TextRenderer::new().map_err(|err| err.to_string())?;
-        Ok(GbaSession {
+        Ok(HostSession {
             library,
             selected,
+            platform_memory,
             sort: SortMode::Recent,
             view: ViewMode::Shelf,
             dialog: false,
@@ -137,6 +152,36 @@ impl GbaSession {
 
     pub fn root(&self) -> &Path {
         &self.library.root
+    }
+
+    pub fn platform(&self) -> HostPlatform {
+        self.library.platform()
+    }
+
+    pub fn current_stem(&self) -> Option<&str> {
+        self.library
+            .games()
+            .get(self.selected)
+            .map(|game| game.stem.as_str())
+    }
+
+    /// Restore the previous platform and cursor after the desktop reloads a
+    /// library when a game exits.  Falls back to the platform's preferred game
+    /// if the old stem is no longer present.
+    pub fn restore_selection(&mut self, platform: HostPlatform, stem: &str) {
+        self.platform_memory[self.library.platform().index()] = self.selected;
+        self.library.set_platform(platform);
+        let len = self.library.games().len();
+        self.selected = self
+            .library
+            .games()
+            .iter()
+            .position(|game| game.stem == stem)
+            .unwrap_or_else(|| self.library.initial_selection_for(platform).min(len.saturating_sub(1)));
+        if len == 0 {
+            self.selected = 0;
+        }
+        self.platform_memory[platform.index()] = self.selected;
     }
 
     pub fn sort_mode(&self) -> SortMode {
@@ -185,6 +230,29 @@ impl GbaSession {
         UiEffect::Redraw
     }
 
+    fn switch_platform(&mut self, step: i32) -> UiEffect {
+        let old = self.library.platform();
+        self.platform_memory[old.index()] = self.selected;
+        let count = HostPlatform::ALL.len() as i32;
+        let next_index = (old.index() as i32 + step).rem_euclid(count) as usize;
+        let next = HostPlatform::ALL[next_index];
+        if next == old {
+            return UiEffect::None;
+        }
+        self.library.set_platform(next);
+        let len = self.library.games().len();
+        self.selected = if len == 0 {
+            0
+        } else {
+            self.platform_memory[next.index()].min(len - 1)
+        };
+        self.platform_memory[next.index()] = self.selected;
+        if len > 0 {
+            self.pending_cart_sfx = true;
+        }
+        UiEffect::Redraw
+    }
+
     pub fn handle_button(&mut self, button: Button) -> UiEffect {
         if self.dialog {
             return match button {
@@ -201,6 +269,8 @@ impl GbaSession {
         }
         if self.library.is_empty() {
             return match button {
+                Button::PrevPlatform => self.switch_platform(-1),
+                Button::NextPlatform => self.switch_platform(1),
                 Button::Exit => {
                     self.dialog = true;
                     UiEffect::Redraw
@@ -208,10 +278,12 @@ impl GbaSession {
                 _ => UiEffect::None,
             };
         }
-        let len = self.library.games.len();
+        let len = self.library.games().len();
         match button {
             Button::Left => self.select_shelf((self.selected + len - 1) % len),
             Button::Right => self.select_shelf((self.selected + 1) % len),
+            Button::PrevPlatform => self.switch_platform(-1),
+            Button::NextPlatform => self.switch_platform(1),
             Button::Up if self.view == ViewMode::Grid => {
                 let idx = self.selected.min(len.saturating_sub(1));
                 let next = if idx >= GRID_COLUMNS {
@@ -250,11 +322,11 @@ impl GbaSession {
     }
 
     fn open_options_page(&mut self) -> UiEffect {
-        let Some(game) = self.library.games.get(self.selected) else {
+        let Some(game) = self.library.games().get(self.selected) else {
             return UiEffect::None;
         };
         let saved_core = self.library.current_core_id(&game.stem).to_string();
-        let choices = self.library.core_options.clone();
+        let choices = self.library.core_options().to_vec();
         if choices.is_empty() {
             return UiEffect::None;
         }
@@ -299,7 +371,9 @@ impl GbaSession {
                     self.dialog = true;
                     return UiEffect::Redraw;
                 }
-                Button::ToggleView => return UiEffect::None,
+                Button::ToggleView
+                | Button::PrevPlatform
+                | Button::NextPlatform => return UiEffect::None,
             }
         };
         let Some((choice, stem)) = action else {
@@ -327,13 +401,13 @@ impl GbaSession {
     }
 
     fn queue_action(&mut self, action: &'static str) -> UiEffect {
-        let Some(game) = self.library.games.get(self.selected) else {
+        let Some(game) = self.library.games().get(self.selected) else {
             return UiEffect::None;
         };
         self.pending_action = Some(ActionRequest {
             schema: 1,
             action: action.to_string(),
-            platform: library::PLATFORM.to_string(),
+            platform: self.library.platform().action_name().to_string(),
             stem: game.stem.clone(),
             rom: game.rom.clone(),
         });
@@ -403,7 +477,9 @@ mod tests {
         conn.execute_batch(
             "CREATE TABLE carts (rom TEXT, platform TEXT, stem TEXT, title TEXT, cover TEXT);
              INSERT INTO carts VALUES ('a.gba','GBA','a','Alpha',NULL);
-             INSERT INTO carts VALUES ('b.gba','GBA','b','Beta',NULL);",
+             INSERT INTO carts VALUES ('b.gba','GBA','b','Beta',NULL);
+             INSERT INTO carts VALUES ('m.nes','FC','m','Mario',NULL);
+             INSERT INTO carts VALUES ('sf2.zip','Arcade','sf2','Street Fighter II',NULL);",
         )
         .unwrap();
     }
@@ -421,7 +497,7 @@ mod tests {
     fn navigation_wraps_view_toggle_preserves_selection_and_actions_leave() {
         let tmp = TempRoot::new("nav");
         make_library(&tmp.0);
-        let mut s = GbaSession::load(&tmp.0).unwrap();
+        let mut s = HostSession::load(&tmp.0).unwrap();
         assert_eq!(s.view_mode(), ViewMode::Shelf);
         assert_eq!(s.selected_index(), 0);
         assert_eq!(s.handle_button(Button::Left), UiEffect::Redraw);
@@ -443,20 +519,81 @@ mod tests {
             "Y switches layout, not sort"
         );
         // The same selected game is kept across the layout change.
-        assert_eq!(s.library.games[s.selected_index()].stem, "a");
+        assert_eq!(s.library.games()[s.selected_index()].stem, "a");
         assert_eq!(s.handle_button(Button::Right), UiEffect::Redraw);
-        assert_eq!(s.library.games[s.selected_index()].stem, "b");
+        assert_eq!(s.library.games()[s.selected_index()].stem, "b");
         assert!(s.take_cart_sfx(), "grid selection steps tick too");
         assert_eq!(s.handle_button(Button::ToggleView), UiEffect::Redraw);
         assert!(!s.take_cart_sfx());
         assert_eq!(s.view_mode(), ViewMode::Shelf);
-        assert_eq!(s.library.games[s.selected_index()].stem, "b");
+        assert_eq!(s.library.games()[s.selected_index()].stem, "b");
         assert_eq!(s.handle_button(Button::Confirm), UiEffect::Leave("launch"));
         let action = s.take_action().unwrap();
         assert_eq!(action.action, "launch");
+        assert_eq!(action.platform, "GBA");
         assert_eq!(action.stem, "b");
         assert_eq!(action.rom, "b.gba");
         assert!(s.take_action().is_none());
+    }
+
+    #[test]
+    fn host_session_starts_on_first_populated_platform_when_gba_is_empty() {
+        let tmp = TempRoot::new("fallback-platform");
+        let db = library::database_path(&tmp.0);
+        fs::create_dir_all(db.parent().unwrap()).unwrap();
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE carts (rom TEXT, platform TEXT, stem TEXT, title TEXT, cover TEXT);
+             INSERT INTO carts VALUES ('m.nes','FC','m','Mario',NULL);",
+        )
+        .unwrap();
+        drop(conn);
+        let s = HostSession::load(&tmp.0).unwrap();
+        assert_eq!(s.platform(), HostPlatform::Fc);
+        assert_eq!(s.current_stem(), Some("m"));
+    }
+
+    #[test]
+    fn platform_switching_cycles_tabs_remembers_cursor_and_queues_platform_action() {
+        let tmp = TempRoot::new("platforms");
+        make_library(&tmp.0);
+        let mut s = HostSession::load(&tmp.0).unwrap();
+        assert_eq!(s.platform(), HostPlatform::Gba);
+        // Move GBA cursor to the second game so platform memory can be checked.
+        assert_eq!(s.handle_button(Button::Right), UiEffect::Redraw);
+        assert_eq!(s.current_stem(), Some("b"));
+        assert!(s.take_cart_sfx());
+        assert_eq!(s.handle_button(Button::NextPlatform), UiEffect::Redraw);
+        assert_eq!(s.platform(), HostPlatform::Fc);
+        assert_eq!(s.current_stem(), Some("m"));
+        assert!(s.take_cart_sfx(), "changing platform ticks like a cart swap");
+        assert_eq!(s.handle_button(Button::Confirm), UiEffect::Leave("launch"));
+        let action = s.take_action().unwrap();
+        assert_eq!(action.platform, "FC");
+        assert_eq!(action.stem, "m");
+
+        // Arcade has a game; NeoGeo is empty but still selectable.
+        assert_eq!(s.handle_button(Button::NextPlatform), UiEffect::Redraw);
+        assert_eq!(s.platform(), HostPlatform::Arcade);
+        assert_eq!(s.current_stem(), Some("sf2"));
+        assert!(s.take_cart_sfx());
+        assert_eq!(s.handle_button(Button::NextPlatform), UiEffect::Redraw);
+        assert_eq!(s.platform(), HostPlatform::Neogeo);
+        assert!(s.library.is_empty());
+        assert_eq!(s.handle_button(Button::Confirm), UiEffect::None);
+        assert_eq!(s.handle_button(Button::Right), UiEffect::None);
+        assert_eq!(s.handle_button(Button::Back), UiEffect::None);
+        // Cycle wraps back to GBA and remembers its cursor.
+        assert_eq!(s.handle_button(Button::NextPlatform), UiEffect::Redraw);
+        assert_eq!(s.platform(), HostPlatform::Gba);
+        assert_eq!(s.current_stem(), Some("b"));
+        assert!(s.take_cart_sfx(), "returning to a non-empty platform ticks");
+        assert_eq!(s.handle_button(Button::PrevPlatform), UiEffect::Redraw);
+        assert_eq!(s.platform(), HostPlatform::Neogeo);
+        assert_eq!(s.handle_button(Button::Exit), UiEffect::Redraw);
+        assert!(s.dialog_open());
+        assert_eq!(s.handle_button(Button::NextPlatform), UiEffect::None);
+        assert_eq!(s.platform(), HostPlatform::Neogeo);
     }
 
     #[test]
@@ -476,7 +613,7 @@ mod tests {
             )
             .unwrap();
         }
-        let mut s = GbaSession::load(&tmp.0).unwrap();
+        let mut s = HostSession::load(&tmp.0).unwrap();
         assert_eq!(s.handle_button(Button::ToggleView), UiEffect::Redraw);
         assert_eq!(s.view_mode(), ViewMode::Grid);
         assert_eq!(s.selected_index(), 0);
@@ -507,7 +644,7 @@ mod tests {
         make_library(&tmp.0);
         install_core(&tmp.0, "mgba");
         install_core(&tmp.0, "gpsp");
-        let mut s = GbaSession::load(&tmp.0).unwrap();
+        let mut s = HostSession::load(&tmp.0).unwrap();
         assert_eq!(s.handle_button(Button::Exit), UiEffect::Redraw);
         assert!(s.dialog_open());
         // Navigation and actions are suppressed while the dialog is open.
@@ -563,7 +700,7 @@ mod tests {
     fn options_page_disables_unavailable_fallback_core() {
         let tmp = TempRoot::new("options-missing");
         make_library(&tmp.0);
-        let mut s = GbaSession::load(&tmp.0).unwrap();
+        let mut s = HostSession::load(&tmp.0).unwrap();
         assert_eq!(s.handle_button(Button::Options), UiEffect::Redraw);
         let page = s.options_page.as_ref().unwrap();
         assert_eq!(page.choices.len(), 1);
@@ -579,7 +716,7 @@ mod tests {
     #[test]
     fn empty_library_only_allows_exit_dialog() {
         let tmp = TempRoot::new("empty");
-        let mut s = GbaSession::load(&tmp.0).unwrap();
+        let mut s = HostSession::load(&tmp.0).unwrap();
         assert!(s.library.is_empty());
         assert_eq!(s.handle_button(Button::Right), UiEffect::None);
         assert_eq!(s.handle_button(Button::Confirm), UiEffect::None);

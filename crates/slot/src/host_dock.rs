@@ -9,8 +9,8 @@
 //! * `HostPresenter` renders the 1280x720 TV desktop through the shared
 //!   EGL/Compositor path (GPU cross-fades instead of CPU page writes);
 //! * the first `A` press boots linkSlot's normal `Frontend` in this process and
-//!   runs the chosen GBA cart directly on the TV; leaving the game returns to
-//!   the TV desktop without exiting or restarting;
+//!   runs the chosen GBA / FC / Arcade / NeoGeo game directly on the TV; leaving
+//!   the game returns to the TV desktop without exiting or restarting;
 //! * exiting host mode drops EGL/fbdev first, then restores the handheld panel.
 
 #![cfg(unix)]
@@ -29,7 +29,7 @@ use slot_host::hw::Device as _;
 use slot_host::session::{self, ActiveHostSession, Debounce, DEBOUNCE_MS};
 use slot_host::state::{self, Paths};
 use slot_host::ui::render::RenderContext;
-use slot_host::ui::{Button, GbaSession};
+use slot_host::ui::{Button, HostSession};
 use slot_input::{Btn, InputSource as _, RawEvent};
 use slot_power::DevicePlatform;
 
@@ -482,10 +482,23 @@ fn set_desktop_cpu(frontend: &mut Frontend) {
     eprintln!("slot: host: CPU performance -> Performance (desktop)");
 }
 
-fn set_game_cpu(frontend: &mut Frontend) {
-    // Emulation keeps the existing Max policy: 1512 MHz, performance governor.
-    frontend.set_cpu_performance(slot_store::CpuPerformanceMode::Max);
-    eprintln!("slot: host game: CPU performance -> Max");
+fn sync_game_cpu(frontend: &mut Frontend, last: &mut Option<slot_store::CpuPerformanceMode>) {
+    // Follow linkSlot's resolved setting (game override > platform default >
+    // core default) instead of forcing Max.  The in-game menu updates
+    // App's CPU tier hot, so re-sync each frame to catch overrides and core
+    // switches while the host loop owns the CPU policy.
+    let Some(mode) = frontend.app().performance_mode() else {
+        return;
+    };
+    if *last == Some(mode) {
+        return;
+    }
+    *last = Some(mode);
+    frontend.set_cpu_performance(mode);
+    eprintln!(
+        "slot: host game: CPU performance -> {} (configured)",
+        mode.as_str()
+    );
 }
 
 fn boot_game(root: &Path, surface: &FbdevSurface) -> Result<GameState, String> {
@@ -527,7 +540,7 @@ enum Mode {
 }
 
 fn render_host(
-    session: &mut GbaSession,
+    session: &mut HostSession,
     presenter: &mut HostPresenter,
     host: &ActiveHostSession,
     external_power: bool,
@@ -554,6 +567,8 @@ fn map_button(btn: Btn) -> Option<Button> {
         Btn::B => Button::Back,
         Btn::X => Button::Options,
         Btn::Y => Button::ToggleView,
+        Btn::L1 => Button::PrevPlatform,
+        Btn::R1 => Button::NextPlatform,
         Btn::Start | Btn::Menu => Button::Exit,
         _ => return None,
     })
@@ -572,15 +587,16 @@ fn accept_host_action(
             return false;
         }
     };
-    if !request.platform.eq_ignore_ascii_case("GBA") {
+    let Some(platform) = slot::linkdock::parse_action_platform(&request.platform) else {
         eprintln!(
             "slot: host: unsupported action platform '{}'",
             request.platform
         );
         return false;
-    }
+    };
     frontend.apply_host_action(HostAction {
         kind,
+        platform,
         stem: request.stem,
         rom: request.rom,
     })
@@ -613,20 +629,21 @@ fn run_host_loop(
     } else {
         Mode::Host
     };
-    let mut session: Option<GbaSession> = None;
+    let mut session: Option<HostSession> = None;
     if matches!(mode, Mode::Host) {
-        match GbaSession::load(root) {
+        match HostSession::load(root) {
             Ok(loaded) => {
-                eprintln!("slot: host: GBA home UI loaded");
+                eprintln!("slot: host: TV home UI loaded");
                 session = Some(loaded);
             }
             Err(err) => {
-                eprintln!("slot: host: GBA home UI unavailable: {err}");
+                eprintln!("slot: host: TV home UI unavailable: {err}");
                 return "ui_load_failed".into();
             }
         }
     }
     let mut game: Option<GameState> = None;
+    let mut game_cpu_mode: Option<slot_store::CpuPerformanceMode> = None;
     let mut testcard_deadline: Option<Instant> = None;
 
     // First frame as early as possible.
@@ -748,7 +765,7 @@ fn run_host_loop(
                         slot_host::ui::UiEffect::Redraw => {
                             want_render = true;
                             fade = match button {
-                                Button::ToggleView => FADE_VIEW,
+                                Button::ToggleView | Button::PrevPlatform | Button::NextPlatform => FADE_VIEW,
                                 Button::Exit | Button::Back | Button::Confirm => FADE_DIALOG,
                                 _ => FADE_SELECT,
                             };
@@ -790,9 +807,10 @@ fn run_host_loop(
                         g.started = false;
                         g.began = Instant::now();
                         g.pacer.reset();
-                        set_game_cpu(&mut g.frontend);
+                        game_cpu_mode = None;
                         if accept_host_action(&mut g.frontend, request) {
                             mode = Mode::Game;
+                            sync_game_cpu(&mut g.frontend, &mut game_cpu_mode);
                             slot::boot_time::mark("host game launch");
                             continue 'outer;
                         } else {
@@ -858,6 +876,7 @@ fn run_host_loop(
                 g.pacer.wait();
                 let began = Instant::now();
                 g.frontend.advance(&mut input);
+                sync_game_cpu(&mut g.frontend, &mut game_cpu_mode);
                 let phase = g.frontend.app().phase();
                 let inserting = matches!(
                     phase,
@@ -868,15 +887,28 @@ fn run_host_loop(
                         g.started = true;
                         eprintln!("slot: host game: started on HDMI display");
                     }
-                } else if matches!(phase, slot::app::Phase::Shelf) {
+                } else if matches!(
+                    phase,
+                    slot::app::Phase::Shelf | slot::app::Phase::Arcade { .. }
+                ) {
                     if g.started {
                         eprintln!("slot: host game: exited; returning to TV desktop");
                         set_desktop_cpu(&mut g.frontend);
+                        game_cpu_mode = None;
                         // Keep the Frontend alive so the next launch is fast;
-                        // only refresh the TV desktop library (recents/core).
+                        // only refresh the TV desktop library (recents/core)
+                        // while preserving the platform and game the user left.
+                        let previous = session
+                            .as_ref()
+                            .map(|ui| (ui.platform(), ui.current_stem().map(str::to_string)));
                         let _ = input.poll(app_start.elapsed().as_millis() as u64);
-                        match GbaSession::load(root) {
-                            Ok(loaded) => session = Some(loaded),
+                        match HostSession::load(root) {
+                            Ok(mut loaded) => {
+                                if let Some((platform, Some(stem))) = previous {
+                                    loaded.restore_selection(platform, &stem);
+                                }
+                                session = Some(loaded);
+                            }
                             Err(err) => {
                                 eprintln!("slot: host: refresh library failed: {err}");
                             }
@@ -895,6 +927,7 @@ fn run_host_loop(
                     } else if g.began.elapsed() > Duration::from_secs(3) {
                         eprintln!("slot: host game: did not start; returning to TV desktop");
                         set_desktop_cpu(&mut g.frontend);
+                        game_cpu_mode = None;
                         // Keep the booted frontend for the next launch; drain
                         // input edges produced while it was booting.
                         let _ = input.poll(app_start.elapsed().as_millis() as u64);

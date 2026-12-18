@@ -78,6 +78,16 @@ fn make_library(root: &std::path::Path, empty: bool) {
             [],
         )
         .unwrap();
+        conn.execute(
+            "INSERT INTO carts VALUES ('Roms/FC/Mario.nes','FC','mario','超级马里奥',NULL)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO carts VALUES ('Roms/Arcade/sf2.zip','Arcade','sf2','街头霸王 II',NULL)",
+            [],
+        )
+        .unwrap();
     }
 }
 
@@ -111,7 +121,7 @@ fn avg_luma(rgba: &[u8]) -> f64 {
 fn renders_main_dialog_and_empty_frames_at_1280x720() {
     let tmp = TempRoot::new("frames");
     make_library(&tmp.0, false);
-    let mut s = GbaSession::load(&tmp.0).unwrap();
+    let mut s = HostSession::load(&tmp.0).unwrap();
     let main = s.render(&ctx(1_700_000_000));
     assert_eq!(main.len(), (WIDTH * HEIGHT * 4) as usize);
     // Top accent line has cyan at the left and coral at the right.
@@ -140,7 +150,7 @@ fn renders_main_dialog_and_empty_frames_at_1280x720() {
     // Empty-state rendering also produces a complete frame.
     let empty_tmp = TempRoot::new("empty");
     make_library(&empty_tmp.0, true);
-    let mut empty = GbaSession::load(&empty_tmp.0).unwrap();
+    let mut empty = HostSession::load(&empty_tmp.0).unwrap();
     let empty_frame = empty.render(&ctx(1_700_000_000));
     assert_eq!(empty_frame.len(), (WIDTH * HEIGHT * 4) as usize);
     assert!(empty_frame.iter().any(|&v| v > 100));
@@ -149,8 +159,11 @@ fn renders_main_dialog_and_empty_frames_at_1280x720() {
 #[test]
 fn missing_library_shows_helpful_empty_state_without_failing() {
     let tmp = TempRoot::new("missing");
-    let mut s = GbaSession::load(&tmp.0).unwrap();
-    assert_eq!(s.library.status, library::LibraryStatus::Missing);
+    let mut s = HostSession::load(&tmp.0).unwrap();
+    assert_eq!(
+        s.library.status(),
+        &library::LibraryStatus::Missing
+    );
     let frame = s.render(&ctx(1_700_000_000));
     assert_eq!(frame.len(), (WIDTH * HEIGHT * 4) as usize);
 }
@@ -159,12 +172,12 @@ fn missing_library_shows_helpful_empty_state_without_failing() {
 fn placeholder_cover_and_navigation_render_without_panicking() {
     let tmp = TempRoot::new("placeholder");
     make_library(&tmp.0, false);
-    let mut s = GbaSession::load(&tmp.0).unwrap();
+    let mut s = HostSession::load(&tmp.0).unwrap();
     // Move to the no-cover game and render placeholder card.
     // Recent order with no recents falls back to title order: ct, nocover, aladdin.
     s.handle_button(Button::Right);
     let idx = s.selected_index();
-    assert_eq!(s.library.games[idx].stem, "nocover");
+    assert_eq!(s.library.games()[idx].stem, "nocover");
     let frame = s.render(&ctx(1_700_000_000));
     assert_eq!(frame.len(), (WIDTH * HEIGHT * 4) as usize);
     assert!(avg_luma(&frame) > 5.0);
@@ -180,7 +193,7 @@ fn options_page_renders_all_literals_and_moved_selection() {
     let config = tmp.0.join("linkSlot/Config");
     fs::create_dir_all(&config).unwrap();
     fs::write(config.join("selected_core.txt"), "ct = gpsp\n").unwrap();
-    let mut s = GbaSession::load(&tmp.0).unwrap();
+    let mut s = HostSession::load(&tmp.0).unwrap();
     let main = s.render(&ctx(1_700_000_000));
     assert_eq!(s.handle_button(Button::Options), UiEffect::Redraw);
     let page = s.options_page.as_ref().expect("TV options page open");
@@ -219,7 +232,7 @@ fn options_page_renders_all_literals_and_moved_selection() {
     // A missing-core fallback card also renders (with its unavailable notice).
     let empty_tmp = TempRoot::new("options-frame-missing");
     make_library(&empty_tmp.0, false);
-    let mut missing = GbaSession::load(&empty_tmp.0).unwrap();
+    let mut missing = HostSession::load(&empty_tmp.0).unwrap();
     assert_eq!(missing.handle_button(Button::Options), UiEffect::Redraw);
     assert_eq!(missing.handle_button(Button::Confirm), UiEffect::Redraw);
     let fallback = missing.render(&ctx(1_700_000_000));
@@ -245,8 +258,8 @@ fn grid_view_renders_compact_cards_pages_and_partial_last_page() {
         .unwrap();
     }
     drop(conn);
-    let mut s = GbaSession::load(&tmp.0).unwrap();
-    assert_eq!(s.library.games.len(), 25);
+    let mut s = HostSession::load(&tmp.0).unwrap();
+    assert_eq!(s.library.games().len(), 25);
     let shelf = s.render(&ctx(1_700_000_000));
     assert_eq!(s.handle_button(Button::ToggleView), UiEffect::Redraw);
     assert_eq!(s.view_mode(), library::ViewMode::Grid);
@@ -270,11 +283,42 @@ fn grid_view_renders_compact_cards_pages_and_partial_last_page() {
     assert!(avg_luma(&page2) > 5.0);
 
     // Switching back restores the shelf without losing the selected game.
-    let selected_stem = s.library.games[s.selected].stem.clone();
+    let selected_stem = s.library.games()[s.selected].stem.clone();
     assert_eq!(s.handle_button(Button::ToggleView), UiEffect::Redraw);
     assert_eq!(s.view_mode(), library::ViewMode::Shelf);
-    assert_eq!(s.library.games[s.selected].stem, selected_stem);
+    assert_eq!(s.library.games()[s.selected].stem, selected_stem);
     let shelf_again = s.render(&ctx(1_700_000_060));
     assert_eq!(shelf_again.len(), (WIDTH * HEIGHT * 4) as usize);
     assert_ne!(shelf_again, page2);
+}
+
+#[test]
+fn platform_tabs_render_fc_arcade_and_empty_neogeo_frames() {
+    let tmp = TempRoot::new("platform-frames");
+    make_library(&tmp.0, false);
+    let mut s = HostSession::load(&tmp.0).unwrap();
+    let gba = s.render(&ctx(1_700_000_000));
+
+    assert_eq!(s.handle_button(Button::NextPlatform), UiEffect::Redraw);
+    assert_eq!(s.platform(), HostPlatform::Fc);
+    let fc = s.render(&ctx(1_700_000_000));
+    assert_eq!(fc.len(), (WIDTH * HEIGHT * 4) as usize);
+    assert_ne!(fc, gba, "FC tab replaces the GBA shelf");
+
+    assert_eq!(s.handle_button(Button::NextPlatform), UiEffect::Redraw);
+    assert_eq!(s.platform(), HostPlatform::Arcade);
+    let arcade = s.render(&ctx(1_700_000_000));
+    assert_ne!(arcade, fc, "Arcade tab replaces the FC shelf");
+
+    assert_eq!(s.handle_button(Button::NextPlatform), UiEffect::Redraw);
+    assert_eq!(s.platform(), HostPlatform::Neogeo);
+    assert!(s.library.is_empty());
+    let empty = s.render(&ctx(1_700_000_000));
+    assert_eq!(empty.len(), (WIDTH * HEIGHT * 4) as usize);
+    assert_ne!(empty, arcade, "NeoGeo empty state is its own frame");
+
+    let literals = "GBAFC街机NEO切换机种还没有游戏平台包请先在掌机模式通过启用并导入再重新进入主机模式";
+    for ch in literals.chars().filter(|ch| !ch.is_whitespace()) {
+        assert!(s.text.has_glyph(ch), "embedded UI font lacks glyph {ch:?}");
+    }
 }

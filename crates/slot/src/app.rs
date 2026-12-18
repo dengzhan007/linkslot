@@ -26798,19 +26798,34 @@ impl App {
     }
 
     pub fn apply_host_action(&mut self, action: HostAction) -> bool {
-        if !matches!(self.phase, Phase::Shelf) {
-            eprintln!("slot: linkdock action ignored: not on shelf");
+        if !matches!(self.phase, Phase::Shelf | Phase::Arcade { .. }) {
+            eprintln!("slot: linkdock action ignored: not on shelf or arcade screen");
             return false;
         }
-        self.abandon_folder_mode();
-        let Some((at, index)) = self.seat_of(&action.stem, Some(Platform::Gba)) else {
+        let platform = action.platform;
+        if matches!(platform, Platform::Arcade | Platform::Neogeo) {
+            return self.apply_host_arcade_action(action, platform);
+        }
+        if !matches!(platform, Platform::Gba | Platform::Fc) {
             eprintln!(
-                "slot: linkdock action {}: cart {} not found",
+                "slot: linkdock action ignored: unsupported platform {:?}",
+                platform
+            );
+            return false;
+        }
+        if matches!(self.phase, Phase::Arcade { .. }) {
+            self.exit_arcade_to_shelf();
+        }
+        self.abandon_folder_mode();
+        let Some((at, index)) = self.seat_of(&action.stem, Some(platform)) else {
+            eprintln!(
+                "slot: linkdock action {}: cart {} ({}) not found",
                 match action.kind {
                     HostActionKind::Launch => "launch",
                     HostActionKind::Options => "options",
                 },
-                action.stem
+                action.stem,
+                platform.dir_name()
             );
             return false;
         };
@@ -26823,17 +26838,92 @@ impl App {
         match action.kind {
             HostActionKind::Launch => {
                 eprintln!(
-                    "slot: linkdock action launch stem={} rom={}",
-                    action.stem, action.rom
+                    "slot: linkdock action launch platform={} stem={} rom={}",
+                    platform.dir_name(),
+                    action.stem,
+                    action.rom
                 );
                 self.insert(false);
                 matches!(self.phase, Phase::Inserting { .. })
             }
             HostActionKind::Options => {
-                eprintln!("slot: linkdock action options stem={}", action.stem);
+                eprintln!(
+                    "slot: linkdock action options platform={} stem={}",
+                    platform.dir_name(),
+                    action.stem
+                );
                 self.open_core_picker();
                 self.core_picker.is_some()
             }
+        }
+    }
+
+    /// Host-desktop launch for Arcade / NeoGeo boards: enter the cabinet,
+    /// place the cursor on the requested set, then use the normal START
+    /// pipeline so all core/BIOS/exit handling stays identical to handheld.
+    fn apply_host_arcade_action(&mut self, action: HostAction, platform: Platform) -> bool {
+        let Some(at) = self.shelves.iter().position(|(rack, _)| {
+            matches!(rack, Rack::Cabinet(hosted) if *hosted == platform)
+        }) else {
+            eprintln!(
+                "slot: linkdock action {}: cabinet {} is not hosted",
+                match action.kind {
+                    HostActionKind::Launch => "launch",
+                    HostActionKind::Options => "options",
+                },
+                platform.dir_name()
+            );
+            return false;
+        };
+        if action.kind == HostActionKind::Options {
+            eprintln!(
+                "slot: linkdock action options unsupported for arcade platform={} stem={}",
+                platform.dir_name(),
+                action.stem
+            );
+            return false;
+        }
+        self.abandon_folder_mode();
+        self.shelf_at = at;
+        self.shelf_platform = slot_ui::Printed::default();
+        self.slot_letter = None;
+        self.shelf_named = None;
+        self.name_pending = true;
+        self.enter_arcade(platform);
+        let index = self
+            .arcade_boards
+            .iter()
+            .position(|board| board.platform == platform && board.stem == action.stem)
+            .or_else(|| {
+                self.arcade_boards.iter().position(|board| {
+                    board.platform == platform && board.stem.eq_ignore_ascii_case(&action.stem)
+                })
+            });
+        let Some(index) = index else {
+            eprintln!(
+                "slot: linkdock action launch: arcade board {} ({}) not found",
+                action.stem,
+                platform.dir_name()
+            );
+            self.exit_arcade_to_shelf();
+            return false;
+        };
+        let len = self.arcade_boards.len();
+        if let Phase::Arcade { screen } = &mut self.phase {
+            screen.set_index(index, len);
+        }
+        eprintln!(
+            "slot: linkdock action launch platform={} stem={} rom={}",
+            platform.dir_name(),
+            action.stem,
+            action.rom
+        );
+        self.arcade_start();
+        if matches!(self.phase, Phase::Inserting { .. }) {
+            true
+        } else {
+            self.exit_arcade_to_shelf();
+            false
         }
     }
 
@@ -34641,10 +34731,11 @@ mod hostmode_tests {
     }
 
     #[test]
-    fn host_action_selects_the_gba_cart_for_launch_and_options() {
+    fn host_action_selects_supported_platform_carts_for_launch_and_options() {
         let mut launch = App::new(vec![cart("Emerald"), cart("Zzz")]);
         assert!(launch.apply_host_action(HostAction {
             kind: HostActionKind::Launch,
+            platform: Platform::Gba,
             stem: "Emerald".into(),
             rom: "Games/GBA/Emerald.gba".into(),
         }));
@@ -34655,6 +34746,7 @@ mod hostmode_tests {
         options.root = Some(dir.path().to_path_buf());
         assert!(options.apply_host_action(HostAction {
             kind: HostActionKind::Options,
+            platform: Platform::Gba,
             stem: "Zzz".into(),
             rom: String::new(),
         }));
@@ -34664,10 +34756,45 @@ mod hostmode_tests {
         let mut missing = App::new(vec![cart("Emerald")]);
         assert!(!missing.apply_host_action(HostAction {
             kind: HostActionKind::Launch,
+            platform: Platform::Gba,
             stem: "Nope".into(),
             rom: String::new(),
         }));
         assert!(matches!(missing.phase, Phase::Shelf));
+
+        let fc_cart = Cart {
+            platform: Platform::Fc,
+            stem: "Mario".into(),
+            rom: PathBuf::from("Games/FC/Mario.nes"),
+            label: None,
+            title: "MARIO".into(),
+            code: String::new(),
+            shell: None,
+            model: Default::default(),
+            front: None,
+        };
+        let mut fc = App::new(vec![fc_cart]);
+        let dir = tempfile::tempdir().unwrap();
+        fc.root = Some(dir.path().to_path_buf());
+        assert!(fc.apply_host_action(HostAction {
+            kind: HostActionKind::Launch,
+            platform: Platform::Fc,
+            stem: "Mario".into(),
+            rom: "Games/FC/Mario.nes".into(),
+        }));
+        assert!(matches!(fc.phase, Phase::Inserting { .. }));
+        assert_eq!(fc.shelf().carts[fc.shelf().index].platform, Platform::Fc);
+        assert_eq!(fc.shelf().carts[fc.shelf().index].stem, "Mario");
+
+        // Asking a GBA-only library for an FC cart must be refused cleanly.
+        let mut mismatch = App::new(vec![cart("Emerald")]);
+        assert!(!mismatch.apply_host_action(HostAction {
+            kind: HostActionKind::Options,
+            platform: Platform::Fc,
+            stem: "Emerald".into(),
+            rom: String::new(),
+        }));
+        assert!(matches!(mismatch.phase, Phase::Shelf));
     }
 }
 

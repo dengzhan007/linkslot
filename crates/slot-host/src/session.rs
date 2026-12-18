@@ -14,7 +14,7 @@ use crate::probe::{self, reason};
 use crate::profile::{self, DeviceProfile};
 use crate::state::{self, BacklightSnapshot, Paths, Phase, Size, State, StateError};
 use crate::ui::input::Button;
-use crate::ui::{self, GbaSession, UiEffect, UiMode};
+use crate::ui::{self, HostSession, UiEffect, UiMode};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::Arc;
@@ -274,7 +274,7 @@ impl FbTarget {
 
 enum SceneKind {
     Image(LoadedImage),
-    Gba(Box<GbaSession>),
+    Gba(Box<HostSession>),
 }
 
 struct Scene {
@@ -303,7 +303,7 @@ impl Scene {
         }
     }
 
-    fn gba(session: GbaSession) -> Self {
+    fn gba(session: HostSession) -> Self {
         Scene {
             kind: SceneKind::Gba(Box::new(session)),
             display: None,
@@ -317,7 +317,7 @@ impl Scene {
                 && options.image.is_none()
                 && ui::library::database_exists(&root));
         if use_gba {
-            GbaSession::load(&root)
+            HostSession::load(&root)
                 .map(Scene::gba)
                 .map_err(SceneError::Ui)
         } else {
@@ -356,8 +356,8 @@ impl Scene {
         match &self.kind {
             SceneKind::Image(image) => format!("static card ({})", image.label),
             SceneKind::Gba(session) => format!(
-                "GBA home UI ({} games, sort={}, view={}, root {})",
-                session.library.games.len(),
+                "Host home UI ({} games, sort={}, view={}, root {})",
+                session.library.games().len(),
                 session.sort_mode().label(),
                 session.view_mode().label(),
                 session.root().display()
@@ -404,7 +404,7 @@ impl Scene {
     fn draw_label(&self) -> &'static str {
         match &self.kind {
             SceneKind::Image(_) => "test card",
-            SceneKind::Gba(_) => "GBA home UI",
+            SceneKind::Gba(_) => "Host home UI",
         }
     }
 
@@ -538,7 +538,7 @@ impl Scene {
                     reporter.log(&format!(
                         "ui: selection {}/{} sort={} view={} dialog={}",
                         session.selected_index() + 1,
-                        session.library.games.len(),
+                        session.library.games().len(),
                         session.sort_mode().label(),
                         session.view_mode().label(),
                         session.dialog_open()
@@ -655,7 +655,8 @@ fn synthetic_state(dev: &mut dyn Device, panel: (u32, u32)) -> State {
 /// Put the CPU into the host-desktop Performance tier and persist the
 /// previous policy beside state.json so leave/rollback (even from another
 /// process) can always restore it.  Failure is logged but never blocks host
-/// mode.  Games switch to Max themselves through linkSlot's Frontend.
+/// mode.  Games follow linkSlot's configured CPU tier through its Frontend
+/// (and the in-game menu can adjust it); host mode does not force Max.
 fn boost_cpu(dev: &mut dyn Device, paths: &Paths, reporter: &mut dyn Reporter) {
     match dev.cpu_boost() {
         Ok(Some(boost)) => {

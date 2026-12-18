@@ -1,11 +1,12 @@
 //! CPU performance control for the host-mode session.
 //!
 //! linkSlot leaves the CPU on its shelf Eco policy (roughly 0.8 GHz max) when
-//! it hands the display to linkdock.  The software 1280x720 desktop renderer
+//! it hands the display to host mode.  The software 1280x720 desktop renderer
 //! needs a little more headroom than Eco but does not need the top 1.5 GHz
 //! OPP: while the TV desktop is shown, keep the CPU in the Performance tier
-//! (1008-1200 MHz with ondemand/schedutil), and let linkSlot switch to Max
-//! (1512 MHz, performance) only while a game is actually running.  The
+//! (1008-1200 MHz with ondemand/schedutil).  Games follow linkSlot's resolved
+//! performance setting (game override > platform default > core default) and
+//! can change it from the in-game menu; host mode does not force Max.  The
 //! previous hand-held policy is snapshotted and restored on every exit path;
 //! the snapshot is persisted by the session next to its state so a stale
 //! `linkdock leave` can recover it too.

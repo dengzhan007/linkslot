@@ -1,4 +1,5 @@
-//! Native 1280x720 renderer for the Switch-style GBA host home screen.
+//! Native 1280x720 renderer for the Switch-style host home screen
+//! (platform tabs for GBA / FC / 街机 / NEO).
 //! The layout, colours and type sizes follow `mydoc/linkdock-home.html` and
 //! `mydoc/linkdock-home-design.md`.
 
@@ -9,9 +10,11 @@ use std::path::PathBuf;
 use crate::image::{decode_any, DecodedImage};
 
 use super::canvas::Canvas;
-use super::library::{clock_text, core_info, GbaCoreInfo, GbaLibrary, ViewMode};
+use super::library::{
+    clock_text, core_info, HostCoreInfo, HostLibrary, HostPlatform, ViewMode, HOST_CORES,
+};
 use super::text::TextRenderer;
-use super::{GbaSession, OptionsPage, GRID_COLUMNS, GRID_PAGE_SIZE};
+use super::{HostSession, OptionsPage, GRID_COLUMNS, GRID_PAGE_SIZE};
 
 pub const WIDTH: u32 = 1280;
 pub const HEIGHT: u32 = 720;
@@ -35,12 +38,12 @@ pub struct RenderContext<'a> {
 }
 
 /// Render a frame into an RGBA buffer; part of the public host-UI API.
-pub fn render_rgba(session: &mut GbaSession, ctx: &RenderContext<'_>) -> Vec<u8> {
+pub fn render_rgba(session: &mut HostSession, ctx: &RenderContext<'_>) -> Vec<u8> {
     render_frame(session, ctx)
 }
 
-pub(crate) fn render_frame(session: &mut GbaSession, ctx: &RenderContext<'_>) -> Vec<u8> {
-    let GbaSession {
+pub(crate) fn render_frame(session: &mut HostSession, ctx: &RenderContext<'_>) -> Vec<u8> {
+    let HostSession {
         library,
         selected,
         dialog,
@@ -60,7 +63,7 @@ pub(crate) fn render_frame(session: &mut GbaSession, ctx: &RenderContext<'_>) ->
         draw_options_page(&mut canvas, text, page);
         draw_options_bottombar(&mut canvas, text);
     } else {
-        draw_page_head(&mut canvas, text, *view, library.is_empty());
+        draw_page_head(&mut canvas, text, *view, library);
 
         if library.is_empty() {
             draw_empty_state(&mut canvas, text, library);
@@ -309,7 +312,12 @@ fn draw_topbar(
     }
 }
 
-fn draw_page_head(c: &mut Canvas, text: &mut TextRenderer, view: ViewMode, empty: bool) {
+fn draw_page_head(
+    c: &mut Canvas,
+    text: &mut TextRenderer,
+    view: ViewMode,
+    library: &HostLibrary,
+) {
     text.draw(c, "游戏库", PAD_X, 96.0, 30.0, TEXT, true);
     text.draw(
         c,
@@ -320,49 +328,96 @@ fn draw_page_head(c: &mut Canvas, text: &mut TextRenderer, view: ViewMode, empty
         MUTED,
         false,
     );
-    if empty {
-        return;
+
+    let mut tabs_right = WIDTH as f32 - PAD_X;
+    if !library.is_empty() {
+        // View pill on the right (Y switches between shelf and compact grid).
+        let label = view.label();
+        let label_w = text.measure(label, 13.0);
+        let inner_w = 14.0 + 8.0 + label_w + 8.0 + 10.0;
+        let w = inner_w + 26.0;
+        let x = WIDTH as f32 - PAD_X - w;
+        let y = 98.0;
+        let h = 34.0;
+        let cy = y + h / 2.0;
+        c.fill_rounded_rect(x, y, w, h, 17.0, [255, 255, 255, 14]);
+        c.stroke_rounded_rect(x, y, w, h, 17.0, 1.0, [255, 255, 255, 23]);
+        let icon_x = x + 13.0;
+        let icon_y = cy - 6.0;
+        icon_view(c, icon_x, icon_y, view, [142, 155, 171, 255]);
+        text.draw_left_centered(
+            c,
+            label,
+            icon_x + 22.0,
+            cy,
+            13.0,
+            [202, 211, 223, 255],
+            false,
+        );
+        let chev_x = icon_x + 14.0 + 8.0 + label_w + 8.0 + 5.0;
+        c.draw_line(
+            chev_x - 3.5,
+            cy - 2.0,
+            chev_x,
+            cy + 1.5,
+            1.6,
+            [142, 155, 171, 255],
+        );
+        c.draw_line(
+            chev_x,
+            cy + 1.5,
+            chev_x + 3.5,
+            cy - 2.0,
+            1.6,
+            [142, 155, 171, 255],
+        );
+        tabs_right = x - 16.0;
     }
-    // View pill on the right (Y switches between shelf and compact grid).
-    let label = view.label();
-    let label_w = text.measure(label, 13.0);
-    let inner_w = 14.0 + 8.0 + label_w + 8.0 + 10.0;
-    let w = inner_w + 26.0;
-    let x = WIDTH as f32 - PAD_X - w;
+    draw_platform_tabs(c, text, library.platform(), tabs_right);
+}
+
+/// Platform switcher in the page head: GBA / FC / 街机 / NEO.
+fn draw_platform_tabs(
+    c: &mut Canvas,
+    text: &mut TextRenderer,
+    active: HostPlatform,
+    right: f32,
+) {
     let y = 98.0;
     let h = 34.0;
+    let gap = 8.0;
+    let pad_x = 15.0;
+    let widths: Vec<f32> = HostPlatform::ALL
+        .iter()
+        .map(|platform| text.measure(platform.label(), 13.0) + pad_x * 2.0)
+        .collect();
+    let total_w: f32 =
+        widths.iter().sum::<f32>() + gap * (HostPlatform::ALL.len().saturating_sub(1)) as f32;
+    let mut x = right - total_w;
     let cy = y + h / 2.0;
-    c.fill_rounded_rect(x, y, w, h, 17.0, [255, 255, 255, 14]);
-    c.stroke_rounded_rect(x, y, w, h, 17.0, 1.0, [255, 255, 255, 23]);
-    let icon_x = x + 13.0;
-    let icon_y = cy - 6.0;
-    icon_view(c, icon_x, icon_y, view, [142, 155, 171, 255]);
-    text.draw_left_centered(
-        c,
-        label,
-        icon_x + 22.0,
-        cy,
-        13.0,
-        [202, 211, 223, 255],
-        false,
-    );
-    let chev_x = icon_x + 14.0 + 8.0 + label_w + 8.0 + 5.0;
-    c.draw_line(
-        chev_x - 3.5,
-        cy - 2.0,
-        chev_x,
-        cy + 1.5,
-        1.6,
-        [142, 155, 171, 255],
-    );
-    c.draw_line(
-        chev_x,
-        cy + 1.5,
-        chev_x + 3.5,
-        cy - 2.0,
-        1.6,
-        [142, 155, 171, 255],
-    );
+    for (index, platform) in HostPlatform::ALL.iter().enumerate() {
+        let w = widths[index];
+        let selected = *platform == active;
+        if selected {
+            c.fill_rounded_rect(x, y, w, h, 17.0, [53, 208, 224, 30]);
+            c.stroke_rounded_rect(x, y, w, h, 17.0, 1.5, [53, 208, 224, 150]);
+            c.fill_circle(x + 11.0, cy, 2.5, CYAN);
+            text.draw_centered(c, platform.label(), x + w / 2.0 + 4.0, cy, 13.0, CYAN_SOFT, true);
+        } else {
+            c.fill_rounded_rect(x, y, w, h, 17.0, [255, 255, 255, 12]);
+            c.stroke_rounded_rect(x, y, w, h, 17.0, 1.0, [255, 255, 255, 23]);
+            text.draw_centered(
+                c,
+                platform.label(),
+                x + w / 2.0,
+                cy,
+                13.0,
+                [190, 201, 216, 255],
+                false,
+            );
+        }
+        x += w + gap;
+    }
 }
 
 fn draw_logo(c: &mut Canvas, x: f32, y: f32) {
@@ -427,11 +482,11 @@ fn icon_view(c: &mut Canvas, x: f32, y: f32, view: ViewMode, color: [u8; 4]) {
 fn draw_shelf(
     c: &mut Canvas,
     text: &mut TextRenderer,
-    library: &GbaLibrary,
+    library: &HostLibrary,
     selected: usize,
     cover_cache: &mut HashMap<PathBuf, Option<DecodedImage>>,
 ) {
-    let total = library.games.len();
+    let total = library.games().len();
     let selected = selected.min(total.saturating_sub(1));
     let mut tiles: Vec<(usize, f32, f32, f32, bool)> = Vec::new();
     // Left slivers.
@@ -459,9 +514,9 @@ fn draw_shelf(
     tiles.push((selected, 64.0, 199.0, 304.0, true));
 
     for (idx, x, y, size, is_selected) in tiles {
-        let (path, title) = {
-            let game = &library.games[idx];
-            (game.cover.clone(), game.title.clone())
+        let (path, title, platform) = {
+            let game = &library.games()[idx];
+            (game.cover.clone(), game.title.clone(), game.platform)
         };
         let radius = if is_selected { 24.0 } else { 18.0 };
         // Shadow / glow behind the card.
@@ -507,7 +562,7 @@ fn draw_shelf(
                 [7, 10, 16, if is_selected { 58 } else { 42 }],
             );
         } else {
-            draw_placeholder(c, text, &title, x, y, size, radius, is_selected);
+            draw_placeholder(c, text, &title, platform, x, y, size, radius, is_selected);
         }
 
         if is_selected {
@@ -567,11 +622,11 @@ fn grid_geometry() -> (f32, f32) {
 fn draw_grid(
     c: &mut Canvas,
     text: &mut TextRenderer,
-    library: &GbaLibrary,
+    library: &HostLibrary,
     selected: usize,
     cover_cache: &mut HashMap<PathBuf, Option<DecodedImage>>,
 ) {
-    let total = library.games.len();
+    let total = library.games().len();
     if total == 0 {
         return;
     }
@@ -585,7 +640,7 @@ fn draw_grid(
         let col = pos % GRID_COLUMNS;
         let x = start_x + col as f32 * (GRID_TILE + GRID_GAP_X);
         let y = GRID_TOP + row as f32 * GRID_ROW_PITCH;
-        let game = &library.games[idx];
+        let game = &library.games()[idx];
         let is_selected = idx == selected;
         let radius = 18.0;
 
@@ -653,7 +708,7 @@ fn draw_grid(
             );
             text.draw(
                 c,
-                "GBA",
+                game.platform.label(),
                 x + 12.0,
                 y + GRID_TILE - 26.0,
                 11.0,
@@ -700,15 +755,15 @@ fn draw_grid(
 fn draw_grid_footer(
     c: &mut Canvas,
     text: &mut TextRenderer,
-    library: &GbaLibrary,
+    library: &HostLibrary,
     selected: usize,
 ) {
-    let total = library.games.len();
+    let total = library.games().len();
     if total == 0 {
         return;
     }
     let idx = selected.min(total - 1);
-    let game = &library.games[idx];
+    let game = &library.games()[idx];
     let (start_x, width) = grid_geometry();
     c.fill_rect(start_x, 612.0, width, 1.0, [255, 255, 255, 20]);
     let cy = 630.0;
@@ -745,6 +800,7 @@ fn draw_placeholder(
     c: &mut Canvas,
     text: &mut TextRenderer,
     title: &str,
+    platform: HostPlatform,
     x: f32,
     y: f32,
     size: f32,
@@ -774,7 +830,7 @@ fn draw_placeholder(
     );
     text.draw(
         c,
-        "GBA",
+        platform.label(),
         x + 16.0,
         y + size - 34.0,
         if selected { 14.0 } else { 11.0 },
@@ -786,16 +842,16 @@ fn draw_placeholder(
 fn draw_selected_info(
     c: &mut Canvas,
     text: &mut TextRenderer,
-    library: &GbaLibrary,
+    library: &HostLibrary,
     selected: usize,
     now_secs: u64,
 ) {
-    let total = library.games.len();
+    let total = library.games().len();
     if total == 0 {
         return;
     }
     let idx = selected.min(total - 1);
-    let game = library.games[idx].clone();
+    let game = library.games()[idx].clone();
 
     let title = text.fit(&game.title, 35.0, 900.0);
     let title_w = text.measure(&title, 35.0);
@@ -870,14 +926,15 @@ fn draw_bottombar(c: &mut Canvas, text: &mut TextRenderer, empty: bool) {
 
     let cy = 684.0;
     let mut x = 48.0;
-    let hints: [(&str, &str, bool); 4] = [
-        ("A", "启动", true),
-        ("B", "返回", false),
-        ("X", "选项", false),
-        ("Y", "切换视图", false),
+    let hints: [(&str, &str, bool, bool); 5] = [
+        ("A", "启动", true, true),
+        ("B", "返回", false, true),
+        ("X", "选项", false, true),
+        ("Y", "切换视图", false, true),
+        ("L/R", "切换机种", false, false),
     ];
-    let dim = if empty { 0.35 } else { 1.0 };
-    for (key, label, primary) in hints {
+    for (key, label, primary, dim_when_empty) in hints {
+        let dim = if empty && dim_when_empty { 0.35 } else { 1.0 };
         draw_key_hint(c, text, x, cy, key, label, primary, dim);
         let label_w = text.measure(label, 14.0);
         x += 25.0 + 9.0 + label_w + 26.0;
@@ -940,7 +997,7 @@ fn draw_core_chip(
     text: &mut TextRenderer,
     cx: f32,
     cy: f32,
-    core: GbaCoreInfo,
+    core: HostCoreInfo,
     selected: bool,
 ) {
     let color = if selected {
@@ -959,6 +1016,9 @@ fn draw_core_chip(
         "mgba" => "m",
         "gpsp" => "g",
         "armgba" => "A",
+        "fceumm" => "F",
+        "nestopia" => "N",
+        "fbneo" => "B",
         _ => "G",
     };
     text.draw_centered(c, short, cx, cy, 26.0, color, true);
@@ -971,7 +1031,7 @@ fn draw_options_page(c: &mut Canvas, text: &mut TextRenderer, page: &OptionsPage
     text.draw(c, &subtitle, PAD_X, 141.0, 13.0, MUTED, false);
 
     // Current saved core pill on the right, matching the shelf's sort pill.
-    let current = core_info(&page.saved_core).unwrap_or(super::library::GBA_CORES[0]);
+    let current = core_info(&page.saved_core).unwrap_or(HOST_CORES[0]);
     let pill_label = format!("当前核心  {}", current.name);
     let label_w = text.measure(&pill_label, 13.0);
     let pill_w = 15.0 + 22.0 + label_w + 16.0;
@@ -1102,9 +1162,10 @@ fn draw_key_hint(
     opacity: f32,
 ) {
     let alpha = |a: u8| ((a as f32) * opacity).round() as u8;
+    let key_size = if key.chars().count() > 1 { 9.0 } else { 12.0 };
     if primary {
         c.fill_circle(x + 12.5, cy, 12.5, [244, 247, 251, alpha(255)]);
-        text.draw_centered(c, key, x + 12.5, cy, 12.0, [21, 26, 34, alpha(255)], true);
+        text.draw_centered(c, key, x + 12.5, cy, key_size, [21, 26, 34, alpha(255)], true);
     } else {
         c.fill_circle(x + 12.5, cy, 12.5, [255, 255, 255, alpha(18)]);
         c.stroke_circle(x + 12.5, cy, 11.75, 1.5, [255, 255, 255, alpha(87)]);
@@ -1113,7 +1174,7 @@ fn draw_key_hint(
             key,
             x + 12.5,
             cy,
-            12.0,
+            key_size,
             [238, 242, 248, alpha(255)],
             true,
         );
@@ -1134,7 +1195,7 @@ fn draw_plus(c: &mut Canvas, cx: f32, cy: f32, color: [u8; 4]) {
     c.draw_line(cx, cy - 5.0, cx, cy + 5.0, 2.0, color);
 }
 
-fn draw_empty_state(c: &mut Canvas, text: &mut TextRenderer, library: &GbaLibrary) {
+fn draw_empty_state(c: &mut Canvas, text: &mut TextRenderer, library: &HostLibrary) {
     // Ghost dock tile.
     let gx = WIDTH as f32 / 2.0 - 48.0;
     let gy = 260.0;
@@ -1145,10 +1206,12 @@ fn draw_empty_state(c: &mut Canvas, text: &mut TextRenderer, library: &GbaLibrar
     c.fill_rounded_rect(gx + 60.0, gy + 31.0, 7.0, 34.0, 3.5, [255, 95, 109, 180]);
     c.fill_rounded_rect(gx + 43.0, gy + 37.0, 10.0, 22.0, 3.0, [244, 247, 251, 185]);
 
-    let title = library.status.empty_title();
+    let platform = library.platform();
+    let status = library.status();
+    let title = status.empty_title(platform);
     text.draw_centered(
         c,
-        title,
+        &title,
         WIDTH as f32 / 2.0,
         396.0,
         24.0,
@@ -1156,7 +1219,7 @@ fn draw_empty_state(c: &mut Canvas, text: &mut TextRenderer, library: &GbaLibrar
         true,
     );
 
-    let body = library.status.empty_body();
+    let body = status.empty_body(platform);
     let lines = text.wrap(&body, 14.0, 720.0, 2);
     for (i, line) in lines.iter().enumerate() {
         text.draw_centered(

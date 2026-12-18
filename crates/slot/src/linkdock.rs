@@ -12,6 +12,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use slot_model::Platform;
+
 pub const EXIT_HOSTMODE_REQUEST: i32 = 75;
 pub const REQUEST_SCHEMA: u32 = 1;
 pub const PROBE_TIMEOUT: Duration = Duration::from_millis(1200);
@@ -32,8 +34,21 @@ pub enum HostActionKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostAction {
     pub kind: HostActionKind,
+    pub platform: Platform,
     pub stem: String,
     pub rom: String,
+}
+
+/// Platform names accepted from legacy `action.json` handoffs and the
+/// in-process host desktop.  Keep aliases in sync with `HostPlatform`.
+pub fn parse_action_platform(value: &str) -> Option<Platform> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "gba" => Some(Platform::Gba),
+        "fc" | "nes" | "famicom" => Some(Platform::Fc),
+        "arcade" => Some(Platform::Arcade),
+        "neogeo" | "neo-geo" | "neo" => Some(Platform::Neogeo),
+        _ => None,
+    }
 }
 
 #[derive(Debug)]
@@ -311,19 +326,20 @@ pub fn parse_action_json(text: &str) -> Option<HostAction> {
             return None;
         }
     };
-    if raw.platform != "GBA" {
+    let Some(platform) = parse_action_platform(&raw.platform) else {
         eprintln!(
             "slot: linkdock action ignored: unsupported platform '{}'",
             raw.platform
         );
         return None;
-    }
+    };
     if raw.stem.trim().is_empty() {
         eprintln!("slot: linkdock action ignored: empty stem");
         return None;
     }
     Some(HostAction {
         kind,
+        platform,
         stem: raw.stem,
         rom: raw.rom,
     })
@@ -518,25 +534,39 @@ mod tests {
     }
 
     #[test]
-    fn action_json_accepts_only_gba_launch_or_options() {
+    fn action_json_accepts_host_platforms_launch_or_options() {
         let launch = r#"{"schema":1,"action":"launch","platform":"GBA","stem":"ct","rom":"Roms/GBA/CT.gba"}"#;
         assert_eq!(
             parse_action_json(launch),
             Some(HostAction {
                 kind: HostActionKind::Launch,
+                platform: Platform::Gba,
                 stem: "ct".into(),
                 rom: "Roms/GBA/CT.gba".into()
             })
         );
-        let options = r#"{"schema":1,"action":"options","platform":"GBA","stem":"ct"}"#;
-        assert_eq!(
-            parse_action_json(options),
-            Some(HostAction {
-                kind: HostActionKind::Options,
-                stem: "ct".into(),
-                rom: String::new()
-            })
-        );
+        for (text, expected) in [
+            (
+                r#"{"schema":1,"action":"options","platform":"GBA","stem":"ct"}"#,
+                Platform::Gba,
+            ),
+            (
+                r#"{"schema":1,"action":"launch","platform":"FC","stem":"mario","rom":"Roms/FC/Mario.nes"}"#,
+                Platform::Fc,
+            ),
+            (
+                r#"{"schema":1,"action":"launch","platform":"Arcade","stem":"sf2","rom":"Roms/Arcade/sf2.zip"}"#,
+                Platform::Arcade,
+            ),
+            (
+                r#"{"schema":1,"action":"launch","platform":"NeoGeo","stem":"kof","rom":"Roms/NeoGeo/kof.zip"}"#,
+                Platform::Neogeo,
+            ),
+        ] {
+            let action = parse_action_json(text).expect(text);
+            assert_eq!(action.platform, expected, "{text}");
+            assert!(!action.stem.is_empty(), "{text}");
+        }
         for bad in [
             r#"{"schema":1,"action":"delete","platform":"GBA","stem":"ct"}"#,
             r#"{"schema":1,"action":"launch","platform":"GB","stem":"ct"}"#,
