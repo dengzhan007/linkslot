@@ -207,6 +207,11 @@ pub fn run_host(args: &[String]) -> i32 {
 
     let outcome = match open_surface(egl_libs) {
         Ok(mut surface) => {
+            // Lock host-mode presentation to HDMI vblank.  Without this the
+            // fbdev EGL swap can flip mid-scanout and tear during transitions
+            // and gameplay; hand-held mode keeps its existing pacing.
+            surface.set_vblank_sync(true);
+            eprintln!("slot: host: vblank-locked presentation enabled");
             slot::boot_time::mark("host surface");
             let window = surface.window_size();
             eprintln!(
@@ -793,7 +798,25 @@ fn run_host_loop(
                     if want_render {
                         render_host(gba, &mut presenter, host, external_power, fade);
                     }
-                    if presenter.animating(Instant::now()) {
+                    let mut presented = false;
+                    if want_render && !presenter.animating(Instant::now()) {
+                        // Zero-duration updates (clock/power/error redraws) have
+                        // no fade to drive the animation loop, so present once
+                        // immediately instead of leaving the new frame queued.
+                        let began = Instant::now();
+                        presenter.draw(surface);
+                        if let Err(err) = surface.swap() {
+                            eprintln!("slot: host: swap failed: {err}");
+                            outcome = "swap_failed".into();
+                            break 'outer;
+                        }
+                        if let Some(left) = Duration::from_millis(16).checked_sub(began.elapsed())
+                        {
+                            std::thread::sleep(left);
+                        }
+                        presented = true;
+                    }
+                    if !presented && presenter.animating(Instant::now()) {
                         let began = Instant::now();
                         presenter.draw(surface);
                         if let Err(err) = surface.swap() {
@@ -806,7 +829,7 @@ fn run_host_loop(
                         {
                             std::thread::sleep(left);
                         }
-                    } else {
+                    } else if !presented {
                         std::thread::sleep(Duration::from_millis(8));
                     }
                 }

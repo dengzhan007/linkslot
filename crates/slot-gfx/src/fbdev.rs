@@ -69,9 +69,15 @@ pub struct FbdevSurface {
     context: Ptr,
     size: (u32, u32),
     _window: Box<FbdevWindow>,
+    fb: Option<std::fs::File>,
+    vblank_sync: bool,
+    vblank_unavailable: bool,
+    vblank_logged: bool,
 }
 
 const FBIOGET_VSCREENINFO: std::ffi::c_ulong = 0x4600;
+const FBIO_WAITFORVSYNC: std::ffi::c_ulong = 0x4004_4620;
+const EINTR: i32 = 4;
 
 extern "C" {
     fn ioctl(fd: i32, request: std::ffi::c_ulong, ...) -> i32;
@@ -245,6 +251,12 @@ impl FbdevSurface {
             (egl.swap_interval)(display, 1);
             crate::boot_mark::mark("egl make current");
             let size = query_size(&egl, display, surface).unwrap_or(hint);
+            let fb = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open("/dev/fb0")
+                .ok()
+                .or_else(|| std::fs::File::open("/dev/fb0").ok());
             Ok(FbdevSurface {
                 egl,
                 gles,
@@ -253,7 +265,59 @@ impl FbdevSurface {
                 context,
                 size,
                 _window: window,
+                fb,
+                vblank_sync: false,
+                vblank_unavailable: false,
+                vblank_logged: false,
             })
+        }
+    }
+
+    /// Wait for the next display vblank before `eglSwapBuffers`.
+    ///
+    /// On the H700 fbdev EGL driver `eglSwapInterval(1)` does not reliably
+    /// block a swap until vblank; a fast swap pan can land in the middle of
+    /// scanout and show horizontal tear bands.  Host mode enables this so its
+    /// swap (and the in-process game's swap on HDMI) is issued during vblank,
+    /// matching what the old CPU host presenter did before `FBIOPAN_DISPLAY`.
+    pub fn set_vblank_sync(&mut self, enabled: bool) {
+        self.vblank_sync = enabled;
+        self.vblank_unavailable = false;
+        self.vblank_logged = false;
+    }
+
+    fn wait_for_vblank(&mut self) {
+        if !self.vblank_sync || self.vblank_unavailable {
+            return;
+        }
+        use std::os::unix::io::AsRawFd;
+        let fd = match self.fb.as_ref() {
+            Some(fb) => fb.as_raw_fd(),
+            None => {
+                self.vblank_unavailable = true;
+                eprintln!("slot: FBIO_WAITFORVSYNC unavailable (no /dev/fb0 handle); using eglSwapInterval");
+                return;
+            }
+        };
+        let mut crtc: u32 = 0;
+        loop {
+            let rc = unsafe { ioctl(fd, FBIO_WAITFORVSYNC, &mut crtc) };
+            if rc == 0 {
+                if !self.vblank_logged {
+                    self.vblank_logged = true;
+                    eprintln!("slot: FBIO_WAITFORVSYNC active (host swap locked to vblank)");
+                }
+                return;
+            }
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(EINTR) {
+                continue;
+            }
+            self.vblank_unavailable = true;
+            eprintln!(
+                "slot: FBIO_WAITFORVSYNC unavailable ({err}); falling back to eglSwapInterval"
+            );
+            return;
         }
     }
 }
@@ -286,6 +350,12 @@ impl Surface for FbdevSurface {
     }
 
     fn swap(&mut self) -> Result<(), GfxError> {
+        if self.vblank_sync && !self.vblank_unavailable {
+            // Let the GPU finish writing the back buffer before waiting for
+            // vblank, so the swap call itself only submits the page flip.
+            unsafe { gl::Finish() };
+            self.wait_for_vblank();
+        }
         match unsafe { (self.egl.swap_buffers)(self.display, self.surface) } {
             0 => Err(self.egl.fail("eglSwapBuffers")),
             _ => Ok(()),
