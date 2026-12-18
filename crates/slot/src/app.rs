@@ -26930,8 +26930,23 @@ impl App {
             return false;
         };
         let len = self.arcade_boards.len();
-        if let Phase::Arcade { screen } = &mut self.phase {
+        let prepared = if let Phase::Arcade { screen } = &mut self.phase {
             screen.set_index(index, len);
+            // Host desktop A press is a single-step "plug and play": put the
+            // board straight into a ready attract state (with one credit) so
+            // arcade_start() can take the normal core/BIOS pipeline.
+            screen.prepare_host_launch(len)
+        } else {
+            false
+        };
+        if !prepared {
+            eprintln!(
+                "slot: linkdock action launch: arcade board {} ({}) cannot start",
+                action.stem,
+                platform.dir_name()
+            );
+            self.exit_arcade_to_shelf();
+            return false;
         }
         eprintln!(
             "slot: linkdock action launch platform={} stem={} rom={}",
@@ -34837,6 +34852,45 @@ mod hostmode_tests {
         // Cancelling twice (or from the shelf) is a harmless no-op.
         assert!(!app.cancel_host_launch());
         assert!(matches!(app.phase, Phase::Shelf));
+    }
+
+    #[test]
+    fn host_action_launches_arcade_and_neogeo_boards_directly() {
+        for (platform, stem) in [(Platform::Arcade, "sf2"), (Platform::Neogeo, "mslug")] {
+            let dir = tempfile::tempdir().unwrap();
+            let board = Cart {
+                platform,
+                stem: stem.into(),
+                rom: PathBuf::from(format!("Games/{}/{stem}.zip", platform.dir_name())),
+                label: None,
+                title: stem.to_uppercase(),
+                code: String::new(),
+                shell: None,
+                model: Default::default(),
+                front: None,
+            };
+            let mut app = App::new(vec![board]);
+            app.root = Some(dir.path().to_path_buf());
+            app.hosted = vec![Platform::Arcade, Platform::Neogeo];
+            app.shelves = shelves_of(app.library.clone(), &app.state, &app.hosted);
+
+            assert!(
+                app.apply_host_action(HostAction {
+                    kind: HostActionKind::Launch,
+                    platform,
+                    stem: stem.into(),
+                    rom: format!("Games/{}/{stem}.zip", platform.dir_name()),
+                }),
+                "{platform:?} host launch must enter Inserting"
+            );
+            assert!(matches!(&app.phase, Phase::Inserting { cart, .. } if cart == stem));
+            assert_eq!(app.arcade_coins, 1, "host launch seeds one credit for the core");
+            assert!(app.arcade_return.is_some(), "exit still returns to the cabinet snapshot");
+
+            // B-cancel during a host arcade launch lands back in the cabinet.
+            assert!(app.cancel_host_launch());
+            assert!(matches!(app.phase, Phase::Arcade { .. }));
+        }
     }
 }
 

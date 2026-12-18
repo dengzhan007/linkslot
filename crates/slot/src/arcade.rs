@@ -563,6 +563,25 @@ impl ArcadeScreen {
         true
     }
 
+    /// 主机模式桌面直接启动：跳过掌机端「插板 → 等 attract → 投币 → START」
+    /// 的交互，把选中的板直接置为就绪的 `Attract` 并预置 1 个 credit，让随后
+    /// 的 `arcade_start()` 能立即开核心；核心启动后这 1 个币会照常补给游戏。
+    pub fn prepare_host_launch(&mut self, boards: usize) -> bool {
+        if self.stage.kind() != ArcadeStage::Main || boards == 0 {
+            return false;
+        }
+        self.core_missing = false;
+        self.intro_focus = false;
+        self.intro_scroll = 0;
+        self.stage = Stage::Attract {
+            credits: 1,
+            coin_t: 0.0,
+            coin_anim: 0.0,
+            blink: 0.0,
+        };
+        true
+    }
+
     /// 推进动画。`dt` 是秒，且夹在 [`MAX_TICK`] 以内。
     pub fn tick(&mut self, dt: f32) {
         let dt = dt.clamp(0.0, MAX_TICK);
