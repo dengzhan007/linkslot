@@ -37,6 +37,9 @@ pub struct HostAction {
     pub platform: Platform,
     pub stem: String,
     pub rom: String,
+    /// Skip the automatic quick-save resume for this launch (headless/desktop
+    /// "从头开始" launch mode).
+    pub clean: bool,
 }
 
 /// Platform names accepted from legacy `action.json` handoffs and the
@@ -301,6 +304,8 @@ struct RawAction {
     stem: String,
     #[serde(default)]
     rom: String,
+    #[serde(default)]
+    clean: bool,
 }
 
 pub fn parse_action_json(text: &str) -> Option<HostAction> {
@@ -342,6 +347,7 @@ pub fn parse_action_json(text: &str) -> Option<HostAction> {
         platform,
         stem: raw.stem,
         rom: raw.rom,
+        clean: raw.clean,
     })
 }
 
@@ -542,9 +548,15 @@ mod tests {
                 kind: HostActionKind::Launch,
                 platform: Platform::Gba,
                 stem: "ct".into(),
-                rom: "Roms/GBA/CT.gba".into()
+                rom: "Roms/GBA/CT.gba".into(),
+                clean: false,
             })
         );
+        let clean = parse_action_json(
+            r#"{"schema":1,"action":"launch","platform":"GBA","stem":"ct","rom":"Roms/GBA/CT.gba","clean":true}"#,
+        )
+        .expect("clean launch action");
+        assert!(clean.clean);
         for (text, expected) in [
             (
                 r#"{"schema":1,"action":"options","platform":"GBA","stem":"ct"}"#,

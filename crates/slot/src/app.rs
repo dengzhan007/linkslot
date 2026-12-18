@@ -5730,8 +5730,13 @@ impl App {
         }
     }
 
-    /// START：开始游戏。**5a 不启动核心**，只留一条日志并留在 attract。
     fn arcade_start(&mut self) {
+        self.arcade_start_clean(false);
+    }
+
+    /// START：开始游戏。`force_clean` 为真时跳过机台自己的自动读档（主机
+    /// 启动方式选「从头开始」时走这里，对应掌机长按 A）。
+    fn arcade_start_clean(&mut self, force_clean: bool) {
         let Phase::Arcade { screen } = &self.phase else {
             return;
         };
@@ -5780,9 +5785,10 @@ impl App {
         self.state.cart = None;
         self.state.cart_platform = None;
         // 服务门里的「自动加载存档」：关着就是冷启动（默认关）。
-        let clean = !self
-            .arcade_resume(ResumeKind::Load)
-            .unwrap_or_else(|| self.state.resume(self.platform, ResumeKind::Load));
+        let clean = force_clean
+            || !self
+                .arcade_resume(ResumeKind::Load)
+                .unwrap_or_else(|| self.state.resume(self.platform, ResumeKind::Load));
         self.arcade_launch_zoom = None;
         self.phase = Phase::Inserting {
             cart: stem,
@@ -27099,7 +27105,7 @@ impl App {
                     action.stem,
                     action.rom
                 );
-                self.insert(false);
+                self.insert(action.clean);
                 matches!(self.phase, Phase::Inserting { .. })
             }
             HostActionKind::Options => {
@@ -27210,7 +27216,7 @@ impl App {
             action.stem,
             action.rom
         );
-        self.arcade_start();
+        self.arcade_start_clean(action.clean);
         if matches!(self.phase, Phase::Inserting { .. }) {
             true
         } else {
@@ -35030,8 +35036,9 @@ mod hostmode_tests {
             platform: Platform::Gba,
             stem: "Emerald".into(),
             rom: "Games/GBA/Emerald.gba".into(),
+            clean: false,
         }));
-        assert!(matches!(launch.phase, Phase::Inserting { .. }));
+        assert!(matches!(launch.phase, Phase::Inserting { clean: false, .. }));
 
         let dir = tempfile::tempdir().unwrap();
         let mut options = App::new(vec![cart("Emerald"), cart("Zzz")]);
@@ -35041,6 +35048,7 @@ mod hostmode_tests {
             platform: Platform::Gba,
             stem: "Zzz".into(),
             rom: String::new(),
+            clean: false,
         }));
         assert!(options.core_picker.is_some());
         assert_eq!(options.shelf().carts[options.shelf().index].stem, "Zzz");
@@ -35051,6 +35059,7 @@ mod hostmode_tests {
             platform: Platform::Gba,
             stem: "Nope".into(),
             rom: String::new(),
+            clean: false,
         }));
         assert!(matches!(missing.phase, Phase::Shelf));
 
@@ -35073,6 +35082,7 @@ mod hostmode_tests {
             platform: Platform::Fc,
             stem: "Mario".into(),
             rom: "Games/FC/Mario.nes".into(),
+            clean: false,
         }));
         assert!(matches!(fc.phase, Phase::Inserting { .. }));
         assert_eq!(fc.shelf().carts[fc.shelf().index].platform, Platform::Fc);
@@ -35085,8 +35095,25 @@ mod hostmode_tests {
             platform: Platform::Fc,
             stem: "Emerald".into(),
             rom: String::new(),
+            clean: false,
         }));
         assert!(matches!(mismatch.phase, Phase::Shelf));
+    }
+
+    #[test]
+    fn host_action_clean_launch_marks_inserting_clean() {
+        let mut app = App::new(vec![cart("Emerald")]);
+        assert!(app.apply_host_action(HostAction {
+            kind: HostActionKind::Launch,
+            platform: Platform::Gba,
+            stem: "Emerald".into(),
+            rom: "Games/GBA/Emerald.gba".into(),
+            clean: true,
+        }));
+        assert!(
+            matches!(app.phase, Phase::Inserting { clean: true, .. }),
+            "主机从头开始启动必须跳过及时存档自动读取"
+        );
     }
 
     #[test]
@@ -35097,6 +35124,7 @@ mod hostmode_tests {
             platform: Platform::Gba,
             stem: "Emerald".into(),
             rom: "Games/GBA/Emerald.gba".into(),
+            clean: false,
         }));
         assert!(matches!(&app.phase, Phase::Inserting { cart, .. } if cart == "Emerald"));
 
@@ -35136,6 +35164,7 @@ mod hostmode_tests {
                     platform,
                     stem: stem.into(),
                     rom: format!("Games/{}/{stem}.zip", platform.dir_name()),
+                    clean: false,
                 }),
                 "{platform:?} host launch must enter Inserting"
             );

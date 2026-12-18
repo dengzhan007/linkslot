@@ -69,6 +69,10 @@ pub struct ActionRequest {
     pub platform: String,
     pub stem: String,
     pub rom: String,
+    /// True when the host launch dialog selected "从头开始": bypass the
+    /// automatic quick-save resume (the host counterpart of a long A press).
+    #[serde(default)]
+    pub clean: bool,
 }
 
 /// Full-screen linkSlot settings pages that the host M menu can hand off to.
@@ -174,6 +178,10 @@ pub struct HostSession {
     pub(crate) sort: SortMode,
     pub(crate) view: ViewMode,
     pub(crate) dialog: bool,
+    /// Host-style launch mode sheet opened by A: false = 继续游戏 (normal
+    /// resume), true = 从头开始 (skip the quick-save resume).
+    pub(crate) launch_dialog: bool,
+    pub(crate) launch_clean: bool,
     /// M menu overlay state: 0 = Bluetooth, 1 = Controllers, 2 = 输出分辨率,
     /// 3 = Exit host mode.
     pub(crate) menu_open: bool,
@@ -228,6 +236,8 @@ impl HostSession {
             sort: SortMode::Recent,
             view: ViewMode::Shelf,
             dialog: false,
+            launch_dialog: false,
+            launch_clean: false,
             menu_open: false,
             menu_cursor: 0,
             resolution,
@@ -308,6 +318,7 @@ impl HostSession {
     pub fn open_menu(&mut self) {
         self.menu_open = true;
         self.dialog = false;
+        self.launch_dialog = false;
         self.reset_shelf_motion();
     }
 
@@ -420,6 +431,14 @@ impl HostSession {
 
     pub fn dialog_open(&self) -> bool {
         self.dialog
+    }
+
+    pub fn launch_dialog_open(&self) -> bool {
+        self.launch_dialog
+    }
+
+    pub fn launch_clean_selected(&self) -> bool {
+        self.launch_clean
     }
 
     pub fn selected_index(&self) -> usize {
@@ -565,6 +584,36 @@ impl HostSession {
                 _ => UiEffect::None,
             };
         }
+        if self.launch_dialog {
+            return match button {
+                Button::Left | Button::Up => {
+                    if self.launch_clean {
+                        self.launch_clean = false;
+                        UiEffect::Redraw
+                    } else {
+                        UiEffect::None
+                    }
+                }
+                Button::Right | Button::Down => {
+                    if self.launch_clean {
+                        UiEffect::None
+                    } else {
+                        self.launch_clean = true;
+                        UiEffect::Redraw
+                    }
+                }
+                Button::Confirm => {
+                    let clean = self.launch_clean;
+                    self.launch_dialog = false;
+                    self.queue_action("launch", clean)
+                }
+                Button::Back | Button::Exit => {
+                    self.launch_dialog = false;
+                    UiEffect::Redraw
+                }
+                _ => UiEffect::None,
+            };
+        }
         if self.menu_open {
             return match button {
                 Button::Up => {
@@ -648,11 +697,19 @@ impl HostSession {
                 self.reset_shelf_motion();
                 UiEffect::Redraw
             }
-            Button::Confirm => self.queue_action("launch"),
+            Button::Confirm => {
+                // A opens the host-style launch mode sheet; the second A
+                // starts with the selected mode (继续游戏 / 从头开始).
+                self.reset_shelf_motion();
+                self.launch_clean = false;
+                self.launch_dialog = true;
+                UiEffect::Redraw
+            }
             Button::Options => self.open_options_page(),
             Button::Exit => {
                 self.menu_open = true;
                 self.dialog = false;
+                self.launch_dialog = false;
                 self.reset_shelf_motion();
                 UiEffect::Redraw
             }
@@ -741,7 +798,7 @@ impl HostSession {
         }
     }
 
-    fn queue_action(&mut self, action: &'static str) -> UiEffect {
+    fn queue_action(&mut self, action: &'static str, clean: bool) -> UiEffect {
         let Some(game) = self.library.games().get(self.selected) else {
             return UiEffect::None;
         };
@@ -751,6 +808,7 @@ impl HostSession {
             platform: self.library.platform().action_name().to_string(),
             stem: game.stem.clone(),
             rom: game.rom.clone(),
+            clean,
         });
         UiEffect::Leave(action)
     }
@@ -868,12 +926,47 @@ mod tests {
         assert!(!s.take_cart_sfx());
         assert_eq!(s.view_mode(), ViewMode::Shelf);
         assert_eq!(s.library.games()[s.selected_index()].stem, "b");
+        assert_eq!(s.handle_button(Button::Confirm), UiEffect::Redraw);
+        assert!(s.launch_dialog_open());
+        assert!(!s.launch_clean_selected());
         assert_eq!(s.handle_button(Button::Confirm), UiEffect::Leave("launch"));
         let action = s.take_action().unwrap();
         assert_eq!(action.action, "launch");
         assert_eq!(action.platform, "GBA");
         assert_eq!(action.stem, "b");
         assert_eq!(action.rom, "b.gba");
+        assert!(!action.clean);
+        assert!(s.take_action().is_none());
+    }
+
+    #[test]
+    fn launch_mode_dialog_defaults_to_continue_and_right_selects_clean_start() {
+        let tmp = TempRoot::new("launch-mode");
+        make_library(&tmp.0);
+        let mut s = HostSession::load(&tmp.0).unwrap();
+        assert_eq!(s.handle_button(Button::Confirm), UiEffect::Redraw);
+        assert!(s.launch_dialog_open());
+        assert!(!s.launch_clean_selected(), "默认选中继续游戏");
+        // Up/Left select 继续游戏; Down/Right select 从头开始 without wrap surprises.
+        assert_eq!(s.handle_button(Button::Down), UiEffect::Redraw);
+        assert!(s.launch_clean_selected());
+        assert_eq!(s.handle_button(Button::Down), UiEffect::None);
+        assert_eq!(s.handle_button(Button::Up), UiEffect::Redraw);
+        assert!(!s.launch_clean_selected());
+        assert_eq!(s.handle_button(Button::Right), UiEffect::Redraw);
+        assert!(s.launch_clean_selected());
+        assert_eq!(s.handle_button(Button::Confirm), UiEffect::Leave("launch"));
+        let action = s.take_action().unwrap();
+        assert_eq!(action.action, "launch");
+        assert!(action.clean, "从头开始必须带上 clean 标志");
+        assert!(!s.launch_dialog_open());
+
+        // Back cancels without launching; reopening resets to 继续游戏.
+        assert_eq!(s.handle_button(Button::Confirm), UiEffect::Redraw);
+        assert!(s.launch_dialog_open());
+        assert!(!s.launch_clean_selected());
+        assert_eq!(s.handle_button(Button::Back), UiEffect::Redraw);
+        assert!(!s.launch_dialog_open());
         assert!(s.take_action().is_none());
     }
 
@@ -908,10 +1001,12 @@ mod tests {
         assert_eq!(s.platform(), HostPlatform::Fc);
         assert_eq!(s.current_stem(), Some("m"));
         assert!(s.take_cart_sfx(), "changing platform ticks like a cart swap");
+        assert_eq!(s.handle_button(Button::Confirm), UiEffect::Redraw);
         assert_eq!(s.handle_button(Button::Confirm), UiEffect::Leave("launch"));
         let action = s.take_action().unwrap();
         assert_eq!(action.platform, "FC");
         assert_eq!(action.stem, "m");
+        assert!(!action.clean);
 
         // Arcade has a game; NeoGeo is empty but still selectable.
         assert_eq!(s.handle_button(Button::NextPlatform), UiEffect::Redraw);
@@ -1222,10 +1317,17 @@ mod tests {
             platform: "GBA".into(),
             stem: "ct".into(),
             rom: "Roms/GBA/CT.gba".into(),
+            clean: true,
         };
         write_action_atomic(&path, &action).unwrap();
         let parsed: ActionRequest = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(parsed, action);
+        // Legacy handoffs without "clean" still deserialize as a normal launch.
+        let legacy: ActionRequest = serde_json::from_str(
+            r#"{"schema":1,"action":"launch","platform":"GBA","stem":"ct","rom":"Roms/GBA/CT.gba"}"#,
+        )
+        .unwrap();
+        assert!(!legacy.clean);
         assert!(!tmp.0.join("run/action.json.tmp").exists());
         remove_action(&path);
         assert!(!path.exists());

@@ -1916,6 +1916,7 @@ fn accept_host_action(
         platform,
         stem: request.stem,
         rom: request.rom,
+        clean: request.clean,
     })
 }
 
