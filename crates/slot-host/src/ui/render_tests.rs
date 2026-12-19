@@ -195,7 +195,7 @@ fn options_page_renders_all_literals_and_moved_selection() {
     fs::write(config.join("selected_core.txt"), "ct = gpsp\n").unwrap();
     let mut s = HostSession::load(&tmp.0).unwrap();
     let main = s.render(&ctx(1_700_000_000));
-    assert_eq!(s.handle_button(Button::Options), UiEffect::Redraw);
+    assert_eq!(s.handle_button(Button::SwitchCore), UiEffect::Redraw);
     let page = s.options_page.as_ref().expect("TV options page open");
     assert_eq!(page.saved_core, "gpsp");
     assert_eq!(page.cursor, 1);
@@ -205,7 +205,8 @@ fn options_page_renders_all_literals_and_moved_selection() {
     assert!(avg_luma(&options) > 5.0);
 
     let literals = [
-        "游戏选项",
+        "切换核心",
+        "搜索游戏",
         "选择运行核心",
         "当前核心",
         "默认核心",
@@ -216,7 +217,7 @@ fn options_page_renders_all_literals_and_moved_selection() {
         "未安装",
         "保存并返回",
         "取消",
-        "关闭选项",
+        "搜索",
         "选择运行核心后按 A 保存，将在下次启动游戏时生效",
     ];
     for ch in literals.concat().chars().filter(|ch| !ch.is_whitespace()) {
@@ -233,11 +234,82 @@ fn options_page_renders_all_literals_and_moved_selection() {
     let empty_tmp = TempRoot::new("options-frame-missing");
     make_library(&empty_tmp.0, false);
     let mut missing = HostSession::load(&empty_tmp.0).unwrap();
-    assert_eq!(missing.handle_button(Button::Options), UiEffect::Redraw);
+    assert_eq!(missing.handle_button(Button::SwitchCore), UiEffect::Redraw);
     assert_eq!(missing.handle_button(Button::Confirm), UiEffect::Redraw);
     let fallback = missing.render(&ctx(1_700_000_000));
     assert_eq!(fallback.len(), (WIDTH * HEIGHT * 4) as usize);
     assert_ne!(fallback, main);
+}
+
+#[test]
+fn search_page_renders_host_style_keyboard_results_and_empty_state() {
+    let tmp = TempRoot::new("search-frame");
+    make_library(&tmp.0, false);
+    for res in [HostResolution::P720, HostResolution::P1080] {
+        let mut s = HostSession::load_with_resolution(&tmp.0, res).unwrap();
+        let main = s.render(&ctx(1_700_000_000));
+        assert_eq!(s.handle_button(Button::Search), UiEffect::Redraw);
+        let empty_query = s.render(&ctx(1_700_000_000));
+        let expected = (WIDTH as f32 * s.scale()) as usize * (HEIGHT as f32 * s.scale()) as usize * 4;
+        assert_eq!(empty_query.len(), expected);
+        assert_ne!(empty_query, main, "search overlay replaces the shelf frame");
+        assert!(avg_luma(&empty_query) > 5.0);
+
+        // Type "M" via the controller keyboard: A(row0 col0) -> C(col2) -> M(row1 col2).
+        assert_eq!(s.handle_button(Button::Right), UiEffect::Redraw);
+        assert_eq!(s.handle_button(Button::Right), UiEffect::Redraw);
+        assert_eq!(s.handle_button(Button::Down), UiEffect::Redraw);
+        assert_eq!(s.handle_button(Button::Confirm), UiEffect::Redraw);
+        assert_eq!(s.search.as_ref().unwrap().query, "M");
+        let filtered = s.render(&ctx(1_700_000_000));
+        assert_ne!(filtered, empty_query);
+        assert_eq!(s.handle_button(Button::ToggleView), UiEffect::Redraw);
+        assert_eq!(s.search.as_ref().unwrap().focus, SearchFocus::Results);
+        let focused = s.render(&ctx(1_700_000_000));
+        assert_ne!(focused, filtered);
+
+        // A query with no matches draws the host-style empty state.
+        {
+            let search = s.search.as_mut().unwrap();
+            search.query = "ZZZZ".into();
+            search.refresh(&s.library, true);
+            search.focus = SearchFocus::Keyboard;
+        }
+        let no_match = s.render(&ctx(1_700_000_000));
+        assert_eq!(no_match.len(), expected);
+        assert_ne!(no_match, empty_query);
+    }
+
+    // Every literal used by the search page must exist in the embedded font.
+    let mut s = HostSession::load(&tmp.0).unwrap();
+    assert_eq!(s.handle_button(Button::Search), UiEffect::Redraw);
+    let literals = [
+        "搜索游戏",
+        "输入游戏名、文件名或拼音首字母，选择结果即可定位到游戏",
+        "全部机种",
+        "输入名称 / 文件名 / 拼音…",
+        "X 清空",
+        "屏幕键盘",
+        "方向键移动",
+        "输入",
+        "按 Y 或 R1 切到结果",
+        "按 Y 或 L1 切回键盘",
+        "搜索结果",
+        "个",
+        "没有匹配的游戏",
+        "修改关键字，或按 X 清空搜索",
+        "退格",
+        "空格",
+        "清空",
+        "确定",
+        "打开",
+        "关闭",
+        "键盘 / 结果",
+        "个匹配",
+    ];
+    for ch in literals.concat().chars().filter(|ch| !ch.is_whitespace()) {
+        assert!(s.text.has_glyph(ch), "embedded UI font lacks glyph {ch:?}");
+    }
 }
 
 #[test]

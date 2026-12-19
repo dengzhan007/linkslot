@@ -2401,11 +2401,12 @@ fn map_button(btn: Btn) -> Option<Button> {
         Btn::Down => Button::Down,
         Btn::A => Button::Confirm,
         Btn::B => Button::Back,
-        Btn::X => Button::Options,
+        Btn::X => Button::Search,
         Btn::Y => Button::ToggleView,
         Btn::L1 => Button::PrevPlatform,
         Btn::R1 => Button::NextPlatform,
-        Btn::Start | Btn::Menu => Button::Exit,
+        Btn::Start => Button::SwitchCore,
+        Btn::Menu => Button::Exit,
         _ => return None,
     })
 }
@@ -2859,6 +2860,7 @@ fn run_host_loop(
                             && !gba.dialog_open()
                             && !gba.launch_dialog_open()
                             && !gba.options_open()
+                            && !gba.search_open()
                             && gba.shelf_game_count() > 0;
                         if grid_view {
                             // Smooth compact-grid navigation: cache the opaque

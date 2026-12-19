@@ -14,7 +14,10 @@ use super::library::{
     clock_text, core_info, HostCoreInfo, HostLibrary, HostPlatform, ViewMode, HOST_CORES,
 };
 use super::text::TextRenderer;
-use super::{HostResolution, HostSession, OptionsPage, GRID_COLUMNS, GRID_PAGE_SIZE};
+use super::{
+    HostResolution, HostSession, OptionsPage, SearchFocus, SearchState, GRID_COLUMNS,
+    GRID_PAGE_SIZE, SEARCH_KEYS, SEARCH_KEY_COLS, SEARCH_KEY_ROWS,
+};
 
 pub const WIDTH: u32 = 1280;
 pub const HEIGHT: u32 = 720;
@@ -90,6 +93,7 @@ fn render_base_canvas(session: &mut HostSession, ctx: &RenderContext<'_>) -> Can
         text,
         cover_cache,
         options_page,
+        search,
         view,
         resolution,
         ..
@@ -99,7 +103,15 @@ fn render_base_canvas(session: &mut HostSession, ctx: &RenderContext<'_>) -> Can
     let clock = clock_text(ctx.now_secs, library.utc_offset_min);
 
     draw_topbar(&mut canvas, text, &target_label, &clock, resolution.fb_size().1, ctx);
-    if let Some(page) = options_page.as_ref() {
+    if let Some(page) = search.as_ref() {
+        draw_search_page(&mut canvas, text, library, page, cover_cache);
+        draw_search_bottombar(
+            &mut canvas,
+            text,
+            page.results.len(),
+            page.focus == SearchFocus::Keyboard,
+        );
+    } else if let Some(page) = options_page.as_ref() {
         draw_options_page(&mut canvas, text, page);
         draw_options_bottombar(&mut canvas, text);
     } else {
@@ -1105,7 +1117,10 @@ pub(crate) fn render_grid_tile_layer(
     session: &mut HostSession,
     idx: usize,
 ) -> Option<GridTileLayer> {
-    if session.view != ViewMode::Grid || session.options_page.is_some() {
+    if session.view != ViewMode::Grid
+        || session.options_page.is_some()
+        || session.search.is_some()
+    {
         return None;
     }
     let total = session.library.games().len();
@@ -1159,7 +1174,10 @@ pub(crate) fn render_grid_tile_layer(
 }
 
 pub(crate) fn render_grid_footer_layer(session: &mut HostSession) -> Option<GridFooterLayer> {
-    if session.view != ViewMode::Grid || session.options_page.is_some() {
+    if session.view != ViewMode::Grid
+        || session.options_page.is_some()
+        || session.search.is_some()
+    {
         return None;
     }
     if session.library.is_empty() {
@@ -1559,11 +1577,12 @@ pub(super) fn draw_bottombar(c: &mut Canvas, text: &mut TextRenderer, empty: boo
 
     let cy = 684.0;
     let mut x = 48.0;
-    let hints: [(&str, &str, bool, bool); 5] = [
+    let hints: [(&str, &str, bool, bool); 6] = [
         ("A", "启动", true, true),
         ("B", "返回", false, true),
-        ("X", "选项", false, true),
+        ("X", "搜索", false, true),
         ("Y", "切换视图", false, true),
+        ("开始", "切换核心", false, true),
         ("L/R", "切换机种", false, false),
     ];
     for (key, label, primary, dim_when_empty) in hints {
@@ -1612,10 +1631,9 @@ fn draw_options_bottombar(c: &mut Canvas, text: &mut TextRenderer) {
 
     let cy = 684.0;
     let mut x = 48.0;
-    let hints: [(&str, &str, bool); 3] = [
+    let hints: [(&str, &str, bool); 2] = [
         ("A", "保存并返回", true),
         ("B", "取消", false),
-        ("X", "关闭选项", false),
     ];
     for (key, label, primary) in hints {
         draw_key_hint(c, text, x, cy, key, label, primary, 1.0);
@@ -1623,6 +1641,427 @@ fn draw_options_bottombar(c: &mut Canvas, text: &mut TextRenderer) {
         x += 25.0 + 9.0 + label_w + 26.0;
     }
     draw_exit_pill(c, text);
+}
+
+fn draw_search_panel(c: &mut Canvas, focused: bool, x: f32, y: f32, w: f32, h: f32) {
+    if focused {
+        c.fill_rounded_rect(x - 3.0, y - 3.0, w + 6.0, h + 6.0, 25.0, [53, 208, 224, 16]);
+    }
+    c.fill_rounded_rect(x, y, w, h, 22.0, [22, 28, 37, 228]);
+    if focused {
+        c.stroke_rounded_rect(x, y, w, h, 22.0, 2.0, [53, 208, 224, 185]);
+    } else {
+        c.stroke_rounded_rect(x, y, w, h, 22.0, 1.0, [255, 255, 255, 26]);
+    }
+}
+
+/// Host-style search page: live search field, controller A-Z keyboard on the
+/// left and an all-platform result list on the right (5 rows per page).
+fn draw_search_page(
+    c: &mut Canvas,
+    text: &mut TextRenderer,
+    library: &HostLibrary,
+    search: &SearchState,
+    cover_cache: &mut HashMap<PathBuf, Option<DecodedImage>>,
+) {
+    text.draw(c, "搜索游戏", PAD_X, 96.0, 30.0, TEXT, true);
+    let subtitle = text.fit(
+        "输入游戏名、文件名或拼音首字母，选择结果即可定位到游戏",
+        13.0,
+        820.0,
+    );
+    text.draw(c, &subtitle, PAD_X, 141.0, 13.0, MUTED, false);
+
+    // Right pill mirrors the shelf sort / options status pills.
+    let total_games: usize = HostPlatform::ALL
+        .iter()
+        .map(|platform| library.games_for(*platform).len())
+        .sum();
+    let pill_label = format!("全部机种  {} 款", total_games);
+    let label_w = text.measure(&pill_label, 13.0);
+    let pill_w = 15.0 + 22.0 + label_w + 16.0;
+    let pill_x = WIDTH as f32 - PAD_X - pill_w;
+    let pill_y = 98.0;
+    c.fill_rounded_rect(pill_x, pill_y, pill_w, 34.0, 17.0, [255, 255, 255, 14]);
+    c.stroke_rounded_rect(pill_x, pill_y, pill_w, 34.0, 17.0, 1.0, [255, 255, 255, 23]);
+    c.fill_circle(pill_x + 17.0, pill_y + 17.0, 3.5, CYAN);
+    text.draw_left_centered(
+        c,
+        &pill_label,
+        pill_x + 28.0,
+        pill_y + 17.0,
+        13.0,
+        [202, 211, 223, 255],
+        true,
+    );
+
+    // Search field.
+    let fx = PAD_X;
+    let fy = 166.0;
+    let fw = WIDTH as f32 - PAD_X * 2.0;
+    let fh = 54.0;
+    c.fill_rounded_rect(fx, fy, fw, fh, 18.0, [25, 31, 41, 238]);
+    if search.query.is_empty() {
+        c.stroke_rounded_rect(fx, fy, fw, fh, 18.0, 1.0, [255, 255, 255, 34]);
+    } else {
+        c.stroke_rounded_rect(fx, fy, fw, fh, 18.0, 1.6, [53, 208, 224, 140]);
+    }
+    let ix = fx + 29.0;
+    let iy = fy + fh / 2.0;
+    c.stroke_circle(ix, iy - 2.0, 8.0, 2.4, CYAN_SOFT);
+    c.draw_line(ix + 6.0, iy + 4.0, ix + 12.0, iy + 10.0, 2.8, CYAN_SOFT);
+    let tx = fx + 56.0;
+    let cy = fy + fh / 2.0;
+    if search.query.is_empty() {
+        if search.focus == SearchFocus::Keyboard {
+            c.fill_rect(tx - 4.0, cy - 10.0, 2.0, 20.0, CYAN);
+        }
+        text.draw_left_centered(
+            c,
+            "输入名称 / 文件名 / 拼音…",
+            tx + 8.0,
+            cy,
+            18.0,
+            [126, 139, 156, 255],
+            false,
+        );
+    } else {
+        let shown = text.fit(&search.query, 20.0, fw - 56.0 - 120.0);
+        let shown_w = text.measure(&shown, 20.0);
+        text.draw_left_centered(c, &shown, tx, cy, 20.0, TEXT, true);
+        if search.focus == SearchFocus::Keyboard {
+            c.fill_rect(tx + shown_w + 4.0, cy - 10.0, 2.0, 20.0, CYAN);
+        }
+    }
+    if !search.query.is_empty() {
+        let hint = "X 清空";
+        let hw = text.measure(hint, 12.0);
+        text.draw_left_centered(
+            c,
+            hint,
+            fx + fw - hw - 22.0,
+            cy,
+            12.0,
+            MUTED,
+            true,
+        );
+    }
+
+    // Left: on-screen controller keyboard.
+    let kb_x = PAD_X;
+    let kb_y = 236.0;
+    let kb_w = 720.0;
+    let kb_h = 376.0;
+    let kb_focus = search.focus == SearchFocus::Keyboard;
+    draw_search_panel(c, kb_focus, kb_x, kb_y, kb_w, kb_h);
+    text.draw(
+        c,
+        "屏幕键盘",
+        kb_x + 24.0,
+        kb_y + 17.0,
+        14.0,
+        if kb_focus { CYAN_SOFT } else { MUTED },
+        true,
+    );
+    let kb_tip = if kb_focus {
+        "方向键移动  ·  A 输入"
+    } else {
+        "按 Y 或 L1 切回键盘"
+    };
+    let tip_w = text.measure(kb_tip, 12.0);
+    text.draw_left_centered(
+        c,
+        kb_tip,
+        kb_x + kb_w - 24.0 - tip_w,
+        kb_y + 27.0,
+        12.0,
+        FAINT,
+        false,
+    );
+    let key_w = 60.0;
+    let key_gap = 8.0;
+    let key_h = 58.0;
+    let row_gap = 12.0;
+    let grid_w = SEARCH_KEY_COLS as f32 * key_w + (SEARCH_KEY_COLS as f32 - 1.0) * key_gap;
+    let keys_x = kb_x + (kb_w - grid_w) / 2.0;
+    let keys_y = kb_y + 54.0;
+    let cursor = search.key_cursor.min(SEARCH_KEY_ROWS * SEARCH_KEY_COLS - 1);
+    for row in 0..SEARCH_KEY_ROWS {
+        for col in 0..SEARCH_KEY_COLS {
+            let index = row * SEARCH_KEY_COLS + col;
+            let key = SEARCH_KEYS[row][col];
+            let kx = keys_x + col as f32 * (key_w + key_gap);
+            let ky = keys_y + row as f32 * (key_h + row_gap);
+            let selected = index == cursor;
+            let word = key.chars().count() > 1;
+            if selected {
+                if kb_focus {
+                    c.fill_rounded_rect(kx - 3.0, ky - 3.0, key_w + 6.0, key_h + 6.0, 15.0, [53, 208, 224, 34]);
+                    c.fill_rounded_rect(kx, ky, key_w, key_h, 12.0, CYAN);
+                    text.draw_centered(
+                        c,
+                        key,
+                        kx + key_w / 2.0,
+                        ky + key_h / 2.0,
+                        if word { 14.0 } else { 19.0 },
+                        [13, 22, 30, 255],
+                        true,
+                    );
+                } else {
+                    c.fill_rounded_rect(kx, ky, key_w, key_h, 12.0, [37, 66, 75, 235]);
+                    c.stroke_rounded_rect(kx, ky, key_w, key_h, 12.0, 1.2, [53, 208, 224, 130]);
+                    text.draw_centered(
+                        c,
+                        key,
+                        kx + key_w / 2.0,
+                        ky + key_h / 2.0,
+                        if word { 14.0 } else { 19.0 },
+                        CYAN_SOFT,
+                        true,
+                    );
+                }
+            } else if key == "确定" {
+                c.fill_rounded_rect(kx, ky, key_w, key_h, 12.0, [28, 54, 62, 235]);
+                c.stroke_rounded_rect(kx, ky, key_w, key_h, 12.0, 1.0, [53, 208, 224, 95]);
+                text.draw_centered(
+                    c,
+                    key,
+                    kx + key_w / 2.0,
+                    ky + key_h / 2.0,
+                    14.0,
+                    CYAN_SOFT,
+                    true,
+                );
+            } else {
+                let special = word;
+                c.fill_rounded_rect(
+                    kx,
+                    ky,
+                    key_w,
+                    key_h,
+                    12.0,
+                    if special { [41, 47, 59, 235] } else { [37, 44, 56, 235] },
+                );
+                c.stroke_rounded_rect(kx, ky, key_w, key_h, 12.0, 1.0, [255, 255, 255, 24]);
+                text.draw_centered(
+                    c,
+                    key,
+                    kx + key_w / 2.0,
+                    ky + key_h / 2.0,
+                    if word { 14.0 } else { 19.0 },
+                    if special { [212, 221, 232, 255] } else { [230, 236, 244, 255] },
+                    false,
+                );
+            }
+        }
+    }
+
+    // Right: all-platform search results (5 visible rows).
+    let res_x = 800.0;
+    let res_y = 236.0;
+    let res_w = 424.0;
+    let res_h = 376.0;
+    let res_focus = search.focus == SearchFocus::Results;
+    draw_search_panel(c, res_focus, res_x, res_y, res_w, res_h);
+    text.draw(
+        c,
+        "搜索结果",
+        res_x + 20.0,
+        res_y + 17.0,
+        14.0,
+        if res_focus { CYAN_SOFT } else { MUTED },
+        true,
+    );
+    let total = search.results.len();
+    let page_info = if total == 0 {
+        "0 个".to_string()
+    } else {
+        format!("{} / {} 个", search.result_cursor + 1, total)
+    };
+    let page_w = text.measure(&page_info, 12.0);
+    text.draw_left_centered(
+        c,
+        &page_info,
+        res_x + res_w - 20.0 - page_w,
+        res_y + 27.0,
+        12.0,
+        if res_focus { CYAN_SOFT } else { MUTED },
+        true,
+    );
+
+    if total == 0 {
+        text.draw_centered(
+            c,
+            "没有匹配的游戏",
+            res_x + res_w / 2.0,
+            res_y + 158.0,
+            17.0,
+            MUTED,
+            true,
+        );
+        let empty_tip = if search.query.is_empty() {
+            "当前游戏库为空"
+        } else {
+            "修改关键字，或按 X 清空搜索"
+        };
+        text.draw_centered(
+            c,
+            empty_tip,
+            res_x + res_w / 2.0,
+            res_y + 190.0,
+            13.0,
+            FAINT,
+            false,
+        );
+    } else {
+        let visible = 5usize;
+        let half = visible / 2;
+        let start = if total <= visible {
+            0
+        } else {
+            search.result_cursor.saturating_sub(half).min(total - visible)
+        };
+        let row_h = 56.0;
+        let gap = 8.0;
+        let rx = res_x + 14.0;
+        let rw = res_w - 28.0;
+        let row_top = res_y + 46.0;
+        for offset in 0..visible.min(total.saturating_sub(start)) {
+            let result_index = start + offset;
+            let (platform, idx) = search.results[result_index];
+            let Some(game) = library.games_for(platform).get(idx) else {
+                continue;
+            };
+            let ry = row_top + offset as f32 * (row_h + gap);
+            let selected = result_index == search.result_cursor;
+            if selected {
+                if res_focus {
+                    c.fill_rounded_rect(rx - 2.0, ry - 2.0, rw + 4.0, row_h + 4.0, 16.0, [53, 208, 224, 26]);
+                }
+                c.fill_rounded_rect(rx, ry, rw, row_h, 14.0, [39, 49, 63, 245]);
+                c.stroke_rounded_rect(
+                    rx,
+                    ry,
+                    rw,
+                    row_h,
+                    14.0,
+                    if res_focus { 1.8 } else { 1.2 },
+                    if res_focus {
+                        [53, 208, 224, 215]
+                    } else {
+                        [53, 208, 224, 120]
+                    },
+                );
+                c.fill_rounded_rect(rx, ry + 10.0, 3.0, row_h - 20.0, 1.5, CYAN);
+            } else {
+                c.fill_rounded_rect(rx, ry, rw, row_h, 14.0, [31, 38, 50, 215]);
+                c.stroke_rounded_rect(rx, ry, rw, row_h, 14.0, 1.0, [255, 255, 255, 18]);
+            }
+            let thumb = 42.0;
+            let thumb_x = rx + 8.0;
+            let thumb_y = ry + (row_h - thumb) / 2.0;
+            let image = load_cover(cover_cache, game.cover.as_deref());
+            if let Some(img) = image {
+                c.draw_image_rounded(img, thumb_x, thumb_y, thumb, thumb, 10.0);
+            } else {
+                c.fill_rounded_rect(thumb_x, thumb_y, thumb, thumb, 10.0, [43, 52, 68, 255]);
+                let initial: String = game.title.chars().take(2).collect();
+                let initial_chars = initial.chars().count();
+                text.draw_centered(
+                    c,
+                    &initial,
+                    thumb_x + thumb / 2.0,
+                    thumb_y + thumb / 2.0,
+                    if initial_chars > 1 { 14.0 } else { 18.0 },
+                    [224, 232, 242, 200],
+                    true,
+                );
+            }
+            if selected {
+                c.stroke_rounded_rect(thumb_x, thumb_y, thumb, thumb, 10.0, 1.5, [53, 208, 224, 170]);
+            }
+            let text_x = thumb_x + thumb + 10.0;
+            let text_max = rx + rw - 12.0 - text_x;
+            let title = text.fit(&game.title, 16.0, text_max);
+            text.draw_left_centered(
+                c,
+                &title,
+                text_x,
+                ry + 21.0,
+                16.0,
+                if selected { TEXT } else { [228, 234, 243, 255] },
+                selected,
+            );
+            let core = library.current_core_for(platform, &game.stem);
+            let meta = text.fit(
+                &format!("{}  ·  {}", platform.display_name(), core.name),
+                12.0,
+                text_max,
+            );
+            text.draw_left_centered(
+                c,
+                &meta,
+                text_x,
+                ry + 40.0,
+                12.0,
+                if selected && res_focus { CYAN_SOFT } else { MUTED },
+                false,
+            );
+        }
+    }
+}
+
+fn draw_search_bottombar(
+    c: &mut Canvas,
+    text: &mut TextRenderer,
+    result_count: usize,
+    keyboard_focused: bool,
+) {
+    c.fill_gradient_v(
+        0.0,
+        648.0,
+        WIDTH as f32,
+        72.0,
+        [12, 15, 21, 51],
+        [11, 14, 19, 184],
+    );
+    c.fill_rect(0.0, 648.0, WIDTH as f32, 1.0, [255, 255, 255, 19]);
+    let cy = 684.0;
+    let mut x = 48.0;
+    let hints: [(&str, &str, bool); 4] = [
+        (
+            "A",
+            if keyboard_focused { "输入" } else { "打开" },
+            true,
+        ),
+        ("B", "关闭", false),
+        ("X", "清空", false),
+        ("Y", "键盘 / 结果", false),
+    ];
+    for (key, label, primary) in hints {
+        draw_key_hint(c, text, x, cy, key, label, primary, 1.0);
+        let label_w = text.measure(label, 14.0);
+        x += 25.0 + 9.0 + label_w + 26.0;
+    }
+
+    // Right pill: matched count.
+    let label = format!("{} 个匹配", result_count);
+    let label_w = text.measure(&label, 14.0);
+    let pill_w = 15.0 + 22.0 + label_w + 16.0;
+    let pill_x = WIDTH as f32 - 48.0 - pill_w;
+    let pill_y = 664.0;
+    c.fill_rounded_rect(pill_x, pill_y, pill_w, 40.0, 20.0, [255, 255, 255, 14]);
+    c.stroke_rounded_rect(pill_x, pill_y, pill_w, 40.0, 20.0, 1.0, [255, 255, 255, 24]);
+    c.fill_circle(pill_x + 17.0, pill_y + 20.0, 3.5, CYAN);
+    text.draw_left_centered(
+        c,
+        &label,
+        pill_x + 28.0,
+        pill_y + 20.0,
+        14.0,
+        [202, 211, 223, 255],
+        true,
+    );
 }
 
 fn draw_core_chip(
@@ -1659,7 +2098,7 @@ fn draw_core_chip(
 
 fn draw_options_page(c: &mut Canvas, text: &mut TextRenderer, page: &OptionsPage) {
     // Page heading.
-    text.draw(c, "游戏选项", PAD_X, 96.0, 30.0, TEXT, true);
+    text.draw(c, "切换核心", PAD_X, 96.0, 30.0, TEXT, true);
     let subtitle = text.fit(&format!("{}  ·  选择运行核心", page.title), 13.0, 820.0);
     text.draw(c, &subtitle, PAD_X, 141.0, 13.0, MUTED, false);
 

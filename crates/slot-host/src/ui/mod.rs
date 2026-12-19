@@ -170,6 +170,117 @@ pub(crate) struct OptionsPage {
 pub(crate) const GRID_COLUMNS: usize = 6;
 pub(crate) const GRID_PAGE_SIZE: usize = 18;
 
+/// On-screen keyboard shown by host-mode search (4x10 keys, controller driven).
+pub(crate) const SEARCH_KEY_ROWS: usize = 4;
+pub(crate) const SEARCH_KEY_COLS: usize = 10;
+pub(crate) const SEARCH_KEYS: [[&str; SEARCH_KEY_COLS]; SEARCH_KEY_ROWS] = [
+    ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"],
+    ["K", "L", "M", "N", "O", "P", "Q", "R", "S", "T"],
+    ["U", "V", "W", "X", "Y", "Z", "0", "1", "2", "3"],
+    ["4", "5", "6", "7", "8", "9", "退格", "空格", "清空", "确定"],
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SearchFocus {
+    Keyboard,
+    Results,
+}
+
+impl SearchFocus {
+    pub(crate) fn toggled(self) -> Self {
+        match self {
+            SearchFocus::Keyboard => SearchFocus::Results,
+            SearchFocus::Results => SearchFocus::Keyboard,
+        }
+    }
+}
+
+/// Host-style all-platform game search overlay state. `results` holds
+/// `(platform, index into that platform's sorted game list)` pairs.
+#[derive(Debug, Clone)]
+pub(crate) struct SearchState {
+    pub(crate) query: String,
+    pub(crate) key_cursor: usize,
+    pub(crate) focus: SearchFocus,
+    pub(crate) result_cursor: usize,
+    pub(crate) results: Vec<(HostPlatform, usize)>,
+}
+
+impl SearchState {
+    fn new(library: &HostLibrary) -> Self {
+        let mut state = SearchState {
+            query: String::new(),
+            key_cursor: 0,
+            focus: SearchFocus::Keyboard,
+            result_cursor: 0,
+            results: Vec::new(),
+        };
+        state.refresh(library, true);
+        state
+    }
+
+    /// Re-run the query across every platform. Matches title, file stem,
+    /// full pinyin (e.g. `baokemeng`) and pinyin initials (`bkm`), so Chinese
+    /// titles remain searchable from the controller's A-Z keyboard.
+    fn refresh(&mut self, library: &HostLibrary, reset_cursor: bool) {
+        let raw = self.query.trim().to_lowercase();
+        let compact: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
+        let mut ranked: Vec<(u8, HostPlatform, usize)> = Vec::new();
+        for platform in HostPlatform::ALL {
+            for (idx, game) in library.games_for(platform).iter().enumerate() {
+                if raw.is_empty() {
+                    ranked.push((6, platform, idx));
+                    continue;
+                }
+                let title = game.title.to_lowercase();
+                let stem = game.stem.to_lowercase();
+                let (pinyin_full, pinyin_initials) = title_pinyin_keys(&game.title);
+                let score = if title.starts_with(&raw) {
+                    0
+                } else if title.contains(&raw) {
+                    1
+                } else if !compact.is_empty() && pinyin_full.starts_with(&compact) {
+                    2
+                } else if !compact.is_empty() && pinyin_full.contains(&compact) {
+                    3
+                } else if !compact.is_empty() && pinyin_initials.contains(&compact) {
+                    4
+                } else if stem.contains(&raw) {
+                    5
+                } else {
+                    continue;
+                };
+                ranked.push((score, platform, idx));
+            }
+        }
+        ranked.sort_by_key(|(score, platform, idx)| (*score, platform.index(), *idx));
+        self.results = ranked.into_iter().map(|(_, p, i)| (p, i)).collect();
+        if self.results.is_empty() {
+            self.result_cursor = 0;
+        } else if reset_cursor || self.result_cursor >= self.results.len() {
+            self.result_cursor = 0;
+        }
+    }
+}
+
+fn title_pinyin_keys(title: &str) -> (String, String) {
+    let mut full = String::new();
+    let mut initials = String::new();
+    for ch in title.chars() {
+        if ch.is_ascii_alphanumeric() {
+            let ch = ch.to_ascii_lowercase();
+            full.push(ch);
+            initials.push(ch);
+        } else if let Some(reading) = slot_store::pinyin::first_reading(ch) {
+            full.push_str(reading);
+            if let Some(first) = reading.chars().next() {
+                initials.push(first);
+            }
+        }
+    }
+    (full, initials)
+}
+
 pub struct HostSession {
     pub(crate) library: HostLibrary,
     pub(crate) selected: usize,
@@ -200,6 +311,8 @@ pub struct HostSession {
     pub(crate) text: TextRenderer,
     pub(crate) cover_cache: HashMap<PathBuf, Option<DecodedImage>>,
     pub(crate) options_page: Option<OptionsPage>,
+    /// Host-style X search overlay (all platforms, controller keyboard).
+    pub(crate) search: Option<SearchState>,
     pending_action: Option<ActionRequest>,
     pending_cart_sfx: bool,
     last_minute: Option<u64>,
@@ -254,6 +367,7 @@ impl HostSession {
             text,
             cover_cache: HashMap::new(),
             options_page: None,
+            search: None,
             pending_action: None,
             pending_cart_sfx: false,
             last_minute: None,
@@ -454,6 +568,10 @@ impl HostSession {
 
     pub fn options_open(&self) -> bool {
         self.options_page.is_some()
+    }
+
+    pub fn search_open(&self) -> bool {
+        self.search.is_some()
     }
 
     pub fn launch_clean_selected(&self) -> bool {
@@ -775,6 +893,9 @@ impl HostSession {
                 _ => UiEffect::None,
             };
         }
+        if self.search.is_some() {
+            return self.handle_search_button(button);
+        }
         if self.options_page.is_some() {
             return self.handle_options_button(button);
         }
@@ -782,6 +903,7 @@ impl HostSession {
             return match button {
                 Button::PrevPlatform => self.switch_platform(-1),
                 Button::NextPlatform => self.switch_platform(1),
+                Button::Search => self.open_search(),
                 Button::Exit => {
                     self.menu_open = true;
                     self.dialog = false;
@@ -831,7 +953,8 @@ impl HostSession {
                 self.launch_dialog = true;
                 UiEffect::Redraw
             }
-            Button::Options => self.open_options_page(),
+            Button::Search => self.open_search(),
+            Button::SwitchCore => self.open_options_page(),
             Button::Exit => {
                 self.menu_open = true;
                 self.dialog = false;
@@ -869,6 +992,160 @@ impl HostSession {
         UiEffect::Redraw
     }
 
+    fn open_search(&mut self) -> UiEffect {
+        let total: usize = HostPlatform::ALL
+            .iter()
+            .map(|platform| self.library.games_for(*platform).len())
+            .sum();
+        if total == 0 {
+            return UiEffect::None;
+        }
+        self.reset_shelf_motion();
+        self.search = Some(SearchState::new(&self.library));
+        UiEffect::Redraw
+    }
+
+    fn handle_search_button(&mut self, button: Button) -> UiEffect {
+        let Some(search) = self.search.as_mut() else {
+            return UiEffect::None;
+        };
+        match button {
+            Button::Back => {
+                self.search = None;
+                UiEffect::Redraw
+            }
+            Button::Search => {
+                if search.query.is_empty() {
+                    UiEffect::None
+                } else {
+                    search.query.clear();
+                    search.refresh(&self.library, true);
+                    UiEffect::Redraw
+                }
+            }
+            Button::ToggleView => {
+                search.focus = search.focus.toggled();
+                UiEffect::Redraw
+            }
+            Button::NextPlatform => {
+                if search.focus == SearchFocus::Results {
+                    UiEffect::None
+                } else {
+                    search.focus = SearchFocus::Results;
+                    UiEffect::Redraw
+                }
+            }
+            Button::PrevPlatform => {
+                if search.focus == SearchFocus::Keyboard {
+                    UiEffect::None
+                } else {
+                    search.focus = SearchFocus::Keyboard;
+                    UiEffect::Redraw
+                }
+            }
+            Button::Up | Button::Down | Button::Left | Button::Right => {
+                if search.focus == SearchFocus::Keyboard {
+                    let total = SEARCH_KEY_ROWS * SEARCH_KEY_COLS;
+                    let mut index = search.key_cursor.min(total - 1);
+                    let mut row = index / SEARCH_KEY_COLS;
+                    let mut col = index % SEARCH_KEY_COLS;
+                    match button {
+                        Button::Left => col = (col + SEARCH_KEY_COLS - 1) % SEARCH_KEY_COLS,
+                        Button::Right => col = (col + 1) % SEARCH_KEY_COLS,
+                        Button::Up => row = (row + SEARCH_KEY_ROWS - 1) % SEARCH_KEY_ROWS,
+                        Button::Down => row = (row + 1) % SEARCH_KEY_ROWS,
+                        _ => {}
+                    }
+                    index = row * SEARCH_KEY_COLS + col;
+                    if index != search.key_cursor {
+                        search.key_cursor = index;
+                        UiEffect::Redraw
+                    } else {
+                        UiEffect::None
+                    }
+                } else {
+                    let len = search.results.len();
+                    if len == 0 {
+                        return UiEffect::None;
+                    }
+                    let prev = matches!(button, Button::Up | Button::Left);
+                    let next_cursor = if prev {
+                        (search.result_cursor + len - 1) % len
+                    } else {
+                        (search.result_cursor + 1) % len
+                    };
+                    if next_cursor != search.result_cursor {
+                        search.result_cursor = next_cursor;
+                        UiEffect::Redraw
+                    } else {
+                        UiEffect::None
+                    }
+                }
+            }
+            Button::Confirm => {
+                if search.focus == SearchFocus::Results {
+                    let Some(&(platform, idx)) = search.results.get(search.result_cursor) else {
+                        return UiEffect::None;
+                    };
+                    let old_platform = self.library.platform();
+                    let old_selected = self.selected;
+                    self.search = None;
+                    if platform != old_platform {
+                        self.platform_memory[old_platform.index()] = old_selected;
+                        self.library.set_platform(platform);
+                    }
+                    if idx < self.library.games().len() {
+                        self.selected = idx;
+                    }
+                    self.platform_memory[platform.index()] = self.selected;
+                    self.reset_shelf_motion();
+                    self.pending_cart_sfx = true;
+                    UiEffect::Redraw
+                } else {
+                    let total = SEARCH_KEY_ROWS * SEARCH_KEY_COLS;
+                    let index = search.key_cursor.min(total - 1);
+                    let key = SEARCH_KEYS[index / SEARCH_KEY_COLS][index % SEARCH_KEY_COLS];
+                    match key {
+                        "退格" => {
+                            if search.query.pop().is_some() {
+                                search.refresh(&self.library, true);
+                            }
+                        }
+                        "空格" => {
+                            if search.query.chars().count() < 32 {
+                                search.query.push(' ');
+                                search.refresh(&self.library, true);
+                            }
+                        }
+                        "清空" => {
+                            if !search.query.is_empty() {
+                                search.query.clear();
+                                search.refresh(&self.library, true);
+                            }
+                        }
+                        "确定" => {
+                            if !search.results.is_empty() {
+                                search.focus = SearchFocus::Results;
+                                search.result_cursor =
+                                    search.result_cursor.min(search.results.len() - 1);
+                            } else {
+                                return UiEffect::None;
+                            }
+                        }
+                        ch => {
+                            if search.query.chars().count() < 32 {
+                                search.query.push_str(ch);
+                                search.refresh(&self.library, true);
+                            }
+                        }
+                    }
+                    UiEffect::Redraw
+                }
+            }
+            Button::SwitchCore | Button::Exit => UiEffect::None,
+        }
+    }
+
     fn handle_options_button(&mut self, button: Button) -> UiEffect {
         let action = {
             let Some(page) = self.options_page.as_mut() else {
@@ -887,7 +1164,7 @@ impl HostSession {
                     return UiEffect::Redraw;
                 }
                 Button::Confirm => Some((page.choices[page.cursor], page.stem.clone())),
-                Button::Back | Button::Options => {
+                Button::Back => {
                     self.options_page = None;
                     return UiEffect::Redraw;
                 }
@@ -897,7 +1174,9 @@ impl HostSession {
                 }
                 Button::ToggleView
                 | Button::PrevPlatform
-                | Button::NextPlatform => return UiEffect::None,
+                | Button::NextPlatform
+                | Button::Search
+                | Button::SwitchCore => return UiEffect::None,
             }
         };
         let Some((choice, stem)) = action else {
@@ -1260,11 +1539,11 @@ mod tests {
         assert!(!s.dialog_open());
         assert!(s.menu_open());
 
-        // X opens the TV-side options page in place; it must not hand off or
-        // leave host mode before the user confirms a core.
+        // Start opens the TV-side "切换核心" page in place; it must not hand off
+        // or leave host mode before the user confirms a core.
         assert_eq!(s.handle_button(Button::Back), UiEffect::Redraw);
         assert!(!s.menu_open());
-        assert_eq!(s.handle_button(Button::Options), UiEffect::Redraw);
+        assert_eq!(s.handle_button(Button::SwitchCore), UiEffect::Redraw);
         let page = s.options_page.as_ref().expect("options page open");
         assert_eq!(page.title, "Alpha");
         assert_eq!(page.stem, "a");
@@ -1279,7 +1558,7 @@ mod tests {
         assert!(!tmp.0.join(library::SELECTED_CORE_FILE).exists());
 
         // Reopen, choose gpSP, A saves and returns to the shelf.
-        assert_eq!(s.handle_button(Button::Options), UiEffect::Redraw);
+        assert_eq!(s.handle_button(Button::SwitchCore), UiEffect::Redraw);
         assert_eq!(s.handle_button(Button::Right), UiEffect::Redraw);
         assert_eq!(s.handle_button(Button::Confirm), UiEffect::Redraw);
         assert!(s.options_page.is_none());
@@ -1292,7 +1571,7 @@ mod tests {
 
         // The exit dialog is still reachable from the options page and Back
         // returns to the options page underneath.
-        assert_eq!(s.handle_button(Button::Options), UiEffect::Redraw);
+        assert_eq!(s.handle_button(Button::SwitchCore), UiEffect::Redraw);
         assert_eq!(s.handle_button(Button::Exit), UiEffect::Redraw);
         assert!(s.dialog_open());
         assert_eq!(s.handle_button(Button::Back), UiEffect::Redraw);
@@ -1316,7 +1595,7 @@ mod tests {
         let tmp = TempRoot::new("options-missing");
         make_library(&tmp.0);
         let mut s = HostSession::load(&tmp.0).unwrap();
-        assert_eq!(s.handle_button(Button::Options), UiEffect::Redraw);
+        assert_eq!(s.handle_button(Button::SwitchCore), UiEffect::Redraw);
         let page = s.options_page.as_ref().unwrap();
         assert_eq!(page.choices.len(), 1);
         assert!(!page.choices[0].installed);
@@ -1324,8 +1603,118 @@ mod tests {
         assert!(s.options_page.is_some(), "missing core cannot be saved");
         assert!(s.options_page.as_ref().unwrap().notice.is_some());
         assert!(!tmp.0.join(library::SELECTED_CORE_FILE).exists());
-        assert_eq!(s.handle_button(Button::Options), UiEffect::Redraw);
+        assert_eq!(s.handle_button(Button::Back), UiEffect::Redraw);
         assert!(s.options_page.is_none());
+    }
+
+    #[test]
+fn x_search_matches_pinyin_across_platforms_and_start_opens_core_switch() {
+        let tmp = TempRoot::new("host-search");
+        let db = library::database_path(&tmp.0);
+        fs::create_dir_all(db.parent().unwrap()).unwrap();
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE carts (rom TEXT, platform TEXT, stem TEXT, title TEXT, cover TEXT);
+             INSERT INTO carts VALUES ('a.gba','GBA','a','Alpha',NULL);
+             INSERT INTO carts VALUES ('p.gba','GBA','p','宝可梦 绿宝石',NULL);
+             INSERT INTO carts VALUES ('m.nes','FC','m','Mario',NULL);
+             INSERT INTO carts VALUES ('sf2.zip','Arcade','sf2','Street Fighter II',NULL);",
+        )
+        .unwrap();
+        drop(conn);
+        let mut s = HostSession::load(&tmp.0).unwrap();
+
+        // X opens the host-style search overlay with all four games listed and
+        // the keyboard focused on "A".
+        assert_eq!(s.handle_button(Button::Search), UiEffect::Redraw);
+        assert!(s.search_open());
+        {
+            let search = s.search.as_ref().unwrap();
+            assert_eq!(search.query, "");
+            assert_eq!(search.results.len(), 4);
+            assert_eq!(search.focus, SearchFocus::Keyboard);
+            assert_eq!(search.key_cursor, 0);
+        }
+        assert_eq!(s.handle_button(Button::Search), UiEffect::None);
+        // B closes the overlay without changing the selected game.
+        assert_eq!(s.handle_button(Button::Back), UiEffect::Redraw);
+        assert!(!s.search_open());
+        assert_eq!(s.current_stem(), Some("a"));
+
+        // Reopen and type B, K, M via the controller keyboard: "BKM" should
+        // match 宝可梦 绿宝石 by pinyin initials.
+        assert_eq!(s.handle_button(Button::Search), UiEffect::Redraw);
+        assert_eq!(s.handle_button(Button::Right), UiEffect::Redraw); // A -> B
+        assert_eq!(s.handle_button(Button::Confirm), UiEffect::Redraw);
+        assert_eq!(s.search.as_ref().unwrap().query, "B");
+        // B(row0 col1) -> L(row1 col1) -> K(row1 col0)
+        assert_eq!(s.handle_button(Button::Down), UiEffect::Redraw);
+        assert_eq!(s.handle_button(Button::Left), UiEffect::Redraw);
+        assert_eq!(s.handle_button(Button::Confirm), UiEffect::Redraw);
+        assert_eq!(s.search.as_ref().unwrap().query, "BK");
+        // K(row1 col0) -> M(row1 col2)
+        assert_eq!(s.handle_button(Button::Right), UiEffect::Redraw);
+        assert_eq!(s.handle_button(Button::Right), UiEffect::Redraw);
+        assert_eq!(s.handle_button(Button::Confirm), UiEffect::Redraw);
+        {
+            let search = s.search.as_ref().unwrap();
+            assert_eq!(search.query, "BKM");
+            assert_eq!(search.results.len(), 1, "pinyin initials should match one game");
+            let (platform, idx) = search.results[0];
+            assert_eq!(platform, HostPlatform::Gba);
+            assert_eq!(s.library.games_for(platform)[idx].title, "宝可梦 绿宝石");
+        }
+
+        // Y switches focus to the result list; A picks the match and closes search.
+        assert_eq!(s.handle_button(Button::ToggleView), UiEffect::Redraw);
+        assert_eq!(s.search.as_ref().unwrap().focus, SearchFocus::Results);
+        assert_eq!(s.handle_button(Button::Confirm), UiEffect::Redraw);
+        assert!(!s.search_open());
+        assert_eq!(s.platform(), HostPlatform::Gba);
+        assert_eq!(s.current_stem(), Some("p"));
+
+        // X clears a non-empty query instead of closing.
+        assert_eq!(s.handle_button(Button::Search), UiEffect::Redraw);
+        {
+            let search = s.search.as_mut().unwrap();
+            search.query = "MARIO".into();
+            search.refresh(&s.library, true);
+            assert_eq!(search.results.len(), 1);
+        }
+        assert_eq!(s.handle_button(Button::Search), UiEffect::Redraw);
+        {
+            let search = s.search.as_ref().unwrap();
+            assert_eq!(search.query, "");
+            assert_eq!(search.results.len(), 4);
+        }
+        // Selecting a cross-platform result switches platform and selects it.
+        {
+            let search = s.search.as_mut().unwrap();
+            search.query = "MARIO".into();
+            search.refresh(&s.library, true);
+            search.focus = SearchFocus::Results;
+        }
+        assert_eq!(s.handle_button(Button::Confirm), UiEffect::Redraw);
+        assert_eq!(s.platform(), HostPlatform::Fc);
+        assert_eq!(s.current_stem(), Some("m"));
+        assert!(s.take_cart_sfx());
+
+        // Start opens the "切换核心" core chooser; B cancels without writing.
+        assert_eq!(s.handle_button(Button::SwitchCore), UiEffect::Redraw);
+        assert!(s.options_open());
+        assert_eq!(s.handle_button(Button::Back), UiEffect::Redraw);
+        assert!(!s.options_open());
+
+        // Even on an empty platform tab, X can search all other platforms.
+        assert_eq!(s.handle_button(Button::NextPlatform), UiEffect::Redraw); // Arcade
+        assert_eq!(s.handle_button(Button::NextPlatform), UiEffect::Redraw); // NeoGeo (empty)
+        assert_eq!(s.platform(), HostPlatform::Neogeo);
+        assert!(s.library.is_empty());
+        assert_eq!(s.handle_button(Button::Search), UiEffect::Redraw);
+        assert!(s.search_open());
+        assert_eq!(s.search.as_ref().unwrap().results.len(), 4);
+        assert_eq!(s.handle_button(Button::Back), UiEffect::Redraw);
+        assert!(!s.search_open());
     }
 
     #[test]

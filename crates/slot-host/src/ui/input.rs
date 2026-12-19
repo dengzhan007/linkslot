@@ -14,8 +14,9 @@ pub enum Button {
     Down,
     Confirm,
     Back,
-    Options,
+    Search,
     ToggleView,
+    SwitchCore,
     PrevPlatform,
     NextPlatform,
     Exit,
@@ -126,24 +127,26 @@ fn map_key(code: u16, external_pad: bool) -> Option<Button> {
         // with Q/E as the shoulder buttons for switching platforms.
         44 => Button::Confirm,
         45 => Button::Back,
-        46 => Button::Options,
+        46 => Button::Search,
         47 => Button::ToggleView,
         16 => Button::PrevPlatform,
         18 => Button::NextPlatform,
         c if external_pad => match c {
             BTN_Y_STANDARD => Button::ToggleView,
-            BTN_X_STANDARD => Button::Options,
+            BTN_X_STANDARD => Button::Search,
             BTN_L1_STANDARD => Button::PrevPlatform,
             BTN_R1_STANDARD => Button::NextPlatform,
-            BTN_START_STANDARD | BTN_MENU_STANDARD => Button::Exit,
+            BTN_START_STANDARD => Button::SwitchCore,
+            BTN_MENU_STANDARD => Button::Exit,
             _ => return None,
         },
         c => match c {
             BTN_Y_VENDOR => Button::ToggleView,
-            BTN_X_VENDOR => Button::Options,
+            BTN_X_VENDOR => Button::Search,
             BTN_L1_VENDOR => Button::PrevPlatform,
             BTN_R1_VENDOR => Button::NextPlatform,
-            BTN_START_VENDOR | BTN_MENU_VENDOR => Button::Exit,
+            BTN_START_VENDOR => Button::SwitchCore,
+            BTN_MENU_VENDOR => Button::Exit,
             _ => return None,
         },
     };
@@ -300,15 +303,17 @@ mod tests {
         d.decode(&test_event(EV_KEY, BTN_L1_VENDOR, 1), false, &mut out);
         d.decode(&test_event(EV_KEY, BTN_R1_VENDOR, 1), false, &mut out);
         d.decode(&test_event(EV_KEY, BTN_START_VENDOR, 1), false, &mut out);
+        d.decode(&test_event(EV_KEY, BTN_MENU_VENDOR, 1), false, &mut out);
         assert_eq!(
             out,
             vec![
                 Button::Confirm,
                 Button::Back,
                 Button::ToggleView,
-                Button::Options,
+                Button::Search,
                 Button::PrevPlatform,
                 Button::NextPlatform,
+                Button::SwitchCore,
                 Button::Exit
             ]
         );
@@ -332,13 +337,17 @@ mod tests {
         d.decode(&test_event(EV_KEY, BTN_X_STANDARD, 1), true, &mut out);
         d.decode(&test_event(EV_KEY, BTN_L1_STANDARD, 1), true, &mut out);
         d.decode(&test_event(EV_KEY, BTN_R1_STANDARD, 1), true, &mut out);
+        d.decode(&test_event(EV_KEY, BTN_START_STANDARD, 1), true, &mut out);
+        d.decode(&test_event(EV_KEY, BTN_MENU_STANDARD, 1), true, &mut out);
         assert_eq!(
             out,
             vec![
                 Button::ToggleView,
-                Button::Options,
+                Button::Search,
                 Button::PrevPlatform,
-                Button::NextPlatform
+                Button::NextPlatform,
+                Button::SwitchCore,
+                Button::Exit
             ]
         );
     }
@@ -353,6 +362,7 @@ mod tests {
             (BTN_DPAD_LEFT, Button::Left),
             (KEY_ENTER, Button::Exit),
             (44, Button::Confirm),
+            (46, Button::Search),
             (16, Button::PrevPlatform),
             (18, Button::NextPlatform),
         ] {
