@@ -310,6 +310,33 @@ fn p2_is_a_game_player_and_not_the_system_player() {
 }
 
 #[test]
+fn a_raw_event_without_connected_recovers_the_real_controller_name() {
+    let d = common::tmp_root_with_carts(&["Emerald"]);
+    let root = d.path();
+    let friendly = "DualSense Wireless Controller";
+    let mut registry = ControllerRegistry::load(root);
+    registry.ensure_external(profile(PAD_A), friendly, 0x054c, 0x0ce6);
+    drop(registry);
+
+    let mut session = session_playing(root);
+    let info = SourceInfo::external(source(PAD_A), friendly, 0x054c, 0x0ce6);
+    // This is what host mode delivers after its desktop raw-poll already
+    // consumed the one-shot Connected event: a button edge with no preamble.
+    // DeviceInput's live catalog supplies the metadata for the fallback.
+    session.feed_source_events_resolved([down(PAD_A, Btn::A)], 80, |id| {
+        (id == &info.id).then(|| info.clone())
+    });
+
+    assert!(session.source_known(&source(PAD_A)));
+    let registry = ControllerRegistry::load(root);
+    let saved = registry
+        .external()
+        .find(|controller| controller.id == profile(PAD_A))
+        .expect("the controller was not registered");
+    assert_eq!(saved.name, friendly, "the fallback internal id replaced the name");
+}
+
+#[test]
 fn analog_sticks_reach_their_own_player_port() {
     let d = common::tmp_root_with_carts(&["Emerald"]);
     let mut registry = ControllerRegistry::load(d.path());

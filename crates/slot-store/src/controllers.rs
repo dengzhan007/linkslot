@@ -423,6 +423,7 @@ impl ControllerRegistry {
         vendor: u16,
         product: u16,
     ) -> &ControllerProfile {
+        let name = name.into();
         if !self.profiles.contains_key(&id) {
             let player = self.next_free_slot();
             let profile = ControllerProfile::external(id.clone(), name, vendor, product, player);
@@ -431,8 +432,10 @@ impl ControllerRegistry {
         } else {
             let mut changed = false;
             if let Some(profile) = self.profiles.get_mut(&id) {
-                let name = name.into();
-                if !name.is_empty() && profile.name != name {
+                // `bt:...` / `usb:...` / `hid:...` are stable internal keys,
+                // not display names. A fallback registration must never erase
+                // the kernel name already saved for this controller.
+                if !name.is_empty() && name != id.as_str() && profile.name != name {
                     profile.name = name;
                     changed = true;
                 }
@@ -591,5 +594,42 @@ mod tests {
             .player,
             PlayerSlot::P1
         );
+    }
+
+    #[test]
+    fn an_internal_source_key_never_overwrites_the_display_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let id = ControllerId::external("bt:7c:66:ef:81:46:82");
+        let mut registry = ControllerRegistry::load(root);
+        let profile = registry.ensure_external(
+            id.clone(),
+            "DualSense Wireless Controller",
+            0x054c,
+            0x0ce6,
+        );
+        assert_eq!(profile.name, "DualSense Wireless Controller");
+
+        // A later fallback registration carries only the stable internal key.
+        let profile = registry.ensure_external(id.clone(), id.as_str(), 0x054c, 0x0ce6);
+        assert_eq!(profile.name, "DualSense Wireless Controller");
+
+        // A profile already tainted by the old host bug recovers on the next
+        // real metadata announcement.
+        let tainted_id = ControllerId::external("usb:abc123");
+        let tainted = registry.ensure_external(tainted_id.clone(), "usb:abc123", 0, 0);
+        assert_eq!(tainted.name, "usb:abc123");
+        let healed = registry.ensure_external(
+            tainted_id.clone(),
+            "Xbox Wireless Controller",
+            0x045e,
+            0x0b13,
+        );
+        assert_eq!(healed.name, "Xbox Wireless Controller");
+        let reloaded = ControllerRegistry::load(root);
+        let stored = reloaded.external().find(|p| p.id == tainted_id).unwrap();
+        assert_eq!(stored.name, "Xbox Wireless Controller");
+        let stored = reloaded.external().find(|p| p.id == id).unwrap();
+        assert_eq!(stored.name, "DualSense Wireless Controller");
     }
 }

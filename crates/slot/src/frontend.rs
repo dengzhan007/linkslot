@@ -7,7 +7,7 @@ use slot_gfx::{Compositor, Draw, ScreenEffect, TexId};
 
 const PAPER: &[u8] = include_bytes!("../assets/paper.png");
 use slot_i18n::Language;
-use slot_input::{InputSource, Millis};
+use slot_input::{InputSource, Millis, SourceEvent, SourceId};
 use slot_power::{Platform, Power};
 use slot_store::{format_stamp, Platform as CartPlatform};
 use slot_ui::{
@@ -5245,10 +5245,56 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
         if self.rebuild.is_some() {
             return;
         }
-        self.session.feed_source_events(events, now);
+        let events = self.resolved_input_events(input, events);
+        self.session.feed_source_events_resolved(events, now, |source| {
+            input.source_info(source)
+        });
         let dt = self.last.elapsed().as_secs_f32().min(0.05);
         self.last = Instant::now();
         self.session.update(dt);
+    }
+
+    /// Restore connection metadata that a previous raw consumer consumed.
+    ///
+    /// A source-aware backend such as `DeviceInput` keeps its live catalog.
+    /// Announce every catalogued source this session has not seen yet, then
+    /// let the resolver in `feed_source_events_resolved` handle any raw edge
+    /// whose one-shot `Connected` was already drained (host desktop → game).
+    fn resolved_input_events(
+        &self,
+        input: &dyn InputSource,
+        events: Vec<SourceEvent>,
+    ) -> Vec<SourceEvent> {
+        let connected: HashSet<SourceId> = events
+            .iter()
+            .filter_map(|event| match event {
+                SourceEvent::Connected(info) => Some(info.id.clone()),
+                _ => None,
+            })
+            .collect();
+        let mut resolved = Vec::new();
+        for info in input.known_sources() {
+            if !self.session.source_known(&info.id) && !connected.contains(&info.id) {
+                resolved.push(SourceEvent::Connected(info));
+            }
+        }
+        resolved.extend(events);
+        resolved
+    }
+
+    /// Register the input backend's already-connected sources before opening a
+    /// page that reads controller names, without waiting for a button press.
+    /// Host mode uses this before opening the Controllers page so a profile
+    /// tainted by the old fallback-id bug is repaired before it is reloaded.
+    pub fn discover_known_sources(&mut self, input: &dyn InputSource) {
+        let events = self.resolved_input_events(input, Vec::new());
+        if events.is_empty() {
+            return;
+        }
+        let now = self.now();
+        self.session.feed_source_events_resolved(events, now, |source| {
+            input.source_info(source)
+        });
     }
 
     /// The host room just started; the Windows host uses this edge to force a
@@ -5293,7 +5339,10 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
 
     pub fn advance_at(&mut self, input: &mut dyn InputSource, now: Millis, dt: f32) {
         let events = input.poll_events(now);
-        self.session.feed_source_events(events, now);
+        let events = self.resolved_input_events(input, events);
+        self.session.feed_source_events_resolved(events, now, |source| {
+            input.source_info(source)
+        });
         self.session.update(dt.clamp(0.0, 0.05));
     }
 

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use slot_input::{
-    AnalogAxis, AnalogEvent, Btn, InputSource, Millis, RawEvent, SourceEvent, SourceId,
+    AnalogAxis, AnalogEvent, Btn, InputSource, Millis, RawEvent, SourceEvent, SourceId, SourceInfo,
     SourcedAnalog, SourcedEvent,
 };
 
@@ -72,6 +72,11 @@ pub struct DeviceInput {
     trace: Option<Arc<Trace>>,
     known: Arc<Mutex<HashSet<PathBuf>>>,
     sources: Arc<Mutex<SourceTracker>>,
+    /// Connected source metadata, independent of the one-shot `Connected`
+    /// events in `pending`. Host desktop polling consumes those events before
+    /// the game frontend exists; this catalog lets the later consumer recover
+    /// the real controller name instead of falling back to `bt:...`.
+    catalog: Arc<Mutex<HashMap<SourceId, SourceInfo>>>,
     next_scan: Millis,
 }
 
@@ -96,6 +101,7 @@ impl DeviceInput {
             trace,
             known: Arc::new(Mutex::new(HashSet::new())),
             sources: Arc::new(Mutex::new(SourceTracker::default())),
+            catalog: Arc::new(Mutex::new(HashMap::new())),
             next_scan: 0,
         };
         input.scan();
@@ -116,12 +122,16 @@ impl DeviceInput {
             let identity = node_identity(&self.sys, &node);
             let source = identity.source();
             let info = identity.source_info();
-            if self
+            let first = self
                 .sources
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .opened(&source)
-            {
+                .opened(&source);
+            self.catalog
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(source.clone(), info.clone());
+            if first {
                 self.pending
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -137,6 +147,7 @@ impl DeviceInput {
             let queue = self.pending.clone();
             let known = self.known.clone();
             let sources = self.sources.clone();
+            let catalog = self.catalog.clone();
             let trace = self.trace.clone();
             let map = node_map(&self.sys, &node);
             let axis_map = node_axis_map(&self.sys, &node, map);
@@ -163,6 +174,10 @@ impl DeviceInput {
                         .unwrap_or_else(|e| e.into_inner())
                         .closed(&thread_source);
                     if last {
+                        catalog
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&thread_source);
                         queue
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
@@ -181,6 +196,10 @@ impl DeviceInput {
                     .unwrap_or_else(|e| e.into_inner())
                     .closed(&source)
                 {
+                    self.catalog
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&source);
                     self.pending
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
@@ -473,6 +492,23 @@ impl InputSource for DeviceInput {
             }
         }
         out
+    }
+
+    fn source_info(&self, source: &SourceId) -> Option<SourceInfo> {
+        self.catalog
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(source)
+            .cloned()
+    }
+
+    fn known_sources(&self) -> Vec<SourceInfo> {
+        self.catalog
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect()
     }
 }
 

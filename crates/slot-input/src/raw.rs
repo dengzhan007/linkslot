@@ -170,6 +170,22 @@ pub trait InputSource {
             })
             .collect()
     }
+
+    /// Metadata for a source that is currently connected, when the backend
+    /// tracks it independently of the one-shot `Connected` event.
+    ///
+    /// A raw [`Self::poll`] by one screen may consume the lifecycle event
+    /// before a second consumer needs the display name (host mode desktop →
+    /// game frontend). Source-aware backends keep this lookup available so the
+    /// second consumer can announce the controller by its real name.
+    fn source_info(&self, _source: &SourceId) -> Option<SourceInfo> {
+        None
+    }
+
+    /// All sources the backend currently knows as connected.
+    fn known_sources(&self) -> Vec<SourceInfo> {
+        Vec::new()
+    }
 }
 
 #[cfg(test)]

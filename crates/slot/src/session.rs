@@ -450,6 +450,11 @@ impl Session {
         );
     }
 
+    /// Whether this session already has live input state for `source`.
+    pub fn source_known(&self, source: &SourceId) -> bool {
+        self.inputs.contains_key(&controller_id(source))
+    }
+
     /// Feed a source-aware batch: controllers appearing, their button edges,
     /// and disconnects, in the order the backend produced them.
     ///
@@ -461,6 +466,26 @@ impl Session {
         events: impl IntoIterator<Item = SourceEvent>,
         now: Millis,
     ) {
+        self.feed_source_events_resolved(events, now, |_| None);
+    }
+
+    /// Feed a source-aware batch, resolving a missing leading `Connected`
+    /// event through the input backend's live metadata catalog.
+    ///
+    /// Host mode polls raw buttons on its desktop before the game frontend
+    /// exists. A controller first pressed there can therefore arrive without
+    /// its original `Connected(SourceInfo)`. The resolver recovers the kernel
+    /// name instead of creating a profile named `bt:...`; a source with no
+    /// catalog entry keeps the old id fallback.
+    pub fn feed_source_events_resolved<E, F>(
+        &mut self,
+        events: E,
+        now: Millis,
+        resolve: F,
+    ) where
+        E: IntoIterator<Item = SourceEvent>,
+        F: Fn(&SourceId) -> Option<SourceInfo>,
+    {
         let ctx = InputContext {
             now,
             platform: self.app.platform(),
@@ -508,12 +533,12 @@ impl Session {
                     if !self.inputs.contains_key(&id) {
                         // Normally Connected comes first; accept an event that
                         // raced ahead of it as a fresh connection.
-                        let info = SourceInfo {
+                        let info = resolve(&sourced.source).unwrap_or_else(|| SourceInfo {
                             id: sourced.source.clone(),
                             name: id.to_string(),
                             vendor: 0,
                             product: 0,
-                        };
+                        });
                         let released = self.connect_source(info);
                         self.release_router_edges(released, ctx.pad_layout, &mut actions);
                     }
@@ -550,12 +575,12 @@ impl Session {
                 SourceEvent::Analog(sourced) => {
                     let id = controller_id(&sourced.source);
                     if !self.inputs.contains_key(&id) {
-                        let info = SourceInfo {
+                        let info = resolve(&sourced.source).unwrap_or_else(|| SourceInfo {
                             id: sourced.source.clone(),
                             name: id.to_string(),
                             vendor: 0,
                             product: 0,
-                        };
+                        });
                         let released = self.connect_source(info);
                         self.release_router_edges(released, ctx.pad_layout, &mut actions);
                     }

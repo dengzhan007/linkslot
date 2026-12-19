@@ -39,7 +39,7 @@ use slot_host::ui::transition::{
 };
 use slot_host::ui::library::{HostPlatform, ViewMode};
 use slot_host::ui::{Button, HostResolution, HostSession, SettingsPage};
-use slot_input::{Btn, InputSource, RawEvent, SourceEvent};
+use slot_input::{Btn, InputSource, RawEvent, SourceEvent, SourceId, SourceInfo};
 use slot_power::DevicePlatform;
 
 const HOST_W: u32 = 1280;
@@ -2179,6 +2179,14 @@ impl InputSource for HostInput<'_> {
         }
         events
     }
+
+    fn source_info(&self, source: &SourceId) -> Option<SourceInfo> {
+        self.inner.source_info(source)
+    }
+
+    fn known_sources(&self) -> Vec<SourceInfo> {
+        self.inner.known_sources()
+    }
 }
 
 fn set_desktop_cpu(frontend: &mut Frontend) {
@@ -3130,6 +3138,7 @@ fn run_host_loop(
                         }
                     }
                     if let Some(g) = game.as_mut() {
+                        g.frontend.discover_known_sources(&input);
                         // Pre-render the launch-card layers from the current TV
                         // selection before linkSlot starts loading the core.
                         let assets = session.as_mut().map(|ui| {
@@ -3200,6 +3209,7 @@ fn run_host_loop(
                     let mut opened = false;
                     if let Some(g) = game.as_mut() {
                         set_desktop_cpu(&mut g.frontend);
+                        g.frontend.discover_known_sources(&input);
                         g.started = false;
                         g.pacer.reset();
                         g.anim = GameAnim::Playing;
