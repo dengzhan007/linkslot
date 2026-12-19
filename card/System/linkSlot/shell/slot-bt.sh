@@ -155,7 +155,7 @@ diag_hid() {
 		debug "diag: kernel bt/hid: $kernel_bt"
 		case "$kernel_bt" in
 		*'SMP security requested but not available'*)
-			log "diag: kernel BLE SMP is unavailable; BLE HID pairing/bonding cannot complete on this kernel"
+			log "diag: kernel reported BLE SMP not ready (incomplete mgmt power cycle, or the remote did not enter pairing mode; not a definitive kernel limitation)"
 			;;
 		esac
 	fi
@@ -229,7 +229,7 @@ pair_reason() {
 }
 
 pair_hint() {
-	log "pair hint: 让手柄进入配对模式；Xbox 手柄开机后长按顶部配对键（Pair）约 3 秒，直到 Xbox 灯快速闪烁；先在手机/电脑上移除旧配对"
+	log "pair hint: 让手柄进入配对模式；Xbox 手柄开机后长按顶部配对键（Pair）约 3 秒，直到 Xbox 灯快速闪烁；先在手机/电脑上移除旧配对；若仍失败，请关闭再开启蓝牙或重启设备后重试"
 }
 
 have() { command -v "$1" >/dev/null 2>&1; }
@@ -464,16 +464,48 @@ ensure_adapter() {
 	[ "$powered" = 1 ] || return 1
 	if [ ! -e "$MGMT_MARK" ]; then
 		# The legacy hciconfig up in BaseOS' setBluetooth.sh leaves the SMP
-		# context uninitialised. One BlueZ-management power cycle repairs it.
+		# context uninitialised. A verified BlueZ-management power cycle
+		# repairs it. bluetoothctl 5.66 occasionally segfaults mid-command, so
+		# wait for Powered:no / Powered:yes and retry once instead of assuming
+		# the cycle happened and writing the marker anyway.
 		log "adapter was powered outside BlueZ; forcing one mgmt power cycle for BLE SMP"
-		btctl power off >/dev/null 2>&1 || true
-		sleep_short
-		btctl power on >/dev/null 2>&1 || true
-		sleep 1 2>/dev/null || sleep_short
-		if ! btctl show 2>/dev/null | grep -q 'Powered: yes'; then
-			log "mgmt power cycle left the adapter off; retrying power on"
+		mgmt_ok=0
+		attempt=0
+		while [ "$attempt" -lt 2 ] && [ "$mgmt_ok" = 0 ]; do
+			attempt=$((attempt + 1))
+			btctl power off >/dev/null 2>&1 || true
+			off=0
+			i=0
+			while [ "$i" -lt 8 ]; do
+				if btctl show 2>/dev/null | grep -q 'Powered: no'; then
+					off=1
+					break
+				fi
+				sleep_short
+				i=$((i + 1))
+			done
+			if [ "$off" != 1 ]; then
+				log "mgmt power cycle: adapter did not power off (attempt $attempt)"
+				sleep_short
+				continue
+			fi
 			btctl power on >/dev/null 2>&1 || true
-			sleep_short
+			i=0
+			while [ "$i" -lt 16 ]; do
+				if btctl show 2>/dev/null | grep -q 'Powered: yes'; then
+					mgmt_ok=1
+					break
+				fi
+				sleep_short
+				i=$((i + 1))
+			done
+			if [ "$mgmt_ok" != 1 ]; then
+				log "mgmt power cycle: adapter did not power back on (attempt $attempt)"
+			fi
+		done
+		if [ "$mgmt_ok" != 1 ]; then
+			log "mgmt power cycle failed; BLE SMP may remain unavailable until Bluetooth restarts"
+			btctl power on >/dev/null 2>&1 || true
 		fi
 		: >"$MGMT_MARK" 2>/dev/null || true
 	fi

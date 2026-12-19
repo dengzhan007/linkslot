@@ -108,6 +108,10 @@ show)
 	printf 'Pairable: yes\n'
 	;;
 power)
+	if [ "${2:-}" = off ] && [ "${FAKE_POWER_OFF_CRASH_ONCE:-0}" = 1 ] && [ ! -e "$S/power-off-crashed" ]; then
+		: >"$S/power-off-crashed"
+		kill -SEGV $$ 2>/dev/null || exit 139
+	fi
 	if [ "${2:-}" = on ]; then printf '1\n' >"$S/powered"; else printf '0\n' >"$S/powered"; fi
 	printf 'Changing power %s succeeded\n' "${2:-}"
 	;;
@@ -326,6 +330,20 @@ expect_contains "start reports audio ready" "audio=ready" "$out"
 [ "$(cat "$TMP/state/bt/powered")" = 1 ] && pass "start powered the adapter" || fail "start did not power the adapter"
 [ -f "$TMP/state/bluealsa.pid" ] && pass "start wrote the bluealsa pid" || fail "start did not start bluealsa"
 [ ! -d "$TMP/state/lock" ] && pass "start released the wireless lock" || fail "start left the lock behind"
+
+# 3b. A bluetoothctl crash during the first SMP power-off must be retried
+# and only marked done once the adapter really went off and back on.
+reset_state
+out=$(FAKE_POWER_OFF_CRASH_ONCE=1 bt start 2>/dev/null || true)
+expect_contains "start recovers when first mgmt power-off crashes" "state=on" "$out"
+[ -f "$TMP/state/bt/power-off-crashed" ] && pass "first mgmt power-off crashed as simulated" || fail "power-off crash was not exercised"
+[ -f "$TMP/state/mgmt-ok" ] && pass "mgmt cycle marker set after verified cycle" || fail "mgmt cycle marker missing after retry"
+[ "$(cat "$TMP/state/bt/powered")" = 1 ] && pass "adapter on after retried mgmt cycle" || fail "adapter left off after retried mgmt cycle"
+if grep -q 'adapter did not power off (attempt 1)' "$TMP/state/bluetooth.log"; then
+	pass "mgmt retry logged the failed first attempt"
+else
+	fail "mgmt retry did not log the failed first attempt"
+fi
 
 # 4. Status sees the running adapter and audio.
 out=$(bt status 2>/dev/null || true)
