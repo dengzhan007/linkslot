@@ -189,6 +189,7 @@ pub use sync_stage::{
 };
 pub use theme::{current as theme, set_theme};
 pub use toast::{
-    alarm_rect, small_result_face, small_status_face, toast_box, toast_face, toast_rect, Toast,
-    TOAST_TOP,
+    alarm_rect, exit_status_face, exit_status_fill, exit_status_rect, small_result_face,
+    small_status_face, toast_box, toast_face, toast_rect, Toast, EXIT_STATUS_BAR, EXIT_STATUS_H,
+    EXIT_STATUS_W, TOAST_TOP,
 };

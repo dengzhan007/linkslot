@@ -913,9 +913,9 @@ impl Session {
                     )
                 }) {
                     if state.menu_down {
-                        // MENU opens the game menu on the press.  A MENU+key
-                        // custom shortcut owns that press: drop the still-queued
-                        // QuickMenu and dismiss a menu opened a frame earlier.
+                        // A MENU+key custom shortcut owns that press: drop the
+                        // still-queued QuickMenu intent and cancel any pending
+                        // or already-open in-game menu from the press.
                         actions.retain(|queued| !matches!(queued, Action::QuickMenu));
                         self.app.dismiss_in_game_menu();
                     }

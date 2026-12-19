@@ -331,14 +331,25 @@ const TRANSFER_HEADER_GAP: f32 = 8.0;
 const TOP_STACK_GAP: f32 = 8.0;
 
 /// Vertical slots of the top notification stack, top to bottom: the storage
-/// alarm, the notice/achievement card, the toast, then the volume/brightness/
-/// rewind bar.  Every row is optional; the stack closes the gaps.
+/// alarm, the notice/achievement card, the in-game exit status, the toast,
+/// then the volume/brightness/rewind bar. Every row is optional; the stack
+/// closes the gaps.
 #[derive(Clone, Copy, Debug, Default)]
 struct TopStack {
     alarm: Option<f32>,
     notice: Option<f32>,
+    exit_status: Option<f32>,
     toast: Option<f32>,
     bar: Option<f32>,
+}
+
+/// The in-game hold-to-exit status drawn in the top notification stack.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExitStatusView {
+    /// Linear fill of the slim track: zero at the grace boundary, one at exit.
+    pub progress: f32,
+    /// Short fade-in so a tap never flashes the notification.
+    pub alpha: f32,
 }
 
 const EJECT_HOLD_S: f32 = 0.35;
@@ -559,15 +570,15 @@ const ARCADE_PLAQUE_MS: Millis = 2_600;
 /// The delete-cart confirmation opens on Cancel; Up/Down moves to Delete.
 const DELETE_CONFIRM_CANCEL: usize = 1;
 
-/// How long a MENU press has to last before the "keep holding to leave" prompt
-/// appears.
+/// How long an in-game MENU press has to last before the exit status appears.
 ///
-/// This is what keeps a plain tap of MENU clean: the menu opens at once, and
-/// nothing about leaving is mentioned until the button has been down long
-/// enough to not be a tap. The rest of the hold (`MENU_HOLD_MS` in
-/// `slot-input`) is what the bar fills over, so the prompt only ever shows a
-/// bar that is about to complete rather than one that starts at zero.
+/// A tap confirms the in-game menu when MENU comes back up and must stay
+/// visually silent. Once the press is clearly a hold, the status bar fills
+/// over the remaining time to `MENU_HOLD_MS` (one second in `slot-input`).
 const HOLD_PROMPT_MS: Millis = 300;
+/// Fade-in of the exit status after the grace boundary; the fill still follows
+/// the real hold duration underneath it.
+const EXIT_STATUS_FADE_MS: u64 = 100;
 
 /// Utility panel kinds for the shortcut mapping popups: capturing a key, and
 /// the "this will set the shortcut to 无" question.
@@ -2737,10 +2748,16 @@ pub struct App {
     /// arrives; without this the preview draws only the slot's placeholder.
     transfer_blank_face: Option<(TexId, u32, u32)>,
     restarting: bool,
-    /// When the MENU press behind the open exit prompt went down, if one is
-    /// running. Set on the press, cleared when it comes back up or when the
-    /// hold completes, so the prompt's bar is a view of one press only.
+    /// When the in-game MENU press behind the exit status went down. Set on the
+    /// press, cleared on release or once the hold commits to ejecting.
     hold_exit: Option<Millis>,
+    /// The in-game menu is waiting for its MENU press to come back up. The tap
+    /// opens the menu only on release; a full hold ejects without ever opening
+    /// it.
+    pending_game_menu: bool,
+    /// The hold completed and the notification stays at full progress through
+    /// the eject transition, so "退出游戏中" accompanies the actual exit too.
+    exit_hold_committed: bool,
     /// A restart was asked for in place: the session drops the old core once.
     restart_pending: bool,
     /// The replacement core must not restore the resume state written by the
@@ -3909,6 +3926,8 @@ impl App {
             transfer_blank_face: None,
             restarting: false,
             hold_exit: None,
+            pending_game_menu: false,
+            exit_hold_committed: false,
             restart_pending: false,
             restart_clean: false,
             insert_after_eject: None,
@@ -11706,6 +11725,8 @@ impl App {
     /// Drop only the seven-row in-game menu, leaving link/dialog state alone.
     /// Used when a MENU+key custom shortcut takes over the MENU press.
     pub fn dismiss_in_game_menu(&mut self) {
+        self.pending_game_menu = false;
+        self.hold_exit = None;
         if matches!(self.utility, Some((0, 0))) {
             self.utility = None;
         }
@@ -13215,13 +13236,13 @@ impl App {
         self.platform
     }
 
-    /// Track the MENU press behind the "keep holding to leave" prompt.
+    /// Track the in-game MENU press through its three outcomes.
     ///
-    /// Armed only in game.  Even a card holding a single cart can leave now:
-    /// the shelf is a valid destination with one cartridge on it, so there is
-    /// no reason to refuse the exit.  The SELECT+MENU chord never arms this
-    /// either — that press was spent on the link screen before it could become
-    /// a hold.
+    /// Outside a running game `QuickMenu` keeps its immediate meaning. Inside
+    /// one, a press arms the status bar and is buffered by the `Playing` branch;
+    /// releasing before the gesture's one-second `Eject` commits the buffered
+    /// menu, while a completed hold clears it and exits without opening any
+    /// menu page. The SELECT+MENU chord emits `GameMenu`, never these actions.
     fn track_hold_exit(&mut self, action: Action) {
         match action {
             Action::QuickMenu
@@ -13229,20 +13250,53 @@ impl App {
                     && !self.game_menu_open() =>
             {
                 self.hold_exit = Some(self.now());
+                self.exit_hold_committed = false;
             }
-            Action::MenuUp | Action::Eject => self.hold_exit = None,
+            Action::MenuUp => {
+                self.hold_exit = None;
+                let pending = std::mem::take(&mut self.pending_game_menu);
+                if pending
+                    && matches!(self.phase, Phase::Playing { .. })
+                    && self.utility.is_none()
+                    && self.power_menu.is_none()
+                    && self.upgrade_ui.is_none()
+                    && !self.shutting_down()
+                {
+                    // The deferred tap reaches the exact menu the old
+                    // press-to-open path showed.
+                    self.utility = Some((0, 0));
+                }
+            }
+            Action::Eject => {
+                self.pending_game_menu = false;
+                if self.hold_exit.take().is_some() {
+                    self.exit_hold_committed = true;
+                }
+            }
+            // Power actions and closing the lid take over before the in-game
+            // release can arrive; never leave a buffered menu behind them.
+            Action::LidClose | Action::PowerPress | Action::PowerHold => {
+                self.pending_game_menu = false;
+                self.hold_exit = None;
+                self.exit_hold_committed = false;
+            }
             _ => {}
         }
     }
 
-    /// How far into a held MENU the exit prompt is, once it is worth showing.
+    /// The in-game exit status for the top notification stack.
     ///
-    /// `None` before the grace window — a plain tap must never flash the
-    /// prompt — and outside the game or under a modal. The number is 0..=1
-    /// across the hold that is left after the grace, i.e. the time the player
-    /// still has to keep holding. The bar is drawn from this; the exit itself
-    /// stays the gesture layer's `Eject` at one second.
-    pub fn hold_exit(&self) -> Option<f32> {
+    /// Silent for the first 300 ms and outside a normal running game. After
+    /// that it fades in over 100 ms and the fill tracks the real remaining hold
+    /// time linearly. A completed hold keeps the full bar through the eject
+    /// transition and drops it when the game has actually left the screen.
+    pub fn exit_status_view(&self) -> Option<ExitStatusView> {
+        if self.exit_hold_committed {
+            return matches!(self.phase, Phase::Ejecting { .. }).then_some(ExitStatusView {
+                progress: 1.0,
+                alpha: 1.0,
+            });
+        }
         if !matches!(self.phase, Phase::Playing { .. })
             || self.power_menu.is_some()
             || self.upgrade_ui.is_some()
@@ -13258,7 +13312,15 @@ impl App {
         if held < HOLD_PROMPT_MS || span == 0 {
             return None;
         }
-        Some(((held - HOLD_PROMPT_MS) as f32 / span as f32).min(1.0))
+        Some(ExitStatusView {
+            progress: ((held - HOLD_PROMPT_MS) as f32 / span as f32).clamp(0.0, 1.0),
+            alpha: ((held - HOLD_PROMPT_MS) as f32 / EXIT_STATUS_FADE_MS as f32).clamp(0.0, 1.0),
+        })
+    }
+
+    /// Bar fill only, retained for the existing hold-exit state tests.
+    pub fn hold_exit(&self) -> Option<f32> {
+        self.exit_status_view().map(|view| view.progress)
     }
 
     pub fn link_reload_done(&mut self) {
@@ -15074,7 +15136,12 @@ impl App {
                 }
                 Action::Eject => self.eject(),
                 Action::QuickMenu => {
-                    self.utility=Some((0,0));
+                    // Buffer the menu until MENU comes back up. A completed
+                    // hold turns into Eject in the gesture layer and never
+                    // reaches this arm with a release, so no menu page flashes
+                    // on the way out. `track_hold_exit` commits the tap (or
+                    // clears it on Eject) before phase dispatch.
+                    self.pending_game_menu = true;
                 }
                 Action::GameMenu => self.game_menu_shortcut(),
                 Action::Polaroids => self.open_polaroids(),
@@ -20530,6 +20597,17 @@ impl App {
     }
 
     fn timers(&mut self) {
+        // Neither a buffered tap nor the completed-hold status may outlive the
+        // game screen. `Ejecting` is the one non-playing phase that still owns
+        // the full status bar until the shelf or cabinet returns.
+        if !matches!(
+            self.phase,
+            Phase::Playing { .. } | Phase::Ejecting { .. }
+        ) {
+            self.pending_game_menu = false;
+            self.hold_exit = None;
+            self.exit_hold_committed = false;
+        }
         self.poll_follow_ask();
         self.poll_link_ask();
         self.play_hold();
@@ -28888,9 +28966,9 @@ impl App {
         self.hud.toast_visible(now) || self.hud.visible(now)
     }
 
-    /// Layout of the top notification stack.  Every notification/HUD row shares
-    /// the same top area; the priority order is alarm, notice/achievement,
-    /// toast, then the volume/brightness/rewind bar.
+    /// Layout of the top notification stack. Every notification/HUD row shares
+    /// the same top area; the priority order is alarm, notice/achievement, the
+    /// in-game exit status, toast, then the volume/brightness/rewind bar.
     fn top_stack(&self) -> TopStack {
         let now = self.now();
         let mut y = slot_ui::TOAST_TOP;
@@ -28902,6 +28980,10 @@ impl App {
         if self.notice_view().is_some() {
             stack.notice = Some(y);
             y += slot_ui::notice::NOTICE_H + TOP_STACK_GAP;
+        }
+        if self.exit_status_view().is_some() {
+            stack.exit_status = Some(y);
+            y += slot_ui::EXIT_STATUS_H as f32 + TOP_STACK_GAP;
         }
         if self.hud.toast_view(now).is_some() || self.sync_small_active() {
             stack.toast = Some(y);
@@ -28918,6 +29000,11 @@ impl App {
         self.top_stack().notice
     }
 
+    /// Top edge of the in-game exit status in the shared notification stack.
+    pub fn exit_status_top(&self) -> Option<f32> {
+        self.top_stack().exit_status
+    }
+
     /// Top edge of the transient toast, when one is on screen.
     pub fn toast_top(&self) -> Option<f32> {
         self.top_stack().toast
@@ -28930,6 +29017,7 @@ impl App {
         let stack = self.top_stack();
         stack.alarm.is_some()
             || stack.notice.is_some()
+            || stack.exit_status.is_some()
             || stack.toast.is_some()
             || stack.bar.is_some()
     }
@@ -37889,6 +37977,49 @@ mod notification_stack_tests {
         assert_eq!(app.toast_top(), Some(slot_ui::TOAST_TOP));
         assert_eq!(app.notice_top(), None);
         assert!(app.top_notification_up());
+    }
+
+    #[test]
+    fn the_exit_status_takes_its_own_row_above_a_toast() {
+        let mut app = App::new(Vec::new());
+        app.phase = Phase::Playing {
+            cart: "Emerald".to_string(),
+        };
+        let now = app.now();
+        app.hud.toast(Toast::StateSaved, now);
+        app.apply_at(Action::QuickMenu, 1_000);
+        app.clock = 1_350.0;
+        let status = app.exit_status_view().expect("exit status did not appear");
+        assert!((status.alpha - 0.5).abs() < 0.03);
+
+        let exit_y = slot_ui::TOAST_TOP;
+        let toast_y = exit_y + slot_ui::EXIT_STATUS_H as f32 + 8.0;
+        assert_eq!(app.exit_status_top(), Some(exit_y));
+        assert_eq!(app.toast_top(), Some(toast_y));
+        assert!(app.top_notification_up());
+
+        app.apply_at(Action::MenuUp, 1_360);
+        assert!(app.utility_is_game_menu());
+        assert_eq!(app.exit_status_top(), None);
+        assert_eq!(app.toast_top(), Some(slot_ui::TOAST_TOP));
+    }
+
+    #[test]
+    fn a_menu_shortcut_taking_over_the_press_cancels_the_pending_game_menu() {
+        let mut app = App::new(Vec::new());
+        app.phase = Phase::Playing {
+            cart: "Emerald".to_string(),
+        };
+        app.apply_at(Action::QuickMenu, 1_000);
+        app.clock = 1_350.0;
+        assert!(app.exit_status_view().is_some());
+
+        app.dismiss_in_game_menu();
+        assert_eq!(app.exit_status_view(), None);
+        app.apply_at(Action::MenuUp, 1_360);
+        assert_eq!(app.utility_text(), None, "the shortcut released into a stale game menu");
+        app.update(1.0);
+        assert_eq!(app.utility_text(), None, "the cancelled press armed a delayed menu");
     }
 
     #[test]

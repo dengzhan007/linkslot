@@ -196,8 +196,10 @@ pub struct Frontend {
     guide_tex: Option<TexId>,
     /// Title, block index, first visible line and scroll range of the face.
     guide_shown: Option<(String, usize, usize, usize)>,
-    /// The hold-to-leave card, built once: only the bar over it moves.
-    hold_tex: Option<TexId>,
+    /// The top-stack exit status plate, cached per language; only its slim
+    /// accent fill is painted per frame.
+    exit_status_tex: Option<TexId>,
+    exit_status_lang: Option<slot_i18n::Language>,
     nav_title: Option<TexId>,
     nav_title_shown: String,
     shelf_title_tex: Option<TexId>,
@@ -503,7 +505,8 @@ impl Frontend {
             freeze_signature: 0, freeze_frames: 0, freeze_logged: false, source_hash: 0, utility_shown: None,
             notice_tex: None, notice_shown: None,
             guide_tex: None, guide_shown: None,
-            hold_tex: None,
+            exit_status_tex: None,
+            exit_status_lang: None,
             nav_title: None, nav_title_shown: String::new(),
             shelf_title_tex: None, shelf_title_shown: None,
             quick_special_open: false, quick_special_key: None,
@@ -1133,7 +1136,8 @@ impl Frontend {
         self.notice_shown = None;
         drop_tex(compositor, &mut self.guide_tex);
         self.guide_shown = None;
-        drop_tex(compositor, &mut self.hold_tex);
+        drop_tex(compositor, &mut self.exit_status_tex);
+        self.exit_status_lang = None;
         drop_tex(compositor, &mut self.nav_title);
         self.nav_title_shown.clear();
         drop_tex(compositor, &mut self.shelf_title_tex);
@@ -4233,35 +4237,42 @@ impl Frontend {
             }
         }
         self.draw_guide(compositor);
-        // The exit prompt sits over the menu it was opened from. Only the bar
-        // is per-frame: the card behind it is one texture for the whole session.
-        if let Some(progress) = self.session.app().hold_exit() {
-            if self.hold_tex.is_none() {
-                upload(
-                    compositor,
-                    &mut self.hold_tex,
-                    slot_ui::navigation::hold_card(lang),
-                );
-            }
-            if let Some(tex) = self.hold_tex {
-                self.draws.push(Draw::Tex {
-                    x: 0.0,
-                    y: 0.0,
-                    w: slot_ui::out_w() as f32,
-                    h: slot_ui::out_h() as f32,
-                    tex,
-                    alpha: 1.0,
-                });
-                let [bx, by, bw, bh] = slot_ui::navigation::HOLD_BAR;
-                let filled = bw * progress.clamp(0.0, 1.0);
-                if filled > 0.0 {
-                    self.draws.push(Draw::Rect {
-                        x: bx,
-                        y: by,
-                        w: filled,
-                        h: bh,
-                        colour: slot_ui::navigation::hold_fill(),
+        // The long-MENU status lives in the top notification stack, directly
+        // over the game; the chip never opens a menu underneath. Only the
+        // slim fill is per-frame, while its plate and track are cached.
+        if let Some(status) = self.session.app().exit_status_view() {
+            if let Some(top) = self.session.app().exit_status_top() {
+                if self.exit_status_lang != Some(lang) || self.exit_status_tex.is_none() {
+                    upload(
+                        compositor,
+                        &mut self.exit_status_tex,
+                        slot_ui::exit_status_face(lang),
+                    );
+                    self.exit_status_lang = Some(lang);
+                }
+                if let Some(tex) = self.exit_status_tex {
+                    let (x, _, w, h) = slot_ui::exit_status_rect();
+                    self.draws.push(Draw::Tex {
+                        x,
+                        y: top,
+                        w,
+                        h,
+                        tex,
+                        alpha: status.alpha,
                     });
+                    let [bx, by, bw, bh] = slot_ui::EXIT_STATUS_BAR;
+                    let filled = bw * status.progress.clamp(0.0, 1.0);
+                    if filled > 0.0 {
+                        let mut colour = slot_ui::exit_status_fill();
+                        colour[3] *= status.alpha;
+                        self.draws.push(Draw::Rect {
+                            x: x + bx,
+                            y: top + by,
+                            w: filled,
+                            h: bh,
+                            colour,
+                        });
+                    }
                 }
             }
         }

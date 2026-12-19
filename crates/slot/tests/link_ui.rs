@@ -1902,6 +1902,7 @@ fn a_session_is_not_declared_silent_just_because_the_device_booted_first() {
 fn a_tap_on_restart_in_the_game_opens_the_same_cart_again() {
     let (mut s, _d, mut now) = session_playing_on_gpsp();
     s.app_mut().apply(Action::QuickMenu);
+    s.app_mut().apply(Action::MenuUp);
     for _ in 0..4 {
         s.app_mut().apply(Action::GbaDown(Btn::Down));
     }
@@ -1939,6 +1940,7 @@ fn a_tap_on_restart_in_the_game_opens_the_same_cart_again() {
 fn restarting_in_place_reopens_the_same_cart_without_the_shelf() {
     let (mut s, _d, mut now) = session_playing_on_gpsp();
     s.app_mut().apply(Action::QuickMenu);
+    s.app_mut().apply(Action::MenuUp);
     for _ in 0..4 {
         s.app_mut().apply(Action::GbaDown(Btn::Down));
     }

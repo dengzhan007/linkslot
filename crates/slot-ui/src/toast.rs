@@ -522,6 +522,67 @@ pub fn toast_face(toast: Toast, lang: Language) -> CartFace {
     }
 }
 
+/// Top-stack notification shown while MENU is held in a running game. It uses
+/// the ordinary notification plate, but carries only one centered status line:
+/// no rule, badge, title or hint. The slim progress track is baked in; the
+/// caller paints its accent-coloured fill at frame rate.
+pub const EXIT_STATUS_W: u32 = TOAST_W + 2 * TOAST_PAD;
+pub const EXIT_STATUS_H: u32 = TOAST_H + 2 * TOAST_PAD;
+/// Fill area relative to the notification face: `[x, y, w, h]`.
+pub const EXIT_STATUS_BAR: [f32; 4] = [18.0, 31.0, 342.0, 4.0];
+
+pub fn exit_status_rect() -> (f32, f32, f32, f32) {
+    (
+        (out_w() as f32 - EXIT_STATUS_W as f32) / 2.0,
+        TOAST_TOP,
+        EXIT_STATUS_W as f32,
+        EXIT_STATUS_H as f32,
+    )
+}
+
+pub fn exit_status_fill() -> [f32; 4] {
+    let accent = sw::accent();
+    [
+        accent[0] as f32 / 255.0,
+        accent[1] as f32 / 255.0,
+        accent[2] as f32 / 255.0,
+        1.0,
+    ]
+}
+
+pub fn exit_status_face(lang: Language) -> UndoFace {
+    let mut face = tone_plate(EXIT_STATUS_W, EXIT_STATUS_H, ToastTone::Info);
+    if let Some(font) = text::label_font() {
+        let text_w = EXIT_STATUS_W - 36;
+        let layout = text::fit(
+            font,
+            slot_i18n::t(lang, "device.quick.nav.exit_status"),
+            text_w as f32,
+            1,
+            TOAST_PX,
+            TOAST_MIN_PX,
+        );
+        let mut title = UndoFace {
+            rgba: vec![0u8; (text_w * 26 * 4) as usize],
+            w: text_w,
+            h: 26,
+        };
+        text::draw_centred(&mut title.rgba, text_w, 26, &layout, HUD_INK);
+        blit_face(&mut face, &title, 18, 3);
+    }
+    let [bx, by, bw, bh] = EXIT_STATUS_BAR;
+    sw::fill_round(
+        &mut face,
+        bx,
+        by,
+        bw,
+        bh,
+        bh / 2.0,
+        sw::surface_border(),
+    );
+    face
+}
+
 /// A sync result on the small 378x40 notification shell: the same card as the
 /// transient toasts.  A finished sync is a success, so it gets the green rule
 /// and the filled check exactly like a saved state does.

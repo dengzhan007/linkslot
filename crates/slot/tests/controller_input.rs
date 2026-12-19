@@ -295,8 +295,14 @@ fn p2_is_a_game_player_and_not_the_system_player() {
     assert!(matches!(session.app().phase(), Phase::Playing { .. }));
     session.feed_source_events([up(PAD_B, Btn::Select)], 72);
 
-    // P1's MENU still opens the system menu.
+    // P1's MENU is buffered while held and still opens the system menu when a
+    // tap is released before the one-second eject hold.
     session.feed_source_events([down(PAD_A, Btn::Menu)], 80);
+    assert!(
+        !session.app().utility_is_game_menu(),
+        "P1's MENU opened the in-game menu before release"
+    );
+    session.feed_source_events([up(PAD_A, Btn::Menu)], 88);
     assert!(
         session.app().utility_is_game_menu(),
         "P1's MENU stopped opening the in-game menu"

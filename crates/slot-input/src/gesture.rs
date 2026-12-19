@@ -35,9 +35,9 @@ pub enum Action {
     VolumeUp,
     VolumeDown,
     QuickMenu,
-    /// The MENU press that opened the menu came back up before it became the
-    /// hold. Only the hold-to-leave prompt listens to this: it is how a hold
-    /// gets cancelled.
+    /// A plain MENU press came back up before it became the hold. The app uses
+    /// this to cancel the exit status and commit the deferred in-game menu on
+    /// release; screens that answer on the press simply ignore it.
     MenuUp,
     GameMenu,
     MuteToggle,
@@ -325,14 +325,11 @@ impl Gestures {
         }
         self.menu_down_at = Some(now);
         self.menu_eject_fired = false;
-        // The menu opens on the press, not on the release.
-        //
-        // Release-gated it felt unresponsive twice over: nothing happened while
-        // the button was down, and a press that outlived the old 250 ms tap
-        // window was dropped outright. There is no third thing a MENU press can
-        // mean, so the screen answers at once and the hold is left to the eject
-        // timer (whose progress the app draws, so a long press is a visible and
-        // cancellable exit rather than a silent one).
+        // Emit the menu intent on the press. Shelf and overlay screens still
+        // answer immediately; only a running game defers it until release so
+        // the same press can become a hold-to-exit without flashing a menu.
+        // Every release short of the hold still opens the menu, including the
+        // band beyond the old 250 ms tap window.
         vec![Action::QuickMenu]
     }
 
@@ -340,9 +337,9 @@ impl Gestures {
         if self.menu_down_at.take().is_none() {
             return Vec::new();
         }
-        // The press already opened the menu; releasing it either cancels the
-        // hold that was running (the app's exit prompt) or does nothing at all
-        // when the hold already finished.
+        // Releasing before the hold cancels its exit status and lets the app
+        // commit a deferred in-game menu. Release after a completed hold is
+        // silent because the gesture already ejected.
         match std::mem::take(&mut self.menu_eject_fired) {
             true => Vec::new(),
             false => vec![Action::MenuUp],
