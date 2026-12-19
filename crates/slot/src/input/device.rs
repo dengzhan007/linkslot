@@ -1,7 +1,8 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -12,8 +13,8 @@ use slot_input::{
 
 use super::evdev::{
     abs_info_raw, axis_ordinal, decode, device_name, node_axis_map, node_identity, node_map,
-    normalize_analog, pick_devices, to_raw_map, AxisMap, Ev, Hat, PadMap, Triggers, EVENT_BYTES,
-    EV_ABS, EV_KEY, EV_SYN,
+    normalize_analog, pick_devices, to_raw_map, AxisMap, Ev, Hat, NodeIdentity, PadMap, Triggers,
+    EVENT_BYTES, EV_ABS, EV_KEY, EV_SYN,
 };
 use super::trace;
 
@@ -62,6 +63,54 @@ impl SourceTracker {
     }
 }
 
+/// What identifies the kernel input device currently sitting behind an
+/// `eventN` path.
+///
+/// The path alone is not an identity: when Bluetooth reconnects, the kernel
+/// can hand the same `eventN` to another pad, and a stale node can linger
+/// until sysfs notices it is gone.  The sysfs target, device number and
+/// stable source key together tell a live replacement from the same dead node.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NodeFingerprint {
+    rdev: Option<u64>,
+    sys_device: Option<PathBuf>,
+    source: String,
+}
+
+#[derive(Clone, Debug)]
+struct KnownNode {
+    fingerprint: NodeFingerprint,
+    token: u64,
+}
+
+fn node_fingerprint(sys: &Path, node: &Path, identity: &NodeIdentity) -> NodeFingerprint {
+    let sys_device = node
+        .file_name()
+        .and_then(|name| std::fs::canonicalize(sys.join(name).join("device")).ok());
+    NodeFingerprint {
+        rdev: node_rdev(node),
+        sys_device,
+        source: identity.source().to_string(),
+    }
+}
+
+#[cfg(unix)]
+fn node_rdev(node: &Path) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(node).ok().map(|meta| meta.rdev())
+}
+
+#[cfg(not(unix))]
+fn node_rdev(_node: &Path) -> Option<u64> {
+    None
+}
+
+/// Linux `ENODEV`.  Kept as the literal so the zombie-node tests also cover
+/// this branch on hosts without real evdev nodes.
+fn is_enodev(err: &std::io::Error) -> bool {
+    err.raw_os_error() == Some(19)
+}
+
 pub struct DeviceInput {
     pending: Arc<Mutex<Vec<SourceEvent>>>,
     hall: Option<PathBuf>,
@@ -70,7 +119,10 @@ pub struct DeviceInput {
     dev: PathBuf,
     sys: PathBuf,
     trace: Option<Arc<Trace>>,
-    known: Arc<Mutex<HashSet<PathBuf>>>,
+    /// Nodes currently owned by a reader thread, or remembered as dead
+    /// (`ENODEV`) zombies so the one-second scan does not keep retrying them.
+    known: Arc<Mutex<HashMap<PathBuf, KnownNode>>>,
+    next_token: AtomicU64,
     sources: Arc<Mutex<SourceTracker>>,
     /// Connected source metadata, independent of the one-shot `Connected`
     /// events in `pending`. Host desktop polling consumes those events before
@@ -91,7 +143,13 @@ impl DeviceInput {
     }
 
     fn open_traced(dev: &Path, sys: &Path, trace: Option<Arc<Trace>>) -> Self {
-        let input = DeviceInput {
+        let input = DeviceInput::new(dev, sys, trace);
+        input.scan();
+        input
+    }
+
+    fn new(dev: &Path, sys: &Path, trace: Option<Arc<Trace>>) -> Self {
+        DeviceInput {
             pending: Arc::new(Mutex::new(Vec::new())),
             hall: find_hall(Path::new(PSY)),
             lid_shut: None,
@@ -99,27 +157,75 @@ impl DeviceInput {
             dev: dev.to_path_buf(),
             sys: sys.to_path_buf(),
             trace,
-            known: Arc::new(Mutex::new(HashSet::new())),
+            known: Arc::new(Mutex::new(HashMap::new())),
+            next_token: AtomicU64::new(1),
             sources: Arc::new(Mutex::new(SourceTracker::default())),
             catalog: Arc::new(Mutex::new(HashMap::new())),
             next_scan: 0,
-        };
-        input.scan();
-        input
+        }
     }
 
     /// Open any node that appeared since the last scan.  Bluetooth pads only
     /// create their evdev node after the connection succeeds, which can be
     /// minutes after boot.
     fn scan(&self) {
+        self.scan_with(
+            |node| File::open(node),
+            |node| node_identity(&self.sys, node),
+        );
+    }
+
+    fn scan_with<O, I>(&self, mut open: O, mut identity_of: I)
+    where
+        O: FnMut(&Path) -> std::io::Result<File>,
+        I: FnMut(&Path) -> NodeIdentity,
+    {
         for node in pick_devices(&self.dev, &self.sys) {
+            let identity = identity_of(&node);
+            let fingerprint = node_fingerprint(&self.sys, &node, &identity);
+            let token = self.next_token.fetch_add(1, Ordering::Relaxed);
             {
                 let mut known = self.known.lock().unwrap_or_else(|e| e.into_inner());
-                if !known.insert(node.clone()) {
+                if known
+                    .get(&node)
+                    .is_some_and(|entry| entry.fingerprint == fingerprint)
+                {
                     continue;
                 }
+                known.insert(
+                    node.clone(),
+                    KnownNode {
+                        fingerprint: fingerprint.clone(),
+                        token,
+                    },
+                );
             }
-            let identity = node_identity(&self.sys, &node);
+
+            // Open before publishing anything: a dead node that fails here
+            // must never appear in the catalog or as a Connected event.
+            let file = match open(&node) {
+                Ok(file) => file,
+                Err(e) => {
+                    self.open_failed(&node, token, &fingerprint, &e, &mut identity_of);
+                    continue;
+                }
+            };
+
+            // The kernel can recycle eventN while we were opening it.  Only
+            // publish the source if sysfs still describes the same pad and
+            // the same node instance after the open.
+            let identity_after = identity_of(&node);
+            let fingerprint_after = node_fingerprint(&self.sys, &node, &identity_after);
+            if fingerprint_after != fingerprint || identity_after.source() != identity.source() {
+                eprintln!(
+                    "slot: input {}: node identity changed while opening; retrying",
+                    node.display()
+                );
+                drop(file);
+                self.release_known(&node, token);
+                continue;
+            }
+
             let source = identity.source();
             let info = identity.source_info();
             let first = self
@@ -159,16 +265,19 @@ impl DeviceInput {
                 .spawn(move || {
                     read_node(
                         &path,
+                        file,
                         &thread_source,
                         &queue,
                         trace.as_deref(),
                         map,
                         axis_map,
                     );
-                    known
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .remove(&path);
+                    {
+                        let mut known = known.lock().unwrap_or_else(|e| e.into_inner());
+                        if known.get(&path).is_some_and(|entry| entry.token == token) {
+                            known.remove(&path);
+                        }
+                    }
                     let last = sources
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
@@ -186,10 +295,7 @@ impl DeviceInput {
                 });
             if let Err(e) = spawned {
                 eprintln!("slot: input {name}: {e}");
-                self.known
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&node);
+                self.release_known(&node, token);
                 if self
                     .sources
                     .lock()
@@ -206,6 +312,34 @@ impl DeviceInput {
                         .push(SourceEvent::Disconnected(source));
                 }
             }
+        }
+    }
+
+    fn open_failed<I>(
+        &self,
+        node: &Path,
+        token: u64,
+        before: &NodeFingerprint,
+        err: &std::io::Error,
+        identity_of: &mut I,
+    ) where
+        I: FnMut(&Path) -> NodeIdentity,
+    {
+        eprintln!("slot: input {}: {err}", node.display());
+        let identity_after = identity_of(node);
+        let fingerprint_after = node_fingerprint(&self.sys, node, &identity_after);
+        if is_enodev(err) && fingerprint_after == *before {
+            // A real dead node: keep the known entry so future scans skip it
+            // until its sysfs device or device number changes.
+            return;
+        }
+        self.release_known(node, token);
+    }
+
+    fn release_known(&self, node: &Path, token: u64) {
+        let mut known = self.known.lock().unwrap_or_else(|e| e.into_inner());
+        if known.get(node).is_some_and(|entry| entry.token == token) {
+            known.remove(node);
         }
     }
 }
@@ -310,6 +444,7 @@ fn set_dpad(out: &mut Vec<RawEvent>, active: &mut bool, want: bool, btn: Btn) {
 
 fn read_node(
     node: &Path,
+    mut file: File,
     source: &SourceId,
     queue: &Mutex<Vec<SourceEvent>>,
     trace: Option<&Trace>,
@@ -323,13 +458,6 @@ fn read_node(
     let mut hat = Hat::default();
     let mut triggers = Triggers::default();
     let mut stick_dpad = StickDpad::default();
-    let mut file = match File::open(node) {
-        Ok(f) => f,
-        Err(e) => {
-            eprintln!("slot: input {}: {e}", node.display());
-            return;
-        }
-    };
     let analog_info = [
         axis_map
             .raw_for(AnalogAxis::LeftX)
@@ -636,6 +764,216 @@ mod tests {
                 .feed(AnalogAxis::RightX, normalize_analog(4096, info))
                 .is_empty(),
             "the right stick must not add a second D-pad direction"
+        );
+    }
+
+    fn write_file(path: &Path, body: &str) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, body).unwrap();
+    }
+
+    fn write_pad_attrs(device: &Path, uniq: &str) {
+        write_file(&device.join("name"), "Xbox Wireless Controller\n");
+        write_file(&device.join("uniq"), uniq);
+        write_file(&device.join("phys"), "cc:98:8b:11:22:33\n");
+        write_file(&device.join("id/vendor"), "045e\n");
+        write_file(&device.join("id/product"), "0b13\n");
+        // BTN_SOUTH / 0x130 in the kernel's capability bitmap layout.
+        write_file(&device.join("capabilities/key"), "1000000000000 0 0 0 0\n");
+        write_file(&device.join("capabilities/abs"), "0\n");
+    }
+
+    fn external_pad_fixture(uniq: &str) -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let d = tempfile::tempdir().unwrap();
+        let dev = d.path().join("dev/input");
+        let sys = d.path().join("sys/class/input");
+        write_file(&dev.join("event4"), "");
+        write_pad_attrs(&sys.join("event4/device"), uniq);
+        (d, dev, sys)
+    }
+
+    fn queued(input: &DeviceInput) -> Vec<SourceEvent> {
+        std::mem::take(&mut *input.pending.lock().unwrap())
+    }
+
+    #[test]
+    fn a_failed_open_never_advertises_the_source() {
+        let (_d, dev, sys) = external_pad_fixture("b1:3b:a9:be:7b:4a\n");
+        let input = DeviceInput::new(&dev, &sys, None);
+        let node = dev.join("event4");
+        let source = node_identity(&sys, &node).source();
+        let mut opens = 0;
+
+        input.scan_with(
+            |_| {
+                opens += 1;
+                Err(std::io::Error::from_raw_os_error(5))
+            },
+            |node| node_identity(&sys, node),
+        );
+        assert_eq!(opens, 1);
+        assert!(queued(&input).is_empty(), "a failed open emitted Connected");
+        assert!(
+            input.known_sources().is_empty(),
+            "a failed open entered the controller catalog"
+        );
+        assert!(!input.sources.lock().unwrap().live(&source));
+
+        // A non-ENODEV error is retried on the next scan instead of being
+        // permanently remembered as a zombie.
+        input.scan_with(
+            |_| {
+                opens += 1;
+                Err(std::io::Error::from_raw_os_error(5))
+            },
+            |node| node_identity(&sys, node),
+        );
+        assert_eq!(opens, 2);
+        assert!(queued(&input).is_empty());
+    }
+
+    #[test]
+    fn a_zombie_node_is_retried_only_after_its_fingerprint_changes() {
+        let (_d, dev, sys) = external_pad_fixture("b1:3b:a9:be:7b:4a\n");
+        let input = DeviceInput::new(&dev, &sys, None);
+        let mut opens = 0;
+
+        // First open discovers a dead node and remembers its fingerprint.
+        input.scan_with(
+            |_| {
+                opens += 1;
+                Err(std::io::Error::from_raw_os_error(19))
+            },
+            |node| node_identity(&sys, node),
+        );
+        assert_eq!(opens, 1);
+        assert!(queued(&input).is_empty());
+        assert!(input.known_sources().is_empty());
+
+        // Same eventN, same sysfs device and same MAC: do not retry or report
+        // it as a new controller every second.
+        input.scan_with(
+            |_| {
+                opens += 1;
+                Err(std::io::Error::from_raw_os_error(19))
+            },
+            |node| node_identity(&sys, node),
+        );
+        assert_eq!(opens, 1, "the zombie node was retried on every scan");
+        assert!(queued(&input).is_empty());
+
+        // The kernel reused event4 for another pad: the fingerprint changes,
+        // so the new device gets one fresh attempt.
+        write_file(&sys.join("event4/device/uniq"), "eb:f8:1c:43:3d:7f\n");
+        input.scan_with(
+            |_| {
+                opens += 1;
+                Err(std::io::Error::from_raw_os_error(19))
+            },
+            |node| node_identity(&sys, node),
+        );
+        assert_eq!(opens, 2);
+    }
+
+    #[test]
+    fn a_node_that_changes_identity_while_opening_is_not_registered_to_the_old_source() {
+        let (_d, dev, sys) = external_pad_fixture("b1:3b:a9:be:7b:4a\n");
+        let input = DeviceInput::new(&dev, &sys, None);
+        let node = dev.join("event4");
+        let old_source = node_identity(&sys, &node).source();
+        let new_source = SourceId::external("bt:eb:f8:1c:43:3d:7f");
+        let mut opens = 0;
+
+        input.scan_with(
+            |node| {
+                opens += 1;
+                let file = File::open(node)?;
+                // Simulate eventN being recycled between the identity read
+                // and the successful open of the old node.
+                write_file(&sys.join("event4/device/uniq"), "eb:f8:1c:43:3d:7f\n");
+                Ok(file)
+            },
+            |node| node_identity(&sys, node),
+        );
+        assert_eq!(opens, 1);
+        assert!(queued(&input).is_empty());
+        assert!(input.known_sources().is_empty());
+        assert!(!input.sources.lock().unwrap().live(&old_source));
+        assert!(!input.sources.lock().unwrap().live(&new_source));
+
+        // The mismatched attempt also released the known entry, so the next
+        // scan tries the node again under its new identity.
+        input.scan_with(
+            |_| {
+                opens += 1;
+                Err(std::io::Error::from_raw_os_error(19))
+            },
+            |node| node_identity(&sys, node),
+        );
+        assert_eq!(opens, 2, "the rejected node stayed in known");
+    }
+
+    #[test]
+    fn a_stale_reader_cannot_forget_a_newer_owner_of_the_same_event_node() {
+        let d = tempfile::tempdir().unwrap();
+        let dev = d.path().join("dev/input");
+        let sys = d.path().join("sys/class/input");
+        let input = DeviceInput::new(&dev, &sys, None);
+        let node = dev.join("event4");
+        let fingerprint = NodeFingerprint {
+            rdev: Some(42),
+            sys_device: None,
+            source: "bt:b1:3b:a9:be:7b:4a".to_string(),
+        };
+        input.known.lock().unwrap().insert(
+            node.clone(),
+            KnownNode {
+                fingerprint,
+                token: 2,
+            },
+        );
+
+        input.release_known(&node, 1);
+        assert!(
+            input.known.lock().unwrap().contains_key(&node),
+            "the old reader removed the new registration for the reused eventN"
+        );
+        input.release_known(&node, 2);
+        assert!(!input.known.lock().unwrap().contains_key(&node));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_sysfs_target_changes_the_node_fingerprint() {
+        use std::os::unix::fs::symlink;
+
+        let (d, dev, sys) = external_pad_fixture("b1:3b:a9:be:7b:4a\n");
+        let device = sys.join("event4/device");
+        let old = d.path().join("input20");
+        let new = d.path().join("input21");
+        std::fs::rename(&device, &old).unwrap();
+        write_pad_attrs(&new, "b1:3b:a9:be:7b:4a\n");
+
+        symlink(&old, &device).unwrap();
+        let node = dev.join("event4");
+        let old_id = node_identity(&sys, &node);
+        let old_fp = node_fingerprint(&sys, &node, &old_id);
+
+        std::fs::remove_file(&device).unwrap();
+        symlink(&new, &device).unwrap();
+        let new_id = node_identity(&sys, &node);
+        let new_fp = node_fingerprint(&sys, &node, &new_id);
+
+        assert_eq!(
+            old_id.source(),
+            new_id.source(),
+            "the same MAC should keep the same controller source"
+        );
+        assert_ne!(
+            old_fp, new_fp,
+            "a new sysfs input device behind the same eventN must look different"
         );
     }
 }
