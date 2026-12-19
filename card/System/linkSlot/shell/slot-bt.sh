@@ -26,7 +26,7 @@
 #   AGS_DBUS_DAEMON / AGS_VENDOR_BT / AGS_HCI_PATH / AGS_DBUS_SOCKET
 #   AGS_BT_LOCK / AGS_BT_LOCK_WAIT / AGS_BT_LOG / AGS_BT_ALIAS
 #   AGS_BT_ALSA_HOME / AGS_BT_BLUEALSA_PID / AGS_BT_SCAN_WAIT / AGS_BT_SCAN_MAX
-#   AGS_BT_PAIR_WAIT / AGS_HCICONFIG / AGS_KILLALL / AGS_AMIXER
+#   AGS_BT_PAIR_WAIT / AGS_BT_CONNECT_TIMEOUT / AGS_HCICONFIG / AGS_KILLALL / AGS_AMIXER
 set -u
 
 SCRIPT_DIR=$(dirname "$0")
@@ -73,12 +73,14 @@ MGMT_MARK="${AGS_BT_MGMT_MARK:-/run/slot-bt-mgmt-ok}"
 SCAN_WAIT="${AGS_BT_SCAN_WAIT:-15}"
 SCAN_MAX="${AGS_BT_SCAN_MAX:-64}"
 PAIR_WAIT="${AGS_BT_PAIR_WAIT:-8}"
+CONNECT_TIMEOUT="${AGS_BT_CONNECT_TIMEOUT:-10}"
 HIDRAW_SYS="${AGS_HIDRAW_SYS:-/sys/class/hidraw}"
 HIDRAW_DEV="${AGS_HIDRAW_DEV:-/dev}"
 
 case "$SCAN_WAIT" in '' | *[!0-9]*) SCAN_WAIT=15 ;; esac
 case "$SCAN_MAX" in '' | *[!0-9]*) SCAN_MAX=64 ;; esac
 case "$PAIR_WAIT" in '' | *[!0-9]*) PAIR_WAIT=8 ;; esac
+case "$CONNECT_TIMEOUT" in '' | *[!0-9]*) CONNECT_TIMEOUT=10 ;; esac
 
 MAC_PATTERN='^\([0-9A-Fa-f][0-9A-Fa-f]:\)\{5\}[0-9A-Fa-f][0-9A-Fa-f]$'
 
@@ -793,10 +795,14 @@ do_pair() {
 		{
 			printf 'pairable on\n'
 			printf 'agent NoInputNoOutput\n'
+			# 注册 agent 是异步 D-Bus 调用；不等它落定就发 default-agent，
+			# bluetoothctl 会先报 "No agent is registered"。
+			sleep_short
 			printf 'default-agent\n'
 			sleep_short
 			printf 'scan on\n'
 			sleep 1 2>/dev/null || sleep_short
+			printf 'pairable on\n'
 			printf 'trust %s\n' "$mac"
 			printf 'pair %s\n' "$mac"
 			sleep 1 2>/dev/null || sleep_short
@@ -811,10 +817,14 @@ do_pair() {
 		{
 			printf 'pairable on\n'
 			printf 'agent NoInputNoOutput\n'
+			# 注册 agent 是异步 D-Bus 调用；不等它落定就发 default-agent，
+			# bluetoothctl 会先报 "No agent is registered"。
+			sleep_short
 			printf 'default-agent\n'
 			sleep_short
 			printf 'scan on\n'
 			sleep 1 2>/dev/null || sleep_short
+			printf 'pairable on\n'
 			printf 'trust %s\n' "$mac"
 			printf 'pair %s\n' "$mac"
 			sleep 1 2>/dev/null || sleep_short
@@ -871,11 +881,26 @@ do_connect() {
 	diag_device "$mac"
 	btctl trust "$mac" >/dev/null 2>&1 || true
 	connect_out="/tmp/slot-bt-connect.$$"
-	rc=0
-	btctl_long 20 connect "$mac" >"$connect_out" 2>&1 || rc=$?
-	log "connect: $mac rc=$rc"
-	debug_file "$connect_out" "connect"
-	if btctl info "$mac" 2>/dev/null | grep -q 'Connected: yes'; then
+	connected=0
+	attempt=0
+	# BlueZ 偶尔会返回 rc=0 却没有真正连上（connect: Attempting... 后
+	# Connected 仍是 no）。每次最多等 CONNECT_TIMEOUT 秒并自动重试一次，
+	# 两次预算仍落在 Rust 侧 25 秒任务超时之内。
+	while [ "$attempt" -lt 2 ]; do
+		attempt=$((attempt + 1))
+		rc=0
+		btctl_long "$CONNECT_TIMEOUT" connect "$mac" >"$connect_out" 2>&1 || rc=$?
+		log "connect: $mac attempt=$attempt rc=$rc"
+		debug_file "$connect_out" "connect"
+		if btctl info "$mac" 2>/dev/null | grep -q 'Connected: yes'; then
+			connected=1
+			break
+		fi
+		if [ "$attempt" -lt 2 ]; then
+			sleep_short
+		fi
+	done
+	if [ "$connected" = 1 ]; then
 		log "connect: $mac connected"
 		diag_hid
 		sleep_short

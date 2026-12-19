@@ -142,6 +142,11 @@ trust)
 	printf 'trust succeeded\n'
 	;;
 connect)
+	if [ "${FAKE_CONNECT_SILENT_ONCE:-0}" = 1 ] && [ ! -e "$S/connect-silent-once" ]; then
+		: >"$S/connect-silent-once"
+		printf 'Attempting to connect to %s\n' "${2:-}"
+		exit 0
+	fi
 	add "${2:-}" connected
 	printf 'Connection successful\n'
 	;;
@@ -283,6 +288,7 @@ bt() {
 	AGS_BT_BLUEALSA_LOG="$TMP/state/bluealsa.log" \
 	AGS_BT_SCAN_WAIT=1 \
 	AGS_BT_PAIR_WAIT=1 \
+	AGS_BT_CONNECT_TIMEOUT=2 \
 	AGS_HCICONFIG="$TMP/bin/hciconfig" \
 	AGS_KILLALL="$TMP/bin/killall" \
 	AGS_AMIXER="$TMP/bin/amixer" \
@@ -365,6 +371,15 @@ out=$(bt connect "$headset" 2>/dev/null || true)
 expect_contains "connect succeeds" "connected=1" "$out"
 out=$(bt status 2>/dev/null || true)
 expect_contains "status shows connected + a2dp" "dev=$headset|Test Headset|audio|1|1|1" "$out"
+
+# 6b. A connect that returns rc=0 without bringing the link up is retried once.
+reset_state
+: >"$TMP/state/hci0"
+bt start >/dev/null 2>&1 || true
+out=$(FAKE_CONNECT_SILENT_ONCE=1 bt connect "$headset" 2>/dev/null || true)
+expect_contains "connect retries after a silent no-op" "connected=1" "$out"
+[ -f "$TMP/state/bt/connect-silent-once" ] && pass "first connect was a silent no-op" || fail "silent connect marker missing"
+grep -q 'connect: .* attempt=2 rc=' "$TMP/state/bluetooth.log" && pass "connect retry attempt was logged" || fail "connect retry attempt was not logged"
 
 # 7. Scan returns kind=audio/pad.
 reset_state
