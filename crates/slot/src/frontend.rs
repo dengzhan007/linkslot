@@ -5456,10 +5456,10 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
         }
     }
 
-    /// True while the Bluetooth or Controllers settings overlay is open.
+    /// True while the Bluetooth, Controllers, or controller-mapping settings
+    /// stack is open.
     pub fn host_settings_open(&self) -> bool {
-        let app = self.session.app();
-        app.bt_ui.is_some() || app.controllers_ui.is_some()
+        self.session.app().host_settings_open()
     }
 }
 

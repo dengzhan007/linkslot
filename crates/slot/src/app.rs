@@ -7439,6 +7439,18 @@ impl App {
         self.open_bluetooth();
     }
 
+    /// Whether the host-mode settings loop still has a page to show.
+    ///
+    /// Entering a controller's mapping stack parks the controller overlay in
+    /// `controllers_return` while the shared mapping pages take over.  Checking
+    /// only `controllers_ui` there would make the host loop think 手柄 closed
+    /// and bounce straight back to the M menu on the first A press.
+    pub(crate) fn host_settings_open(&self) -> bool {
+        self.bt_ui.is_some()
+            || self.controllers_ui.is_some()
+            || self.controllers_return.is_some()
+    }
+
     /// 设置 → 手柄: open the controller list as an overlay over the
     /// current quick-menu page.
     fn open_controllers(&mut self) {
@@ -38289,6 +38301,66 @@ mod controller_page_tests {
         let ui = app.controllers_ui.as_ref().expect("B closed the page");
         assert_eq!(ui.page, ControllerPage::List);
         assert_eq!(ui.selected, 2, "B did not land on Pad B's list row");
+    }
+
+    #[test]
+    fn host_settings_stays_open_through_the_controller_mapping_stack() {
+        let (_d, mut app) = app_with_two_pads();
+        app.open_host_controllers_page();
+        assert!(app.host_settings_open());
+
+        // External pad → assignment page → 按键映射.
+        press(&mut app, Btn::Down); // Pad A
+        press(&mut app, Btn::A);
+        app.controllers_ui.as_mut().unwrap().selected = 5;
+        press(&mut app, Btn::A);
+        assert!(
+            app.controllers_ui.is_none(),
+            "the mapping stack should park the controller overlay"
+        );
+        assert!(app.controllers_return.is_some());
+        assert!(
+            app.host_settings_open(),
+            "the host settings loop would close and bounce back to the M menu"
+        );
+
+        press(&mut app, Btn::A); // fallback platform → mapping page
+        assert!(
+            matches!(app.phase, Phase::QuickMenu { row } if QuickRow::CONTROLS.contains(&row))
+        );
+        assert!(app.host_settings_open());
+        app.begin_control_capture(QuickRow::ControlUp, GameButton::Up);
+        assert!(app.host_settings_open());
+        app.back_to_control_page();
+
+        // B steps back to the assignment page, then the list, then closes.
+        press(&mut app, Btn::B);
+        assert!(matches!(
+            app.controllers_ui.as_ref().map(|ui| ui.page.clone()),
+            Some(ControllerPage::Assign(_))
+        ));
+        assert!(app.host_settings_open());
+        press(&mut app, Btn::B);
+        assert_eq!(
+            app.controllers_ui.as_ref().map(|ui| ui.page.clone()),
+            Some(ControllerPage::List)
+        );
+        assert!(app.host_settings_open());
+        press(&mut app, Btn::B);
+        assert!(app.controllers_ui.is_none());
+        assert!(!app.host_settings_open());
+
+        // 内置手柄 also enters the mapping stack directly from the list.
+        app.open_host_controllers_page();
+        press(&mut app, Btn::A);
+        assert!(app.controllers_ui.is_none());
+        assert!(app.host_settings_open());
+        press(&mut app, Btn::B);
+        assert!(app.host_settings_open());
+        assert_eq!(
+            app.controllers_ui.as_ref().map(|ui| ui.page.clone()),
+            Some(ControllerPage::List)
+        );
     }
 }
 
