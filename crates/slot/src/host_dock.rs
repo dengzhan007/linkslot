@@ -31,7 +31,7 @@ use slot_host::hw::Device as _;
 use slot_host::session::{self, ActiveHostSession, Debounce, DEBOUNCE_MS};
 use slot_host::state::{self, Paths};
 use slot_host::ui::render::RenderContext;
-use slot_host::ui::quick_menu::QuickMenuSnapshot;
+use slot_host::ui::quick_menu::{QuickIcon, QuickMenuSnapshot};
 use slot_host::ui::shelf_anim;
 use slot_host::ui::transition::{
     HostTransitionAssets, Layer, BAND_H, COVER_PAD, COVER_SIZE, LAUNCH_RECT, PROGRESS_W,
@@ -798,6 +798,198 @@ impl MenuFx {
     }
 }
 
+// ---------------------------------------------------------------------------
+// GPU-composed in-game M menu (cached chrome + per-row layers)
+// ---------------------------------------------------------------------------
+
+#[derive(PartialEq, Eq, Clone)]
+struct QuickChromeKey {
+    title: String,
+    chip: Option<String>,
+    page_len: usize,
+    window_offset: usize,
+    window_take: usize,
+    legend_left: Vec<(String, String)>,
+    legend_close: (String, String),
+}
+
+impl QuickChromeKey {
+    fn from_snapshot(s: &QuickMenuSnapshot) -> Self {
+        Self {
+            title: s.title.clone(),
+            chip: s.chip.clone(),
+            page_len: s.page_len,
+            window_offset: s.window_offset,
+            window_take: s.window_take,
+            legend_left: s
+                .legend_left
+                .iter()
+                .map(|item| (item.key.clone(), item.label.clone()))
+                .collect(),
+            legend_close: (s.legend_close.key.clone(), s.legend_close.label.clone()),
+        }
+    }
+}
+
+#[derive(PartialEq, Eq, Clone)]
+struct QuickRowKey {
+    label: String,
+    value: Option<String>,
+    icon: QuickIcon,
+    selected: bool,
+    dimmed: bool,
+    compact: bool,
+}
+
+struct QuickRowTex {
+    key: QuickRowKey,
+    tex: TexId,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    pixel_w: u32,
+    pixel_h: u32,
+}
+
+#[derive(Default)]
+struct QuickMenuFx {
+    last_snapshot: Option<QuickMenuSnapshot>,
+    chrome_key: Option<QuickChromeKey>,
+    chrome: Option<(TexId, u32, u32)>,
+    rows: Vec<QuickRowTex>,
+}
+
+impl QuickMenuFx {
+    fn clear(&mut self, presenter: &mut HostPresenter) {
+        if let Some((tex, _, _)) = self.chrome.take() {
+            presenter.delete_rgba(tex);
+        }
+        for row in self.rows.drain(..) {
+            presenter.delete_rgba(row.tex);
+        }
+        self.chrome_key = None;
+        self.last_snapshot = None;
+    }
+
+    /// Update the cached chrome/row textures for `snapshot`.  Returns true when
+    /// the GPU layers are ready to draw; unchanged snapshots cost no uploads.
+    fn update(
+        &mut self,
+        presenter: &mut HostPresenter,
+        session: &mut HostSession,
+        snapshot: &QuickMenuSnapshot,
+    ) -> bool {
+        if self.last_snapshot.as_ref() == Some(snapshot) && self.chrome.is_some() {
+            return true;
+        }
+        let chrome_key = QuickChromeKey::from_snapshot(snapshot);
+        if self.chrome_key.as_ref() != Some(&chrome_key) || self.chrome.is_none() {
+            let chrome = session.render_quick_menu_chrome(snapshot);
+            let id = match self.chrome {
+                Some((tex, w, h)) if w == chrome.pixel_w && h == chrome.pixel_h => {
+                    presenter.update_rgba(tex, w, h, &chrome.rgba);
+                    tex
+                }
+                Some((tex, _, _)) => {
+                    presenter.delete_rgba(tex);
+                    presenter.upload_rgba(chrome.pixel_w, chrome.pixel_h, &chrome.rgba)
+                }
+                None => presenter.upload_rgba(chrome.pixel_w, chrome.pixel_h, &chrome.rgba),
+            };
+            self.chrome = Some((id, chrome.pixel_w, chrome.pixel_h));
+            self.chrome_key = Some(chrome_key);
+        }
+
+        let visible = snapshot.rows.len().min(8);
+        let compact = snapshot.rows.len() > 6;
+        while self.rows.len() > visible {
+            if let Some(row) = self.rows.pop() {
+                presenter.delete_rgba(row.tex);
+            }
+        }
+        for index in 0..visible {
+            let row = &snapshot.rows[index];
+            let key = QuickRowKey {
+                label: row.label.clone(),
+                value: row.value.clone(),
+                icon: row.icon,
+                selected: row.selected,
+                dimmed: row.dimmed,
+                compact,
+            };
+            if index < self.rows.len() && self.rows[index].key == key {
+                continue;
+            }
+            let Some(layer) = session.render_quick_menu_row(snapshot, index) else {
+                continue;
+            };
+            if index < self.rows.len() {
+                let (old_tex, old_pw, old_ph) = {
+                    let old = &self.rows[index];
+                    (old.tex, old.pixel_w, old.pixel_h)
+                };
+                let tex = if old_pw == layer.pixel_w && old_ph == layer.pixel_h {
+                    presenter.update_rgba(old_tex, layer.pixel_w, layer.pixel_h, &layer.rgba);
+                    old_tex
+                } else {
+                    presenter.delete_rgba(old_tex);
+                    presenter.upload_rgba(layer.pixel_w, layer.pixel_h, &layer.rgba)
+                };
+                self.rows[index] = QuickRowTex {
+                    key,
+                    tex,
+                    x: layer.x,
+                    y: layer.y,
+                    w: layer.w,
+                    h: layer.h,
+                    pixel_w: layer.pixel_w,
+                    pixel_h: layer.pixel_h,
+                };
+            } else {
+                let tex = presenter.upload_rgba(layer.pixel_w, layer.pixel_h, &layer.rgba);
+                self.rows.push(QuickRowTex {
+                    key,
+                    tex,
+                    x: layer.x,
+                    y: layer.y,
+                    w: layer.w,
+                    h: layer.h,
+                    pixel_w: layer.pixel_w,
+                    pixel_h: layer.pixel_h,
+                });
+            }
+        }
+        self.last_snapshot = Some(snapshot.clone());
+        self.chrome.is_some() && self.rows.len() == visible
+    }
+
+    fn draws(&self) -> Vec<Draw> {
+        let mut out = Vec::with_capacity(1 + self.rows.len());
+        if let Some((tex, _, _)) = self.chrome {
+            out.push(Draw::Tex {
+                x: 0.0,
+                y: 0.0,
+                w: HOST_W as f32,
+                h: HOST_H as f32,
+                tex,
+                alpha: 1.0,
+            });
+        }
+        for row in &self.rows {
+            out.push(Draw::Tex {
+                x: row.x,
+                y: row.y,
+                w: row.w,
+                h: row.h,
+                tex: row.tex,
+                alpha: 1.0,
+            });
+        }
+        out
+    }
+}
+
 impl ShelfFx {
     fn ensure_common(&mut self, presenter: &mut HostPresenter) -> ShelfCommonTex {
         if let Some(common) = self.common {
@@ -1199,9 +1391,6 @@ struct GameState {
     last_clean_frame: Option<Vec<u8>>,
     /// Desktop cover rect the exit cover flies back to.
     exit_target: [f32; 4],
-    /// Cached native 1280x720 quick-menu frame (in-game M menu).
-    quick_tex: Option<TexId>,
-    quick_key: Option<QuickMenuSnapshot>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1407,8 +1596,6 @@ fn boot_game(root: &Path, surface: &FbdevSurface) -> Result<GameState, String> {
         shelf_rect: [64.0, 199.0, 304.0, 304.0],
         last_clean_frame: None,
         exit_target: [64.0, 199.0, 304.0, 304.0],
-        quick_tex: None,
-        quick_key: None,
     })
 }
 
@@ -2096,6 +2283,7 @@ fn run_host_loop(
     let mut testcard_deadline: Option<Instant> = None;
     let mut shelf_fx = ShelfFx::default();
     let mut menu_fx = MenuFx::default();
+    let mut quick_fx = QuickMenuFx::default();
     // True while the front buffer shows a GPU-composited shelf frame, so the
     // presenter's 1280x720 desktop texture does not yet match the screen.
     let mut desktop_from_gpu = false;
@@ -2873,39 +3061,14 @@ fn run_host_loop(
                         let mut drew_host_quick = false;
                         if let Some(snapshot) = host_quick {
                             if let Some(session) = session.as_mut() {
-                                if g.quick_tex.is_none()
-                                    || g.quick_key.as_ref() != Some(&snapshot)
-                                {
-                                    let frame = session.render_quick_menu(&snapshot);
-                                    let pw = presenter.physical_w;
-                                    let ph = presenter.physical_h;
-                                    match g.quick_tex {
-                                        Some(tex) => presenter.update_rgba(
-                                            tex, pw, ph, &frame,
-                                        ),
-                                        None => {
-                                            g.quick_tex = Some(presenter.upload_rgba(
-                                                pw, ph, &frame,
-                                            ));
-                                        }
-                                    }
-                                    g.quick_key = Some(snapshot);
-                                }
-                                if let Some(tex) = g.quick_tex {
-                                    presenter.draw_scene(
-                                        surface,
-                                        &[Draw::Tex {
-                                            x: 0.0,
-                                            y: 0.0,
-                                            w: HOST_W as f32,
-                                            h: HOST_H as f32,
-                                            tex,
-                                            alpha: 1.0,
-                                        }],
-                                    );
+                                if quick_fx.update(&mut presenter, session, &snapshot) {
+                                    let draws = quick_fx.draws();
+                                    presenter.draw_scene(surface, &draws);
                                     drew_host_quick = true;
                                 }
                             }
+                        } else {
+                            quick_fx.clear(&mut presenter);
                         }
                         if !drew_host_quick {
                             g.frontend.render(&mut g.compositor, window);
@@ -2937,13 +3100,10 @@ fn run_host_loop(
                         );
                         let force_done = t >= total + 1.2;
                         if t >= total && (settled || force_done) {
+                            quick_fx.clear(&mut presenter);
                             if let Some(tex) = g.tex.take() {
                                 tex.release(&mut presenter);
                             }
-                            if let Some(tex) = g.quick_tex.take() {
-                                presenter.delete_rgba(tex);
-                            }
-                            g.quick_key = None;
                             g.shelf_tex = None;
                             g.last_clean_frame = None;
                             g.anim = GameAnim::Playing;
@@ -2960,10 +3120,7 @@ fn run_host_loop(
                             continue 'outer;
                         }
                         let Some(tex) = g.tex.as_ref() else {
-                            if let Some(quick) = g.quick_tex.take() {
-                                presenter.delete_rgba(quick);
-                            }
-                            g.quick_key = None;
+                            quick_fx.clear(&mut presenter);
                             g.anim = GameAnim::Playing;
                             set_desktop_cpu(&mut g.frontend);
                             game_cpu_mode = None;

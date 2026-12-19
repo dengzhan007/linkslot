@@ -166,24 +166,28 @@ pub struct QuickMenuSnapshot {
     pub chip: Option<String>,
 }
 
-/// Render the host quick menu over `background` (1280x720 RGBA).
-/// `text` is reused so its glyph cache stays warm across menu redraws.
-pub fn render_quick_menu(
-    snapshot: &QuickMenuSnapshot,
-    background: &[u8],
-    text: &mut TextRenderer,
-) -> Vec<u8> {
-    render_quick_menu_scaled(snapshot, background, 1.0, text)
+/// Full-screen backdrop (TV grid + dim + header + scrollbar + footer) for the
+/// GPU-composed host quick menu. Cached while only the selected row changes.
+pub struct QuickMenuChrome {
+    pub rgba: Vec<u8>,
+    pub pixel_w: u32,
+    pub pixel_h: u32,
 }
 
-/// Scaled variant: `scale = 1.5` renders native 1920x1080 while keeping all
-/// menu layout coordinates in the logical 1280x720 space.
-pub fn render_quick_menu_scaled(
-    snapshot: &QuickMenuSnapshot,
-    background: &[u8],
-    scale: f32,
-    text: &mut TextRenderer,
-) -> Vec<u8> {
+/// One visible quick-menu row rendered as a transparent cropped layer (with
+/// room for its selection glow) so cursor moves only redraw the two rows that
+/// actually changed instead of the entire 1280x720 frame.
+pub struct QuickMenuRowLayer {
+    pub rgba: Vec<u8>,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub pixel_w: u32,
+    pub pixel_h: u32,
+}
+
+fn backdrop_canvas(background: &[u8], scale: f32) -> Canvas {
     let pw = (WIDTH as f32 * scale).round() as u32;
     let ph = (HEIGHT as f32 * scale).round() as u32;
     let expected = (pw * ph * 4) as usize;
@@ -202,6 +206,75 @@ pub fn render_quick_menu_scaled(
         HEIGHT as f32,
         [9, 12, 17, 76],
     );
+    canvas
+}
+
+pub(crate) fn render_quick_menu_chrome(
+    snapshot: &QuickMenuSnapshot,
+    background: &[u8],
+    scale: f32,
+    text: &mut TextRenderer,
+) -> QuickMenuChrome {
+    let mut canvas = backdrop_canvas(background, scale);
+    draw_header(&mut canvas, text, snapshot);
+    draw_scrollbar(&mut canvas, snapshot);
+    draw_footer(&mut canvas, text, snapshot);
+    let (pixel_w, pixel_h) = canvas.pixel_size();
+    QuickMenuChrome {
+        rgba: canvas.into_rgba(),
+        pixel_w,
+        pixel_h,
+    }
+}
+
+pub(crate) fn render_quick_menu_row(
+    snapshot: &QuickMenuSnapshot,
+    index: usize,
+    scale: f32,
+    text: &mut TextRenderer,
+) -> Option<QuickMenuRowLayer> {
+    let row = snapshot.rows.get(index)?;
+    let metrics = RowMetrics::for_rows(snapshot.rows.len());
+    let grow = metrics.glow.first().map(|(g, _)| *g).unwrap_or(0.0);
+    let margin = grow.ceil() + 2.0;
+    let row_x = PAD_X;
+    let row_w = WIDTH as f32 - PAD_X * 2.0;
+    let layer_w = row_w + margin * 2.0;
+    let layer_h = metrics.height + margin * 2.0;
+    let mut layer = Canvas::new_layer_scaled(layer_w as u32, layer_h as u32, scale);
+    draw_row(&mut layer, text, margin, margin, row_w, row, &metrics);
+    let (pixel_w, pixel_h) = layer.pixel_size();
+    let y = metrics.top + index as f32 * metrics.pitch;
+    Some(QuickMenuRowLayer {
+        rgba: layer.into_rgba(),
+        x: row_x - margin,
+        y: y - margin,
+        w: layer_w,
+        h: layer_h,
+        pixel_w,
+        pixel_h,
+    })
+}
+
+/// Render the host quick menu over `background` (1280x720 RGBA).
+/// `text` is reused so its glyph cache stays warm across menu redraws.
+pub fn render_quick_menu(
+    snapshot: &QuickMenuSnapshot,
+    background: &[u8],
+    text: &mut TextRenderer,
+) -> Vec<u8> {
+    render_quick_menu_scaled(snapshot, background, 1.0, text)
+}
+
+/// Scaled variant: `scale = 1.5` renders native 1920x1080 while keeping all
+/// menu layout coordinates in the logical 1280x720 space.
+pub fn render_quick_menu_scaled(
+    snapshot: &QuickMenuSnapshot,
+    background: &[u8],
+    scale: f32,
+    text: &mut TextRenderer,
+) -> Vec<u8> {
+    let mut canvas = backdrop_canvas(background, scale);
     draw_header(&mut canvas, text, snapshot);
     draw_rows(&mut canvas, text, snapshot);
     draw_scrollbar(&mut canvas, snapshot);
@@ -852,6 +925,79 @@ mod tests {
                 &rgba[j..j + 3],
                 &bg[j..j + 3],
                 "last row is not visible above the footer at scale {scale}"
+            );
+        }
+    }
+
+    #[test]
+    fn chrome_and_row_layers_match_full_quick_menu_render() {
+        let mut snapshot = sample_snapshot();
+        snapshot.title = "游戏菜单".into();
+        snapshot.rows = vec![
+            ("即时存档相册", QuickIcon::Save, None),
+            ("金手指", QuickIcon::Star, None),
+            ("查看攻略", QuickIcon::Map, None),
+            ("联机", QuickIcon::Link, None),
+            ("快捷键一览", QuickIcon::Keyboard, None),
+            ("性能模式", QuickIcon::Forward, Some("默认")),
+            ("重新开始游戏", QuickIcon::Rewind, None),
+            ("退出游戏", QuickIcon::Power, None),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (label, icon, value))| QuickMenuRow {
+            label: label.into(),
+            value: value.map(str::to_string),
+            icon,
+            selected: index == 3,
+            dimmed: false,
+        })
+        .collect();
+        snapshot.page_len = 8;
+        snapshot.window_take = 8;
+
+        for scale in [1.0f32, 1.5f32] {
+            let bg = super::super::render::build_background_scaled(scale);
+            let mut text_full = TextRenderer::new().unwrap();
+            let full = render_quick_menu_scaled(&snapshot, &bg, scale, &mut text_full);
+
+            let mut text_layers = TextRenderer::new().unwrap();
+            let chrome = render_quick_menu_chrome(&snapshot, &bg, scale, &mut text_layers);
+            assert_eq!(full.len(), chrome.rgba.len());
+            let chrome_only = chrome.rgba.clone();
+            let mut composed = chrome.rgba;
+            for index in 0..snapshot.rows.len() {
+                let layer =
+                    render_quick_menu_row(&snapshot, index, scale, &mut text_layers).unwrap();
+                let ox = (layer.x * scale).round() as u32;
+                let oy = (layer.y * scale).round() as u32;
+                let layer_w = layer.pixel_w as usize;
+                for row in 0..layer.pixel_h {
+                    for col in 0..layer.pixel_w {
+                        let si = ((row as usize) * layer_w + col as usize) * 4;
+                        let a = u32::from(layer.rgba[si + 3]);
+                        if a == 0 {
+                            continue;
+                        }
+                        let di = (((oy + row) * chrome.pixel_w + ox + col) * 4) as usize;
+                        for c in 0..3 {
+                            let src = u32::from(layer.rgba[si + c]);
+                            let dst = u32::from(composed[di + c]);
+                            composed[di + c] = ((src * a + dst * (255 - a)) / 255) as u8;
+                        }
+                    }
+                }
+            }
+            assert_ne!(composed, chrome_only);
+            let max_diff = full
+                .iter()
+                .zip(composed.iter())
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap_or(0);
+            assert!(
+                max_diff <= 4,
+                "layered quick menu should match full render at scale {scale} (max diff {max_diff})"
             );
         }
     }

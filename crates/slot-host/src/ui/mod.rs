@@ -489,6 +489,27 @@ impl HostSession {
         quick_menu::render_quick_menu_scaled(snapshot, &self.background, scale, &mut self.text)
     }
 
+    /// Full-screen quick-menu backdrop (dim + header + scrollbar + footer)
+    /// cached once per quick-menu page for GPU row compositing.
+    pub fn render_quick_menu_chrome(
+        &mut self,
+        snapshot: &quick_menu::QuickMenuSnapshot,
+    ) -> quick_menu::QuickMenuChrome {
+        let scale = self.scale();
+        quick_menu::render_quick_menu_chrome(snapshot, &self.background, scale, &mut self.text)
+    }
+
+    /// Render one quick-menu row as a small transparent layer so cursor moves
+    /// only re-rasterise and upload the rows whose selection changed.
+    pub fn render_quick_menu_row(
+        &mut self,
+        snapshot: &quick_menu::QuickMenuSnapshot,
+        index: usize,
+    ) -> Option<quick_menu::QuickMenuRowLayer> {
+        let scale = self.scale();
+        quick_menu::render_quick_menu_row(snapshot, index, scale, &mut self.text)
+    }
+
     /// Pre-render the GPU layers used by the host-mode game launch / exit
     /// transitions for the currently selected game.
     pub fn transition_assets(
