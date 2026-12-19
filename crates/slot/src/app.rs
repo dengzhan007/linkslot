@@ -2481,6 +2481,9 @@ pub struct App {
     phase: Phase,
     pub wifi_ui: Option<WifiUi>,
     pub bt_ui: Option<BtUi>,
+    /// Address of the Bluetooth device whose Forget job is in flight; on
+    /// success its saved controller profile (if it was a pad) is removed too.
+    bt_forget_pending: Option<String>,
     pub controllers_ui: Option<ControllersUi>,
     /// The settings UI's own copy of the saved controller profiles.  Loaded
     /// lazily from the card; the session keeps its own registry so the two
@@ -3738,6 +3741,7 @@ impl App {
             phase: Phase::Shelf,
             wifi_ui: None,
             bt_ui: None,
+            bt_forget_pending: None,
             controllers_ui: None,
             controllers: None,
             controllers_reload: false,
@@ -17184,8 +17188,36 @@ impl App {
             ui.error = None;
             ui.route_failed_for = None;
             ui.busy = Some(slot_i18n::t(lang, "device.quick.bluetooth.forgetting").into());
-            ui.action_job = Some(bt_job::spawn_forget(root, row.addr));
+            ui.action_job = Some(bt_job::spawn_forget(root, row.addr.clone()));
         }
+        self.bt_forget_pending = Some(row.addr);
+    }
+
+    /// Forgetting a Bluetooth pad must also drop the per-controller settings
+    /// stored for its MAC (player slot, button controls, shortcuts, shoulder
+    /// layout), so a later re-pair starts from a clean default profile.
+    fn clear_forgotten_bluetooth_controller(&mut self, addr: &str) -> bool {
+        let Some(root) = self.root.clone() else {
+            return false;
+        };
+        let mut registry = self
+            .controllers
+            .take()
+            .unwrap_or_else(|| ControllerRegistry::load(&root));
+        let removed = match registry.forget_bluetooth(addr) {
+            Ok(removed) => removed,
+            Err(error) => {
+                eprintln!("slot: controller profile cleanup ({addr}): {error}");
+                false
+            }
+        };
+        self.controllers = Some(registry);
+        self.connected_controllers
+            .retain(|id| !id.matches_bluetooth_addr(addr));
+        if removed {
+            self.controllers_reload = true;
+        }
+        removed
     }
 
     fn bt_row_from(device: &BtDevice, scanned: bool) -> BtRow {
@@ -17302,6 +17334,8 @@ impl App {
         let Some(root) = self.root.clone() else {
             return;
         };
+        let mut forgot_ok = false;
+        let mut forgot_err = false;
         let Some(ui) = self.bt_ui.as_mut() else {
             return;
         };
@@ -17411,14 +17445,22 @@ impl App {
                         ui.status_job = Some(bt_job::spawn_status(root.clone()));
                     }
                 }
-                BtMsg::Connect(Ok(())) | BtMsg::Disconnect(Ok(())) | BtMsg::Forget(Ok(())) => {
+                BtMsg::Connect(Ok(())) | BtMsg::Disconnect(Ok(())) => {
+                    ui.status_job = Some(bt_job::spawn_status(root.clone()));
+                }
+                BtMsg::Forget(Ok(())) => {
+                    forgot_ok = true;
                     ui.status_job = Some(bt_job::spawn_status(root.clone()));
                 }
                 BtMsg::Power(Err(message))
                 | BtMsg::Pair(Err(message))
                 | BtMsg::Connect(Err(message))
-                | BtMsg::Disconnect(Err(message))
-                | BtMsg::Forget(Err(message)) => {
+                | BtMsg::Disconnect(Err(message)) => {
+                    ui.pending_connect = None;
+                    ui.error = Some(message);
+                }
+                BtMsg::Forget(Err(message)) => {
+                    forgot_err = true;
                     ui.pending_connect = None;
                     ui.error = Some(message);
                 }
@@ -17483,6 +17525,14 @@ impl App {
         }
         let on = ui.on;
         let audio_active = ui.audio_active.as_deref().is_some_and(|addr| !addr.is_empty());
+        if forgot_err {
+            self.bt_forget_pending = None;
+        }
+        if forgot_ok {
+            if let Some(addr) = self.bt_forget_pending.take() {
+                self.clear_forgotten_bluetooth_controller(&addr);
+            }
+        }
         self.bt_on = on;
         self.bt_audio_active = audio_active;
         self.hud.set_headphones(self.headphones || audio_active);
@@ -41110,6 +41160,50 @@ mod bt_input_tests {
         assert_eq!(app.bt_ui.as_ref().unwrap().selected, 0);
         app.bt_input(Action::GbaDown(Btn::Up));
         assert_eq!(app.bt_ui.as_ref().unwrap().selected, 1);
+    }
+
+    #[test]
+    fn forgetting_a_pad_clears_its_saved_controller_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let pad = ControllerId::external("bt:B1:3B:A9:BE:7B:4A");
+        let mut registry = ControllerRegistry::load(dir.path());
+        registry.ensure_external(pad.clone(), "Xbox Wireless Controller", 0x045e, 0x0b13);
+        registry.assign(&pad, slot_store::PlayerSlot::P3).unwrap();
+        let pad_dir = dir
+            .path()
+            .join(slot_store::CONTROLLERS_DIR)
+            .join(pad.slug());
+        assert!(pad_dir.exists());
+
+        let mut app = bt_app(vec![row("b1:3b:a9:be:7b:4a", BtKind::Pad, true, false)]);
+        app.root = Some(dir.path().to_path_buf());
+        app.controllers = Some(ControllerRegistry::load(dir.path()));
+        app.connected_controllers.insert(pad.clone());
+        let _ = app.take_controllers_reload();
+
+        assert!(app.clear_forgotten_bluetooth_controller("b1:3b:a9:be:7b:4a"));
+        assert!(!pad_dir.exists(), "forgotten pad profile must be removed");
+        assert!(app.controllers.as_ref().unwrap().get(&pad).is_none());
+        assert!(app.connected_controllers.is_empty());
+        assert!(
+            app.take_controllers_reload(),
+            "running session must reload controller profiles"
+        );
+        assert!(!ControllerRegistry::load(dir.path()).profiles().any(|p| p.id == pad));
+    }
+
+    #[test]
+    fn x_on_a_paired_pad_remembers_the_address_until_forget_finishes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = bt_app(vec![row("AA:BB:CC:DD:EE:02", BtKind::Pad, true, false)]);
+        app.root = Some(dir.path().to_path_buf());
+        app.bt_input(Action::GbaDown(Btn::Down));
+        app.bt_input(Action::GbaDown(Btn::X));
+        assert_eq!(
+            app.bt_forget_pending.as_deref(),
+            Some("AA:BB:CC:DD:EE:02")
+        );
+        assert!(app.bt_ui.as_ref().unwrap().action_job.is_some());
     }
 
     #[test]
