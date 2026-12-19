@@ -475,6 +475,22 @@ pub fn status_sync(root: &Path) -> Result<BtStatus, String> {
     SystemBt::new(root).status()
 }
 
+/// If Bluetooth is off, turn it on once; returns whether this call powered it on.
+///
+/// Used by host mode startup. An already-on adapter is left untouched, and a
+/// failed power-on is returned to the caller without retrying.
+pub fn ensure_on_once(root: &Path) -> Result<bool, String> {
+    let mut bt = SystemBt::new(root);
+    if bt.status()?.on {
+        return Ok(false);
+    }
+    if bt.set_power(true)? {
+        Ok(true)
+    } else {
+        Err("蓝牙脚本没有确认开启成功".to_string())
+    }
+}
+
 pub fn probe_sync(root: &Path) -> Result<BtProbe, String> {
     SystemBt::new(root).probe()
 }
@@ -942,6 +958,46 @@ mod tests {
             assert!(status.on);
             assert_eq!(status.devices.len(), 1);
             assert_eq!(status.devices[0].kind, BtKind::Audio);
+        }
+
+        #[test]
+        fn ensure_on_once_skips_start_when_bluetooth_is_already_on() {
+            let root = tempfile::tempdir().expect("temp dir");
+            let calls = root.path().join("calls.log");
+            let root = fake_root(&format!(
+                "#!/bin/sh\ncase \"$1\" in\nstatus) printf 'state=on\\nadapter=present\\naudio=ready\\n' ;;\nstart) echo start >> '{}' ;;\nesac\n",
+                calls.display()
+            ));
+            assert!(!ensure_on_once(root.path()).expect("ensure on"));
+            assert!(
+                !calls.exists() || fs::read_to_string(&calls).unwrap().is_empty(),
+                "an already-on adapter must not be started again"
+            );
+        }
+
+        #[test]
+        fn ensure_on_once_powers_off_adapter_on_exactly_once() {
+            let root = tempfile::tempdir().expect("temp dir");
+            let calls = root.path().join("calls.log");
+            let root = fake_root(&format!(
+                "#!/bin/sh\ncase \"$1\" in\nstatus) printf 'state=off\\nadapter=present\\naudio=missing\\n' ;;\nstart) echo start >> '{}'; printf 'state=on\\nadapter=present\\naudio=ready\\n' ;;\nesac\n",
+                calls.display()
+            ));
+            assert!(ensure_on_once(root.path()).expect("ensure on"));
+            assert_eq!(fs::read_to_string(&calls).unwrap(), "start\n");
+        }
+
+        #[test]
+        fn ensure_on_once_reports_failure_without_retrying() {
+            let root = tempfile::tempdir().expect("temp dir");
+            let calls = root.path().join("calls.log");
+            let root = fake_root(&format!(
+                "#!/bin/sh\ncase \"$1\" in\nstatus) printf 'state=off\\nadapter=absent\\naudio=missing\\n' ;;\nstart) echo start >> '{}'; echo '蓝牙开启失败' >&2; exit 1 ;;\nesac\n",
+                calls.display()
+            ));
+            let error = ensure_on_once(root.path()).expect_err("start failure");
+            assert!(error.contains("蓝牙开启失败"), "{error}");
+            assert_eq!(fs::read_to_string(&calls).unwrap(), "start\n");
         }
 
         #[test]

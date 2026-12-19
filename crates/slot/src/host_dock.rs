@@ -243,6 +243,16 @@ pub fn run_host(args: &[String]) -> i32 {
         }
     };
     install_panic_restore(&paths);
+    // Host mode is often launched with Bluetooth off. Power it on once in
+    // the background so wireless pads are ready without delaying first frame.
+    let bt_root = root.clone();
+    let _ = std::thread::Builder::new()
+        .name("slot-host-bt".into())
+        .spawn(move || match slot::bt_job::ensure_on_once(&bt_root) {
+            Ok(true) => eprintln!("slot: host: Bluetooth was off; powered on"),
+            Ok(false) => {}
+            Err(err) => eprintln!("slot: host: Bluetooth auto power-on failed: {err}"),
+        });
     slot::boot_time::mark("host display ready");
 
     // 720p is the safe default. Native 1080p needs fb0 to hold two 32 bpp
