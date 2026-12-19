@@ -4610,6 +4610,29 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                     row.addr, row.name, row.kind, row.paired, row.connected
                 ));
             }
+            let disconnect_prompt = ui.disconnect_prompt.as_ref().map(|prompt| {
+                let question = slot_i18n::t_args(
+                    lang,
+                    "device.quick.bluetooth.disconnect_confirm_title",
+                    &[("name", prompt.name.as_str())],
+                );
+                let choices = vec![
+                    slot_i18n::t(
+                        lang,
+                        "device.quick.bluetooth.disconnect_confirm_yes",
+                    )
+                    .to_string(),
+                    slot_i18n::t(
+                        lang,
+                        "device.quick.bluetooth.disconnect_confirm_cancel",
+                    )
+                    .to_string(),
+                ];
+                (question, choices, prompt.selected)
+            });
+            if let Some((question, choices, selected)) = &disconnect_prompt {
+                key.push_str(&format!("|disconnect:{selected}:{question}:{choices:?}"));
+            }
             let entries: Vec<slot_ui::bluetooth::BtEntry> = ui
                 .rows
                 .iter()
@@ -4643,6 +4666,13 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 selected: ui.selected,
                 busy: ui.busy.as_deref(),
                 scanning: ui.scanning,
+                prompt: disconnect_prompt
+                    .as_ref()
+                    .map(|(question, choices, selected)| slot_ui::bluetooth::BtPromptView {
+                        question: question.as_str(),
+                        choices: choices.as_slice(),
+                        selected: *selected,
+                    }),
             };
             (key, slot_ui::bluetooth::bt_panel(&view, lang))
         });

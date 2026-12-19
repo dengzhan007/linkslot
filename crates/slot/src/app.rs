@@ -2217,6 +2217,15 @@ pub struct BtRow {
     pub scanned: bool,
 }
 
+/// Disconnect confirmation for an already-connected Bluetooth device.
+/// `selected`: 0 = confirm disconnect, 1 = cancel (safe default).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BtDisconnectPrompt {
+    pub addr: String,
+    pub name: String,
+    pub selected: usize,
+}
+
 /// The full-screen Bluetooth menu, shown as an overlay while the quick menu
 /// stays underneath (so `held()` keeps the game paused).
 pub struct BtUi {
@@ -2238,6 +2247,8 @@ pub struct BtUi {
     /// Set after a successful pair so the poll handler can connect in the same
     /// gesture.
     pub pending_connect: Option<String>,
+    /// Pending confirmation before disconnecting a connected device.
+    pub disconnect_prompt: Option<BtDisconnectPrompt>,
     /// The address currently routed to BlueALSA, if any.
     pub audio_active: Option<String>,
     /// Address waiting for the route job to finish.
@@ -17121,6 +17132,7 @@ impl App {
                 action_job: None,
                 scan_job: None,
                 pending_connect: None,
+                disconnect_prompt: None,
                 audio_active: None,
                 route_pending: None,
                 route_job: None,
@@ -17146,6 +17158,7 @@ impl App {
             action_job: None,
             scan_job: None,
             pending_connect: None,
+            disconnect_prompt: None,
             audio_active: if route_present {
                 Some(String::new())
             } else {
@@ -17170,6 +17183,29 @@ impl App {
         if ui.action_job.is_some() || ui.scan_job.is_some() {
             if matches!(action, Action::GbaDown(Btn::B) | Action::QuickMenu) {
                 self.bt_ui = None;
+            }
+            return;
+        }
+        // While the disconnect confirmation is open it owns Up/Down/A/B so
+        // the underlying list cannot move and B only cancels the dialog.
+        if ui.disconnect_prompt.is_some() {
+            match action {
+                Action::GbaDown(Btn::Up) | Action::GbaDown(Btn::Down) => {
+                    if let Some(prompt) = self
+                        .bt_ui
+                        .as_mut()
+                        .and_then(|ui| ui.disconnect_prompt.as_mut())
+                    {
+                        prompt.selected = (prompt.selected + 1) % 2;
+                    }
+                }
+                Action::GbaDown(Btn::A) => self.bt_disconnect_confirm(),
+                Action::GbaDown(Btn::B) | Action::QuickMenu => {
+                    if let Some(ui) = self.bt_ui.as_mut() {
+                        ui.disconnect_prompt = None;
+                    }
+                }
+                _ => {}
             }
             return;
         }
@@ -17234,17 +17270,27 @@ impl App {
             }
             return;
         }
+        if let Some(ui) = &mut self.bt_ui {
+            ui.error = None;
+            ui.route_failed_for = None;
+        }
+        if row.connected {
+            // Never drop a live link on a single A press: ask first, with the
+            // cursor starting on "取消" so another A cannot confirm by accident.
+            if let Some(ui) = &mut self.bt_ui {
+                ui.disconnect_prompt = Some(BtDisconnectPrompt {
+                    addr: row.addr,
+                    name: row.name,
+                    selected: 1,
+                });
+            }
+            return;
+        }
         let Some(root) = self.root.clone() else {
             return;
         };
         if let Some(ui) = &mut self.bt_ui {
-            ui.error = None;
-            ui.route_failed_for = None;
-            if row.connected {
-                ui.busy =
-                    Some(slot_i18n::t(lang, "device.quick.bluetooth.disconnecting").into());
-                ui.action_job = Some(bt_job::spawn_disconnect(root, row.addr));
-            } else if row.paired {
+            if row.paired {
                 ui.busy = Some(slot_i18n::t(lang, "device.quick.bluetooth.connecting").into());
                 ui.action_job = Some(bt_job::spawn_connect(root, row.addr));
             } else {
@@ -17252,6 +17298,54 @@ impl App {
                 ui.pending_connect = Some(row.addr.clone());
                 ui.action_job = Some(bt_job::spawn_pair(root, row.addr));
             }
+        }
+    }
+
+    /// A on the disconnect confirmation: confirm (0) launches exactly one
+    /// disconnect job, cancel (1) just closes the dialog.
+    fn bt_disconnect_confirm(&mut self) {
+        let lang = self.language;
+        let Some(ui) = self.bt_ui.as_ref() else {
+            return;
+        };
+        let Some(prompt) = ui.disconnect_prompt.as_ref() else {
+            return;
+        };
+        let selected = prompt.selected;
+        let addr = prompt.addr.clone();
+        if selected != 0 {
+            if let Some(ui) = &mut self.bt_ui {
+                ui.disconnect_prompt = None;
+            }
+            return;
+        }
+        // The device may have gone away (or been disconnected elsewhere)
+        // while the dialog was open; never run disconnect on a stale row.
+        let still_connected = ui
+            .rows
+            .iter()
+            .any(|row| row.addr == addr && row.connected);
+        if !still_connected {
+            let root = self.root.clone();
+            if let Some(ui) = &mut self.bt_ui {
+                ui.disconnect_prompt = None;
+                if ui.on {
+                    if let Some(root) = root {
+                        ui.status_job = Some(bt_job::spawn_status(root));
+                    }
+                }
+            }
+            return;
+        }
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        if let Some(ui) = &mut self.bt_ui {
+            ui.disconnect_prompt = None;
+            ui.error = None;
+            ui.route_failed_for = None;
+            ui.busy = Some(slot_i18n::t(lang, "device.quick.bluetooth.disconnecting").into());
+            ui.action_job = Some(bt_job::spawn_disconnect(root, addr));
         }
     }
 
@@ -17372,6 +17466,15 @@ impl App {
             .retain(|row| row.scanned || present(&row.addr));
         Self::bt_sort_rows(&mut ui.rows);
         Self::bt_restore_selection(ui, selected_addr);
+        if let Some(prompt) = &ui.disconnect_prompt {
+            let still_connected = ui
+                .rows
+                .iter()
+                .any(|row| row.addr == prompt.addr && row.connected);
+            if !still_connected {
+                ui.disconnect_prompt = None;
+            }
+        }
     }
 
     fn bt_merge_scan(ui: &mut BtUi, devices: &[BtDevice]) {
@@ -17488,6 +17591,7 @@ impl App {
                         ui.rows.clear();
                         ui.selected = 0;
                         ui.offset = 0;
+                        ui.disconnect_prompt = None;
                         ui.status = slot_i18n::t(lang, "device.quick.bluetooth.off").into();
                     }
                 }
@@ -17522,6 +17626,7 @@ impl App {
                         ui.rows.clear();
                         ui.selected = 0;
                         ui.offset = 0;
+                        ui.disconnect_prompt = None;
                         ui.audio_ready = false;
                         ui.audio_active = None;
                         ui.route_pending = None;
@@ -41010,6 +41115,7 @@ mod bt_page_tests {
             action_job: None,
             scan_job: None,
             pending_connect: None,
+            disconnect_prompt: None,
             audio_active: None,
             route_pending: None,
             route_job: None,
@@ -41149,6 +41255,7 @@ mod bt_input_tests {
             action_job: None,
             scan_job: None,
             pending_connect: None,
+            disconnect_prompt: None,
             audio_active: None,
             route_pending: None,
             route_job: None,
@@ -41190,6 +41297,75 @@ mod bt_input_tests {
         let ui = app.bt_ui.as_ref().unwrap();
         assert!(ui.error.is_none());
         assert!(ui.action_job.is_some(), "the pad did not launch a job");
+        assert!(ui.busy.is_some());
+    }
+
+    #[test]
+    fn pressing_a_on_a_connected_device_asks_before_disconnecting() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = bt_app(vec![row("AA:BB:CC:DD:EE:04", BtKind::Pad, true, true)]);
+        app.root = Some(dir.path().to_path_buf());
+        app.bt_input(Action::GbaDown(Btn::Down));
+        app.bt_input(Action::GbaDown(Btn::A));
+        let ui = app.bt_ui.as_ref().unwrap();
+        assert!(ui.action_job.is_none(), "A must not disconnect immediately");
+        let prompt = ui
+            .disconnect_prompt
+            .as_ref()
+            .expect("confirmation dialog opened");
+        assert_eq!(prompt.addr, "AA:BB:CC:DD:EE:04");
+        assert_eq!(prompt.selected, 1, "default highlight must be cancel");
+    }
+
+    #[test]
+    fn cancelling_the_disconnect_confirmation_keeps_the_link_and_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = bt_app(vec![row("AA:BB:CC:DD:EE:04", BtKind::Pad, true, true)]);
+        app.root = Some(dir.path().to_path_buf());
+        app.bt_input(Action::GbaDown(Btn::Down));
+        app.bt_input(Action::GbaDown(Btn::A));
+        app.bt_input(Action::GbaDown(Btn::A)); // default is cancel
+        let ui = app.bt_ui.as_ref().unwrap();
+        assert!(ui.disconnect_prompt.is_none());
+        assert!(ui.action_job.is_none());
+        assert!(app.bt_ui.is_some(), "cancel stays on the Bluetooth page");
+    }
+
+    #[test]
+    fn b_cancels_the_disconnect_confirmation_without_closing_the_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = bt_app(vec![row("AA:BB:CC:DD:EE:04", BtKind::Pad, true, true)]);
+        app.root = Some(dir.path().to_path_buf());
+        app.bt_input(Action::GbaDown(Btn::Down));
+        app.bt_input(Action::GbaDown(Btn::A));
+        app.bt_input(Action::GbaDown(Btn::B));
+        let ui = app.bt_ui.as_ref().expect("B only closes the dialog");
+        assert!(ui.disconnect_prompt.is_none());
+        assert!(ui.action_job.is_none());
+    }
+
+    #[test]
+    fn confirming_disconnect_starts_one_disconnect_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = bt_app(vec![row("AA:BB:CC:DD:EE:04", BtKind::Pad, true, true)]);
+        app.root = Some(dir.path().to_path_buf());
+        app.bt_input(Action::GbaDown(Btn::Down));
+        app.bt_input(Action::GbaDown(Btn::A));
+        app.bt_input(Action::GbaDown(Btn::Up)); // move from cancel to disconnect
+        assert_eq!(
+            app.bt_ui
+                .as_ref()
+                .unwrap()
+                .disconnect_prompt
+                .as_ref()
+                .unwrap()
+                .selected,
+            0
+        );
+        app.bt_input(Action::GbaDown(Btn::A));
+        let ui = app.bt_ui.as_ref().unwrap();
+        assert!(ui.disconnect_prompt.is_none());
+        assert!(ui.action_job.is_some(), "confirmed disconnect did not start");
         assert!(ui.busy.is_some());
     }
 
