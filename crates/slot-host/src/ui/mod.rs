@@ -187,6 +187,11 @@ pub struct HostSession {
     pub(crate) menu_open: bool,
     pub(crate) menu_cursor: usize,
     pub(crate) resolution: HostResolution,
+    /// True only when fb0 has enough reserved memory for the 1920x1080 host
+    /// layout. On H700 fb0 is ~7.4 MB (720P double-buffered), so the M menu
+    /// shows the resolution row as fixed 720P instead of offering a switch
+    /// that EGL cannot allocate.
+    pub(crate) native_1080p_supported: bool,
     /// Continuous floating shelf position (mid-transition) and its tween.
     pub(crate) shelf_pos: f32,
     pub(crate) shelf_anim: Option<shelf_anim::ShelfAnimState>,
@@ -241,6 +246,7 @@ impl HostSession {
             menu_open: false,
             menu_cursor: 0,
             resolution,
+            native_1080p_supported: true,
             shelf_pos: selected as f32,
             shelf_anim: None,
             shelf_wrap: None,
@@ -258,6 +264,15 @@ impl HostSession {
 
     pub fn resolution(&self) -> HostResolution {
         self.resolution
+    }
+
+    /// Whether this host's framebuffer can run the native 1920x1080 layout.
+    pub fn native_1080p_supported(&self) -> bool {
+        self.native_1080p_supported
+    }
+
+    pub fn set_native_1080p_supported(&mut self, supported: bool) {
+        self.native_1080p_supported = supported;
     }
 
     pub fn scale(&self) -> f32 {
@@ -625,7 +640,11 @@ impl HostSession {
                     UiEffect::Redraw
                 }
                 Button::Left | Button::Right if self.menu_cursor == 2 => {
-                    UiEffect::SwitchResolution(self.resolution.toggled())
+                    if self.native_1080p_supported {
+                        UiEffect::SwitchResolution(self.resolution.toggled())
+                    } else {
+                        UiEffect::None
+                    }
                 }
                 Button::Confirm => match self.menu_cursor {
                     0 => {
@@ -636,7 +655,13 @@ impl HostSession {
                         self.menu_open = false;
                         UiEffect::OpenSettings(SettingsPage::Controllers)
                     }
-                    2 => UiEffect::SwitchResolution(self.resolution.toggled()),
+                    2 => {
+                        if self.native_1080p_supported {
+                            UiEffect::SwitchResolution(self.resolution.toggled())
+                        } else {
+                            UiEffect::None
+                        }
+                    }
                     _ => {
                         self.dialog = true;
                         UiEffect::Redraw
@@ -1200,6 +1225,33 @@ mod tests {
         assert!(!tmp.0.join(library::SELECTED_CORE_FILE).exists());
         assert_eq!(s.handle_button(Button::Options), UiEffect::Redraw);
         assert!(s.options_page.is_none());
+    }
+
+    #[test]
+    fn unsupported_native_1080p_keeps_menu_on_720p() {
+        let tmp = TempRoot::new("no-1080p");
+        make_library(&tmp.0);
+        let mut s = HostSession::load(&tmp.0).unwrap();
+        s.set_native_1080p_supported(false);
+        assert!(!s.native_1080p_supported());
+        assert_eq!(s.handle_button(Button::Exit), UiEffect::Redraw);
+        assert_eq!(s.handle_button(Button::Down), UiEffect::Redraw);
+        assert_eq!(s.handle_button(Button::Down), UiEffect::Redraw);
+        assert_eq!(s.menu_cursor(), 2);
+        assert_eq!(s.handle_button(Button::Confirm), UiEffect::None);
+        assert_eq!(s.handle_button(Button::Right), UiEffect::None);
+        assert_eq!(s.handle_button(Button::Left), UiEffect::None);
+        assert_eq!(s.resolution(), HostResolution::P720);
+        // Rendering the fixed-resolution row must still succeed.
+        let ctx = RenderContext {
+            now_secs: 1_790_000_000,
+            target: "RG34XX-SP",
+            external_power: true,
+            output_height: 720,
+            input_connected: true,
+        };
+        let rgba = super::render::render_rgba(&mut s, &ctx);
+        assert_eq!(rgba.len(), 1280 * 720 * 4);
     }
 
     #[test]

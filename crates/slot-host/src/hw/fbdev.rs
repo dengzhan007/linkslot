@@ -78,6 +78,21 @@ pub struct FbFixScreeninfo {
 pub struct FbScreenInfo {
     pub var: FbVarScreeninfo,
     pub line_length: u32,
+    /// Bytes reserved for the framebuffer in `fb_fix_screeninfo.smem_len`.
+    pub smem_len: u32,
+}
+
+/// Whether the framebuffer's fixed memory reservation can hold the two 32 bpp
+/// pages requested by [`set_geometry`] (`yres_virtual = h * 2`).
+///
+/// On the H700 `fb0` is reserved at boot for the 720P host layout (about
+/// 7.4 MB); `FBIOPUT_VSCREENINFO` still accepts 1920x1080 and reports the new
+/// visible size, but the memory is not there: EGL then fails with
+/// `EGL_BAD_ALLOC` and writing the framebuffer fails with `ENOSPC`. Check the
+/// reservation up front instead of accepting a geometry that cannot be drawn.
+pub fn geometry_fits_smem(w: u32, h: u32, smem_len: u32) -> bool {
+    let required = (w as u64) * (h as u64) * 4 * 2;
+    smem_len != 0 && (smem_len as u64) >= required
 }
 
 /// Row stride in bytes for the active framebuffer geometry.
@@ -159,6 +174,7 @@ mod linux {
         Ok(FbScreenInfo {
             var,
             line_length: effective_line_length(&var, fix.line_length),
+            smem_len: fix.smem_len,
         })
     }
 
@@ -167,6 +183,14 @@ mod linux {
     }
 
     pub fn set_geometry(dev: &str, w: u32, h: u32) -> HwResult<()> {
+        let fix = fix_info(dev)?;
+        if fix.smem_len != 0 && !geometry_fits_smem(w, h, fix.smem_len) {
+            return Err(HwError::new(format!(
+                "fb0 {w}x{h} needs {} bytes for two 32 bpp pages but framebuffer reserves {} bytes",
+                (w as u64) * (h as u64) * 8,
+                fix.smem_len
+            )));
+        }
         let fb = open_fb(dev)?;
         let mut info = FbVarScreeninfo::default();
         // SAFETY: live structure; kernel writes it.
@@ -359,6 +383,18 @@ mod tests {
         assert_eq!(offset_of!(FbFixScreeninfo, smem_start), 16);
         assert_eq!(offset_of!(FbFixScreeninfo, line_length), 48);
         assert_eq!(offset_of!(FbFixScreeninfo, mmio_start), 56);
+    }
+
+    #[test]
+    fn frame_geometry_must_fit_reserved_fb_memory() {
+        // H700 fb0 is reserved for 1280x720 double-buffered (7,372,800 B).
+        assert!(geometry_fits_smem(1280, 720, 7_372_800));
+        // Native 1080p needs 16,588,800 B; the driver accepting the geometry
+        // does not mean the memory exists.
+        assert!(!geometry_fits_smem(1920, 1080, 7_372_800));
+        assert!(!geometry_fits_smem(1920, 1080, 8_000_000));
+        assert!(geometry_fits_smem(1920, 1080, 16_588_800));
+        assert!(!geometry_fits_smem(1920, 1080, 0));
     }
 
     #[test]

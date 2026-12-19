@@ -58,6 +58,7 @@ pub(crate) fn render_frame(session: &mut HostSession, ctx: &RenderContext<'_>) -
         options_page,
         view,
         resolution,
+        native_1080p_supported,
         ..
     } = session;
     let mut canvas = Canvas::from_rgba_scaled(WIDTH, HEIGHT, scale, background.clone());
@@ -93,7 +94,7 @@ pub(crate) fn render_frame(session: &mut HostSession, ctx: &RenderContext<'_>) -
         draw_launch_dialog(&mut canvas, text, title, *launch_clean);
     }
     if *menu_open {
-        draw_host_menu(&mut canvas, text, *menu_cursor, *resolution);
+        draw_host_menu(&mut canvas, text, *menu_cursor, *resolution, *native_1080p_supported);
     }
     if *dialog {
         draw_exit_dialog(&mut canvas, text);
@@ -1036,6 +1037,7 @@ fn draw_host_menu(
     text: &mut TextRenderer,
     cursor: usize,
     resolution: HostResolution,
+    native_1080p_supported: bool,
 ) {
     const PANEL: [u8; 4] = [33, 40, 51, 255];
     let px = 350.0f32;
@@ -1083,29 +1085,35 @@ fn draw_host_menu(
     let r3y = r2y + row_h + 10.0;
     draw_menu_row(
         c, text, cx, cw, r1y, row_h, MenuIcon::Bluetooth, "蓝牙",
-        "配对与管理蓝牙手柄、音频设备", false, cursor == 0, None,
+        "配对与管理蓝牙手柄、音频设备", false, cursor == 0, false, None,
     );
     draw_menu_row(
         c, text, cx, cw, r2y, row_h, MenuIcon::Controller, "手柄",
-        "查看控制器分配与按键映射", false, cursor == 1, None,
+        "查看控制器分配与按键映射", false, cursor == 1, false, None,
     );
+    let (resolution_sub, resolution_value) = if native_1080p_supported {
+        ("原生 720P / 1080P 渲染，切换时短暂黑屏", resolution.label())
+    } else {
+        ("当前设备仅支持 720P，HDMI 仍输出 1080P", "720P")
+    };
     draw_menu_row(
         c, text, cx, cw, r3y, row_h, MenuIcon::Display, "输出分辨率",
-        "原生 720P / 1080P 渲染，切换时短暂黑屏", false, cursor == 2,
-        Some(resolution.label()),
+        resolution_sub, false, cursor == 2, native_1080p_supported,
+        Some(resolution_value),
     );
     let sec2_y = r3y + row_h + 23.0;
     text.draw_left_centered(c, "主机模式", cx + 4.0, sec2_y, 12.0, FAINT, true);
     let r4y = sec2_y + 15.0;
     draw_menu_row(
         c, text, cx, cw, r4y, 62.0, MenuIcon::Exit, "退出主机模式",
-        "关闭电视画面，切回掌机模式", true, cursor == 3, None,
+        "关闭电视画面，切回掌机模式", true, cursor == 3, false, None,
     );
 
     // Footer key hints.
     let fy = py + ph - 29.0;
     let mut hx = cx + 4.0;
-    hx = draw_menu_key_hint(c, text, hx, fy, "A", if cursor == 2 { "切换" } else { "确认" }) + 26.0;
+    let confirm_hint = if cursor == 2 && native_1080p_supported { "切换" } else { "确认" };
+    hx = draw_menu_key_hint(c, text, hx, fy, "A", confirm_hint) + 26.0;
     hx = draw_menu_key_hint(c, text, hx, fy, "B", "关闭") + 26.0;
     let _ = draw_menu_key_hint(c, text, hx, fy, "↑↓", "选择");
 }
@@ -1131,6 +1139,7 @@ fn draw_menu_row(
     sub: &str,
     danger: bool,
     selected: bool,
+    adjustable: bool,
     value: Option<&str>,
 ) {
     if selected {
@@ -1202,11 +1211,13 @@ fn draw_menu_row(
         c.stroke_rounded_rect(vx, vy, vw, vh, 13.5, 1.0, [53, 208, 224, 120]);
         text.draw_centered(c, value, vx + vw / 2.0, chy, 13.0, CYAN_SOFT, true);
         // Small left/right chevrons hint that the value is adjustable.
-        let ac = if selected { CYAN_SOFT } else { [145, 156, 171, 255] };
-        c.draw_line(vx - 13.0, chy - 4.0, vx - 17.0, chy, 1.6, ac);
-        c.draw_line(vx - 17.0, chy, vx - 13.0, chy + 4.0, 1.6, ac);
-        c.draw_line(vx + vw + 13.0, chy - 4.0, vx + vw + 17.0, chy, 1.6, ac);
-        c.draw_line(vx + vw + 17.0, chy, vx + vw + 13.0, chy + 4.0, 1.6, ac);
+        if adjustable {
+            let ac = if selected { CYAN_SOFT } else { [145, 156, 171, 255] };
+            c.draw_line(vx - 13.0, chy - 4.0, vx - 17.0, chy, 1.6, ac);
+            c.draw_line(vx - 17.0, chy, vx - 13.0, chy + 4.0, 1.6, ac);
+            c.draw_line(vx + vw + 13.0, chy - 4.0, vx + vw + 17.0, chy, 1.6, ac);
+            c.draw_line(vx + vw + 17.0, chy, vx + vw + 13.0, chy + 4.0, 1.6, ac);
+        }
     }
     if value.is_none() {
         let cc = if selected { CYAN_SOFT } else { [145, 156, 171, 255] };

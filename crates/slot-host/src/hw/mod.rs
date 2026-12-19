@@ -10,7 +10,7 @@ pub mod power;
 pub mod sys;
 
 pub use cpufreq::{CpuBoost, CpuPerfSnapshot};
-pub use fbdev::{back_page_yoffset, effective_line_length, FbScreenInfo};
+pub use fbdev::{back_page_yoffset, effective_line_length, geometry_fits_smem, FbScreenInfo};
 #[cfg(target_os = "linux")]
 pub use fbdev::{
     clear as fb_clear, fb0_ready, geometry as fb_geometry, pan as fb_pan, read_blank, screen_info,

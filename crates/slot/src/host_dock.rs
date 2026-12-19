@@ -245,13 +245,31 @@ pub fn run_host(args: &[String]) -> i32 {
     install_panic_restore(&paths);
     slot::boot_time::mark("host display ready");
 
-    // 720p is the safe default; users can opt into native 1080p from the
-    // host M menu and the preference is remembered for the next launch.
+    // 720p is the safe default. Native 1080p needs fb0 to hold two 32 bpp
+    // 1920x1080 pages; on H700 the framebuffer reserves only ~7.4 MB (enough
+    // for 720P), so FBIOPUT_VSCREENINFO may accept 1080p but EGL and fb writes
+    // fail afterwards (EGL_BAD_ALLOC / ENOSPC). Check the reservation first
+    // and keep the resolution choice out of the menu when it cannot work.
+    let native_1080p_supported = dev
+        .fb_screen_info()
+        .map(|info| {
+            let (w, h) = HostResolution::P1080.fb_size();
+            slot_host::hw::geometry_fits_smem(w, h, info.smem_len)
+        })
+        .unwrap_or(false);
+    let mut persisted_resolution = load_saved_resolution(&root);
     let mut resolution = if opts.ui == "testcard" {
         HostResolution::P720
     } else {
-        load_saved_resolution(&root)
+        persisted_resolution
     };
+    if resolution != HostResolution::P720 && !native_1080p_supported {
+        eprintln!(
+            "slot: host: native {} output exceeds fb0 memory; using 720P",
+            resolution.label()
+        );
+        resolution = HostResolution::P720;
+    }
     if resolution != HostResolution::P720 {
         let target = resolution.fb_size();
         if let Err(err) = host.set_host_fb(&mut dev, &paths, &mut reporter, target) {
@@ -269,10 +287,47 @@ pub fn run_host(args: &[String]) -> i32 {
         let mut surface = match open_surface(pending_egl.take()) {
             Ok(surface) => surface,
             Err(err) => {
+                // Never lose host mode because a higher resolution failed to
+                // create an EGL surface: roll fb0 back and keep host mode at
+                // the safe 720P layout instead of dropping to handheld.
+                if resolution != HostResolution::P720 {
+                    eprintln!(
+                        "slot: host: {} surface unavailable ({err}); falling back to 720P",
+                        resolution.label()
+                    );
+                    if host
+                        .set_host_fb(
+                            &mut dev,
+                            &paths,
+                            &mut reporter,
+                            HostResolution::P720.fb_size(),
+                        )
+                        .is_ok()
+                    {
+                        resolution = HostResolution::P720;
+                        pending_egl = std::thread::Builder::new()
+                            .name("slot-egl-libs".into())
+                            .spawn(slot_gfx::EglLibs::load)
+                            .ok();
+                        continue;
+                    }
+                }
                 eprintln!("slot: host: EGL/fbdev surface unavailable: {err}");
                 break "surface_failed".to_string();
             }
         };
+        // Persist the preference only after the matching EGL surface exists;
+        // a geometry that cannot be allocated must never become the next
+        // launch's saved default.
+        if resolution != persisted_resolution {
+            match save_saved_resolution(&root, resolution) {
+                Ok(()) => persisted_resolution = resolution,
+                Err(err) => eprintln!(
+                    "slot: host: could not persist {} preference: {err}",
+                    resolution.label()
+                ),
+            }
+        }
         // Lock host-mode presentation to HDMI vblank.  Without this the
         // fbdev EGL swap can flip mid-scanout and tear during transitions
         // and gameplay; hand-held mode keeps its existing pacing.
@@ -296,6 +351,7 @@ pub fn run_host(args: &[String]) -> i32 {
             &root,
             &opts,
             resolution,
+            native_1080p_supported,
             resume.take(),
         );
         drop(surface);
@@ -309,9 +365,6 @@ pub fn run_host(args: &[String]) -> i32 {
             match host.set_host_fb(&mut dev, &paths, &mut reporter, target.fb_size()) {
                 Ok(()) => {
                     resolution = target;
-                    if let Err(err) = save_saved_resolution(&root, resolution) {
-                        eprintln!("slot: host: could not persist {} preference: {err}", resolution.label());
-                    }
                     eprintln!(
                         "slot: host: switched output to {} ({}x{})",
                         resolution.label(),
@@ -1797,8 +1850,13 @@ fn begin_exit(
             .as_ref()
             .map(|ui| ui.resolution())
             .unwrap_or(HostResolution::P720);
+        let native_1080p = session
+            .as_ref()
+            .map(|ui| ui.native_1080p_supported())
+            .unwrap_or(false);
         match HostSession::load_with_resolution(root, resolution) {
             Ok(mut loaded) => {
+                loaded.set_native_1080p_supported(native_1080p);
                 if let Some((platform, Some(stem))) = previous {
                     loaded.restore_selection(platform, &stem);
                 }
@@ -1945,6 +2003,7 @@ fn run_host_loop(
     root: &Path,
     opts: &HostOptions,
     resolution: HostResolution,
+    native_1080p_supported: bool,
     resume: Option<(HostPlatform, String)>,
 ) -> LoopExit {
     let window = surface.window_size();
@@ -1970,6 +2029,7 @@ fn run_host_loop(
     if matches!(mode, Mode::Host) {
         match HostSession::load_with_resolution(root, resolution) {
             Ok(mut loaded) => {
+                loaded.set_native_1080p_supported(native_1080p_supported);
                 if let Some((platform, stem)) = resume.as_ref() {
                     loaded.restore_selection(*platform, stem);
                 }
