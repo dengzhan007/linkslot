@@ -559,9 +559,6 @@ const ARCADE_PLAQUE_MS: Millis = 2_600;
 /// The delete-cart confirmation opens on Cancel; Up/Down moves to Delete.
 const DELETE_CONFIRM_CANCEL: usize = 1;
 
-/// How long A must be held on the About page before debug logging is enabled.
-const ABOUT_DEBUG_HOLD_MS: Millis = 1_000;
-
 /// How long a MENU press has to last before the "keep holding to leave" prompt
 /// appears.
 ///
@@ -2557,8 +2554,6 @@ pub struct App {
     controls_platform: Option<Platform>,
     shortcut_reload: bool,
     play_held: Option<Millis>,
-    /// A on the About page; held for [`ABOUT_DEBUG_HOLD_MS`] to enable debug logs.
-    about_hold: Option<Millis>,
     about_page: slot_ui::AboutPage,
     refusal: Option<Refusal>,
     refused_from: Option<f32>,
@@ -3778,7 +3773,6 @@ impl App {
             controls_platform: None,
             shortcut_reload: false,
             play_held: None,
-            about_hold: None,
             about_page: slot_ui::AboutPage::Main,
             refusal: None,
             refused_from: None,
@@ -15111,7 +15105,8 @@ impl App {
         };
     }
 
-    /// About owns B/M (back), a short A (thanks list) and a long A (debug).
+    /// About owns B/M (back) and A (thanks list). The old hold-A debug-log
+    /// shortcut was removed; debug logs now belong to developer mode only.
     fn about_input(&mut self, action: Action) {
         if self.about_page == slot_ui::AboutPage::Thanks {
             if matches!(action, Action::GbaDown(Btn::B) | Action::QuickMenu) {
@@ -15120,20 +15115,8 @@ impl App {
             return;
         }
         match action {
-            Action::GbaDown(Btn::A) => self.about_hold = Some(self.now()),
-            Action::GbaUp(Btn::A) => {
-                let Some(since) = self.about_hold.take() else {
-                    return;
-                };
-                let now = self.now();
-                if now.saturating_sub(since) >= ABOUT_DEBUG_HOLD_MS {
-                    self.enable_debug_logs(now);
-                } else {
-                    self.about_page = slot_ui::AboutPage::Thanks;
-                }
-            }
+            Action::GbaDown(Btn::A) => self.about_page = slot_ui::AboutPage::Thanks,
             Action::GbaDown(Btn::B) | Action::QuickMenu => {
-                self.about_hold = None;
                 self.about_page = slot_ui::AboutPage::Main;
                 self.phase = Phase::QuickMenu {
                     row: QuickRow::About,
@@ -15143,23 +15126,7 @@ impl App {
         }
     }
 
-    /// Called every frame while A may be held on the About page.
-    fn poll_about_hold(&mut self) {
-        let Some(since) = self.about_hold else {
-            return;
-        };
-        if !matches!(self.phase, Phase::About) || self.about_page != slot_ui::AboutPage::Main {
-            self.about_hold = None;
-            return;
-        }
-        let now = self.now();
-        if now.saturating_sub(since) < ABOUT_DEBUG_HOLD_MS {
-            return;
-        }
-        self.about_hold = None;
-        self.enable_debug_logs(now);
-    }
-
+    /// Developer mode's off→on transition calls this once to switch logs to Debug.
     fn enable_debug_logs(&mut self, now: Millis) {
         let Some(root) = self.root.as_deref() else {
             self.hud.toast(Toast::LogDebugFailed, now);
@@ -15168,7 +15135,7 @@ impl App {
         match linkcfg::write_log_level(root, linkcfg::LogLevel::Debug) {
             Ok(()) => self.hud.toast(Toast::LogDebug, now),
             Err(error) => {
-                eprintln!("slot: about: could not set debug log level: {error}");
+                eprintln!("slot: developer mode: could not set debug log level: {error}");
                 self.hud.toast(Toast::LogDebugFailed, now);
             }
         }
@@ -16863,7 +16830,6 @@ impl App {
             }
             QuickRow::About => {
                 self.phase = Phase::About;
-                self.about_hold = None;
                 self.about_page = slot_ui::AboutPage::Main;
             }
             QuickRow::SystemUpgrade => self.open_system_upgrade(),
@@ -20569,7 +20535,6 @@ impl App {
         self.play_hold();
         self.guide_tick();
         self.poll_transfer_header_anim();
-        self.poll_about_hold();
         self.poll_wifi();
         self.poll_bt();
         self.poll_clock_sync();
