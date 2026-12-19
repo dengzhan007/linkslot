@@ -1901,10 +1901,9 @@ fn draw_search_page(
     let keys_x = kb_x + (kb_w - grid_w) / 2.0;
     let keys_y = kb_y + 54.0;
     let cursor = search.key_cursor.min(SEARCH_KEY_ROWS * SEARCH_KEY_COLS - 1);
-    for row in 0..SEARCH_KEY_ROWS {
-        for col in 0..SEARCH_KEY_COLS {
+    for (row, keys) in SEARCH_KEYS.iter().enumerate() {
+        for (col, &key) in keys.iter().enumerate() {
             let index = row * SEARCH_KEY_COLS + col;
-            let key = SEARCH_KEYS[row][col];
             let kx = keys_x + col as f32 * (key_w + key_gap);
             let ky = keys_y + row as f32 * (key_h + row_gap);
             let selected = index == cursor;

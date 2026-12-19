@@ -255,9 +255,7 @@ impl SearchState {
         }
         ranked.sort_by_key(|(score, platform, idx)| (*score, platform.index(), *idx));
         self.results = ranked.into_iter().map(|(_, p, i)| (p, i)).collect();
-        if self.results.is_empty() {
-            self.result_cursor = 0;
-        } else if reset_cursor || self.result_cursor >= self.results.len() {
+        if self.results.is_empty() || reset_cursor || self.result_cursor >= self.results.len() {
             self.result_cursor = 0;
         }
     }

@@ -572,30 +572,53 @@ fn menu_layer_splits_cached_desktop_base_from_panel() {
     );
 }
 
-fn blend_layer(
-    dest: &mut [u8],
-    dest_w: usize,
-    scale: f32,
-    rgba: &[u8],
+/// The transparent-layer fields needed to composite a tile or footer strip in
+/// the CPU reference renderer.
+struct TestLayer<'a> {
+    rgba: &'a [u8],
     x: f32,
     y: f32,
     pixel_w: u32,
     pixel_h: u32,
-) {
-    let ox = (x * scale).round() as usize;
-    let oy = (y * scale).round() as usize;
-    for row in 0..pixel_h as usize {
-        for col in 0..pixel_w as usize {
-            let si = (row * pixel_w as usize + col) * 4;
-            let a = u32::from(rgba[si + 3]);
+}
+
+impl<'a> TestLayer<'a> {
+    fn tile(layer: &'a render::GridTileLayer) -> Self {
+        Self {
+            rgba: &layer.rgba,
+            x: layer.x,
+            y: layer.y,
+            pixel_w: layer.pixel_w,
+            pixel_h: layer.pixel_h,
+        }
+    }
+
+    fn footer(layer: &'a render::GridFooterLayer) -> Self {
+        Self {
+            rgba: &layer.rgba,
+            x: layer.x,
+            y: layer.y,
+            pixel_w: layer.pixel_w,
+            pixel_h: layer.pixel_h,
+        }
+    }
+}
+
+fn blend_layer(dest: &mut [u8], dest_w: usize, scale: f32, layer: TestLayer<'_>) {
+    let ox = (layer.x * scale).round() as usize;
+    let oy = (layer.y * scale).round() as usize;
+    for row in 0..layer.pixel_h as usize {
+        for col in 0..layer.pixel_w as usize {
+            let si = (row * layer.pixel_w as usize + col) * 4;
+            let a = u32::from(layer.rgba[si + 3]);
             if a == 0 {
                 continue;
             }
             let di = ((oy + row) * dest_w + ox + col) * 4;
             for c in 0..3 {
-                let src = u32::from(rgba[si + c]);
-                let dst = u32::from(dest[di + c]);
-                dest[di + c] = ((src * a + dst * (255 - a)) / 255) as u8;
+                let src = u32::from(layer.rgba[si + c]);
+                let under = u32::from(dest[di + c]);
+                dest[di + c] = ((src * a + under * (255 - a)) / 255) as u8;
             }
         }
     }
@@ -649,28 +672,10 @@ fn grid_layers_match_full_grid_render_and_only_touch_moved_tiles() {
             let layer = s.render_grid_tile_layer(idx).unwrap();
             assert_eq!(layer.pixel_w, (layer.w * scale).round() as u32);
             assert_eq!(layer.pixel_h, (layer.h * scale).round() as u32);
-            blend_layer(
-                &mut composed,
-                dest_w,
-                scale,
-                &layer.rgba,
-                layer.x,
-                layer.y,
-                layer.pixel_w,
-                layer.pixel_h,
-            );
+            blend_layer(&mut composed, dest_w, scale, TestLayer::tile(&layer));
         }
         let footer = s.render_grid_footer_layer().unwrap();
-        blend_layer(
-            &mut composed,
-            dest_w,
-            scale,
-            &footer.rgba,
-            footer.x,
-            footer.y,
-            footer.pixel_w,
-            footer.pixel_h,
-        );
+        blend_layer(&mut composed, dest_w, scale, TestLayer::footer(&footer));
         let diff = max_channel_diff(&full, &composed);
         assert!(
             diff <= 4,
@@ -703,28 +708,10 @@ fn grid_layers_match_full_grid_render_and_only_touch_moved_tiles() {
         let mut composed2 = base2.clone();
         for idx in start..end {
             let layer = s.render_grid_tile_layer(idx).unwrap();
-            blend_layer(
-                &mut composed2,
-                dest_w,
-                scale,
-                &layer.rgba,
-                layer.x,
-                layer.y,
-                layer.pixel_w,
-                layer.pixel_h,
-            );
+            blend_layer(&mut composed2, dest_w, scale, TestLayer::tile(&layer));
         }
         let footer2 = s.render_grid_footer_layer().unwrap();
-        blend_layer(
-            &mut composed2,
-            dest_w,
-            scale,
-            &footer2.rgba,
-            footer2.x,
-            footer2.y,
-            footer2.pixel_w,
-            footer2.pixel_h,
-        );
+        blend_layer(&mut composed2, dest_w, scale, TestLayer::footer(&footer2));
         let diff2 = max_channel_diff(&full2, &composed2);
         assert!(
             diff2 <= 4,

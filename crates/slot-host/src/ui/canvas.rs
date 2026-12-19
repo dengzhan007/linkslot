@@ -642,6 +642,6 @@ mod tests {
         // Logical (7,4) maps inside the physical top-left half (10,5).
         assert!(c.rgba[(5 * 24 + 10) * 4] > 250);
         // Logical (8,0) maps outside the filled rect.
-        assert_eq!(c.rgba[(1 * 24 + 12) * 4], 0);
+        assert_eq!(c.rgba[(24 + 12) * 4], 0);
     }
 }
