@@ -4630,8 +4630,32 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 ];
                 (question, choices, prompt.selected)
             });
+            let forget_prompt = ui.forget_prompt.as_ref().map(|prompt| {
+                let question = slot_i18n::t_args(
+                    lang,
+                    "device.quick.bluetooth.forget_confirm_title",
+                    &[("name", prompt.name.as_str())],
+                );
+                let yes = if prompt.clears_controller {
+                    slot_i18n::t(lang, "device.quick.bluetooth.forget_confirm_clear_yes")
+                } else {
+                    slot_i18n::t(lang, "device.quick.bluetooth.forget_confirm_yes")
+                };
+                let choices = vec![
+                    yes.to_string(),
+                    slot_i18n::t(
+                        lang,
+                        "device.quick.bluetooth.disconnect_confirm_cancel",
+                    )
+                    .to_string(),
+                ];
+                (question, choices, prompt.selected)
+            });
             if let Some((question, choices, selected)) = &disconnect_prompt {
                 key.push_str(&format!("|disconnect:{selected}:{question}:{choices:?}"));
+            }
+            if let Some((question, choices, selected)) = &forget_prompt {
+                key.push_str(&format!("|forget:{selected}:{question}:{choices:?}"));
             }
             let entries: Vec<slot_ui::bluetooth::BtEntry> = ui
                 .rows
@@ -4666,8 +4690,9 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 selected: ui.selected,
                 busy: ui.busy.as_deref(),
                 scanning: ui.scanning,
-                prompt: disconnect_prompt
+                prompt: forget_prompt
                     .as_ref()
+                    .or(disconnect_prompt.as_ref())
                     .map(|(question, choices, selected)| slot_ui::bluetooth::BtPromptView {
                         question: question.as_str(),
                         choices: choices.as_slice(),

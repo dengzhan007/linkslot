@@ -2222,6 +2222,18 @@ pub struct BtDisconnectPrompt {
     pub selected: usize,
 }
 
+/// Forget confirmation for a paired Bluetooth device.
+/// `selected`: 0 = confirm forget, 1 = cancel (safe default).
+/// `clears_controller` marks a gamepad, whose saved player slot and button
+/// configuration will be removed together with the pairing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BtForgetPrompt {
+    pub addr: String,
+    pub name: String,
+    pub selected: usize,
+    pub clears_controller: bool,
+}
+
 /// The full-screen Bluetooth menu, shown as an overlay while the quick menu
 /// stays underneath (so `held()` keeps the game paused).
 pub struct BtUi {
@@ -2245,6 +2257,8 @@ pub struct BtUi {
     pub pending_connect: Option<String>,
     /// Pending confirmation before disconnecting a connected device.
     pub disconnect_prompt: Option<BtDisconnectPrompt>,
+    /// Pending confirmation before forgetting a paired device.
+    pub forget_prompt: Option<BtForgetPrompt>,
     /// The address currently routed to BlueALSA, if any.
     pub audio_active: Option<String>,
     /// Address waiting for the route job to finish.
@@ -16902,6 +16916,7 @@ impl App {
                 scan_job: None,
                 pending_connect: None,
                 disconnect_prompt: None,
+                forget_prompt: None,
                 audio_active: None,
                 route_pending: None,
                 route_job: None,
@@ -16928,6 +16943,7 @@ impl App {
             scan_job: None,
             pending_connect: None,
             disconnect_prompt: None,
+            forget_prompt: None,
             audio_active: if route_present {
                 Some(String::new())
             } else {
@@ -16955,23 +16971,31 @@ impl App {
             }
             return;
         }
-        // While the disconnect confirmation is open it owns Up/Down/A/B so
-        // the underlying list cannot move and B only cancels the dialog.
-        if ui.disconnect_prompt.is_some() {
+        // While a confirmation dialog is open it owns Up/Down/A/B so the
+        // underlying list cannot move and B only cancels the dialog.
+        if ui.disconnect_prompt.is_some() || ui.forget_prompt.is_some() {
+            let forget_open = ui.forget_prompt.is_some();
             match action {
                 Action::GbaDown(Btn::Up) | Action::GbaDown(Btn::Down) => {
-                    if let Some(prompt) = self
-                        .bt_ui
-                        .as_mut()
-                        .and_then(|ui| ui.disconnect_prompt.as_mut())
-                    {
-                        prompt.selected = (prompt.selected + 1) % 2;
+                    if let Some(ui) = self.bt_ui.as_mut() {
+                        if let Some(prompt) = ui.forget_prompt.as_mut() {
+                            prompt.selected = (prompt.selected + 1) % 2;
+                        } else if let Some(prompt) = ui.disconnect_prompt.as_mut() {
+                            prompt.selected = (prompt.selected + 1) % 2;
+                        }
                     }
                 }
-                Action::GbaDown(Btn::A) => self.bt_disconnect_confirm(),
+                Action::GbaDown(Btn::A) => {
+                    if forget_open {
+                        self.bt_forget_confirm();
+                    } else {
+                        self.bt_disconnect_confirm();
+                    }
+                }
                 Action::GbaDown(Btn::B) | Action::QuickMenu => {
                     if let Some(ui) = self.bt_ui.as_mut() {
                         ui.disconnect_prompt = None;
+                        ui.forget_prompt = None;
                     }
                 }
                 _ => {}
@@ -17168,10 +17192,9 @@ impl App {
     }
 
     fn bt_forget(&mut self) {
-        let lang = self.language;
-        let Some(root) = self.root.clone() else {
+        if self.root.is_none() {
             return;
-        };
+        }
         let Some(ui) = self.bt_ui.as_ref() else {
             return;
         };
@@ -17184,13 +17207,70 @@ impl App {
         if !row.paired {
             return;
         }
+        // X never forgets a paired device on a single press: ask first with
+        // "取消" highlighted, and make clear that a gamepad's saved settings
+        // are removed as well.
         if let Some(ui) = &mut self.bt_ui {
             ui.error = None;
             ui.route_failed_for = None;
-            ui.busy = Some(slot_i18n::t(lang, "device.quick.bluetooth.forgetting").into());
-            ui.action_job = Some(bt_job::spawn_forget(root, row.addr.clone()));
+            ui.disconnect_prompt = None;
+            ui.forget_prompt = Some(BtForgetPrompt {
+                addr: row.addr,
+                name: row.name,
+                selected: 1,
+                clears_controller: row.kind == BtKind::Pad,
+            });
         }
-        self.bt_forget_pending = Some(row.addr);
+    }
+
+    /// A on the forget confirmation: confirm (0) launches exactly one forget
+    /// job (whose success also clears the saved controller profile), cancel
+    /// (1) only closes the dialog.
+    fn bt_forget_confirm(&mut self) {
+        let lang = self.language;
+        let Some(ui) = self.bt_ui.as_ref() else {
+            return;
+        };
+        let Some(prompt) = ui.forget_prompt.as_ref() else {
+            return;
+        };
+        let selected = prompt.selected;
+        let addr = prompt.addr.clone();
+        if selected != 0 {
+            if let Some(ui) = &mut self.bt_ui {
+                ui.forget_prompt = None;
+            }
+            return;
+        }
+        // The device may have been forgotten elsewhere while the dialog was
+        // open; never run forget on a stale row.
+        let still_paired = ui
+            .rows
+            .iter()
+            .any(|row| row.addr == addr && row.paired);
+        if !still_paired {
+            let root = self.root.clone();
+            if let Some(ui) = &mut self.bt_ui {
+                ui.forget_prompt = None;
+                if ui.on {
+                    if let Some(root) = root {
+                        ui.status_job = Some(bt_job::spawn_status(root));
+                    }
+                }
+            }
+            return;
+        }
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        if let Some(ui) = &mut self.bt_ui {
+            ui.forget_prompt = None;
+            ui.error = None;
+            ui.route_failed_for = None;
+            ui.busy = Some(slot_i18n::t(lang, "device.quick.bluetooth.forgetting").into());
+            ui.action_job = Some(bt_job::spawn_forget(root, addr.clone()));
+        }
+        self.bt_forget_pending = Some(addr);
     }
 
     /// Forgetting a Bluetooth pad must also drop the per-controller settings
@@ -17270,6 +17350,15 @@ impl App {
                 .any(|row| row.addr == prompt.addr && row.connected);
             if !still_connected {
                 ui.disconnect_prompt = None;
+            }
+        }
+        if let Some(prompt) = &ui.forget_prompt {
+            let still_paired = ui
+                .rows
+                .iter()
+                .any(|row| row.addr == prompt.addr && row.paired);
+            if !still_paired {
+                ui.forget_prompt = None;
             }
         }
     }
@@ -17391,6 +17480,7 @@ impl App {
                         ui.selected = 0;
                         ui.offset = 0;
                         ui.disconnect_prompt = None;
+                        ui.forget_prompt = None;
                         ui.status = slot_i18n::t(lang, "device.quick.bluetooth.off").into();
                     }
                 }
@@ -17426,6 +17516,7 @@ impl App {
                         ui.selected = 0;
                         ui.offset = 0;
                         ui.disconnect_prompt = None;
+                        ui.forget_prompt = None;
                         ui.audio_ready = false;
                         ui.audio_active = None;
                         ui.route_pending = None;
@@ -40991,6 +41082,7 @@ mod bt_page_tests {
             scan_job: None,
             pending_connect: None,
             disconnect_prompt: None,
+            forget_prompt: None,
             audio_active: None,
             route_pending: None,
             route_job: None,
@@ -41131,6 +41223,7 @@ mod bt_input_tests {
             scan_job: None,
             pending_connect: None,
             disconnect_prompt: None,
+            forget_prompt: None,
             audio_active: None,
             route_pending: None,
             route_job: None,
@@ -41193,17 +41286,93 @@ mod bt_input_tests {
     }
 
     #[test]
-    fn x_on_a_paired_pad_remembers_the_address_until_forget_finishes() {
+    fn x_on_a_paired_pad_asks_before_forgetting_and_clears_config_on_confirm() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = bt_app(vec![row("AA:BB:CC:DD:EE:02", BtKind::Pad, true, false)]);
         app.root = Some(dir.path().to_path_buf());
         app.bt_input(Action::GbaDown(Btn::Down));
         app.bt_input(Action::GbaDown(Btn::X));
+        let ui = app.bt_ui.as_ref().unwrap();
+        assert!(ui.action_job.is_none(), "X must not forget immediately");
+        assert!(app.bt_forget_pending.is_none());
+        let prompt = ui.forget_prompt.as_ref().expect("confirmation dialog opened");
+        assert_eq!(prompt.addr, "AA:BB:CC:DD:EE:02");
+        assert_eq!(prompt.selected, 1, "default highlight must be cancel");
+        assert!(prompt.clears_controller, "a pad must mention cleared settings");
+
+        // Default A is cancel: keep the pairing and stay on the page.
+        app.bt_input(Action::GbaDown(Btn::A));
+        let ui = app.bt_ui.as_ref().unwrap();
+        assert!(ui.forget_prompt.is_none());
+        assert!(ui.action_job.is_none());
+        assert!(app.bt_forget_pending.is_none());
+        assert!(!app.take_controllers_reload());
+
+        // X again, move from cancel to confirm, then A starts exactly one job.
+        app.bt_input(Action::GbaDown(Btn::X));
+        app.bt_input(Action::GbaDown(Btn::Up));
+        assert_eq!(
+            app.bt_ui
+                .as_ref()
+                .unwrap()
+                .forget_prompt
+                .as_ref()
+                .unwrap()
+                .selected,
+            0
+        );
+        app.bt_input(Action::GbaDown(Btn::A));
+        let ui = app.bt_ui.as_ref().unwrap();
+        assert!(ui.forget_prompt.is_none());
+        assert!(ui.action_job.is_some(), "confirmed forget did not start");
+        assert!(ui.busy.is_some());
         assert_eq!(
             app.bt_forget_pending.as_deref(),
             Some("AA:BB:CC:DD:EE:02")
         );
-        assert!(app.bt_ui.as_ref().unwrap().action_job.is_some());
+    }
+
+    #[test]
+    fn b_cancels_the_forget_confirmation_without_closing_the_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = bt_app(vec![row("AA:BB:CC:DD:EE:02", BtKind::Pad, true, false)]);
+        app.root = Some(dir.path().to_path_buf());
+        app.bt_input(Action::GbaDown(Btn::Down));
+        app.bt_input(Action::GbaDown(Btn::X));
+        app.bt_input(Action::GbaDown(Btn::B));
+        let ui = app.bt_ui.as_ref().expect("B only closes the dialog");
+        assert!(ui.forget_prompt.is_none());
+        assert!(ui.action_job.is_none());
+        assert!(app.bt_forget_pending.is_none());
+    }
+
+    #[test]
+    fn forgetting_an_audio_device_asks_without_the_controller_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = bt_app(vec![row("AA:BB:CC:DD:EE:03", BtKind::Audio, true, false)]);
+        app.root = Some(dir.path().to_path_buf());
+        app.bt_input(Action::GbaDown(Btn::Down));
+        app.bt_input(Action::GbaDown(Btn::X));
+        let prompt = app
+            .bt_ui
+            .as_ref()
+            .unwrap()
+            .forget_prompt
+            .as_ref()
+            .expect("confirmation dialog opened");
+        assert!(!prompt.clears_controller);
+        assert!(prompt.selected == 1);
+        assert!(app.bt_ui.as_ref().unwrap().action_job.is_none());
+    }
+
+    #[test]
+    fn x_on_an_unpaired_device_does_not_open_a_forget_prompt() {
+        let mut app = bt_app(vec![row("AA:BB:CC:DD:EE:05", BtKind::Pad, false, false)]);
+        app.bt_input(Action::GbaDown(Btn::Down));
+        app.bt_input(Action::GbaDown(Btn::X));
+        let ui = app.bt_ui.as_ref().unwrap();
+        assert!(ui.forget_prompt.is_none());
+        assert!(ui.action_job.is_none());
     }
 
     #[test]
