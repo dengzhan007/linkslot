@@ -96,10 +96,18 @@ pub enum Toast {
     ShotSaved,
     /// 截图没写成（卡满、读回失败）。
     ShotFailed,
+    /// 主机已接到对端，正在等它的联机握手。
+    LinkHandshakeHost,
+    /// 副机已找到主机，正在等主机的联机握手回应。
+    LinkHandshakeJoin,
+    /// 电缆已挂上，正在把存档与进度同步给对端或从主机恢复。
+    LinkSyncing,
+    /// 握手与存档同步都完成了，可以从同一帧开始玩。
+    LinkReady,
 }
 
 impl Toast {
-    const FIXED: [Toast; 57] = [
+    const FIXED: [Toast; 61] = [
         Toast::StateSaved,
         Toast::StateLoaded,
         Toast::NeedsGpsp,
@@ -157,6 +165,10 @@ impl Toast {
         Toast::ShotSaved,
         Toast::ShotFailed,
         Toast::ShaderReflective,
+        Toast::LinkHandshakeHost,
+        Toast::LinkHandshakeJoin,
+        Toast::LinkSyncing,
+        Toast::LinkReady,
     ];
 
     pub fn all() -> Vec<Toast> {
@@ -186,7 +198,8 @@ impl Toast {
             | Toast::NetworkTimeSynced
             | Toast::ThemeSaved
             | Toast::PacksChanged
-            | Toast::ShotSaved => ToastTone::Success,
+            | Toast::ShotSaved
+            | Toast::LinkReady => ToastTone::Success,
             // Something is wrong or cannot be done right now.
             Toast::NeedsGpsp
             | Toast::NoLink
@@ -215,6 +228,17 @@ impl Toast {
     /// How long the row stays up.  A save or a sync result answers something
     /// the player just did, so it holds longer than a settings echo.
     pub fn hold_ms(self) -> u64 {
+        // These three are a persistent activity status rather than an echo:
+        // the app clears them on the next stage / failure, and the hold is
+        // only a safety net longer than the protocol's own timeout.
+        match self {
+            Toast::LinkHandshakeHost | Toast::LinkHandshakeJoin => 10_000,
+            Toast::LinkSyncing => 35_000,
+            _ => self.ordinary_hold_ms(),
+        }
+    }
+
+    fn ordinary_hold_ms(self) -> u64 {
         match self.tone() {
             ToastTone::Success => 2400,
             ToastTone::Warning => 3000,
@@ -301,6 +325,10 @@ impl Toast {
             Toast::FolderMissing => slot_i18n::t(lang, "device.toast.folder_missing"),
             Toast::NoIntro => slot_i18n::t(lang, "device.toast.no_intro"),
             Toast::CheatsNoAchievements => slot_i18n::t(lang, "device.toast.cheats_no_ach"),
+            Toast::LinkHandshakeHost => slot_i18n::t(lang, "device.toast.link_handshake_host"),
+            Toast::LinkHandshakeJoin => slot_i18n::t(lang, "device.toast.link_handshake_join"),
+            Toast::LinkSyncing => slot_i18n::t(lang, "device.toast.link_syncing"),
+            Toast::LinkReady => slot_i18n::t(lang, "device.toast.link_ready"),
         }
     }
 }

@@ -132,6 +132,60 @@ fn saying_the_same_thing_twice_re_shows_it_rather_than_stacking() {
 }
 
 #[test]
+fn link_waiting_rows_explain_the_handshake_sync_and_ready_state() {
+    assert_eq!(
+        Toast::LinkHandshakeHost.text(Language::ZhCn),
+        "对方已接入，正在建立联机…"
+    );
+    assert_eq!(
+        Toast::LinkHandshakeJoin.text(Language::ZhCn),
+        "已找到主机，正在建立联机…"
+    );
+    assert_eq!(
+        Toast::LinkSyncing.text(Language::ZhCn),
+        "正在同步游戏进度，请稍候…"
+    );
+    assert_eq!(
+        Toast::LinkReady.text(Language::ZhCn),
+        "联机已就绪，开始游戏"
+    );
+    assert_eq!(
+        Toast::LinkHandshakeHost.text(Language::EnUs),
+        "Peer connected, setting up link…"
+    );
+}
+
+#[test]
+fn link_waiting_rows_hold_until_the_next_stage_or_a_clear() {
+    let mut h = Hud::new();
+    h.toast(Toast::LinkHandshakeHost, 1_000);
+    assert_eq!(h.said(10_999), Some(Toast::LinkHandshakeHost));
+    assert_eq!(
+        h.said(11_000),
+        None,
+        "a lost handshake row needs a finite safety timeout"
+    );
+
+    h.toast(Toast::LinkSyncing, 0);
+    assert_eq!(
+        h.said(30_000),
+        Some(Toast::LinkSyncing),
+        "a slow save-state hand-over must keep its explanation on screen"
+    );
+    assert_eq!(h.said(35_000), None);
+
+    h.toast(Toast::LinkSyncing, 100);
+    h.dismiss_toast(Toast::StateSaved);
+    assert_eq!(
+        h.said(200),
+        Some(Toast::LinkSyncing),
+        "clearing another toast dismissed the waiting row"
+    );
+    h.dismiss_toast(Toast::LinkSyncing);
+    assert_eq!(h.said(200), None, "the finished wait stayed on screen");
+}
+
+#[test]
 fn a_second_banner_replaces_the_first() {
     let mut h = Hud::new();
     h.toast(Toast::StateSaved, 1_000);

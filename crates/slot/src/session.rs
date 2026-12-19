@@ -1206,6 +1206,9 @@ impl Session {
                     self.begin_pair_wire(pending.client_id, pending.first, pending.transport);
                 }
                 ModeDecision::Room { capacity } => {
+                    // The room pages own their own waiting state; the pair
+                    // handshake row must not linger over them.
+                    self.app.clear_link_waiting();
                     crate::link_log::debug(format!(
                         "link: host mode=room capacity={capacity}; waiting for SEAT"
                     ));
@@ -1356,6 +1359,7 @@ impl Session {
                             self.app.room_incompatible(seat, false);
                         }
                         JoinDecision::Seat { seat } => {
+                            self.app.clear_link_waiting();
                             self.link_session.push_room_wire_replay(seat, join.first, join.transport);
                             crate::link_log::debug(format!("room: seat {seat} protocol verified"));
                         }
@@ -1394,6 +1398,10 @@ impl Session {
         self.link_session
             .install_pair_wire(first, transport, Instant::now());
         self.app.set_peer_game(None);
+        // LINK_MODE / LINK_JOIN is done.  Keep the remembered "resumed" flag
+        // for the final confirmation, but drop the handshake row now; the
+        // attach below either raises the syncing row or finishes at once.
+        self.app.link_handshake_settled();
         crate::link_log::debug(format!(
             "link: session socket open ({} client_id {client_id} platform={:?} core={:?} seated={:?} phase={:?})",
             if self.cable_link() { "cable" } else { "netpacket" },
@@ -3299,12 +3307,18 @@ impl Session {
         self.app.clear_follow();
         self.app.set_link_game(Some(game.name.clone()));
         self.app.link_paired_now(true);
-        self.app.link_joined();
         // The host stopped this very cart a moment ago: this attach is its
         // restart, and the joiner's screen is about to jump back to the start.
         if restarted {
             crate::link_log::debug("link: the host restarted the cart; telling the player");
-            self.app.link_restarted();
+        }
+        if cable {
+            // Both ends stay paused until the host's state has reached the
+            // joiner and READY came back. Keep telling the player why.
+            self.app.link_wait_syncing(restarted);
+        } else {
+            // gpSP's netpacket link has no state hand-over: attached is ready.
+            self.app.link_wait_ready();
         }
         crate::link_log::debug(format!(
             "link: attached to {:?} ({} player={client_id} rom={})",
@@ -3320,6 +3334,7 @@ impl Session {
 
     /// Close the cable, keep the session.
     fn detach_link(&mut self, tell_peer: bool) {
+        self.app.clear_link_waiting();
         self.finish_cross();
         if self.link_session.link_attached {
             if let Some(emu) = &self.emu {
@@ -3485,6 +3500,7 @@ impl Session {
                     "link: pair armed after {} ms",
                     elapsed.as_millis()
                 ));
+                self.app.link_wait_ready();
             }
             HandshakeOutcome::RoomExpired { elapsed } => {
                 crate::link_log::warn(format!(

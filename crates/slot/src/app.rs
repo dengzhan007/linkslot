@@ -708,6 +708,31 @@ pub enum LinkDataState {
     Flowing,
 }
 
+/// The two places a pair link pauses while one side waits for the other.
+/// Kept separately from a one-shot toast so completion can tell a first
+/// connection from a recovered one, and so every exit path can dismiss the
+/// waiting row.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum LinkWaitStage {
+    Handshake { resumed: bool },
+    Syncing { resumed: bool, restarted: bool },
+}
+
+impl LinkWaitStage {
+    fn resumed(self) -> bool {
+        match self {
+            Self::Handshake { resumed } | Self::Syncing { resumed, .. } => resumed,
+        }
+    }
+
+    fn restarted(self) -> bool {
+        match self {
+            Self::Syncing { restarted, .. } => restarted,
+            Self::Handshake { .. } => false,
+        }
+    }
+}
+
 /// One cross-version question.  Only one can be open at a time, and every kind
 /// resolves on its own deadline (see `poll_link_ask`).
 struct LinkAsk {
@@ -2743,6 +2768,9 @@ pub struct App {
     link_answer: Option<LinkAnswer>,
     /// What the status page can say about netpacket game data.
     link_data: LinkDataState,
+    /// A pair handshake or first save-state transfer is in progress, with the
+    /// waiting row currently shown to the player.
+    link_wait: Option<LinkWaitStage>,
     /// The attached pair was admitted as a cross-version one.
     link_cross: bool,
     /// The current pair is in the local allow list (badge on the status page).
@@ -3892,6 +3920,7 @@ impl App {
             link_ask: None,
             link_answer: None,
             link_data: LinkDataState::Unknown,
+            link_wait: None,
             link_cross: false,
             link_verified: false,
             shortcut_capture: None,
@@ -7787,7 +7816,11 @@ impl App {
         self.state.utc_offset_min = offset_min;
         self.state.clock_set = true;
         self.persist();
-        self.hud.toast(Toast::ClockSynced, self.now());
+        // During a link hand-over the waiting row owns the top slot; the
+        // clock is still applied, and the ready toast follows when it ends.
+        if self.link_wait.is_none() {
+            self.hud.toast(Toast::ClockSynced, self.now());
+        }
     }
 
     fn utc_secs(&self) -> i64 {
@@ -9749,6 +9782,7 @@ impl App {
 
     pub fn begin_link(&mut self, client_id: u16) {
         crate::link_log::debug(format!("link active client_id={client_id}"));
+        self.clear_link_waiting();
         // The Web manager may have changed the policy or the list while the
         // device sat on the shelf; a fresh link always reads the file first.
         self.reload_link_trust();
@@ -9828,6 +9862,7 @@ impl App {
     /// A game ended on this side but the link stays open for the next one.
     pub fn link_game_ended(&mut self) {
         if self.link.is_some() {
+            self.clear_link_waiting();
             self.set_link_game(None);
             self.link_paired_now(false);
             crate::link_log::debug("link: game ended, the session stays");
@@ -10658,6 +10693,81 @@ impl App {
         }
     }
 
+    fn dismiss_link_wait_toast(&mut self) {
+        for toast in [
+            Toast::LinkHandshakeHost,
+            Toast::LinkHandshakeJoin,
+            Toast::LinkSyncing,
+        ] {
+            self.hud.dismiss_toast(toast);
+        }
+    }
+
+    fn show_link_wait(&mut self, stage: LinkWaitStage) {
+        self.link_wait = Some(stage);
+        let toast = match stage {
+            LinkWaitStage::Handshake { .. } if self.link_client_id() == Some(0) => {
+                Toast::LinkHandshakeHost
+            }
+            LinkWaitStage::Handshake { .. } => Toast::LinkHandshakeJoin,
+            LinkWaitStage::Syncing { .. } => Toast::LinkSyncing,
+        };
+        self.hud.toast(toast, self.now());
+    }
+
+    /// A transport just came up; both roles now wait for the session-level
+    /// handshake before the cable can open.
+    fn link_wait_handshake(&mut self, resumed: bool) {
+        self.dismiss_link_wait_toast();
+        self.show_link_wait(LinkWaitStage::Handshake { resumed });
+    }
+
+    /// The transport handshake is valid.  Drop its waiting row, but remember
+    /// whether this peer is returning so the final success can say "restored".
+    pub(crate) fn link_handshake_settled(&mut self) {
+        if matches!(self.link_wait, Some(LinkWaitStage::Handshake { .. })) {
+            self.dismiss_link_wait_toast();
+        }
+    }
+
+    /// The cable is open and the first state hand-over is running.  The game
+    /// stays paused until both sides are armed, so keep a persistent row up
+    /// for the whole transfer instead of a brief "joined" echo.
+    pub(crate) fn link_wait_syncing(&mut self, restarted: bool) {
+        let resumed = self.link_wait.is_some_and(LinkWaitStage::resumed);
+        self.dismiss_link_wait_toast();
+        self.show_link_wait(LinkWaitStage::Syncing { resumed, restarted });
+    }
+
+    /// The pair is armed (or a netpacket link is attached): the wait is over.
+    pub(crate) fn link_wait_ready(&mut self) {
+        let wait = self.link_wait.take();
+        let resumed = wait.is_some_and(LinkWaitStage::resumed);
+        let restarted = wait.is_some_and(LinkWaitStage::restarted);
+        self.dismiss_link_wait_toast();
+        if resumed {
+            self.say_notice(
+                slot_i18n::t(self.language, "device.app.link.resumed_title"),
+                slot_i18n::t(self.language, "device.app.link.resumed_detail"),
+            );
+        } else if restarted {
+            // Keep telling the joiner why its picture jumps back to the start;
+            // it is also the success confirmation for this hand-over.
+            self.hud.toast(Toast::HostRestarted, self.now());
+        } else if self.link_client_id() == Some(0) {
+            self.hud.toast(Toast::LinkJoined, self.now());
+        } else {
+            self.hud.toast(Toast::LinkReady, self.now());
+        }
+    }
+
+    /// The wait ended without a usable link (failure, disconnect or leaving
+    /// the game): never leave its sticky row behind.
+    pub(crate) fn clear_link_waiting(&mut self) {
+        self.link_wait = None;
+        self.dismiss_link_wait_toast();
+    }
+
     /// The peer took up this game: only the host needs telling, because the
     /// joiner just answered its own question.
     pub fn link_joined(&mut self) {
@@ -10675,7 +10785,7 @@ impl App {
     }
 
     pub fn link_waiting_peer(&mut self) {
-        if self.link_client_id() == Some(0) {
+        if self.link_client_id() == Some(0) && self.link_wait.is_none() {
             self.hud.toast(Toast::LinkWaiting, self.now());
         }
     }
@@ -10686,6 +10796,7 @@ impl App {
     /// 1 MB GBA pair that timed out showed exactly that).
     pub fn link_sync_failed(&mut self) {
         let lang = self.language;
+        self.clear_link_waiting();
         self.say_notice(
             slot_i18n::t(lang, "device.app.link.sync_failed_title"),
             slot_i18n::t(lang, "device.app.link.sync_failed_detail"),
@@ -10891,6 +11002,7 @@ impl App {
 
     pub fn end_link(&mut self) {
         crate::link_log::debug("end link requested");
+        self.clear_link_waiting();
         // A question belongs to the session that opened it; the next link
         // starts from a clean slate (and never answers with a stale peer).
         self.close_link_ask();
@@ -10938,6 +11050,7 @@ impl App {
         if !std::mem::take(&mut self.radio_down_pending) {
             return;
         }
+        self.clear_link_waiting();
         self.link_closed_at = None;
         if let Some(mut starting) = self.starting.take() {
             crate::link_log::debug("end link: releasing the room listener");
@@ -10954,6 +11067,7 @@ impl App {
 
     pub fn peer_lost(&mut self) {
         let lang = self.language;
+        self.clear_link_waiting();
         let first = self
             .link
             .as_ref()
@@ -11038,12 +11152,18 @@ impl App {
     }
 
     pub fn link_reconnected(&mut self) {
-        let lang = self.language;
-        if let Some(session) = &mut self.link {
-            session.lost_at = None;
-        }
+        let resumed = self
+            .link
+            .as_mut()
+            .is_some_and(|session| session.lost_at.take().is_some());
         self.link_popup = None;
-        self.say_notice(slot_i18n::t(lang, "device.app.link.resumed_title"), slot_i18n::t(lang, "device.app.link.resumed_detail"));
+        // A host that was waiting after a drop still carries the "peer left"
+        // notice.  The fresh transport is only the start of the handshake, so
+        // replace it with the waiting row and confirm restoration once armed.
+        if self.notice_kind() == Some(NoticeKind::Info) {
+            self.notice = None;
+        }
+        self.link_wait_handshake(resumed);
         self.sync_link_badge();
     }
 
@@ -11052,6 +11172,7 @@ impl App {
     /// update instead of silently falling back to a pair cable.
     pub fn link_incompatible(&mut self, old_protocol: bool) {
         let lang = self.language;
+        self.clear_link_waiting();
         if old_protocol {
             self.say_notice(
                 slot_i18n::t(lang, "device.app.link.protocol_old_title"),
@@ -11069,6 +11190,7 @@ impl App {
     /// A room host rejects one seat without tearing down the other seats.
     pub fn room_incompatible(&mut self, seat: u8, old_protocol: bool) {
         let lang = self.language;
+        self.clear_link_waiting();
         if old_protocol {
             self.say_notice(
                 slot_i18n::t(lang, "device.app.link.protocol_old_title"),
@@ -33361,6 +33483,7 @@ impl App {
                             self.link_reconnected();
                         } else {
                             self.begin_link(client_id);
+                            self.link_wait_handshake(false);
                         }
                         self.link_transports.push((client_id, Box::new(link)));
                     }
@@ -35987,6 +36110,101 @@ mod notice_tests {
             "the host started another listener (and would reset the hotspot AP) \
              while an accepted transport was still waiting to be handed over"
         );
+    }
+
+    #[test]
+    fn a_link_handshake_tells_both_roles_what_they_are_waiting_for() {
+        let mut host = linked_app(0);
+        host.link_reconnected();
+        assert_eq!(host.toast(), Some(Toast::LinkHandshakeHost));
+        assert!(
+            host.notice_view().is_none(),
+            "a fresh connection was announced as a restored link"
+        );
+        host.link_handshake_settled();
+        assert_eq!(
+            host.toast(),
+            None,
+            "the handshake row outlived the transport handshake"
+        );
+        host.link_wait_syncing(false);
+        assert_eq!(host.toast(), Some(Toast::LinkSyncing));
+        host.link_wait_ready();
+        assert_eq!(host.toast(), Some(Toast::LinkJoined));
+        assert!(host.notice_view().is_none());
+
+        let mut joiner = linked_app(1);
+        joiner.link_wait_handshake(false);
+        assert_eq!(joiner.toast(), Some(Toast::LinkHandshakeJoin));
+        joiner.apply_clock_sync(1_782_000_000, 480);
+        assert_eq!(
+            joiner.toast(),
+            Some(Toast::LinkHandshakeJoin),
+            "the clock echo replaced the handshake explanation"
+        );
+        joiner.link_handshake_settled();
+        assert_eq!(joiner.toast(), None);
+        joiner.link_wait_syncing(false);
+        assert_eq!(joiner.toast(), Some(Toast::LinkSyncing));
+        joiner.link_wait_ready();
+        assert_eq!(joiner.toast(), Some(Toast::LinkReady));
+
+        let mut restarted = linked_app(1);
+        restarted.link_wait_syncing(true);
+        assert_eq!(restarted.toast(), Some(Toast::LinkSyncing));
+        restarted.link_wait_ready();
+        assert_eq!(
+            restarted.toast(),
+            Some(Toast::HostRestarted),
+            "the wait row replaced the host-restart explanation"
+        );
+    }
+
+    #[test]
+    fn a_recovered_link_promises_restoration_only_after_it_is_armed() {
+        let mut host = linked_app(0);
+        host.peer_lost();
+        assert!(
+            host.notice_view().is_some(),
+            "the test needs the dropped-peer notice"
+        );
+
+        host.link_reconnected();
+        assert_eq!(host.link_badge(), LinkBadge::Hosting);
+        assert!(
+            host.notice_view().is_none(),
+            "the old drop notice stayed over the new handshake"
+        );
+        assert_eq!(host.toast(), Some(Toast::LinkHandshakeHost));
+
+        host.link_wait_syncing(false);
+        assert_eq!(host.toast(), Some(Toast::LinkSyncing));
+        host.link_wait_ready();
+        let (title, detail, _) = host.notice_view().expect("restored notice");
+        assert_eq!(title, "联机已恢复");
+        assert_eq!(detail, "对方重新连上了");
+        assert_eq!(host.toast(), None, "a success toast covered the notice");
+    }
+
+    #[test]
+    fn ending_a_wait_clears_its_status_before_showing_the_outcome() {
+        let mut host = linked_app(0);
+        host.link_wait_handshake(false);
+        host.link_wait_syncing(false);
+        assert_eq!(host.toast(), Some(Toast::LinkSyncing));
+        host.link_sync_failed();
+        assert_eq!(
+            host.toast(),
+            None,
+            "the syncing row kept spinning after the hand-over failed"
+        );
+        let (title, _, _) = host.notice_view().expect("failure notice");
+        assert_eq!(title, "联机未完成");
+
+        host.link_wait_syncing(false);
+        assert_eq!(host.toast(), Some(Toast::LinkSyncing));
+        host.end_link();
+        assert_eq!(host.toast(), None, "ending the link left its wait row");
     }
 
     #[test]
