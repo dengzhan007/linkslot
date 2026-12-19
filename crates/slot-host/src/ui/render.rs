@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use crate::image::{decode_any, DecodedImage};
 
 use super::canvas::Canvas;
+use super::detail;
 use super::library::{
     clock_text, core_info, HostCoreInfo, HostLibrary, HostPlatform, ViewMode, HOST_CORES,
 };
@@ -48,11 +49,7 @@ pub fn render_rgba(session: &mut HostSession, ctx: &RenderContext<'_>) -> Vec<u8
 pub(crate) fn render_frame(session: &mut HostSession, ctx: &RenderContext<'_>) -> Vec<u8> {
     let mut canvas = render_base_canvas(session, ctx);
     let HostSession {
-        library,
-        selected,
         dialog,
-        launch_dialog,
-        launch_clean,
         menu_open,
         menu_cursor,
         text,
@@ -60,14 +57,6 @@ pub(crate) fn render_frame(session: &mut HostSession, ctx: &RenderContext<'_>) -
         native_1080p_supported,
         ..
     } = session;
-    if *launch_dialog {
-        let title = library
-            .games()
-            .get(*selected)
-            .map(|game| game.title.as_str())
-            .unwrap_or("游戏");
-        draw_launch_dialog(&mut canvas, text, title, *launch_clean);
-    }
     if *menu_open {
         draw_host_menu(&mut canvas, text, *menu_cursor, *resolution, *native_1080p_supported);
     }
@@ -94,6 +83,7 @@ fn render_base_canvas(session: &mut HostSession, ctx: &RenderContext<'_>) -> Can
         cover_cache,
         options_page,
         search,
+        detail,
         view,
         resolution,
         ..
@@ -103,7 +93,9 @@ fn render_base_canvas(session: &mut HostSession, ctx: &RenderContext<'_>) -> Can
     let clock = clock_text(ctx.now_secs, library.utc_offset_min);
 
     draw_topbar(&mut canvas, text, &target_label, &clock, resolution.fb_size().1, ctx);
-    if let Some(page) = search.as_ref() {
+    if let Some(page) = detail.as_ref() {
+        detail::draw_detail_body(&mut canvas, text, library, cover_cache, page, ctx);
+    } else if let Some(page) = search.as_ref() {
         draw_search_page(&mut canvas, text, library, page, cover_cache);
         draw_search_bottombar(
             &mut canvas,
@@ -1710,7 +1702,7 @@ pub(super) fn draw_bottombar(c: &mut Canvas, text: &mut TextRenderer, empty: boo
     draw_exit_pill(c, text);
 }
 
-fn draw_exit_pill(c: &mut Canvas, text: &mut TextRenderer) {
+pub(super) fn draw_exit_pill(c: &mut Canvas, text: &mut TextRenderer) {
     // Coral exit pill at the right.
     let exit_text = "退出主机模式";
     let exit_w = text.measure(exit_text, 14.0);
@@ -2420,7 +2412,7 @@ fn draw_empty_state(c: &mut Canvas, text: &mut TextRenderer, library: &HostLibra
     }
 }
 
-fn draw_dashed_rounded_border(
+pub(super) fn draw_dashed_rounded_border(
     c: &mut Canvas,
     x: f32,
     y: f32,
@@ -2487,211 +2479,6 @@ fn rounded_rect_perimeter_point(x: f32, y: f32, w: f32, h: f32, r: f32, mut s: f
     s -= sv;
     let a = std::f32::consts::PI + s.min(arc) / r;
     (x + r + a.cos() * r, y + r + a.sin() * r)
-}
-
-fn draw_launch_dialog(c: &mut Canvas, text: &mut TextRenderer, game_title: &str, clean: bool) {
-    // Dimmer over the shelf; the launch mode sheet is a compact console-style
-    // dialog instead of a hidden long-press gesture.
-    c.fill_rect(0.0, 0.0, WIDTH as f32, HEIGHT as f32, [8, 10, 14, 176]);
-
-    let dialog_w = 600.0f32;
-    let dialog_x = ((WIDTH as f32 - dialog_w) / 2.0).round();
-    let pad_top = 28.0f32;
-    let content_x = dialog_x + 32.0;
-    let content_w = dialog_w - 64.0;
-    let row_h = 74.0f32;
-    let row_gap = 12.0f32;
-    let dialog_h = pad_top + 50.0 + 16.0 + 24.0 + 12.0 + row_h * 2.0 + row_gap + 20.0 + 22.0 + 24.0;
-    let dialog_y = ((HEIGHT as f32 - dialog_h) / 2.0).round();
-
-    // Shadow layers and panel.
-    c.fill_rounded_rect(
-        dialog_x - 20.0,
-        dialog_y + 10.0,
-        dialog_w + 40.0,
-        dialog_h + 26.0,
-        38.0,
-        [0, 0, 0, 55],
-    );
-    c.fill_rounded_rect(
-        dialog_x - 6.0,
-        dialog_y + 18.0,
-        dialog_w + 12.0,
-        dialog_h + 12.0,
-        30.0,
-        [0, 0, 0, 90],
-    );
-    c.fill_rounded_rect(dialog_x, dialog_y, dialog_w, dialog_h, 26.0, [34, 41, 51, 255]);
-    c.overlay_gradient_rounded(
-        dialog_x,
-        dialog_y,
-        dialog_w,
-        dialog_h,
-        26.0,
-        [43, 51, 65, 255],
-        [33, 40, 51, 255],
-    );
-    c.stroke_rounded_rect(
-        dialog_x,
-        dialog_y,
-        dialog_w,
-        dialog_h,
-        26.0,
-        1.0,
-        [255, 255, 255, 33],
-    );
-
-    let mut y = dialog_y + pad_top;
-    // Cyan play icon tile.
-    c.fill_rounded_rect(content_x, y, 50.0, 50.0, 15.0, [53, 208, 224, 30]);
-    c.stroke_rounded_rect(content_x, y, 50.0, 50.0, 15.0, 1.0, [53, 208, 224, 88]);
-    c.fill_polygon(
-        &[
-            (content_x + 20.0, y + 15.0),
-            (content_x + 20.0, y + 35.0),
-            (content_x + 36.0, y + 25.0),
-        ],
-        CYAN_SOFT,
-    );
-
-    text.draw(c, "启动游戏", content_x + 64.0, y + 2.0, 25.0, TEXT, true);
-    let subtitle = text.fit(game_title, 14.0, content_w - 64.0);
-    text.draw(c, &subtitle, content_x + 64.0, y + 33.0, 14.0, MUTED, false);
-    y += 50.0 + 16.0;
-
-    text.draw(c, "选择本次启动方式", content_x, y, 13.0, FAINT, false);
-    y += 24.0 + 12.0;
-
-    draw_launch_option(
-        c,
-        text,
-        content_x,
-        y,
-        content_w,
-        row_h,
-        "继续游戏",
-        "沿用当前启动设置，自动读取及时存档",
-        false,
-        !clean,
-        Some("默认"),
-    );
-    y += row_h + row_gap;
-    draw_launch_option(
-        c,
-        text,
-        content_x,
-        y,
-        content_w,
-        row_h,
-        "从头开始",
-        "不读取及时存档，从游戏开头开始",
-        true,
-        clean,
-        None,
-    );
-    y += row_h + 20.0;
-
-    let mut hx = content_x + 2.0;
-    hx = draw_menu_key_hint(c, text, hx, y, "A", "启动") + 26.0;
-    hx = draw_menu_key_hint(c, text, hx, y, "B", "取消") + 26.0;
-    let _ = draw_menu_key_hint(c, text, hx, y, "↑↓", "选择");
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_launch_option(
-    c: &mut Canvas,
-    text: &mut TextRenderer,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    title: &str,
-    sub: &str,
-    clean_mode: bool,
-    selected: bool,
-    badge: Option<&str>,
-) {
-    if selected {
-        c.fill_rounded_rect(x, y, w, h, 16.0, [53, 208, 224, 24]);
-        c.stroke_rounded_rect(x, y, w, h, 16.0, 1.5, [53, 208, 224, 190]);
-        c.fill_rounded_rect(x + 1.0, y + 15.0, 3.0, h - 30.0, 1.5, CYAN);
-    } else {
-        c.fill_rounded_rect(x, y, w, h, 16.0, [255, 255, 255, 10]);
-        c.stroke_rounded_rect(x, y, w, h, 16.0, 1.0, [255, 255, 255, 28]);
-    }
-
-    let bs = 42.0f32;
-    let bx = x + 16.0;
-    let by = y + (h - bs) / 2.0;
-    let (tile_bg, tile_bd, fg) = if selected {
-        ([53, 208, 224, 32], [53, 208, 224, 112], CYAN_SOFT)
-    } else {
-        ([255, 255, 255, 14], [255, 255, 255, 40], [190, 202, 215, 255])
-    };
-    c.fill_rounded_rect(bx, by, bs, bs, 12.0, tile_bg);
-    c.stroke_rounded_rect(bx, by, bs, bs, 12.0, 1.0, tile_bd);
-    let cx = bx + bs / 2.0;
-    let cy = by + bs / 2.0;
-    if clean_mode {
-        // Jump to the very beginning: bar + left-pointing triangle.
-        c.fill_rounded_rect(cx - 11.0, cy - 8.5, 3.0, 17.0, 1.5, fg);
-        c.fill_polygon(
-            &[
-                (cx + 10.0, cy - 8.5),
-                (cx + 10.0, cy + 8.5),
-                (cx - 5.0, cy),
-            ],
-            fg,
-        );
-    } else {
-        // Continue: play triangle.
-        c.fill_polygon(
-            &[
-                (cx - 8.0, cy - 9.5),
-                (cx - 8.0, cy + 9.5),
-                (cx + 10.0, cy),
-            ],
-            fg,
-        );
-    }
-
-    let tx = bx + bs + 16.0;
-    let text_max = if badge.is_some() { w - (tx - x) - 96.0 } else { w - (tx - x) - 24.0 };
-    let title_color = if selected { TEXT } else { [228, 234, 242, 255] };
-    let sub_color = MUTED;
-    text.draw_left_centered(
-        c,
-        &text.fit(title, 17.0, text_max),
-        tx,
-        y + h / 2.0 - 11.0,
-        17.0,
-        title_color,
-        true,
-    );
-    text.draw_left_centered(
-        c,
-        &text.fit(sub, 13.0, text_max),
-        tx,
-        y + h / 2.0 + 12.0,
-        13.0,
-        sub_color,
-        false,
-    );
-
-    if let Some(badge_text) = badge {
-        let bw = text.measure(badge_text, 11.0) + 18.0;
-        let bx = x + w - 18.0 - bw;
-        let by = y + h / 2.0 - 12.0;
-        if selected {
-            c.fill_rounded_rect(bx, by, bw, 24.0, 12.0, [53, 208, 224, 32]);
-            c.stroke_rounded_rect(bx, by, bw, 24.0, 12.0, 1.0, [53, 208, 224, 130]);
-            text.draw_centered(c, badge_text, bx + bw / 2.0, y + h / 2.0, 11.0, CYAN_SOFT, true);
-        } else {
-            c.fill_rounded_rect(bx, by, bw, 24.0, 12.0, [255, 255, 255, 14]);
-            c.stroke_rounded_rect(bx, by, bw, 24.0, 12.0, 1.0, [255, 255, 255, 34]);
-            text.draw_centered(c, badge_text, bx + bw / 2.0, y + h / 2.0, 11.0, MUTED, true);
-        }
-    }
 }
 
 fn draw_exit_dialog(c: &mut Canvas, text: &mut TextRenderer) {

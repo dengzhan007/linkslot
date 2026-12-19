@@ -45,7 +45,7 @@ pub fn decode(path: &std::path::Path) -> Option<VideoClip> {
     let mut frames = Vec::new();
     let mut width = 0;
     let mut height = 0;
-    let ok = decode_frames(path, |rgba, w, h, duration_ms| {
+    let ok = decode_frames(path, 260, 220, |rgba, w, h, duration_ms| {
         if width == 0 {
             width = w;
             height = h;
@@ -70,7 +70,31 @@ pub fn decode_stream(
     path: &std::path::Path,
     on_frame: impl FnMut(Vec<u8>, u32, u32, u32) -> bool,
 ) -> bool {
-    decode_frames(path, on_frame)
+    decode_frames(path, 260, 220, on_frame)
+}
+
+/// Like [`decode_stream`], but scales the emitted RGBA frames to fit a custom
+/// bounding box.  Host mode's detail page uses this for a sharper 16:9 video
+/// card while the handheld popup keeps its compact 260x220 budget.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub fn decode_stream_sized(
+    path: &std::path::Path,
+    max_w: u32,
+    max_h: u32,
+    on_frame: impl FnMut(Vec<u8>, u32, u32, u32) -> bool,
+) -> bool {
+    decode_frames(path, max_w.max(1), max_h.max(1), on_frame)
+}
+
+/// Clip duration from the MP4 container (`mvhd`), used by the host detail
+/// page's progress bar before the decoder reaches the final frame.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub fn duration_ms(path: &std::path::Path) -> Option<u64> {
+    use std::io::Cursor;
+    let bytes = std::fs::read(path).ok()?;
+    let reader = mp4::Mp4Reader::read_header(Cursor::new(&bytes), bytes.len() as u64).ok()?;
+    let ms = reader.duration().as_millis() as u64;
+    (ms > 0).then_some(ms)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
@@ -86,9 +110,26 @@ pub fn decode_stream(
     false
 }
 
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+pub fn decode_stream_sized(
+    _path: &std::path::Path,
+    _max_w: u32,
+    _max_h: u32,
+    _on_frame: impl FnMut(Vec<u8>, u32, u32, u32) -> bool,
+) -> bool {
+    false
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+pub fn duration_ms(_path: &std::path::Path) -> Option<u64> {
+    None
+}
+
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 fn decode_frames(
     path: &std::path::Path,
+    max_w: u32,
+    max_h: u32,
     mut on_frame: impl FnMut(Vec<u8>, u32, u32, u32) -> bool,
 ) -> bool {
     use std::io::Cursor;
@@ -159,7 +200,7 @@ fn decode_frames(
         }
         full.resize(w * h * 4, 0);
         image.write_rgba8(full);
-        let (tw, th) = fit_size(w as u32, h as u32, 260, 220);
+        let (tw, th) = fit_size(w as u32, h as u32, max_w, max_h);
         let rgba = scale_rgba(full, w as u32, h as u32, tw, th);
         *kept += 1;
         on_frame(rgba, tw, th, FRAME_MS as u32)
@@ -242,6 +283,22 @@ mod tests {
         assert!(!clip.frames.is_empty(), "no video frames");
         assert!(clip.width > 0 && clip.height > 0);
         assert!(clip.frames.iter().all(|frame| frame.duration_ms > 0));
+    }
+
+    #[test]
+    fn sized_stream_uses_custom_bounds_and_reports_duration() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/carousel.mp4");
+        let mut size = None;
+        let ok = super::decode_stream_sized(&path, 640, 360, |_rgba, width, height, _| {
+            size = Some((width, height));
+            false
+        });
+        assert!(ok);
+        let (width, height) = size.unwrap();
+        assert!(width <= 640 && height <= 360);
+        assert!(width > 0 && height > 0);
+        assert!(super::duration_ms(&path).is_some());
     }
 
     #[test]

@@ -411,6 +411,11 @@ pub struct HostGame {
     pub stem: String,
     pub title: String,
     pub cover: Option<PathBuf>,
+    /// Optional plain-text description uploaded from the Web UI
+    /// (`Info/<platform>/<stem>.txt`). Empty files are treated as absent.
+    pub intro: Option<String>,
+    /// Optional silent demo clip (`Info/<platform>/<stem>.mp4`).
+    pub video: Option<PathBuf>,
     pub recent_rank: Option<usize>,
     pub favorite: bool,
     pub playtime_seconds: u64,
@@ -638,6 +643,25 @@ impl HostLibrary {
             .insert(stem.to_string(), core_id.to_string());
     }
 
+    /// Unix timestamp (seconds) of the auto-resume state (`resume.state`) that
+    /// linkSlot loads on a normal launch for this game and its current core.
+    /// Missing or empty files mean “continue” is not available.
+    pub fn quick_save_at(&self, platform: HostPlatform, stem: &str) -> Option<u64> {
+        let core = slot_store::Core::parse(self.current_core_id_for(platform, stem))?;
+        let platform = host_platform_to_store(platform);
+        let dir = slot_store::StateRing::new(&self.root, platform, core, stem).dir().to_path_buf();
+        let meta = fs::metadata(dir.join("resume.state")).ok()?;
+        if !meta.is_file() || meta.len() == 0 {
+            return None;
+        }
+        let modified = meta.modified().ok()?;
+        let secs = modified
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs();
+        Some(secs)
+    }
+
     pub fn sort_games(&mut self, mode: SortMode) {
         let platform = self.platform;
         sort_games_vec(&mut self.games[platform.index()], mode);
@@ -723,12 +747,15 @@ fn load_rows(db_path: &Path, root: &Path) -> Result<Vec<HostGame>, String> {
             .map(|t| t.trim().to_string())
             .filter(|t| !t.is_empty())
             .unwrap_or_else(|| stem.clone());
+        let (intro, video) = resolve_info_assets(root, platform, &stem);
         games.push(HostGame {
             platform,
             cover: resolve_cover(root, platform, &stem, &title, cover.as_deref()),
             rom,
             stem,
             title,
+            intro,
+            video,
             recent_rank: None,
             favorite: false,
             playtime_seconds: 0,
@@ -792,6 +819,36 @@ fn resolve_cover(
 
 fn is_safe_component(name: &str) -> bool {
     !name.is_empty() && !name.contains('/') && !name.contains('\\') && name != "." && name != ".."
+}
+
+fn host_platform_to_store(platform: HostPlatform) -> slot_store::Platform {
+    match platform {
+        HostPlatform::Gba => slot_store::Platform::Gba,
+        HostPlatform::Fc => slot_store::Platform::Fc,
+        HostPlatform::Arcade => slot_store::Platform::Arcade,
+        HostPlatform::Neogeo => slot_store::Platform::Neogeo,
+    }
+}
+
+/// Web uploads place the description and demo clip beside each other under
+/// `Info/<platform>/`; both are optional and an unreadable/blank intro behaves
+/// like “no description” so the detail page falls back to its empty state.
+fn resolve_info_assets(
+    root: &Path,
+    platform: HostPlatform,
+    stem: &str,
+) -> (Option<String>, Option<PathBuf>) {
+    if !is_safe_component(stem) {
+        return (None, None);
+    }
+    let dir = root.join("Info").join(platform.dir_name());
+    let intro = fs::read_to_string(dir.join(format!("{stem}.txt")))
+        .ok()
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty());
+    let video = dir.join(format!("{stem}.mp4"));
+    let video = video.is_file().then_some(video);
+    (intro, video)
 }
 
 fn parse_platform_key(line: &str) -> Option<(HostPlatform, String)> {
@@ -954,6 +1011,21 @@ pub fn format_last_played(last_secs: u64, now_secs: u64, utc_offset_min: i32) ->
         } else {
             format!("{y}-{m:02}-{d:02} {time}")
         }
+    }
+}
+
+/// Short relative label for a quick-save timestamp: "刚刚", "2 分钟前",
+/// "3 小时前", then the same calendar format as last-played.
+pub fn format_saved_ago(saved_secs: u64, now_secs: u64, utc_offset_min: i32) -> String {
+    let age = now_secs.saturating_sub(saved_secs);
+    if age < 60 {
+        "刚刚".to_string()
+    } else if age < 3600 {
+        format!("{} 分钟前", age / 60)
+    } else if age < 86_400 {
+        format!("{} 小时前", age / 3600)
+    } else {
+        format_last_played(saved_secs, now_secs, utc_offset_min)
     }
 }
 

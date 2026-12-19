@@ -117,6 +117,165 @@ fn avg_luma(rgba: &[u8]) -> f64 {
         / (rgba.len() / 4) as f64
 }
 
+fn write_rgba_png(path: &std::path::Path, width: u32, height: u32, rgba: &[u8]) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, width, height);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut w = enc.write_header().unwrap();
+        w.write_image_data(rgba).unwrap();
+    }
+    fs::write(path, out).unwrap();
+}
+
+#[test]
+fn detail_page_renders_rich_and_empty_frames_with_embedded_font() {
+    let tmp = TempRoot::new("detail-frame");
+    make_library(&tmp.0, false);
+    let info = tmp.0.join("Info/GBA");
+    fs::create_dir_all(&info).unwrap();
+    let intro = "经典 GBA 战术动作名作，以特种小分队为主角，在多个战区执行潜入、爆破和救援任务。\n\
+                 本作操作扎实、关卡紧凑，支持随时切换武器，是掌机时代最受欢迎的军事题材动作游戏之一。\n\
+                 主机模式下聚齐了大封面、即时存档与视频简介，进入游戏前就能快速了解作品并选择本次启动方式，\
+                 继续上次进度或重新开始一段完整的冒险旅程。";
+    fs::write(info.join("ct.txt"), intro).unwrap();
+    let resume = tmp.0.join("States/GBA/mgba/ct");
+    fs::create_dir_all(&resume).unwrap();
+    fs::write(resume.join("resume.state"), b"fake-state").unwrap();
+
+    let mut s = HostSession::load_with_resolution(&tmp.0, HostResolution::P1080).unwrap();
+    let library_frame = s.render(&ctx(1_700_000_000));
+    assert_eq!(s.handle_button(Button::Confirm), UiEffect::Redraw);
+    assert!(s.detail_open());
+
+    // Still no video path (only intro + resume exist): X is a no-op and the
+    // video card shows the dashed empty state.
+    assert_eq!(s.handle_button(Button::Search), UiEffect::None);
+    let no_video = s.render(&ctx(1_700_000_000));
+    assert_eq!(no_video.len(), 1920 * 1080 * 4);
+    assert_ne!(no_video, library_frame);
+
+    // Add a clip file and feed a synthetic first frame to the detail state.
+    fs::write(info.join("ct.mp4"), b"placeholder").unwrap();
+    drop(s);
+    let mut s = HostSession::load_with_resolution(&tmp.0, HostResolution::P1080).unwrap();
+    assert_eq!(s.handle_button(Button::Confirm), UiEffect::Redraw);
+    assert_eq!(s.handle_button(Button::Search), UiEffect::Redraw);
+    let (fw, fh) = (640u32, 360u32);
+    let mut frame = Vec::with_capacity((fw * fh * 4) as usize);
+    for y in 0..fh {
+        for x in 0..fw {
+            let sky = y < fh / 2;
+            let r = if sky { 38 + (y * 80 / fh) as u8 } else { 44 };
+            let g = if sky { 46 + (x * 60 / fw) as u8 } else { 84 + (y as u8 / 4) };
+            let b = if sky { 70 + (y * 100 / fh) as u8 } else { 52 };
+            frame.extend_from_slice(&[r, g, b, 255]);
+        }
+    }
+    s.set_detail_video_frame(frame, fw, fh);
+    s.set_detail_video_progress(2_200, 8_800);
+    let rich = s.render(&ctx(1_700_000_000));
+    assert_eq!(rich.len(), 1920 * 1080 * 4);
+    assert_ne!(rich, no_video);
+    assert!(avg_luma(&rich) > 5.0);
+
+    // Paused/playing frames are visually distinct, and X playback state is reflected.
+    s.handle_button(Button::Search); // pause
+    let paused = s.render(&ctx(1_700_000_000));
+    assert_ne!(paused, rich);
+    s.set_detail_video_progress(4_400, 8_800);
+    s.finish_detail_video(8_800, 8_800);
+    let ended = s.render(&ctx(1_700_000_000));
+    assert_ne!(ended, rich);
+    s.handle_button(Button::Back);
+    assert!(!s.detail_open());
+
+    // The same detail state also renders at the default 720p output size.
+    let mut s720 = HostSession::load(&tmp.0).unwrap();
+    assert_eq!(s720.handle_button(Button::Confirm), UiEffect::Redraw);
+    let frame_720 = s720.render(&ctx(1_700_000_000));
+    assert_eq!(frame_720.len(), (WIDTH * HEIGHT * 4) as usize);
+
+    // Empty state: no resume.state, no video, no intro -> continue disabled.
+    let empty_tmp = TempRoot::new("detail-frame-empty");
+    make_library(&empty_tmp.0, false);
+    let mut empty = HostSession::load_with_resolution(&empty_tmp.0, HostResolution::P1080).unwrap();
+    assert_eq!(empty.handle_button(Button::Confirm), UiEffect::Redraw);
+    let empty_frame = empty.render(&ctx(1_700_000_000));
+    assert_eq!(empty_frame.len(), 1920 * 1080 * 4);
+    assert_ne!(empty_frame, rich);
+
+    // Optional screenshot dump used to review the actual native render.
+    if let Ok(dir) = std::env::var("LINKDOCK_DETAIL_PREVIEW_DIR") {
+        let dir = PathBuf::from(dir);
+        write_rgba_png(&dir.join("detail-frame-rich-1080p.png"), 1920, 1080, &rich);
+        write_rgba_png(&dir.join("detail-frame-empty-1080p.png"), 1920, 1080, &empty_frame);
+        write_rgba_png(&dir.join("detail-frame-no-video-1080p.png"), 1920, 1080, &no_video);
+    }
+
+    // Every literal drawn by the detail page must exist in the embedded font.
+    let literals = [
+        "游戏详情",
+        "查看游戏简介与演示视频，选择本次启动方式",
+        "游戏库",
+        "游戏平台",
+        "当前核心",
+        "上次启动",
+        "即时存档",
+        "尚未启动",
+        "尚未游玩",
+        "暂无即时存档",
+        "可用",
+        "刚刚",
+        "分钟前",
+        "小时前",
+        "今天",
+        "游戏视频",
+        "播放视频",
+        "暂停视频",
+        "重新播放",
+        "演示视频",
+        "暂无游戏视频",
+        "可在 Web 端游戏详情上传 MP4 演示视频",
+        "按 X 播放 / 暂停，返回游戏库后自动停止",
+        "按 X 暂停视频，返回游戏库后自动停止",
+        "开始游戏",
+        "A 确认",
+        "选择本次启动方式",
+        "还没有即时存档，可直接从头开始",
+        "继续游戏",
+        "重新开始",
+        "读取最近即时存档，回到上次游玩进度",
+        "游玩一次后，即可从即时存档继续",
+        "不读取即时存档，从游戏开头开始",
+        "从游戏开头开始新的旅程",
+        "首次游玩 · 尚无即时存档",
+        "最近存档：",
+        "默认",
+        "重新开始不会删除即时存档，之后仍可在游戏内继续",
+        "进入游戏后，可通过游戏内菜单保存即时存档",
+        "游戏简介",
+        "暂无游戏简介",
+        "可在 Web 端游戏详情上传 TXT 介绍文件，上传后会自动显示在这里",
+        "L1 / R1 滚动简介",
+        "启动",
+        "返回游戏库",
+        "选择启动方式",
+        "播放 / 暂停视频",
+        "滚动简介",
+        "↑ ↓",
+        "↑↓",
+        "·",
+    ];
+    for ch in literals.concat().chars().filter(|ch| !ch.is_whitespace()) {
+        assert!(s.text.has_glyph(ch), "embedded UI font lacks glyph {ch:?}");
+    }
+}
+
 #[test]
 fn renders_main_dialog_and_empty_frames_at_1280x720() {
     let tmp = TempRoot::new("frames");

@@ -19,9 +19,11 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, TryRecvError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use slot::frontend::Frontend;
+use slot::intro_video::{self, VideoEvent};
 use slot::input::DeviceInput;
 use slot_gfx::{canvas_size, Canvas, Class, Compositor, Draw, FbdevSurface, Surface, TexId};
 use slot_host::audio::CartSfxPlayer;
@@ -2684,6 +2686,181 @@ fn accept_host_action(
     })
 }
 
+/// Streaming playback worker for the TV game-detail page's demo clip.
+///
+/// Decoding runs on a helper thread (`intro_video::decode_stream_sized`) and
+/// feeds a two-frame channel so memory stays flat even with the 180-frame cap.
+/// The UI thread pulls the first frame as the poster while idle, then advances
+/// one frame every `duration_ms` while X playback is active.
+struct HostDetailVideo {
+    path: PathBuf,
+    rx: Receiver<VideoEvent>,
+    total_ms: u64,
+    elapsed_ms: u64,
+    delivered: bool,
+    done: bool,
+    failed: bool,
+    due: Option<Instant>,
+}
+
+impl HostDetailVideo {
+    fn start(path: PathBuf) -> Self {
+        let (tx, rx) = sync_channel::<VideoEvent>(2);
+        let thread_path = path.clone();
+        let total_ms = intro_video::duration_ms(&path).unwrap_or(0);
+        let _ = std::thread::Builder::new()
+            .name("host-detail-video".into())
+            .spawn(move || {
+                intro_video::decode_stream_sized(
+                    &thread_path,
+                    slot_host::ui::detail::VIDEO_MAX_W,
+                    slot_host::ui::detail::VIDEO_MAX_H,
+                    |rgba, width, height, duration_ms| {
+                        tx.send(VideoEvent::Frame {
+                            rgba,
+                            width,
+                            height,
+                            duration_ms,
+                        })
+                        .is_ok()
+                    },
+                );
+                let _ = tx.send(VideoEvent::Done);
+            });
+        Self {
+            path,
+            rx,
+            total_ms,
+            elapsed_ms: 0,
+            delivered: false,
+            done: false,
+            failed: false,
+            due: None,
+        }
+    }
+
+    /// Pull the first available frame as the paused poster.
+    fn poll_poster(&mut self, ui: &mut HostSession) -> bool {
+        if self.delivered || self.done || self.failed {
+            return false;
+        }
+        match self.rx.try_recv() {
+            Ok(VideoEvent::Frame {
+                rgba,
+                width,
+                height,
+                ..
+            }) => {
+                self.delivered = true;
+                ui.set_detail_video_frame(rgba, width, height);
+                ui.set_detail_video_progress(0, self.total_ms);
+                true
+            }
+            Ok(VideoEvent::Done) => {
+                self.done = true;
+                self.failed = true;
+                ui.fail_detail_video();
+                true
+            }
+            Err(TryRecvError::Empty) => false,
+            Err(TryRecvError::Disconnected) => {
+                self.done = true;
+                self.failed = true;
+                ui.fail_detail_video();
+                true
+            }
+        }
+    }
+
+    /// Advance playback while X says the clip is playing. Returns true when a
+    /// new frame or the end-of-clip state changed the picture.
+    fn advance(&mut self, now: Instant, ui: &mut HostSession) -> bool {
+        if self.done || self.failed {
+            self.due = None;
+            return false;
+        }
+        let due = *self.due.get_or_insert(now);
+        if now < due {
+            return false;
+        }
+        match self.rx.try_recv() {
+            Ok(VideoEvent::Frame {
+                rgba,
+                width,
+                height,
+                duration_ms,
+            }) => {
+                self.delivered = true;
+                self.elapsed_ms = self.elapsed_ms.saturating_add(u64::from(duration_ms));
+                ui.set_detail_video_frame(rgba, width, height);
+                ui.set_detail_video_progress(self.elapsed_ms, self.total_ms);
+                self.due = Some(now + Duration::from_millis(u64::from(duration_ms).max(20)));
+                true
+            }
+            Ok(VideoEvent::Done) => {
+                self.done = true;
+                self.due = None;
+                let total = self.total_ms.max(self.elapsed_ms);
+                ui.finish_detail_video(self.elapsed_ms, total);
+                true
+            }
+            Err(TryRecvError::Empty) => {
+                // Decoder is still filling its two-frame window; poll again
+                // shortly without marking the playback loop busy.
+                self.due = Some(now + Duration::from_millis(8));
+                false
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.done = true;
+                self.due = None;
+                if self.delivered {
+                    let total = self.total_ms.max(self.elapsed_ms);
+                    ui.finish_detail_video(self.elapsed_ms, total);
+                } else {
+                    self.failed = true;
+                    ui.fail_detail_video();
+                }
+                true
+            }
+        }
+    }
+}
+
+/// Reconcile the detail page's video worker with the session state each frame.
+fn pump_detail_video(
+    slot: &mut Option<HostDetailVideo>,
+    ui: &mut HostSession,
+) -> bool {
+    let Some(req) = ui.detail_video_request() else {
+        *slot = None;
+        return false;
+    };
+    let need_new = match slot.as_ref() {
+        None => true,
+        Some(player) => {
+            player.path != req.path
+                || (player.done && req.playing && !req.has_frame)
+                || (player.failed)
+        }
+    };
+    if need_new {
+        *slot = Some(HostDetailVideo::start(req.path.clone()));
+    }
+    let Some(player) = slot.as_mut() else {
+        return false;
+    };
+    let mut changed = false;
+    if !req.has_frame && !player.done && !player.failed {
+        changed |= player.poll_poster(ui);
+    }
+    if req.playing && !player.done && !player.failed {
+        changed |= player.advance(Instant::now(), ui);
+    } else if !req.playing {
+        player.due = None;
+    }
+    changed
+}
+
 struct LoopExit {
     outcome: String,
     switch_to: Option<HostResolution>,
@@ -2726,7 +2903,8 @@ fn run_host_loop(
     let mut next_sysfs = Instant::now();
     let mut external_power = dev.external_power();
     let mut cart_sfx = Some(CartSfxPlayer::load(root));
-    let mut mode = if opts.ui == "testcard" {
+    let mut detail_video: Option<HostDetailVideo> = None;
+let mut mode = if opts.ui == "testcard" {
         Mode::Testcard
     } else {
         Mode::Host
@@ -2919,6 +3097,7 @@ fn run_host_loop(
                     break 'outer;
                 }
                 if let Some(request) = launch_request {
+                    detail_video = None;
                     grid_fx.clear(&mut presenter);
                     // A GPU-composited shelf frame leaves the presenter's full
                     // desktop texture stale; sync it to the settled selection
@@ -3048,6 +3227,17 @@ fn run_host_loop(
                     desktop_from_gpu = false;
                 }
 
+                // Detail-page video worker: pull poster / playback frames and wake the
+                // CPU render path only when the picture actually changed.
+                if let Some(gba) = session.as_mut() {
+                    if pump_detail_video(&mut detail_video, gba) {
+                        want_render = true;
+                        fade = Duration::ZERO;
+                    }
+                } else {
+                    detail_video = None;
+                }
+
                 // GPU Focus Glide shelf switch: 60 Hz layer compositing while
                 // the float track position tweens and retargets on new input.
                 if let Some(gba) = session.as_mut() {
@@ -3101,7 +3291,7 @@ fn run_host_loop(
                     let grid_view = gba.view_mode() == ViewMode::Grid
                         && !gba.menu_open()
                         && !gba.dialog_open()
-                        && !gba.launch_dialog_open()
+                        && !gba.detail_open()
                         && !gba.options_open()
                         && !gba.search_open()
                         && gba.shelf_game_count() > 0;
@@ -3168,7 +3358,7 @@ fn run_host_loop(
                         }
                         let plain_menu = gba.menu_open()
                             && !gba.dialog_open()
-                            && !gba.launch_dialog_open();
+                            && !gba.detail_open();
                         if plain_menu {
                             // Smooth M-menu navigation: cache the desktop base
                             // texture once, render only the small panel layer
@@ -3282,6 +3472,7 @@ fn run_host_loop(
                         if gba.view_mode() == slot_host::ui::library::ViewMode::Shelf
                             && !gba.menu_open()
                             && !gba.dialog_open()
+                            && !gba.detail_open()
                             && gba.shelf_game_count() > 0
                         {
                             let now_secs = unix_secs();

@@ -427,18 +427,27 @@ impl Canvas {
         }
     }
 
-    /// Draw a cover image with rounded corners using square "cover" scaling
-    /// (centre crop, no stretching) and bilinear filtering.
-    pub fn draw_image_rounded(
+    /// Draw a raw RGBA buffer with rounded corners using `object-fit: cover`
+    /// scaling (centre crop, bilinear filtering). Used by cover art, the detail
+    /// page's 16:9 demo video frames and poster fallbacks.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_rgba_cover_rounded(
         &mut self,
-        img: &DecodedImage,
+        src: &[u8],
+        src_w: u32,
+        src_h: u32,
         x: f32,
         y: f32,
         w: f32,
         h: f32,
         radius: f32,
     ) {
-        if img.width == 0 || img.height == 0 || w <= 0.0 || h <= 0.0 {
+        if src_w == 0
+            || src_h == 0
+            || w <= 0.0
+            || h <= 0.0
+            || src.len() < (src_w as usize * src_h as usize * 4)
+        {
             return;
         }
         let s = self.scale;
@@ -448,10 +457,16 @@ impl Canvas {
         let y0 = (y.floor() as i32).max(0);
         let x1 = ((x + w).ceil() as i32).min(self.pixel_width as i32);
         let y1 = ((y + h).ceil() as i32).min(self.pixel_height as i32);
-        // Source square crop matching CSS object-fit: cover.
-        let src_side = img.width.min(img.height) as f32;
-        let src_x = (img.width as f32 - src_side) / 2.0;
-        let src_y = (img.height as f32 - src_side) / 2.0;
+        // Source crop matching CSS object-fit: cover.
+        let src_ratio = src_w as f32 / src_h as f32;
+        let dst_ratio = w / h;
+        let (crop_x, crop_y, crop_w, crop_h) = if src_ratio > dst_ratio {
+            let cw = src_h as f32 * dst_ratio;
+            ((src_w as f32 - cw) / 2.0, 0.0, cw, src_h as f32)
+        } else {
+            let ch = src_w as f32 / dst_ratio;
+            (0.0, (src_h as f32 - ch) / 2.0, src_w as f32, ch)
+        };
         for py in y0..y1 {
             for px in x0..x1 {
                 let cx = px as f32 + 0.5;
@@ -463,23 +478,23 @@ impl Canvas {
                 }
                 let u = ((cx - x) / w).clamp(0.0, 0.9999);
                 let v = ((cy - y) / h).clamp(0.0, 0.9999);
-                let sx = src_x + u * src_side - 0.5;
-                let sy = src_y + v * src_side - 0.5;
+                let sx = crop_x + u * crop_w - 0.5;
+                let sy = crop_y + v * crop_h - 0.5;
                 let sx0 = sx.floor() as i32;
                 let sy0 = sy.floor() as i32;
                 let fx = sx - sx0 as f32;
                 let fy = sy - sy0 as f32;
-                let ix0 = sx0.clamp(0, img.width as i32 - 1) as usize;
-                let iy0 = sy0.clamp(0, img.height as i32 - 1) as usize;
-                let ix1 = (sx0 + 1).clamp(0, img.width as i32 - 1) as usize;
-                let iy1 = (sy0 + 1).clamp(0, img.height as i32 - 1) as usize;
+                let ix0 = sx0.clamp(0, src_w as i32 - 1) as usize;
+                let iy0 = sy0.clamp(0, src_h as i32 - 1) as usize;
+                let ix1 = (sx0 + 1).clamp(0, src_w as i32 - 1) as usize;
+                let iy1 = (sy0 + 1).clamp(0, src_h as i32 - 1) as usize;
                 let sample = |ix: usize, iy: usize| -> [f32; 4] {
-                    let i = (iy * img.width as usize + ix) * 4;
+                    let i = (iy * src_w as usize + ix) * 4;
                     [
-                        f32::from(img.rgba[i]),
-                        f32::from(img.rgba[i + 1]),
-                        f32::from(img.rgba[i + 2]),
-                        f32::from(img.rgba[i + 3]),
+                        f32::from(src[i]),
+                        f32::from(src[i + 1]),
+                        f32::from(src[i + 2]),
+                        f32::from(src[i + 3]),
                     ]
                 };
                 let c00 = sample(ix0, iy0);
@@ -496,6 +511,20 @@ impl Canvas {
                 self.blend_pixel(px, py, out[0], out[1], out[2], alpha.round() as u8);
             }
         }
+    }
+
+    /// Draw a cover image with rounded corners using square "cover" scaling
+    /// (centre crop, no stretching) and bilinear filtering.
+    pub fn draw_image_rounded(
+        &mut self,
+        img: &DecodedImage,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+    ) {
+        self.draw_rgba_cover_rounded(&img.rgba, img.width, img.height, x, y, w, h, radius);
     }
 
     /// Overlay a vertical gradient clipped to a rounded rectangle (used for

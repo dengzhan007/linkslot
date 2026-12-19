@@ -3,6 +3,7 @@
 //! navigation/action state machine.
 
 pub mod canvas;
+pub mod detail;
 pub mod input;
 pub mod library;
 pub mod render;
@@ -286,10 +287,10 @@ pub struct HostSession {
     pub(crate) sort: SortMode,
     pub(crate) view: ViewMode,
     pub(crate) dialog: bool,
-    /// Host-style launch mode sheet opened by A: false = 继续游戏 (normal
-    /// resume), true = 从头开始 (skip the quick-save resume).
-    pub(crate) launch_dialog: bool,
-    pub(crate) launch_clean: bool,
+    /// Host-style game detail page opened by A (replaces the old launch
+    /// dialog): cover/metadata, demo video, description and the 继续游戏 /
+    /// 重新开始 choice.
+    pub(crate) detail: Option<detail::DetailState>,
     /// M menu overlay state: 0 = Bluetooth, 1 = Controllers, 2 = 输出分辨率,
     /// 3 = Exit host mode.
     pub(crate) menu_open: bool,
@@ -351,8 +352,7 @@ impl HostSession {
             sort: SortMode::Recent,
             view: ViewMode::Shelf,
             dialog: false,
-            launch_dialog: false,
-            launch_clean: false,
+            detail: None,
             menu_open: false,
             menu_cursor: 0,
             resolution,
@@ -422,6 +422,7 @@ impl HostSession {
             self.selected = 0;
         }
         self.platform_memory[platform.index()] = self.selected;
+        self.detail = None;
         self.reset_shelf_motion();
     }
 
@@ -444,7 +445,9 @@ impl HostSession {
     pub fn open_menu(&mut self) {
         self.menu_open = true;
         self.dialog = false;
-        self.launch_dialog = false;
+        if let Some(detail) = self.detail.as_mut() {
+            detail.pause_video();
+        }
         self.reset_shelf_motion();
     }
 
@@ -559,8 +562,66 @@ impl HostSession {
         self.dialog
     }
 
-    pub fn launch_dialog_open(&self) -> bool {
-        self.launch_dialog
+    pub fn detail_open(&self) -> bool {
+        self.detail.is_some()
+    }
+
+    pub fn detail(&self) -> Option<&detail::DetailState> {
+        self.detail.as_ref()
+    }
+
+    /// Describes the currently open detail page's demo clip for the host
+    /// loop's streaming decoder. `None` when the page is closed or the game
+    /// has no playable video.
+    pub fn detail_video_request(&self) -> Option<detail::DetailVideoRequest> {
+        let detail = self.detail.as_ref()?;
+        if !detail.video_available() {
+            return None;
+        }
+        let path = detail.video_path()?.clone();
+        Some(detail::DetailVideoRequest {
+            path,
+            playing: detail.video_playing,
+            has_frame: detail.video_frame.is_some(),
+            failed: detail.video_failed,
+        })
+    }
+
+    pub fn detail_video_playing(&self) -> bool {
+        self.detail.as_ref().is_some_and(|d| d.video_playing)
+    }
+
+    pub fn set_detail_video_frame(&mut self, rgba: Vec<u8>, width: u32, height: u32) {
+        if let Some(detail) = self.detail.as_mut() {
+            detail.set_video_frame(rgba, width, height);
+        }
+    }
+
+    pub fn set_detail_video_progress(&mut self, elapsed_ms: u64, total_ms: u64) {
+        if let Some(detail) = self.detail.as_mut() {
+            detail.set_video_progress(elapsed_ms, total_ms);
+        }
+    }
+
+    pub fn finish_detail_video(&mut self, elapsed_ms: u64, total_ms: u64) {
+        if let Some(detail) = self.detail.as_mut() {
+            detail.finish_video(elapsed_ms, total_ms);
+        }
+    }
+
+    pub fn fail_detail_video(&mut self) {
+        if let Some(detail) = self.detail.as_mut() {
+            detail.fail_video();
+        }
+    }
+
+    /// Whether the detail page needs the host loop to (re)start decoding a
+    /// clip: X was pressed on a stopped clip, or playback is rewinding after
+    /// the previous pass reached its last frame.
+    pub fn detail_video_needs_stream(&self) -> bool {
+        self.detail.as_ref().is_some_and(|d| {
+            d.video_available() && d.video_playing && d.video_frame.is_none()
+        })
     }
 
     pub fn options_open(&self) -> bool {
@@ -569,10 +630,6 @@ impl HostSession {
 
     pub fn search_open(&self) -> bool {
         self.search.is_some()
-    }
-
-    pub fn launch_clean_selected(&self) -> bool {
-        self.launch_clean
     }
 
     pub fn selected_index(&self) -> usize {
@@ -808,36 +865,6 @@ impl HostSession {
                 _ => UiEffect::None,
             };
         }
-        if self.launch_dialog {
-            return match button {
-                Button::Left | Button::Up => {
-                    if self.launch_clean {
-                        self.launch_clean = false;
-                        UiEffect::Redraw
-                    } else {
-                        UiEffect::None
-                    }
-                }
-                Button::Right | Button::Down => {
-                    if self.launch_clean {
-                        UiEffect::None
-                    } else {
-                        self.launch_clean = true;
-                        UiEffect::Redraw
-                    }
-                }
-                Button::Confirm => {
-                    let clean = self.launch_clean;
-                    self.launch_dialog = false;
-                    self.queue_action("launch", clean)
-                }
-                Button::Back | Button::Exit => {
-                    self.launch_dialog = false;
-                    UiEffect::Redraw
-                }
-                _ => UiEffect::None,
-            };
-        }
         if self.menu_open {
             return match button {
                 Button::Up => {
@@ -858,10 +885,12 @@ impl HostSession {
                 Button::Confirm => match self.menu_cursor {
                     0 => {
                         self.menu_open = false;
+                        self.detail = None;
                         UiEffect::OpenSettings(SettingsPage::Bluetooth)
                     }
                     1 => {
                         self.menu_open = false;
+                        self.detail = None;
                         UiEffect::OpenSettings(SettingsPage::Controllers)
                     }
                     2 => {
@@ -888,6 +917,9 @@ impl HostSession {
         }
         if self.options_page.is_some() {
             return self.handle_options_button(button);
+        }
+        if self.detail.is_some() {
+            return self.handle_detail_button(button);
         }
         if self.library.is_empty() {
             return match button {
@@ -936,11 +968,14 @@ impl HostSession {
                 UiEffect::Redraw
             }
             Button::Confirm => {
-                // A opens the host-style launch mode sheet; the second A
-                // starts with the selected mode (继续游戏 / 从头开始).
+                // A opens the TV-style game detail page; the second A starts
+                // with the selected mode (继续游戏 / 重新开始).
+                let Some(game) = self.library.games().get(self.selected).cloned() else {
+                    return UiEffect::None;
+                };
                 self.reset_shelf_motion();
-                self.launch_clean = false;
-                self.launch_dialog = true;
+                let detail = detail::DetailState::new(&self.library, game, &self.text);
+                self.detail = Some(detail);
                 UiEffect::Redraw
             }
             Button::Search => self.open_search(),
@@ -948,7 +983,6 @@ impl HostSession {
             Button::Exit => {
                 self.menu_open = true;
                 self.dialog = false;
-                self.launch_dialog = false;
                 self.reset_shelf_motion();
                 UiEffect::Redraw
             }
@@ -957,7 +991,68 @@ impl HostSession {
         }
     }
 
+    fn handle_detail_button(&mut self, button: Button) -> UiEffect {
+        let Some(detail) = self.detail.as_mut() else {
+            return UiEffect::None;
+        };
+        match button {
+            Button::Up | Button::Down => {
+                if !detail.has_quick_save() {
+                    // Only 重新开始 is available; keep the cursor pinned there.
+                    return UiEffect::None;
+                }
+                let next = if matches!(button, Button::Up) { 0 } else { 1 };
+                if detail.cursor == next {
+                    UiEffect::None
+                } else {
+                    detail.cursor = next;
+                    UiEffect::Redraw
+                }
+            }
+            Button::PrevPlatform => {
+                if detail.scroll_intro(-(detail::INTRO_SCROLL_STEP as isize)) {
+                    UiEffect::Redraw
+                } else {
+                    UiEffect::None
+                }
+            }
+            Button::NextPlatform => {
+                if detail.scroll_intro(detail::INTRO_SCROLL_STEP as isize) {
+                    UiEffect::Redraw
+                } else {
+                    UiEffect::None
+                }
+            }
+            // X (mapped to Search in host mode) plays / pauses the demo clip.
+            Button::Search => {
+                if detail.toggle_video() {
+                    UiEffect::Redraw
+                } else {
+                    UiEffect::None
+                }
+            }
+            Button::Confirm => {
+                let clean = detail.selected_clean();
+                self.detail = None;
+                self.queue_action("launch", clean)
+            }
+            Button::Back => {
+                self.detail = None;
+                UiEffect::Redraw
+            }
+            Button::Exit => {
+                detail.pause_video();
+                self.menu_open = true;
+                self.dialog = false;
+                self.reset_shelf_motion();
+                UiEffect::Redraw
+            }
+            Button::Left | Button::Right | Button::ToggleView | Button::SwitchCore => UiEffect::None,
+        }
+    }
+
     fn open_options_page(&mut self) -> UiEffect {
+        self.detail = None;
         self.reset_shelf_motion();
         let Some(game) = self.library.games().get(self.selected) else {
             return UiEffect::None;
@@ -990,6 +1085,7 @@ impl HostSession {
         if total == 0 {
             return UiEffect::None;
         }
+        self.detail = None;
         self.reset_shelf_motion();
         self.search = Some(SearchState::new(&self.library));
         UiEffect::Redraw
@@ -1278,6 +1374,17 @@ mod tests {
         .unwrap();
     }
 
+    fn write_resume_state(
+        root: &Path,
+        platform: slot_store::Platform,
+        core: slot_store::Core,
+        stem: &str,
+    ) {
+        let dir = slot_store::state_dir(root, platform, core, stem);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("resume.state"), b"fake-state").unwrap();
+    }
+
     fn install_core(root: &Path, id: &str) {
         let path = root
             .join(library::CORES_DIR_REL)
@@ -1322,47 +1429,196 @@ mod tests {
         assert_eq!(s.view_mode(), ViewMode::Shelf);
         assert_eq!(s.library.games()[s.selected_index()].stem, "b");
         assert_eq!(s.handle_button(Button::Confirm), UiEffect::Redraw);
-        assert!(s.launch_dialog_open());
-        assert!(!s.launch_clean_selected());
+        assert!(s.detail_open(), "A opens the game detail page");
+        assert!(!s.detail().unwrap().has_quick_save());
+        assert_eq!(s.detail().unwrap().cursor, 1, "no quick save -> 重新开始 by default");
         assert_eq!(s.handle_button(Button::Confirm), UiEffect::Leave("launch"));
         let action = s.take_action().unwrap();
         assert_eq!(action.action, "launch");
         assert_eq!(action.platform, "GBA");
         assert_eq!(action.stem, "b");
         assert_eq!(action.rom, "b.gba");
-        assert!(!action.clean);
+        assert!(action.clean, "without resume.state the launch must start clean");
         assert!(s.take_action().is_none());
     }
 
     #[test]
-    fn launch_mode_dialog_defaults_to_continue_and_right_selects_clean_start() {
-        let tmp = TempRoot::new("launch-mode");
+    fn detail_page_defaults_to_continue_when_quick_save_exists_and_down_selects_restart() {
+        let tmp = TempRoot::new("detail-mode");
         make_library(&tmp.0);
+        write_resume_state(&tmp.0, slot_store::Platform::Gba, slot_store::Core::Mgba, "a");
         let mut s = HostSession::load(&tmp.0).unwrap();
         assert_eq!(s.handle_button(Button::Confirm), UiEffect::Redraw);
-        assert!(s.launch_dialog_open());
-        assert!(!s.launch_clean_selected(), "默认选中继续游戏");
-        // Up/Left select 继续游戏; Down/Right select 从头开始 without wrap surprises.
+        assert!(s.detail_open());
+        let detail = s.detail().unwrap();
+        assert!(detail.has_quick_save(), "resume.state marks 继续游戏 available");
+        assert_eq!(detail.cursor, 0, "默认选中继续游戏");
+        assert!(!detail.selected_clean());
+        // Up/Down switch between 继续游戏 and 重新开始 without wrapping surprises.
         assert_eq!(s.handle_button(Button::Down), UiEffect::Redraw);
-        assert!(s.launch_clean_selected());
+        assert_eq!(s.detail().unwrap().cursor, 1);
+        assert!(s.detail().unwrap().selected_clean());
         assert_eq!(s.handle_button(Button::Down), UiEffect::None);
         assert_eq!(s.handle_button(Button::Up), UiEffect::Redraw);
-        assert!(!s.launch_clean_selected());
-        assert_eq!(s.handle_button(Button::Right), UiEffect::Redraw);
-        assert!(s.launch_clean_selected());
+        assert_eq!(s.detail().unwrap().cursor, 0);
+        assert_eq!(s.handle_button(Button::Left), UiEffect::None);
+        assert_eq!(s.handle_button(Button::Right), UiEffect::None);
+        assert_eq!(s.handle_button(Button::Down), UiEffect::Redraw);
         assert_eq!(s.handle_button(Button::Confirm), UiEffect::Leave("launch"));
         let action = s.take_action().unwrap();
         assert_eq!(action.action, "launch");
-        assert!(action.clean, "从头开始必须带上 clean 标志");
-        assert!(!s.launch_dialog_open());
+        assert!(action.clean, "重新开始必须带上 clean 标志");
+        assert!(!s.detail_open());
 
         // Back cancels without launching; reopening resets to 继续游戏.
         assert_eq!(s.handle_button(Button::Confirm), UiEffect::Redraw);
-        assert!(s.launch_dialog_open());
-        assert!(!s.launch_clean_selected());
+        assert!(s.detail_open());
+        assert_eq!(s.detail().unwrap().cursor, 0);
         assert_eq!(s.handle_button(Button::Back), UiEffect::Redraw);
-        assert!(!s.launch_dialog_open());
+        assert!(!s.detail_open());
         assert!(s.take_action().is_none());
+    }
+
+    #[test]
+    fn detail_page_without_quick_save_pins_cursor_to_restart_and_carries_metadata() {
+        let tmp = TempRoot::new("detail-empty");
+        make_library(&tmp.0);
+        let info = tmp.0.join("Info/GBA");
+        fs::create_dir_all(&info).unwrap();
+        let intro = "第一段简介。\n这是一段足够长的介绍文字，用来测试游戏详情页的简介读取与滚动。 ".repeat(8);
+        fs::write(info.join("a.txt"), &intro).unwrap();
+        fs::write(info.join("a.mp4"), b"not-a-real-clip").unwrap();
+        let mut s = HostSession::load(&tmp.0).unwrap();
+        assert_eq!(s.handle_button(Button::Confirm), UiEffect::Redraw);
+        let detail = s.detail().unwrap();
+        assert_eq!(detail.game.stem, "a");
+        assert_eq!(detail.game.intro.as_deref(), Some(intro.trim()));
+        assert_eq!(detail.game.video, Some(info.join("a.mp4")));
+        assert!(detail.video_available());
+        assert!(!detail.has_quick_save());
+        assert_eq!(detail.cursor, 1);
+        assert!(detail.selected_clean());
+        assert!(detail.intro_max_scroll > 0, "long intro must be scrollable");
+        assert_eq!(s.handle_button(Button::Up), UiEffect::None);
+        assert_eq!(s.handle_button(Button::Down), UiEffect::None);
+        assert_eq!(s.detail().unwrap().cursor, 1);
+        assert_eq!(s.handle_button(Button::Confirm), UiEffect::Leave("launch"));
+        let action = s.take_action().unwrap();
+        assert!(action.clean);
+        assert!(!s.detail_open());
+    }
+
+    #[test]
+    fn detail_page_video_toggle_scroll_and_menu_pause() {
+        let tmp = TempRoot::new("detail-controls");
+        make_library(&tmp.0);
+        let info = tmp.0.join("Info/GBA");
+        fs::create_dir_all(&info).unwrap();
+        let intro = "长简介用于滚动。 ".repeat(80);
+        fs::write(info.join("a.txt"), intro).unwrap();
+        fs::write(info.join("a.mp4"), b"fake").unwrap();
+        write_resume_state(&tmp.0, slot_store::Platform::Gba, slot_store::Core::Mgba, "a");
+        let mut s = HostSession::load(&tmp.0).unwrap();
+        assert_eq!(s.handle_button(Button::Confirm), UiEffect::Redraw);
+        let max_scroll = s.detail().unwrap().intro_max_scroll;
+        assert!(max_scroll >= detail::INTRO_SCROLL_STEP);
+
+        // L1/R1 scroll the intro and clamp at both ends.
+        assert_eq!(s.handle_button(Button::PrevPlatform), UiEffect::None);
+        assert_eq!(s.detail().unwrap().intro_scroll, 0);
+        assert_eq!(s.handle_button(Button::NextPlatform), UiEffect::Redraw);
+        assert_eq!(s.detail().unwrap().intro_scroll, detail::INTRO_SCROLL_STEP);
+        for _ in 0..20 {
+            let _ = s.handle_button(Button::NextPlatform);
+        }
+        assert_eq!(s.detail().unwrap().intro_scroll, max_scroll);
+        assert_eq!(s.handle_button(Button::NextPlatform), UiEffect::None);
+        assert_eq!(s.handle_button(Button::PrevPlatform), UiEffect::Redraw);
+
+        // X (Button::Search in host map) toggles play / pause; finishing rewinds on next X.
+        let req = s.detail_video_request().expect("detail advertises demo video");
+        assert!(!req.playing && !req.has_frame);
+        assert_eq!(s.handle_button(Button::Search), UiEffect::Redraw);
+        assert!(s.detail().unwrap().video_playing);
+        assert!(s.detail_video_needs_stream());
+        s.set_detail_video_frame(vec![0; 4], 1, 1);
+        s.set_detail_video_progress(660, 1320);
+        assert_eq!(s.handle_button(Button::Search), UiEffect::Redraw);
+        assert!(!s.detail().unwrap().video_playing, "second X pauses");
+        s.finish_detail_video(1320, 1320);
+        assert!(s.detail().unwrap().video_ended);
+        assert_eq!(s.detail().unwrap().video_progress(), 1.0);
+        assert_eq!(s.handle_button(Button::Search), UiEffect::Redraw);
+        let detail = s.detail().unwrap();
+        assert!(detail.video_playing && !detail.video_ended && detail.video_frame.is_none());
+        assert!(s.detail_video_needs_stream());
+
+        // Opening the M menu pauses playback and keeps the detail page underneath.
+        assert_eq!(s.handle_button(Button::Exit), UiEffect::Redraw);
+        assert!(s.menu_open());
+        assert!(!s.detail().unwrap().video_playing);
+        assert_eq!(s.handle_button(Button::Back), UiEffect::Redraw);
+        assert!(!s.menu_open());
+        assert!(s.detail_open());
+        // Choosing a settings page leaves the detail page (settings owns the screen).
+        assert_eq!(s.handle_button(Button::Exit), UiEffect::Redraw);
+        assert_eq!(s.handle_button(Button::Confirm), UiEffect::OpenSettings(SettingsPage::Bluetooth));
+        assert!(!s.detail_open());
+        assert!(!s.menu_open());
+    }
+
+    #[test]
+    fn detail_quick_save_follows_the_cards_current_core_and_ignores_empty_file() {
+        let tmp = TempRoot::new("detail-core-save");
+        make_library(&tmp.0);
+        install_core(&tmp.0, "mgba");
+        install_core(&tmp.0, "gpsp");
+        write_resume_state(&tmp.0, slot_store::Platform::Gba, slot_store::Core::Gpsp, "a");
+        let mut s = HostSession::load(&tmp.0).unwrap();
+        assert_eq!(s.handle_button(Button::Confirm), UiEffect::Redraw);
+        assert!(!s.detail().unwrap().has_quick_save(), "mgba card has no resume.state");
+        assert_eq!(s.detail().unwrap().core_name, "mGBA");
+        assert_eq!(s.detail().unwrap().cursor, 1);
+        s.handle_button(Button::Back);
+
+        // Switching the cart to gpSP makes that core's resume.state visible
+        // and restores the default "继续游戏" focus.
+        s.library.set_current_core("a", "gpsp");
+        assert_eq!(s.handle_button(Button::Confirm), UiEffect::Redraw);
+        assert!(s.detail().unwrap().has_quick_save());
+        assert_eq!(s.detail().unwrap().core_name, "gpSP");
+        assert_eq!(s.detail().unwrap().cursor, 0);
+        s.handle_button(Button::Back);
+
+        // An empty resume.state is treated as absent.
+        let path = tmp.0.join("States/GBA/gpsp/a/resume.state");
+        fs::write(&path, b"").unwrap();
+        assert_eq!(s.handle_button(Button::Confirm), UiEffect::Redraw);
+        assert!(!s.detail().unwrap().has_quick_save());
+        assert_eq!(s.detail().unwrap().cursor, 1);
+    }
+
+    #[test]
+    fn detail_page_without_video_ignores_x_and_failed_video_falls_back() {
+        let tmp = TempRoot::new("detail-no-video");
+        make_library(&tmp.0);
+        let mut s = HostSession::load(&tmp.0).unwrap();
+        assert_eq!(s.handle_button(Button::Confirm), UiEffect::Redraw);
+        assert!(s.detail_video_request().is_none());
+        assert_eq!(s.handle_button(Button::Search), UiEffect::None);
+        assert!(!s.detail().unwrap().video_playing);
+
+        // A declared clip that fails to decode marks the card unavailable.
+        let info = tmp.0.join("Info/GBA");
+        fs::create_dir_all(&info).unwrap();
+        fs::write(info.join("a.mp4"), b"broken").unwrap();
+        drop(s);
+        let mut s = HostSession::load(&tmp.0).unwrap();
+        assert_eq!(s.handle_button(Button::Confirm), UiEffect::Redraw);
+        assert!(s.detail_video_request().is_some());
+        s.fail_detail_video();
+        assert!(s.detail_video_request().is_none());
+        assert_eq!(s.handle_button(Button::Search), UiEffect::None);
     }
 
     #[test]
@@ -1401,7 +1657,7 @@ mod tests {
         let action = s.take_action().unwrap();
         assert_eq!(action.platform, "FC");
         assert_eq!(action.stem, "m");
-        assert!(!action.clean);
+        assert!(action.clean, "no resume.state for the FC game -> clean start");
 
         // Arcade has a game; NeoGeo is empty but still selectable.
         assert_eq!(s.handle_button(Button::NextPlatform), UiEffect::Redraw);
