@@ -499,3 +499,164 @@ fn menu_layer_splits_cached_desktop_base_from_panel() {
         composed[(max_at.1 * WIDTH as usize + max_at.0) * 4 + max_at.2],
     );
 }
+
+fn blend_layer(
+    dest: &mut [u8],
+    dest_w: usize,
+    scale: f32,
+    rgba: &[u8],
+    x: f32,
+    y: f32,
+    pixel_w: u32,
+    pixel_h: u32,
+) {
+    let ox = (x * scale).round() as usize;
+    let oy = (y * scale).round() as usize;
+    for row in 0..pixel_h as usize {
+        for col in 0..pixel_w as usize {
+            let si = (row * pixel_w as usize + col) * 4;
+            let a = u32::from(rgba[si + 3]);
+            if a == 0 {
+                continue;
+            }
+            let di = ((oy + row) * dest_w + ox + col) * 4;
+            for c in 0..3 {
+                let src = u32::from(rgba[si + c]);
+                let dst = u32::from(dest[di + c]);
+                dest[di + c] = ((src * a + dst * (255 - a)) / 255) as u8;
+            }
+        }
+    }
+}
+
+fn max_channel_diff(a: &[u8], b: &[u8]) -> u8 {
+    a.iter()
+        .zip(b.iter())
+        .map(|(x, y)| x.abs_diff(*y))
+        .max()
+        .unwrap_or(0)
+}
+
+#[test]
+fn grid_layers_match_full_grid_render_and_only_touch_moved_tiles() {
+    let tmp = TempRoot::new("grid-layers");
+    make_library(&tmp.0, false);
+    // Add enough GBA games to exercise a full 18-tile first page and a partial
+    // second page (3 tiles) after the 3 fixture entries.
+    {
+        let db = library::database_path(&tmp.0);
+        let conn = Connection::open(&db).unwrap();
+        for i in 0..18 {
+            conn.execute(
+                "INSERT INTO carts VALUES (?1, 'GBA', ?2, ?3, NULL)",
+                rusqlite::params![
+                    format!("Roms/GBA/extra{i:02}.gba"),
+                    format!("extra{i:02}"),
+                    format!("测试游戏{i:02}")
+                ],
+            )
+            .unwrap();
+        }
+    }
+
+    for res in [HostResolution::P720, HostResolution::P1080] {
+        let mut s = HostSession::load_with_resolution(&tmp.0, res).unwrap();
+        let c = ctx(1_700_000_000);
+        assert!(s.handle_button(Button::ToggleView).is_redraw());
+        assert!(s.handle_button(Button::Right).is_redraw());
+        let scale = s.scale();
+        let dest_w = (WIDTH as f32 * scale).round() as usize;
+
+        let full = s.render(&c);
+        let base = s.render_grid_base(&c);
+        assert_eq!(full.len(), base.len());
+        let (start, end) = s.grid_page_range();
+        assert_eq!((start, end), (0, 18));
+        let mut composed = base.clone();
+        for idx in start..end {
+            let layer = s.render_grid_tile_layer(idx).unwrap();
+            assert_eq!(layer.pixel_w, (layer.w * scale).round() as u32);
+            assert_eq!(layer.pixel_h, (layer.h * scale).round() as u32);
+            blend_layer(
+                &mut composed,
+                dest_w,
+                scale,
+                &layer.rgba,
+                layer.x,
+                layer.y,
+                layer.pixel_w,
+                layer.pixel_h,
+            );
+        }
+        let footer = s.render_grid_footer_layer().unwrap();
+        blend_layer(
+            &mut composed,
+            dest_w,
+            scale,
+            &footer.rgba,
+            footer.x,
+            footer.y,
+            footer.pixel_w,
+            footer.pixel_h,
+        );
+        let diff = max_channel_diff(&full, &composed);
+        assert!(
+            diff <= 4,
+            "grid layers should match full grid render at {res:?} (max diff {diff})"
+        );
+
+        // Moving one game right changes only the old and new selected tile
+        // keys plus the footer strip; all other tiles stay cached.
+        let keys: Vec<_> = (start..end).map(|i| s.grid_tile_key(i)).collect();
+        let footer_key = s.grid_footer_key();
+        assert!(s.handle_button(Button::Right).is_redraw());
+        let keys2: Vec<_> = (start..end).map(|i| s.grid_tile_key(i)).collect();
+        let changed: Vec<usize> = keys
+            .iter()
+            .zip(keys2.iter())
+            .enumerate()
+            .filter(|(_, (a, b))| a != b)
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(changed, vec![1, 2]);
+        assert_ne!(footer_key, s.grid_footer_key());
+
+        // Second page: 3 visible tiles while the base layer is reused.
+        s.selected = 20;
+        let (start, end) = s.grid_page_range();
+        assert_eq!((start, end), (18, 21));
+        let full2 = s.render(&c);
+        let base2 = s.render_grid_base(&c);
+        assert_eq!(base, base2, "grid base must not depend on selection or page");
+        let mut composed2 = base2.clone();
+        for idx in start..end {
+            let layer = s.render_grid_tile_layer(idx).unwrap();
+            blend_layer(
+                &mut composed2,
+                dest_w,
+                scale,
+                &layer.rgba,
+                layer.x,
+                layer.y,
+                layer.pixel_w,
+                layer.pixel_h,
+            );
+        }
+        let footer2 = s.render_grid_footer_layer().unwrap();
+        blend_layer(
+            &mut composed2,
+            dest_w,
+            scale,
+            &footer2.rgba,
+            footer2.x,
+            footer2.y,
+            footer2.pixel_w,
+            footer2.pixel_h,
+        );
+        let diff2 = max_channel_diff(&full2, &composed2);
+        assert!(
+            diff2 <= 4,
+            "second grid page layers should match full render at {res:?} (max diff {diff2})"
+        );
+    }
+}

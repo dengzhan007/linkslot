@@ -452,12 +452,77 @@ impl HostSession {
         self.launch_dialog
     }
 
+    pub fn options_open(&self) -> bool {
+        self.options_page.is_some()
+    }
+
     pub fn launch_clean_selected(&self) -> bool {
         self.launch_clean
     }
 
     pub fn selected_index(&self) -> usize {
         self.selected
+    }
+
+    /// Inclusive-exclusive game range visible on the current compact-grid page.
+    pub fn grid_page_range(&self) -> (usize, usize) {
+        let len = self.library.games().len();
+        if len == 0 {
+            return (0, 0);
+        }
+        let selected = self.selected.min(len - 1);
+        let start = (selected / GRID_PAGE_SIZE) * GRID_PAGE_SIZE;
+        (start, (start + GRID_PAGE_SIZE).min(len))
+    }
+
+    /// Stable cache key for one grid tile layer; `selected` is part of the key so
+    /// moving the cursor only invalidates the old and the new selected tile.
+    pub fn grid_tile_key(&self, idx: usize) -> Option<String> {
+        let base = self.shelf_game_key(idx)?;
+        let selected = self.selected.min(self.library.games().len().saturating_sub(1));
+        Some(format!(
+            "{}|{}|{}|{}",
+            base,
+            idx,
+            if idx == selected { 1 } else { 0 },
+            self.resolution.label()
+        ))
+    }
+
+    /// Stable cache key for the selected-game footer strip.
+    pub fn grid_footer_key(&self) -> Option<String> {
+        let len = self.library.games().len();
+        if len == 0 {
+            return None;
+        }
+        let idx = self.selected.min(len - 1);
+        let game = self.library.games().get(idx)?;
+        Some(format!(
+            "{}|{}|{}|{}|{}|{}",
+            self.library.platform().action_name(),
+            idx,
+            game.title,
+            self.library.current_core(&game.stem).name,
+            len,
+            self.resolution.label()
+        ))
+    }
+
+    /// Cached opaque grid desktop (background + topbar + page head + footer
+    /// line + bottom bar) without tiles or the dynamic footer copy.
+    pub fn render_grid_base(&mut self, ctx: &RenderContext<'_>) -> Vec<u8> {
+        self.last_minute = Some(ctx.now_secs / 60);
+        self.last_power = Some(ctx.external_power);
+        self.last_output_height = Some(ctx.output_height);
+        render::render_grid_base_rgba(self, ctx)
+    }
+
+    pub fn render_grid_tile_layer(&mut self, idx: usize) -> Option<render::GridTileLayer> {
+        render::render_grid_tile_layer(self, idx)
+    }
+
+    pub fn render_grid_footer_layer(&mut self) -> Option<render::GridFooterLayer> {
+        render::render_grid_footer_layer(self)
     }
 
     pub fn render(&mut self, ctx: &RenderContext<'_>) -> Vec<u8> {

@@ -825,11 +825,55 @@ pub(super) const GRID_TILE: f32 = 120.0;
 pub(super) const GRID_GAP_X: f32 = 44.0;
 pub(super) const GRID_ROW_PITCH: f32 = 142.0;
 pub(super) const GRID_TOP: f32 = 180.0;
+/// Padding around one grid tile so its selection glow, shadow and title label
+/// fit inside a small transparent GPU layer.
+const GRID_TILE_PAD_X: f32 = 12.0;
+const GRID_TILE_PAD_Y: f32 = 12.0;
+const GRID_TILE_LAYER_W: f32 = GRID_TILE + GRID_TILE_PAD_X * 2.0;
+const GRID_TILE_LAYER_H: f32 = 164.0;
+const GRID_FOOTER_Y: f32 = 612.0;
+const GRID_FOOTER_LAYER_H: f32 = 42.0;
+
+/// One grid tile (cover, selected glow/stroke, label) as a small transparent
+/// layer positioned in logical 1280x720 coordinates.
+pub struct GridTileLayer {
+    pub rgba: Vec<u8>,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub pixel_w: u32,
+    pub pixel_h: u32,
+}
+
+/// Selected-game footer text (title + core/page meta) as a transparent strip,
+/// cached so moving the grid cursor only re-renders this strip and two tiles.
+pub struct GridFooterLayer {
+    pub rgba: Vec<u8>,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub pixel_w: u32,
+    pub pixel_h: u32,
+}
 
 pub(super) fn grid_geometry() -> (f32, f32) {
     let width = GRID_COLUMNS as f32 * GRID_TILE + (GRID_COLUMNS as f32 - 1.0) * GRID_GAP_X;
     let start_x = ((WIDTH as f32 - width) / 2.0).max(PAD_X);
     (start_x, width)
+}
+
+pub(super) fn grid_tile_origin(idx: usize, selected: usize) -> (f32, f32) {
+    let page_start = (selected / GRID_PAGE_SIZE) * GRID_PAGE_SIZE;
+    let pos = idx.saturating_sub(page_start);
+    let row = pos / GRID_COLUMNS;
+    let col = pos % GRID_COLUMNS;
+    let (start_x, _) = grid_geometry();
+    (
+        start_x + col as f32 * (GRID_TILE + GRID_GAP_X),
+        GRID_TOP + row as f32 * GRID_ROW_PITCH,
+    )
 }
 
 /// Second main-screen layout: a compact 6x3 cover grid (18 games per page).
@@ -849,123 +893,146 @@ fn draw_grid(
     let selected = selected.min(total - 1);
     let page_start = (selected / GRID_PAGE_SIZE) * GRID_PAGE_SIZE;
     let page_end = (page_start + GRID_PAGE_SIZE).min(total);
-    let (start_x, _) = grid_geometry();
     for idx in page_start..page_end {
-        let pos = idx - page_start;
-        let row = pos / GRID_COLUMNS;
-        let col = pos % GRID_COLUMNS;
-        let x = start_x + col as f32 * (GRID_TILE + GRID_GAP_X);
-        let y = GRID_TOP + row as f32 * GRID_ROW_PITCH;
-        let game = &library.games()[idx];
-        let is_selected = idx == selected;
-        let radius = 18.0;
-
-        if is_selected {
-            c.fill_rounded_rect(
-                x - 5.0,
-                y - 5.0,
-                GRID_TILE + 10.0,
-                GRID_TILE + 10.0,
-                radius + 5.0,
-                [53, 208, 224, 30],
-            );
-            c.fill_rounded_rect(
-                x - 2.0,
-                y + 7.0,
-                GRID_TILE + 4.0,
-                GRID_TILE + 6.0,
-                radius + 2.0,
-                [0, 0, 0, 70],
-            );
-        } else {
-            c.fill_rounded_rect(
-                x - 1.0,
-                y + 5.0,
-                GRID_TILE + 2.0,
-                GRID_TILE + 6.0,
-                radius + 1.0,
-                [0, 0, 0, 45],
-            );
-        }
-
-        let title = game.title.clone();
-        let image = load_cover(cover_cache, game.cover.as_deref());
-        if let Some(img) = image {
-            c.draw_image_rounded(img, x, y, GRID_TILE, GRID_TILE, radius);
-            c.overlay_gradient_rounded(
-                x,
-                y,
-                GRID_TILE,
-                GRID_TILE,
-                radius,
-                [7, 10, 16, 0],
-                [7, 10, 16, if is_selected { 46 } else { 72 }],
-            );
-        } else {
-            c.fill_rounded_rect(x, y, GRID_TILE, GRID_TILE, radius, [36, 44, 58, 255]);
-            c.overlay_gradient_rounded(
-                x,
-                y,
-                GRID_TILE,
-                GRID_TILE,
-                radius,
-                [52, 63, 82, 255],
-                [28, 34, 46, 255],
-            );
-            let initial: String = title.chars().take(2).collect();
-            text.draw_centered(
-                c,
-                &initial,
-                x + GRID_TILE / 2.0,
-                y + GRID_TILE / 2.0 - 4.0,
-                if is_selected { 42.0 } else { 34.0 },
-                [244, 247, 251, 90],
-                true,
-            );
-            text.draw(
-                c,
-                game.platform.label(),
-                x + 12.0,
-                y + GRID_TILE - 26.0,
-                11.0,
-                [166, 177, 192, 170],
-                true,
-            );
-        }
-
-        if is_selected {
-            c.stroke_rounded_rect(
-                x - 2.5,
-                y - 2.5,
-                GRID_TILE + 5.0,
-                GRID_TILE + 5.0,
-                radius + 2.5,
-                3.0,
-                [246, 249, 252, 240],
-            );
-        } else {
-            c.stroke_rounded_rect(x, y, GRID_TILE, GRID_TILE, radius, 1.0, [255, 255, 255, 32]);
-            c.fill_rounded_rect(
-                x + 1.0,
-                y + 1.0,
-                GRID_TILE - 2.0,
-                GRID_TILE - 2.0,
-                radius - 1.0,
-                [18, 22, 29, 38],
-            );
-        }
-
-        let label = text.fit(&title, 14.0, GRID_TILE + 8.0);
-        text.draw_centered(
+        let (x, y) = grid_tile_origin(idx, selected);
+        draw_grid_tile(
             c,
-            &label,
-            x + GRID_TILE / 2.0,
-            y + GRID_TILE + 15.0,
-            14.0,
-            if is_selected { TEXT } else { MUTED },
-            is_selected,
+            text,
+            library,
+            idx,
+            x,
+            y,
+            idx == selected,
+            cover_cache,
+            0.0,
+            0.0,
         );
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_grid_tile(
+    c: &mut Canvas,
+    text: &mut TextRenderer,
+    library: &HostLibrary,
+    idx: usize,
+    x: f32,
+    y: f32,
+    is_selected: bool,
+    cover_cache: &mut HashMap<PathBuf, Option<DecodedImage>>,
+    ox: f32,
+    oy: f32,
+) {
+    let x = x - ox;
+    let y = y - oy;
+    let game = &library.games()[idx];
+    let radius = 18.0;
+
+    if is_selected {
+        c.fill_rounded_rect(
+            x - 5.0,
+            y - 5.0,
+            GRID_TILE + 10.0,
+            GRID_TILE + 10.0,
+            radius + 5.0,
+            [53, 208, 224, 30],
+        );
+        c.fill_rounded_rect(
+            x - 2.0,
+            y + 7.0,
+            GRID_TILE + 4.0,
+            GRID_TILE + 6.0,
+            radius + 2.0,
+            [0, 0, 0, 70],
+        );
+    } else {
+        c.fill_rounded_rect(
+            x - 1.0,
+            y + 5.0,
+            GRID_TILE + 2.0,
+            GRID_TILE + 6.0,
+            radius + 1.0,
+            [0, 0, 0, 45],
+        );
+    }
+
+    let title = game.title.clone();
+    let image = load_cover(cover_cache, game.cover.as_deref());
+    if let Some(img) = image {
+        c.draw_image_rounded(img, x, y, GRID_TILE, GRID_TILE, radius);
+        c.overlay_gradient_rounded(
+            x,
+            y,
+            GRID_TILE,
+            GRID_TILE,
+            radius,
+            [7, 10, 16, 0],
+            [7, 10, 16, if is_selected { 46 } else { 72 }],
+        );
+    } else {
+        c.fill_rounded_rect(x, y, GRID_TILE, GRID_TILE, radius, [36, 44, 58, 255]);
+        c.overlay_gradient_rounded(
+            x,
+            y,
+            GRID_TILE,
+            GRID_TILE,
+            radius,
+            [52, 63, 82, 255],
+            [28, 34, 46, 255],
+        );
+        let initial: String = title.chars().take(2).collect();
+        text.draw_centered(
+            c,
+            &initial,
+            x + GRID_TILE / 2.0,
+            y + GRID_TILE / 2.0 - 4.0,
+            if is_selected { 42.0 } else { 34.0 },
+            [244, 247, 251, 90],
+            true,
+        );
+        text.draw(
+            c,
+            game.platform.label(),
+            x + 12.0,
+            y + GRID_TILE - 26.0,
+            11.0,
+            [166, 177, 192, 170],
+            true,
+        );
+    }
+
+    if is_selected {
+        c.stroke_rounded_rect(
+            x - 2.5,
+            y - 2.5,
+            GRID_TILE + 5.0,
+            GRID_TILE + 5.0,
+            radius + 2.5,
+            3.0,
+            [246, 249, 252, 240],
+        );
+    } else {
+        c.stroke_rounded_rect(x, y, GRID_TILE, GRID_TILE, radius, 1.0, [255, 255, 255, 32]);
+        c.fill_rounded_rect(
+            x + 1.0,
+            y + 1.0,
+            GRID_TILE - 2.0,
+            GRID_TILE - 2.0,
+            radius - 1.0,
+            [18, 22, 29, 38],
+        );
+    }
+
+    let label = text.fit(&title, 14.0, GRID_TILE + 8.0);
+    text.draw_centered(
+        c,
+        &label,
+        x + GRID_TILE / 2.0,
+        y + GRID_TILE + 15.0,
+        14.0,
+        if is_selected { TEXT } else { MUTED },
+        is_selected,
+    );
 }
 
 fn draw_grid_footer(
@@ -978,11 +1045,28 @@ fn draw_grid_footer(
     if total == 0 {
         return;
     }
+    let (start_x, width) = grid_geometry();
+    c.fill_rect(start_x, GRID_FOOTER_Y, width, 1.0, [255, 255, 255, 20]);
+    draw_grid_footer_text(c, text, library, selected, 0.0, 0.0);
+}
+
+fn draw_grid_footer_text(
+    c: &mut Canvas,
+    text: &mut TextRenderer,
+    library: &HostLibrary,
+    selected: usize,
+    ox: f32,
+    oy: f32,
+) {
+    let total = library.games().len();
+    if total == 0 {
+        return;
+    }
     let idx = selected.min(total - 1);
     let game = &library.games()[idx];
     let (start_x, width) = grid_geometry();
-    c.fill_rect(start_x, 612.0, width, 1.0, [255, 255, 255, 20]);
-    let cy = 630.0;
+    let start_x = start_x - ox;
+    let cy = 630.0 - oy;
     let title = text.fit(&game.title, 16.0, 500.0);
     text.draw_left_centered(c, &title, start_x, cy, 16.0, TEXT, true);
     let page = idx / GRID_PAGE_SIZE + 1;
@@ -995,6 +1079,120 @@ fn draw_grid_footer(
     );
     let meta_w = text.measure(&meta, 13.0);
     text.draw_left_centered(c, &meta, start_x + width - meta_w, cy, 13.0, MUTED, false);
+}
+
+pub(crate) fn render_grid_base_rgba(session: &mut HostSession, ctx: &RenderContext<'_>) -> Vec<u8> {
+    let scale = session.scale();
+    let HostSession {
+        library,
+        background,
+        text,
+        resolution,
+        ..
+    } = session;
+    let mut canvas = Canvas::from_rgba_scaled(WIDTH, HEIGHT, scale, background.clone());
+    let target_label = target_label(ctx.target);
+    let clock = clock_text(ctx.now_secs, library.utc_offset_min);
+    draw_topbar(&mut canvas, text, &target_label, &clock, resolution.fb_size().1, ctx);
+    draw_page_head(&mut canvas, text, ViewMode::Grid, library);
+    let (start_x, width) = grid_geometry();
+    canvas.fill_rect(start_x, GRID_FOOTER_Y, width, 1.0, [255, 255, 255, 20]);
+    draw_bottombar(&mut canvas, text, library.is_empty());
+    canvas.into_rgba()
+}
+
+pub(crate) fn render_grid_tile_layer(
+    session: &mut HostSession,
+    idx: usize,
+) -> Option<GridTileLayer> {
+    if session.view != ViewMode::Grid || session.options_page.is_some() {
+        return None;
+    }
+    let total = session.library.games().len();
+    if total == 0 || idx >= total {
+        return None;
+    }
+    let selected = session.selected.min(total - 1);
+    let page_start = (selected / GRID_PAGE_SIZE) * GRID_PAGE_SIZE;
+    let page_end = (page_start + GRID_PAGE_SIZE).min(total);
+    if idx < page_start || idx >= page_end {
+        return None;
+    }
+    let (x, y) = grid_tile_origin(idx, selected);
+    let ox = x - GRID_TILE_PAD_X;
+    let oy = y - GRID_TILE_PAD_Y;
+    let scale = session.scale();
+    let HostSession {
+        library,
+        text,
+        cover_cache,
+        ..
+    } = session;
+    let mut layer = Canvas::new_layer_scaled(
+        GRID_TILE_LAYER_W as u32,
+        GRID_TILE_LAYER_H as u32,
+        scale,
+    );
+    draw_grid_tile(
+        &mut layer,
+        text,
+        library,
+        idx,
+        x,
+        y,
+        idx == selected,
+        cover_cache,
+        ox,
+        oy,
+    );
+    let (pixel_w, pixel_h) = layer.pixel_size();
+    let rgba = layer.into_rgba();
+    Some(GridTileLayer {
+        rgba,
+        x: ox,
+        y: oy,
+        w: GRID_TILE_LAYER_W,
+        h: GRID_TILE_LAYER_H,
+        pixel_w,
+        pixel_h,
+    })
+}
+
+pub(crate) fn render_grid_footer_layer(session: &mut HostSession) -> Option<GridFooterLayer> {
+    if session.view != ViewMode::Grid || session.options_page.is_some() {
+        return None;
+    }
+    if session.library.is_empty() {
+        return None;
+    }
+    let (start_x, width) = grid_geometry();
+    let scale = session.scale();
+    let HostSession {
+        library,
+        selected,
+        text,
+        ..
+    } = session;
+    let mut layer = Canvas::new_layer_scaled(width as u32, GRID_FOOTER_LAYER_H as u32, scale);
+    draw_grid_footer_text(
+        &mut layer,
+        text,
+        library,
+        *selected,
+        start_x,
+        GRID_FOOTER_Y,
+    );
+    let (pixel_w, pixel_h) = layer.pixel_size();
+    let rgba = layer.into_rgba();
+    Some(GridFooterLayer {
+        rgba,
+        x: start_x,
+        y: GRID_FOOTER_Y,
+        w: width,
+        h: GRID_FOOTER_LAYER_H,
+        pixel_w,
+        pixel_h,
+    })
 }
 
 pub(super) fn load_cover<'a>(

@@ -37,7 +37,7 @@ use slot_host::ui::transition::{
     HostTransitionAssets, Layer, BAND_H, COVER_PAD, COVER_SIZE, LAUNCH_RECT, PROGRESS_W,
     PULSE_PAD, PULSE_SIZE, SHEEN_H, SHEEN_W, SPINNER_SIZE,
 };
-use slot_host::ui::library::HostPlatform;
+use slot_host::ui::library::{HostPlatform, ViewMode};
 use slot_host::ui::{Button, HostResolution, HostSession, SettingsPage};
 use slot_input::{Btn, InputSource, RawEvent, SourceEvent};
 use slot_power::DevicePlatform;
@@ -983,6 +983,231 @@ impl QuickMenuFx {
                 w: row.w,
                 h: row.h,
                 tex: row.tex,
+                alpha: 1.0,
+            });
+        }
+        out
+    }
+}
+
+// ---------------------------------------------------------------------------
+// GPU-composed compact grid (cached base + per-tile layers + footer strip)
+// ---------------------------------------------------------------------------
+
+struct GridTileTex {
+    key: String,
+    tex: TexId,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    pixel_w: u32,
+    pixel_h: u32,
+}
+
+struct GridFooterTex {
+    key: String,
+    tex: TexId,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    pixel_w: u32,
+    pixel_h: u32,
+}
+
+#[derive(Default)]
+struct GridFx {
+    base: Option<(TexId, String, u32, u32)>,
+    page: Option<(usize, usize)>,
+    tiles: Vec<GridTileTex>,
+    footer: Option<GridFooterTex>,
+}
+
+impl GridFx {
+    fn clear(&mut self, presenter: &mut HostPresenter) {
+        if let Some((tex, _, _, _)) = self.base.take() {
+            presenter.delete_rgba(tex);
+        }
+        for tile in self.tiles.drain(..) {
+            presenter.delete_rgba(tile.tex);
+        }
+        if let Some(footer) = self.footer.take() {
+            presenter.delete_rgba(footer.tex);
+        }
+        self.page = None;
+    }
+
+    /// Refresh only the layers whose key changed. Moving the cursor inside one
+    /// grid page re-renders/upload the old and new selected tile plus the small
+    /// footer strip; the 1280x720 base and the other tiles reuse cached textures.
+    fn update(
+        &mut self,
+        presenter: &mut HostPresenter,
+        session: &mut HostSession,
+        ctx: &RenderContext<'_>,
+        base_key: &str,
+        footer_key: &str,
+    ) -> bool {
+        let base_ok = self
+            .base
+            .as_ref()
+            .is_some_and(|(_, key, pw, ph)| key == base_key && *pw == presenter.physical_w && *ph == presenter.physical_h);
+        if !base_ok {
+            let rgba = session.render_grid_base(ctx);
+            let (pw, ph) = (presenter.physical_w, presenter.physical_h);
+            let id = match self.base.take() {
+                Some((old, _, old_w, old_h)) if old_w == pw && old_h == ph => {
+                    presenter.update_rgba(old, pw, ph, &rgba);
+                    old
+                }
+                Some((old, _, _, _)) => {
+                    presenter.delete_rgba(old);
+                    presenter.upload_rgba(pw, ph, &rgba)
+                }
+                None => presenter.upload_rgba(pw, ph, &rgba),
+            };
+            self.base = Some((id, base_key.to_string(), pw, ph));
+        }
+
+        let (start, end) = session.grid_page_range();
+        let count = end.saturating_sub(start);
+        if count == 0 {
+            return false;
+        }
+        if self.page != Some((start, end)) || self.tiles.len() != count {
+            for tile in self.tiles.drain(..) {
+                presenter.delete_rgba(tile.tex);
+            }
+            self.page = Some((start, end));
+        }
+        for slot in 0..count {
+            let idx = start + slot;
+            let Some(key) = session.grid_tile_key(idx) else {
+                continue;
+            };
+            if slot < self.tiles.len() && self.tiles[slot].key == key {
+                continue;
+            }
+            let Some(layer) = session.render_grid_tile_layer(idx) else {
+                continue;
+            };
+            if slot < self.tiles.len() {
+                let (old_tex, old_pw, old_ph) = {
+                    let old = &self.tiles[slot];
+                    (old.tex, old.pixel_w, old.pixel_h)
+                };
+                let tex = if old_pw == layer.pixel_w && old_ph == layer.pixel_h {
+                    presenter.update_rgba(old_tex, layer.pixel_w, layer.pixel_h, &layer.rgba);
+                    old_tex
+                } else {
+                    presenter.delete_rgba(old_tex);
+                    presenter.upload_rgba(layer.pixel_w, layer.pixel_h, &layer.rgba)
+                };
+                self.tiles[slot] = GridTileTex {
+                    key,
+                    tex,
+                    x: layer.x,
+                    y: layer.y,
+                    w: layer.w,
+                    h: layer.h,
+                    pixel_w: layer.pixel_w,
+                    pixel_h: layer.pixel_h,
+                };
+            } else {
+                let tex = presenter.upload_rgba(layer.pixel_w, layer.pixel_h, &layer.rgba);
+                self.tiles.push(GridTileTex {
+                    key,
+                    tex,
+                    x: layer.x,
+                    y: layer.y,
+                    w: layer.w,
+                    h: layer.h,
+                    pixel_w: layer.pixel_w,
+                    pixel_h: layer.pixel_h,
+                });
+            }
+        }
+
+        let footer_ok = self
+            .footer
+            .as_ref()
+            .is_some_and(|footer| footer.key == footer_key);
+        if !footer_ok {
+            if let Some(layer) = session.render_grid_footer_layer() {
+                let key = footer_key.to_string();
+                match self.footer.take() {
+                    Some(mut old) if old.pixel_w == layer.pixel_w && old.pixel_h == layer.pixel_h => {
+                        presenter.update_rgba(old.tex, layer.pixel_w, layer.pixel_h, &layer.rgba);
+                        old.key = key;
+                        old.x = layer.x;
+                        old.y = layer.y;
+                        old.w = layer.w;
+                        old.h = layer.h;
+                        self.footer = Some(old);
+                    }
+                    Some(old) => {
+                        presenter.delete_rgba(old.tex);
+                        let tex = presenter.upload_rgba(layer.pixel_w, layer.pixel_h, &layer.rgba);
+                        self.footer = Some(GridFooterTex {
+                            key,
+                            tex,
+                            x: layer.x,
+                            y: layer.y,
+                            w: layer.w,
+                            h: layer.h,
+                            pixel_w: layer.pixel_w,
+                            pixel_h: layer.pixel_h,
+                        });
+                    }
+                    None => {
+                        let tex = presenter.upload_rgba(layer.pixel_w, layer.pixel_h, &layer.rgba);
+                        self.footer = Some(GridFooterTex {
+                            key,
+                            tex,
+                            x: layer.x,
+                            y: layer.y,
+                            w: layer.w,
+                            h: layer.h,
+                            pixel_w: layer.pixel_w,
+                            pixel_h: layer.pixel_h,
+                        });
+                    }
+                }
+            }
+        }
+        self.base.is_some() && self.tiles.len() == count && self.footer.is_some()
+    }
+
+    fn draws(&self) -> Vec<Draw> {
+        let mut out = Vec::with_capacity(2 + self.tiles.len());
+        if let Some((tex, _, _, _)) = self.base {
+            out.push(Draw::Tex {
+                x: 0.0,
+                y: 0.0,
+                w: HOST_W as f32,
+                h: HOST_H as f32,
+                tex,
+                alpha: 1.0,
+            });
+        }
+        for tile in &self.tiles {
+            out.push(Draw::Tex {
+                x: tile.x,
+                y: tile.y,
+                w: tile.w,
+                h: tile.h,
+                tex: tile.tex,
+                alpha: 1.0,
+            });
+        }
+        if let Some(footer) = self.footer.as_ref() {
+            out.push(Draw::Tex {
+                x: footer.x,
+                y: footer.y,
+                w: footer.w,
+                h: footer.h,
+                tex: footer.tex,
                 alpha: 1.0,
             });
         }
@@ -2284,6 +2509,7 @@ fn run_host_loop(
     let mut shelf_fx = ShelfFx::default();
     let mut menu_fx = MenuFx::default();
     let mut quick_fx = QuickMenuFx::default();
+    let mut grid_fx = GridFx::default();
     // True while the front buffer shows a GPU-composited shelf frame, so the
     // presenter's 1280x720 desktop texture does not yet match the screen.
     let mut desktop_from_gpu = false;
@@ -2449,6 +2675,7 @@ fn run_host_loop(
                     break 'outer;
                 }
                 if let Some(request) = launch_request {
+                    grid_fx.clear(&mut presenter);
                     // A GPU-composited shelf frame leaves the presenter's full
                     // desktop texture stale; sync it to the settled selection
                     // before the launch transition captures it as its backdrop.
@@ -2538,6 +2765,7 @@ fn run_host_loop(
                     }
                 }
                 if let Some(page) = settings_request {
+                    grid_fx.clear(&mut presenter);
                     // Bluetooth / Controllers reuse linkSlot's existing full
                     // screen pages; boot the Frontend on demand the same way a
                     // launch does (and release the standalone cart-sfx PCM first).
@@ -2626,6 +2854,62 @@ fn run_host_loop(
                     }
                     let mut presented = false;
                     if want_render {
+                        let grid_view = gba.view_mode() == ViewMode::Grid
+                            && !gba.menu_open()
+                            && !gba.dialog_open()
+                            && !gba.launch_dialog_open()
+                            && !gba.options_open()
+                            && gba.shelf_game_count() > 0;
+                        if grid_view {
+                            // Smooth compact-grid navigation: cache the opaque
+                            // grid base + each visible tile + footer strip, and
+                            // only refresh the two tiles whose selection state
+                            // changed (plus the small footer strip) per move.
+                            let began = Instant::now();
+                            let ctx = RenderContext {
+                                now_secs,
+                                target: host.target,
+                                external_power,
+                                output_height: host.host_output.1,
+                                input_connected: true,
+                            };
+                            let base_key = format!(
+                                "{}|{}|{}|{}|{}|{}|{}|{}",
+                                gba.platform().action_name(),
+                                gba.sort_mode().label(),
+                                gba.shelf_game_count(),
+                                now_secs / 60,
+                                external_power,
+                                host.host_output.1,
+                                gba.resolution().label(),
+                                host.target,
+                            );
+                            let footer_key = gba.grid_footer_key().unwrap_or_default();
+                            if grid_fx.update(
+                                &mut presenter,
+                                gba,
+                                &ctx,
+                                &base_key,
+                                &footer_key,
+                            ) {
+                                let draws = grid_fx.draws();
+                                menu_fx.clear(&mut presenter);
+                                presenter.cancel_fade();
+                                presenter.draw_scene(surface, &draws);
+                                if let Err(err) = surface.swap() {
+                                    eprintln!("slot: host: swap failed: {err}");
+                                    outcome = "swap_failed".into();
+                                    break 'outer;
+                                }
+                                if let Some(left) =
+                                    Duration::from_millis(16).checked_sub(began.elapsed())
+                                {
+                                    std::thread::sleep(left);
+                                }
+                                desktop_from_gpu = true;
+                                presented = true;
+                            }
+                        }
                         let plain_menu = gba.menu_open()
                             && !gba.dialog_open()
                             && !gba.launch_dialog_open();
