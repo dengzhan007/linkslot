@@ -33,6 +33,9 @@ pub const CONFIG_REL: &str = "linkSlot/Config/config.toml";
 /// working without a migration step.
 pub const STORAGES_REL: &str = "linkSlot/Config/storages.toml";
 pub const LOG_LEVEL_REL: &str = "linkSlot/Config/log_level.txt";
+/// Persistent opt-in for the advanced developer tools. Missing means off, so
+/// existing cards keep every Web/Config/System protection after an upgrade.
+pub const DEVELOPER_MODE_REL: &str = "linkSlot/Config/developer_mode.txt";
 pub const DEFAULT_STORAGE_ID: &str = "default";
 
 /// Cloud `layout.json` app name every linkSlot card must use.
@@ -93,6 +96,29 @@ pub fn write_log_level(root: &Path, level: LogLevel) -> Result<(), String> {
     }
     atomic_write(&path, format!("{}\n", level.as_str()).as_bytes())
         .map_err(|error| format!("无法写入日志级别 {}：{error}", path.display()))
+}
+
+/// Whether the user enabled developer mode. Only an explicit on value counts:
+/// a missing or damaged file must fail closed to the normal restricted mode.
+pub fn read_developer_mode(root: &Path) -> bool {
+    std::fs::read_to_string(root.join(DEVELOPER_MODE_REL))
+        .ok()
+        .is_some_and(|text| {
+            matches!(
+                text.trim().to_ascii_lowercase().as_str(),
+                "on" | "1" | "true" | "yes"
+            )
+        })
+}
+
+pub fn write_developer_mode(root: &Path, on: bool) -> Result<(), String> {
+    let path = root.join(DEVELOPER_MODE_REL);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|error| format!("无法创建配置目录 {}：{error}", dir.display()))?;
+    }
+    atomic_write(&path, if on { b"on\n".as_slice() } else { b"off\n".as_slice() })
+        .map_err(|error| format!("无法写入开发者模式 {}：{error}", path.display()))
 }
 
 /// A marker that lives only while a game is running or a link is open. It is
@@ -3516,6 +3542,26 @@ this line is not toml
         assert_eq!(read_log_level(root.path()), LogLevel::Debug);
         std::fs::write(root.path().join(LOG_LEVEL_REL), "verbose\n").unwrap();
         assert_eq!(read_log_level(root.path()), LogLevel::Info);
+    }
+
+    #[test]
+    fn developer_mode_defaults_off_and_only_accepts_an_explicit_on() {
+        let root = temp_root();
+        assert!(!read_developer_mode(root.path()));
+        write_developer_mode(root.path(), true).expect("enable");
+        assert!(read_developer_mode(root.path()));
+        assert_eq!(
+            std::fs::read_to_string(root.path().join(DEVELOPER_MODE_REL))
+                .unwrap()
+                .trim(),
+            "on"
+        );
+        write_developer_mode(root.path(), false).expect("disable");
+        assert!(!read_developer_mode(root.path()));
+        for damaged in ["", "verbose", "off", "2"] {
+            std::fs::write(root.path().join(DEVELOPER_MODE_REL), damaged).unwrap();
+            assert!(!read_developer_mode(root.path()), "{damaged:?}");
+        }
     }
 
     #[test]

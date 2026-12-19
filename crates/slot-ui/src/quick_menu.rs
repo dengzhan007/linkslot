@@ -328,17 +328,19 @@ pub enum QuickRow {
     LinkTransfer,
     /// 系统 → 电源管理：休眠后关机时间 + 游戏内长按电源关机。
     PowerManage,
-    /// 系统 → 维护与更新：导入整合包 / 重新扫描 / 插件管理 / 安装更新。
+    /// 系统 → 维护与更新：导入整合包 / 重新扫描 / 插件管理 / 安装更新 / 开发者模式。
     Maintenance,
     /// 系统设置 → 主机模式：切到电视上的 linkDock 主机界面。
     HostMode,
+    /// 维护与更新 → 开发者模式：开启时自动切 Debug 日志并放开 Web 文件浏览限制。
+    DeveloperMode,
     /// The link session page: who is on the other end, and start/stop.  This
     /// row is intentionally absent from QuickRow::ALL.
     SplitLink,
 }
 
 impl QuickRow {
-    pub const ALL: [QuickRow; 149] = [
+    pub const ALL: [QuickRow; 150] = [
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Screen,
@@ -482,6 +484,7 @@ impl QuickRow {
         QuickRow::PowerManage,
         QuickRow::Maintenance,
         QuickRow::HostMode,
+        QuickRow::DeveloperMode,
     ];
 
     pub const MAIN: [QuickRow; 6] = [
@@ -581,11 +584,12 @@ impl QuickRow {
 
     /// Order matters: 安装更新 sits right above 关于's old slot in 系统, now at
     /// the bottom of 维护与更新.
-    pub const MAINTENANCE: [QuickRow; 4] = [
+    pub const MAINTENANCE: [QuickRow; 5] = [
         QuickRow::ImportPacks,
         QuickRow::LibraryRescan,
         QuickRow::Mods,
         QuickRow::SystemUpgrade,
+        QuickRow::DeveloperMode,
     ];
 
     pub const NETWORK: [QuickRow; 6] = [
@@ -828,7 +832,8 @@ impl QuickRow {
             QuickRow::ImportPacks
             | QuickRow::LibraryRescan
             | QuickRow::Mods
-            | QuickRow::SystemUpgrade => &QuickRow::MAINTENANCE,
+            | QuickRow::SystemUpgrade
+            | QuickRow::DeveloperMode => &QuickRow::MAINTENANCE,
             QuickRow::CpuPerfGba
             | QuickRow::CpuPerfGb
             | QuickRow::CpuPerfGbc
@@ -949,6 +954,7 @@ impl QuickRow {
             QuickRow::Mods => MenuIcon::Grid,
             QuickRow::About => MenuIcon::Info,
             QuickRow::CpuPerfAuto => MenuIcon::Gear,
+            QuickRow::DeveloperMode => MenuIcon::Chip,
             QuickRow::CpuPerfGba => MenuIcon::Cart,
             QuickRow::CpuPerfGb => MenuIcon::Cover,
             QuickRow::CpuPerfGbc => MenuIcon::Palette,
@@ -1162,6 +1168,7 @@ impl QuickRow {
             QuickRow::BgmVolume => "device.quick.label.bgm_volume",
             QuickRow::BgmNext => "device.quick.label.bgm_next",
             QuickRow::SystemUpgrade => "device.quick.label.system_upgrade",
+            QuickRow::DeveloperMode => "device.quick.label.developer_mode",
             QuickRow::GbaShader => "device.quick.label.gba_shader",
             QuickRow::GbShader => "device.quick.label.gb_shader",
             QuickRow::ColourCorrection => "device.quick.label.colour_correction",
@@ -1464,7 +1471,8 @@ impl QuickRow {
             QuickRow::ImportPacks
             | QuickRow::LibraryRescan
             | QuickRow::Mods
-            | QuickRow::SystemUpgrade => Some(QuickRow::Maintenance),
+            | QuickRow::SystemUpgrade
+            | QuickRow::DeveloperMode => Some(QuickRow::Maintenance),
             QuickRow::CpuPerfGba
             | QuickRow::CpuPerfGb
             | QuickRow::CpuPerfGbc
@@ -1590,6 +1598,7 @@ impl QuickRow {
                     | QuickRow::PowerHoldOff
                     | QuickRow::GbaBiosIntro
                     | QuickRow::DpadGuard
+                    | QuickRow::DeveloperMode
                     | QuickRow::ShelfSwitchSfx
                     | QuickRow::ShelfCartSfx
                     | QuickRow::BgmEnabled

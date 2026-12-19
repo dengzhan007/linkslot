@@ -119,6 +119,7 @@
     "web.cover.zoom": "缩放",
     "web.files.download": "下载",
     "web.files.hint": "浏览存储卡上的游戏、存档、插件与说明文件。点击文件夹进入；点击文件名预览图片/文本或下载。Config 目录包含凭据，不显示；System 目录只读。",
+    "web.files.hintDeveloper": "开发者模式已开启：Config 不再隐藏，System 不再只读，符号链接也可访问。配置文件和系统文件均可读取、修改或删除，请谨慎操作。",
     "web.files.loading": "正在读取目录…",
     "web.files.mkdir": "新建文件夹",
     "web.files.preview": "文件预览",

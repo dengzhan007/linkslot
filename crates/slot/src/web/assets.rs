@@ -636,6 +636,7 @@ mod tests {
         assert!(INDEX_HTML.contains("data-page=\"files\""));
         for id in [
             "fileBreadcrumb",
+            "fileHint",
             "fileList",
             "fileUpload",
             "fileUploadInput",
@@ -649,6 +650,7 @@ mod tests {
         }
         assert!(APP_JS.contains("/api/files"));
         assert!(APP_JS.contains("function bindFileBrowser"));
+        assert!(APP_JS.contains("web.files.hintDeveloper"));
         // Directory search/sort and the folder picker that replaced the old
         // "type the destination path" prompt.
         for id in [

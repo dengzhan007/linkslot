@@ -167,7 +167,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
     );
     assert_eq!(
         QuickRow::MAINTENANCE.map(|row| row.label(Language::ZhCn)),
-        ["导入整合包", "重新扫描游戏库", "插件管理", "安装更新"]
+        ["导入整合包", "重新扫描游戏库", "插件管理", "安装更新", "开发者模式"]
     );
     assert_eq!(
         QuickRow::NETWORK.map(|row| row.label(Language::ZhCn)),

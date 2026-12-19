@@ -887,6 +887,14 @@
     var status = state.status;
     if (!status) return;
 
+    var fileHint = $('fileHint');
+    if (fileHint) {
+      var fileHintKey = status.developer_mode ? 'web.files.hintDeveloper' : 'web.files.hint';
+      fileHint.setAttribute('data-i18n', fileHintKey);
+      fileHint.textContent = t(fileHintKey);
+      fileHint.className = status.developer_mode ? 'hint warn' : 'hint';
+    }
+
     var chip = $('statusChip');
     var chipText = $('statusText');
     if (chip && chipText) {

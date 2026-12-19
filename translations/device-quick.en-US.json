@@ -478,6 +478,7 @@
     "device.quick.title.power_manage": "Power Management",
     "device.quick.label.maintenance": "Maintenance & Updates",
     "device.quick.title.maintenance": "Maintenance & Updates",
+    "device.quick.label.developer_mode": "Developer Mode",
     "device.quick.label.load_fc": "FC Load on Insert",
     "device.quick.label.save_fc": "FC Auto Save",
     "device.quick.label.load_sfc": "SFC Load on Insert",

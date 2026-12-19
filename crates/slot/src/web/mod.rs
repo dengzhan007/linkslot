@@ -86,6 +86,10 @@ type LibraryCacheEntry = (u64, slot_i18n::Language, Instant, Vec<u8>);
 pub(crate) struct Shared {
     pub(crate) root: PathBuf,
     pub(crate) writable: AtomicBool,
+    /// Opt-in developer mode: lifts the Web file browser's Config/System and
+    /// symlink/root protections. Booted from the card's saved setting and kept
+    /// live in sync with the handheld menu by [`WebServer::set_developer_mode`].
+    developer_mode: AtomicBool,
     /// True while a web-triggered linkSlot sync is running.  The device UI
     /// reads this so it cannot start a game in the middle of a sync.
     pub(crate) busy: Arc<AtomicBool>,
@@ -145,9 +149,11 @@ impl Shared {
     fn new(root: PathBuf, ip: &str, port: u16, canvas: (u32, u32)) -> Arc<Shared> {
         let upload_limit = settings::upload_bytes(&root);
         let wp_effects = settings::wallpaper_effects(&root);
+        let developer_mode = crate::linkcfg::read_developer_mode(&root);
         Arc::new(Shared {
             root,
             writable: AtomicBool::new(true),
+            developer_mode: AtomicBool::new(developer_mode),
             busy: Arc::new(AtomicBool::new(false)),
             library_changed: Arc::new(AtomicBool::new(false)),
             stop: AtomicBool::new(false),
@@ -183,6 +189,14 @@ impl Shared {
 
     pub(crate) fn writable(&self) -> bool {
         self.writable.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn developer_mode(&self) -> bool {
+        self.developer_mode.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_developer_mode(&self, enabled: bool) {
+        self.developer_mode.store(enabled, Ordering::Relaxed);
     }
 
     pub(crate) fn touch_library_changed(&self) {
@@ -337,6 +351,11 @@ impl WebServer {
     /// Pause/resume all mutating endpoints (game or sync running).
     pub fn set_writable(&self, writable: bool) {
         self.shared.writable.store(writable, Ordering::Relaxed);
+    }
+
+    /// Apply a handheld developer-mode toggle to an already running server.
+    pub fn set_developer_mode(&self, enabled: bool) {
+        self.shared.set_developer_mode(enabled);
     }
 
     /// True while the accept thread is alive and [`WebServer::stop`] was not

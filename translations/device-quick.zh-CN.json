@@ -478,6 +478,7 @@
     "device.quick.title.power_manage": "电源管理",
     "device.quick.label.maintenance": "维护与更新",
     "device.quick.title.maintenance": "维护与更新",
+    "device.quick.label.developer_mode": "开发者模式",
     "device.quick.label.load_fc": "FC 插入时加载",
     "device.quick.label.save_fc": "FC 自动保存",
     "device.quick.label.load_sfc": "SFC 插入时加载",

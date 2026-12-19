@@ -119,6 +119,7 @@
     "web.cover.zoom": "Zoom",
     "web.files.download": "Download",
     "web.files.hint": "Browse games, saves, plugins and notes on the card. Click a folder to enter; click a file to preview images and text or download it. Config holds credentials and is hidden; System is read-only.",
+    "web.files.hintDeveloper": "Developer mode is on: Config is visible, System is writable, and symbolic links can be followed. Configuration and system files can be read, changed, or deleted. Proceed with care.",
     "web.files.loading": "Reading the folder…",
     "web.files.mkdir": "New folder",
     "web.files.preview": "File preview",

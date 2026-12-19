@@ -2949,6 +2949,9 @@ pub struct App {
     auto_sync_time: bool,
     timezone_explicit: bool,
     force_network_time: bool,
+    /// 维护与更新 → 开发者模式. Persisted separately from `SlotState` so the
+    /// Web server can read it at boot; toggling it updates the live server.
+    developer_mode: bool,
     clock_sync_retry_at: Millis,
     clock_settings_at: Millis,
     wifi_at: Millis,
@@ -4044,6 +4047,7 @@ impl App {
             auto_sync_time: true,
             timezone_explicit: false,
             force_network_time: false,
+            developer_mode: false,
             clock_sync_retry_at: 0,
             clock_settings_at: 0,
             wifi_at: 0,
@@ -4296,6 +4300,7 @@ impl App {
         app.timezone_explicit = clock_settings.timezone_explicit;
         app.force_network_time = clock_settings.force_network_time;
         app.link_band = linkcfg::read_link_band(root);
+        app.developer_mode = linkcfg::read_developer_mode(root);
         app.five_ghz_supported = linkcfg::five_ghz_supported();
         if !app.five_ghz_supported && app.link_band == linkcfg::LinkBand::FiveGhz {
             app.link_band = linkcfg::LinkBand::TwoPointFourGhz;
@@ -8170,6 +8175,7 @@ impl App {
             QuickRow::ControlReset => None,
             QuickRow::PowerHoldOff => Some(QuickValue::flag(self.state.power_hold_off)),
             QuickRow::GbaBiosIntro => Some(QuickValue::flag(self.state.gba_bios_intro)),
+            QuickRow::DeveloperMode => Some(QuickValue::flag(self.developer_mode)),
             QuickRow::DpadGuard => Some(Self::dpad_guard_quick_value(self.state.dpad_guard)),
             QuickRow::ShelfBgm
             | QuickRow::ShelfSwitchSfx
@@ -16822,7 +16828,7 @@ impl App {
             | QuickRow::ControlPlatformMd
             | QuickRow::ControlPlatformArcade
             | QuickRow::ControlPlatformNeogeo => {}
-            QuickRow::PowerHoldOff => {}
+            QuickRow::PowerHoldOff | QuickRow::DeveloperMode => {}
             QuickRow::GbaBiosIntro
             | QuickRow::DpadGuard
             | QuickRow::BgmEnabled
@@ -18928,6 +18934,7 @@ impl App {
             Ok(server) => {
                 let url = server.url().to_string();
                 server.set_writable(self.web_writable());
+                server.set_developer_mode(self.developer_mode);
                 self.web = Some(server);
                 self.web_popup = Some(WebPopup::Started { url });
             }
@@ -19432,6 +19439,35 @@ impl App {
         }
     }
 
+    pub fn developer_mode(&self) -> bool {
+        self.developer_mode
+    }
+
+    /// Toggle developer mode from 维护与更新. The setting is persisted first;
+    /// every off→on transition then writes the Debug log level exactly once.
+    /// Turning the mode off restores Web protections but leaves the log level
+    /// alone (it remains user-configurable from About/Web).
+    fn toggle_developer_mode(&mut self) {
+        let next = !self.developer_mode;
+        let Some(root) = self.root.as_deref() else {
+            self.refuse();
+            return;
+        };
+        if let Err(error) = linkcfg::write_developer_mode(root, next) {
+            eprintln!("slot: developer mode: could not save setting: {error}");
+            self.refuse();
+            return;
+        }
+        self.developer_mode = next;
+        if let Some(web) = self.web.as_ref() {
+            web.set_developer_mode(next);
+        }
+        if next {
+            let now = self.now();
+            self.enable_debug_logs(now);
+        }
+    }
+
     fn theme_choice(row: QuickRow) -> Option<ThemePreset> {
         match row {
             QuickRow::ThemeDefault => Some(ThemePreset::Warm),
@@ -19464,6 +19500,10 @@ impl App {
 
     fn change_setting(&mut self, row: QuickRow, right: bool) {
         if row == QuickRow::Theme {
+            return;
+        }
+        if row == QuickRow::DeveloperMode {
+            self.toggle_developer_mode();
             return;
         }
         if let Some(preset) = Self::theme_choice(row) {
@@ -19761,6 +19801,8 @@ impl App {
             | QuickRow::ThemeWarm
             // Handled above: it writes `linkSlot/Config/language.txt`, not `slot.state`.
             | QuickRow::Language
+            // 维护与更新 → 开发者模式, handled above via `toggle_developer_mode`.
+            | QuickRow::DeveloperMode
             // 手柄 opens its own overlay; left/right has nothing to change.
             | QuickRow::Controllers
             // Sub-page / group headers: A opens them, left/right does nothing.
@@ -39779,6 +39821,57 @@ mod turbo_row_tests {
         assert_eq!(app.quick_value(QuickRow::Turbo), Some(QuickValue::On));
         app.change_setting(QuickRow::Turbo, true);
         assert!(app.state.turbo(Platform::Gba), "the parent row changed a switch");
+    }
+}
+
+#[cfg(test)]
+mod developer_mode_tests {
+    use super::*;
+
+    #[test]
+    fn developer_mode_is_off_by_default_and_each_enable_switches_logs_to_debug() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut app = App::new(Vec::new());
+        app.root = Some(root.to_path_buf());
+        assert!(!app.developer_mode());
+        assert_eq!(
+            app.quick_value(QuickRow::DeveloperMode),
+            Some(QuickValue::Off)
+        );
+        assert!(!linkcfg::read_developer_mode(root));
+
+        linkcfg::write_log_level(root, linkcfg::LogLevel::Error).unwrap();
+        app.change_setting(QuickRow::DeveloperMode, true);
+        assert!(app.developer_mode());
+        assert_eq!(
+            app.quick_value(QuickRow::DeveloperMode),
+            Some(QuickValue::On)
+        );
+        assert!(linkcfg::read_developer_mode(root));
+        assert_eq!(linkcfg::read_log_level(root), linkcfg::LogLevel::Debug);
+
+        // Turning the mode off restores the saved default but does not undo
+        // the Debug log level the user/developer may still want.
+        app.change_setting(QuickRow::DeveloperMode, false);
+        assert!(!app.developer_mode());
+        assert_eq!(
+            app.quick_value(QuickRow::DeveloperMode),
+            Some(QuickValue::Off)
+        );
+        assert!(!linkcfg::read_developer_mode(root));
+        assert_eq!(linkcfg::read_log_level(root), linkcfg::LogLevel::Debug);
+
+        // A later enable writes Debug again, even if the level was changed
+        // while developer mode was off, and a repeat toggle turns it back off.
+        linkcfg::write_log_level(root, linkcfg::LogLevel::Info).unwrap();
+        app.change_setting(QuickRow::DeveloperMode, true);
+        assert_eq!(linkcfg::read_log_level(root), linkcfg::LogLevel::Debug);
+        assert!(linkcfg::read_developer_mode(root));
+        app.change_setting(QuickRow::DeveloperMode, true);
+        assert!(!app.developer_mode());
+        assert!(!linkcfg::read_developer_mode(root));
+        assert_eq!(linkcfg::read_log_level(root), linkcfg::LogLevel::Debug);
     }
 }
 

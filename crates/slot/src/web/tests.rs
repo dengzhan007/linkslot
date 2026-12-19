@@ -2409,6 +2409,29 @@ fn api_errors_follow_the_language_file() {
 }
 
 #[test]
+fn status_reports_developer_mode_from_the_saved_setting() {
+    let dir = temp_root();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    assert_eq!(
+        body_json(&get(&shared, "/api/status", ""))["developer_mode"],
+        false
+    );
+
+    shared.set_developer_mode(true);
+    assert_eq!(
+        body_json(&get(&shared, "/api/status", ""))["developer_mode"],
+        true
+    );
+
+    crate::linkcfg::write_developer_mode(dir.path(), true).unwrap();
+    let restarted = test_support::test_shared(dir.path().to_path_buf());
+    assert_eq!(
+        body_json(&get(&restarted, "/api/status", ""))["developer_mode"],
+        true
+    );
+}
+
+#[test]
 fn the_web_page_can_read_and_set_the_language() {
     let dir = temp_root();
     let shared = test_support::test_shared(dir.path().to_path_buf());

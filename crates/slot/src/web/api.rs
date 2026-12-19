@@ -383,6 +383,7 @@ fn status(shared: &Shared) -> Response {
             "storage": storage,
             "disk": disk_space(&shared.root),
             "writable": shared.writable(),
+            "developer_mode": shared.developer_mode(),
         }),
     )
 }
