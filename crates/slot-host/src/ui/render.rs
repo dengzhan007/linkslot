@@ -65,7 +65,7 @@ pub(crate) fn render_frame(session: &mut HostSession, ctx: &RenderContext<'_>) -
     let target_label = target_label(ctx.target);
     let clock = clock_text(ctx.now_secs, library.utc_offset_min);
 
-    draw_topbar(&mut canvas, text, &target_label, &clock, ctx);
+    draw_topbar(&mut canvas, text, &target_label, &clock, resolution.fb_size().1, ctx);
     if let Some(page) = options_page.as_ref() {
         draw_options_page(&mut canvas, text, page);
         draw_options_bottombar(&mut canvas, text);
@@ -319,6 +319,7 @@ pub(super) fn draw_topbar(
     text: &mut TextRenderer,
     target: &str,
     clock: &str,
+    render_height: u32,
     ctx: &RenderContext<'_>,
 ) {
     // Hairline under the topbar.
@@ -404,8 +405,10 @@ pub(super) fn draw_topbar(
     );
     right = power_x - 22.0;
 
-    // HDMI output status.
-    let hdmi_text = format!("HDMI · {}p", ctx.output_height);
+    // HDMI status: show the host's actual render resolution (fb0 / UI
+    // rasterization), not the TV timing height. On H700 the display timing
+    // stays 1080p while the host renders 720P and the DE upscales it.
+    let hdmi_text = format!("HDMI · {render_height}p");
     let hdmi_w = text.measure(&hdmi_text, 13.0);
     let hdmi_x = right - (16.0 + 6.0 + hdmi_w);
     icon_hdmi(c, hdmi_x, 28.0, WARM);
@@ -1094,7 +1097,7 @@ fn draw_host_menu(
     let (resolution_sub, resolution_value) = if native_1080p_supported {
         ("原生 720P / 1080P 渲染，切换时短暂黑屏", resolution.label())
     } else {
-        ("当前设备仅支持 720P，HDMI 仍输出 1080P", "720P")
+        ("当前设备仅支持 720P 渲染，HDMI 放大输出", "720P")
     };
     draw_menu_row(
         c, text, cx, cw, r3y, row_h, MenuIcon::Display, "输出分辨率",

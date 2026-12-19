@@ -618,7 +618,15 @@ pub fn render_shelf_base(session: &mut HostSession, ctx: &RenderContext<'_>) -> 
     let mut canvas = Canvas::from_rgba_scaled(WIDTH, HEIGHT, scale, session.background.clone());
     let target_label = render::target_label(ctx.target);
     let clock = clock_text(ctx.now_secs, session.library.utc_offset_min);
-    render::draw_topbar(&mut canvas, &mut session.text, &target_label, &clock, ctx);
+    let render_height = session.resolution().fb_size().1;
+    render::draw_topbar(
+        &mut canvas,
+        &mut session.text,
+        &target_label,
+        &clock,
+        render_height,
+        ctx,
+    );
     render::draw_page_head(
         &mut canvas,
         &mut session.text,

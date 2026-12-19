@@ -236,7 +236,8 @@ fn build_card(
 
     let target = render::target_label(ctx.target);
     let clock = clock_text(ctx.now_secs, library.utc_offset_min);
-    render::draw_topbar(&mut card, text, &target, &clock, ctx);
+    let render_height = (720.0 * scale).round() as u32;
+    render::draw_topbar(&mut card, text, &target, &clock, render_height, ctx);
 
     let platform = game.map(|g| g.platform).unwrap_or(HostPlatform::Gba);
     let title = game.map(|g| g.title.clone()).unwrap_or_default();
