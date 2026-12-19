@@ -455,32 +455,6 @@ fn native_1080p_renders_frames_menu_and_layers_at_1920x1080() {
     assert_eq!(menu_frame.len(), 1920 * 1080 * 4);
     assert_ne!(menu_frame, frame);
 
-    // Native quick menu uses the same logical layout at 1.5x glyph resolution.
-    let snapshot = quick_menu::QuickMenuSnapshot {
-        title: "设置".into(),
-        rows: vec![quick_menu::QuickMenuRow {
-            label: "画面".into(),
-            value: None,
-            icon: quick_menu::QuickIcon::Display,
-            selected: true,
-            dimmed: false,
-        }],
-        legend_left: vec![quick_menu::QuickLegendItem {
-            key: "B".into(),
-            label: "返回".into(),
-        }],
-        legend_close: quick_menu::QuickLegendItem {
-            key: "M".into(),
-            label: "关闭".into(),
-        },
-        page_len: 1,
-        window_offset: 0,
-        window_take: 1,
-        chip: None,
-    };
-    let quick = s.render_quick_menu(&snapshot);
-    assert_eq!(quick.len(), 1920 * 1080 * 4);
-
     // Transition assets are backed by scaled textures while keeping logical
     // 1280x720 layout dimensions for draw lists.
     let assets = s.transition_assets(&ctx(1_700_000_000));

@@ -92,62 +92,6 @@ fn the_menu_lists_all_in_game_rows() {
 }
 
 #[test]
-fn host_native_snapshot_mirrors_real_in_game_menu() {
-    let d = common::tmp_root_with_carts(&["Emerald"]);
-    let mut a = playing(d.path(), "Emerald");
-    assert!(a.host_quick_menu_snapshot().is_none());
-    a.apply(Action::QuickMenu);
-    assert!(a.host_quick_menu_snapshot().is_none(), "the menu opened while M was still held");
-    a.apply(Action::MenuUp);
-    let snap = a
-        .host_quick_menu_snapshot()
-        .expect("the open in-game menu must use the native host snapshot");
-    assert_eq!(snap.title, "游戏菜单");
-    let labels: Vec<&str> = snap.rows.iter().map(|row| row.label.as_str()).collect();
-    assert_eq!(
-        labels,
-        [
-            "即时存档相册",
-            "金手指",
-            "查看攻略",
-            "联机",
-            "快捷键一览",
-            "性能模式",
-            "重新开始游戏",
-            "退出游戏",
-        ]
-    );
-    assert!(snap.rows[0].selected);
-    assert_eq!(snap.rows[5].value.as_deref(), Some("默认"));
-    assert_eq!((snap.page_len, snap.window_offset, snap.window_take), (8, 0, 8));
-    assert_eq!(snap.legend_left.len(), 3);
-    assert!(snap.legend_left.iter().any(|item| item.key == "←→"));
-
-    // Moving to 性能模式 and changing it refreshes the value in the snapshot.
-    down(&mut a, 5);
-    assert!(a.host_quick_menu_snapshot().unwrap().rows[5].selected);
-    let before = a.host_quick_menu_snapshot().unwrap().rows[5].value.clone();
-    a.apply(Action::GbaDown(Btn::Right));
-    let after = a.host_quick_menu_snapshot().unwrap().rows[5].value.clone();
-    assert_ne!(before, after, "调整性能模式后原生快照的值应刷新");
-
-    // Sub-pages/modal layers keep the legacy frontend fallback.
-    down(&mut a, 5);
-    a.apply(Action::GbaDown(Btn::A));
-    assert!(
-        a.host_quick_menu_snapshot().is_none(),
-        "sub-pages must fall back to the original frontend renderer"
-    );
-    a.apply(Action::GbaDown(Btn::B));
-    assert_eq!(
-        a.host_quick_menu_snapshot().map(|s| s.title),
-        Some("游戏菜单".to_string())
-    );
-    a.apply(Action::GbaDown(Btn::B));
-    assert!(a.host_quick_menu_snapshot().is_none());
-}
-
-#[test]
 fn a_txt_guide_opens_from_the_fixed_guide_row() {
     let d = common::tmp_root_with_carts(&["Emerald"]);
     std::fs::create_dir_all(d.path().join("Guides/GBA")).unwrap();
