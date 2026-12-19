@@ -30,7 +30,7 @@ use slot_host::hw::sys::SystemDevice;
 use slot_host::hw::Device as _;
 use slot_host::session::{self, ActiveHostSession, Debounce, DEBOUNCE_MS};
 use slot_host::state::{self, Paths};
-use slot_host::ui::render::RenderContext;
+use slot_host::ui::render::{GridTileLayer, RenderContext};
 use slot_host::ui::quick_menu::{QuickIcon, QuickMenuSnapshot};
 use slot_host::ui::shelf_anim;
 use slot_host::ui::transition::{
@@ -1016,16 +1016,126 @@ struct GridFooterTex {
     pixel_h: u32,
 }
 
+const GRID_XFER_MIN: Duration = Duration::from_millis(220);
+const GRID_XFER_TAIL: Duration = Duration::from_millis(80);
+const GRID_XFER_BUDGET: Duration = Duration::from_millis(9);
+
+struct GridTransitionPanel {
+    key: String,
+    tex: TexId,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    pixel_w: u32,
+    pixel_h: u32,
+    bar_x: f32,
+    bar_y: f32,
+    bar_w: f32,
+    bar_h: f32,
+}
+
+struct GridTransition {
+    target_page: (usize, usize),
+    pending: Vec<Option<GridTileTex>>,
+    built: usize,
+    started: Instant,
+    ready_at: Option<Instant>,
+    ready_from: f32,
+    panel: Option<GridTransitionPanel>,
+}
+
+impl GridTransition {
+    fn live_progress(&self, now: Instant) -> f32 {
+        let total = self.pending.len().max(1) as f32;
+        let actual = (self.built as f32 / total) * 0.95;
+        let timed = (now.saturating_duration_since(self.started).as_secs_f32()
+            / GRID_XFER_MIN.as_secs_f32())
+        .clamp(0.0, 1.0)
+            * 0.95;
+        actual.max(timed).min(0.95)
+    }
+
+    fn progress(&self, now: Instant) -> f32 {
+        let Some(ready_at) = self.ready_at else {
+            return self.live_progress(now);
+        };
+        let finish = (ready_at + GRID_XFER_TAIL).max(self.started + GRID_XFER_MIN);
+        let span = finish.saturating_duration_since(ready_at).as_secs_f32();
+        let t = if span <= 0.0001 {
+            1.0
+        } else {
+            (now.saturating_duration_since(ready_at).as_secs_f32() / span).clamp(0.0, 1.0)
+        };
+        let eased = 1.0 - (1.0 - t).powi(3);
+        (self.ready_from + (1.0 - self.ready_from) * eased).clamp(0.0, 1.0)
+    }
+}
+
 #[derive(Default)]
 struct GridFx {
     base: Option<(TexId, String, u32, u32)>,
     page: Option<(usize, usize)>,
     tiles: Vec<GridTileTex>,
     footer: Option<GridFooterTex>,
+    context_key: String,
+    transition: Option<GridTransition>,
+}
+
+fn upload_tile(presenter: &mut HostPresenter, key: String, layer: GridTileLayer) -> GridTileTex {
+    let tex = presenter.upload_rgba(layer.pixel_w, layer.pixel_h, &layer.rgba);
+    GridTileTex {
+        key,
+        tex,
+        x: layer.x,
+        y: layer.y,
+        w: layer.w,
+        h: layer.h,
+        pixel_w: layer.pixel_w,
+        pixel_h: layer.pixel_h,
+    }
+}
+
+fn refresh_tile_slot(
+    slot: &mut Option<GridTileTex>,
+    presenter: &mut HostPresenter,
+    key: String,
+    layer: GridTileLayer,
+) {
+    match slot {
+        Some(old) if old.pixel_w == layer.pixel_w && old.pixel_h == layer.pixel_h => {
+            presenter.update_rgba(old.tex, layer.pixel_w, layer.pixel_h, &layer.rgba);
+            old.key = key;
+            old.x = layer.x;
+            old.y = layer.y;
+            old.w = layer.w;
+            old.h = layer.h;
+        }
+        Some(old) => {
+            presenter.delete_rgba(old.tex);
+            *slot = Some(upload_tile(presenter, key, layer));
+        }
+        None => {
+            *slot = Some(upload_tile(presenter, key, layer));
+        }
+    }
 }
 
 impl GridFx {
+    fn cancel_transition(&mut self, presenter: &mut HostPresenter) {
+        let Some(mut tr) = self.transition.take() else {
+            return;
+        };
+        for tile in tr.pending.drain(..).flatten() {
+            presenter.delete_rgba(tile.tex);
+        }
+        if let Some(panel) = tr.panel.take() {
+            presenter.delete_rgba(panel.tex);
+        }
+    }
+
     fn clear(&mut self, presenter: &mut HostPresenter) {
+        self.cancel_transition(presenter);
         if let Some((tex, _, _, _)) = self.base.take() {
             presenter.delete_rgba(tex);
         }
@@ -1036,75 +1146,74 @@ impl GridFx {
             presenter.delete_rgba(footer.tex);
         }
         self.page = None;
+        self.context_key.clear();
     }
 
-    /// Refresh only the layers whose key changed. Moving the cursor inside one
-    /// grid page re-renders/upload the old and new selected tile plus the small
-    /// footer strip; the 1280x720 base and the other tiles reuse cached textures.
-    fn update(
+    fn is_transitioning(&self) -> bool {
+        self.transition.is_some()
+    }
+
+    fn ensure_base(
         &mut self,
         presenter: &mut HostPresenter,
         session: &mut HostSession,
         ctx: &RenderContext<'_>,
         base_key: &str,
-        footer_key: &str,
-    ) -> bool {
+    ) {
         let base_ok = self
             .base
             .as_ref()
             .is_some_and(|(_, key, pw, ph)| key == base_key && *pw == presenter.physical_w && *ph == presenter.physical_h);
-        if !base_ok {
-            let rgba = session.render_grid_base(ctx);
-            let (pw, ph) = (presenter.physical_w, presenter.physical_h);
-            let id = match self.base.take() {
-                Some((old, _, old_w, old_h)) if old_w == pw && old_h == ph => {
-                    presenter.update_rgba(old, pw, ph, &rgba);
-                    old
-                }
-                Some((old, _, _, _)) => {
-                    presenter.delete_rgba(old);
-                    presenter.upload_rgba(pw, ph, &rgba)
-                }
-                None => presenter.upload_rgba(pw, ph, &rgba),
-            };
-            self.base = Some((id, base_key.to_string(), pw, ph));
+        if base_ok {
+            return;
         }
+        let rgba = session.render_grid_base(ctx);
+        let (pw, ph) = (presenter.physical_w, presenter.physical_h);
+        let id = match self.base.take() {
+            Some((old, _, old_w, old_h)) if old_w == pw && old_h == ph => {
+                presenter.update_rgba(old, pw, ph, &rgba);
+                old
+            }
+            Some((old, _, _, _)) => {
+                presenter.delete_rgba(old);
+                presenter.upload_rgba(pw, ph, &rgba)
+            }
+            None => presenter.upload_rgba(pw, ph, &rgba),
+        };
+        self.base = Some((id, base_key.to_string(), pw, ph));
+    }
 
-        let (start, end) = session.grid_page_range();
-        let count = end.saturating_sub(start);
-        if count == 0 {
-            return false;
+    fn ensure_footer(
+        &mut self,
+        presenter: &mut HostPresenter,
+        session: &mut HostSession,
+        footer_key: &str,
+    ) {
+        let footer_ok = self
+            .footer
+            .as_ref()
+            .is_some_and(|footer| footer.key == footer_key);
+        if footer_ok {
+            return;
         }
-        if self.page != Some((start, end)) || self.tiles.len() != count {
-            for tile in self.tiles.drain(..) {
-                presenter.delete_rgba(tile.tex);
+        let Some(layer) = session.render_grid_footer_layer() else {
+            return;
+        };
+        let key = footer_key.to_string();
+        match self.footer.take() {
+            Some(mut old) if old.pixel_w == layer.pixel_w && old.pixel_h == layer.pixel_h => {
+                presenter.update_rgba(old.tex, layer.pixel_w, layer.pixel_h, &layer.rgba);
+                old.key = key;
+                old.x = layer.x;
+                old.y = layer.y;
+                old.w = layer.w;
+                old.h = layer.h;
+                self.footer = Some(old);
             }
-            self.page = Some((start, end));
-        }
-        for slot in 0..count {
-            let idx = start + slot;
-            let Some(key) = session.grid_tile_key(idx) else {
-                continue;
-            };
-            if slot < self.tiles.len() && self.tiles[slot].key == key {
-                continue;
-            }
-            let Some(layer) = session.render_grid_tile_layer(idx) else {
-                continue;
-            };
-            if slot < self.tiles.len() {
-                let (old_tex, old_pw, old_ph) = {
-                    let old = &self.tiles[slot];
-                    (old.tex, old.pixel_w, old.pixel_h)
-                };
-                let tex = if old_pw == layer.pixel_w && old_ph == layer.pixel_h {
-                    presenter.update_rgba(old_tex, layer.pixel_w, layer.pixel_h, &layer.rgba);
-                    old_tex
-                } else {
-                    presenter.delete_rgba(old_tex);
-                    presenter.upload_rgba(layer.pixel_w, layer.pixel_h, &layer.rgba)
-                };
-                self.tiles[slot] = GridTileTex {
+            Some(old) => {
+                presenter.delete_rgba(old.tex);
+                let tex = presenter.upload_rgba(layer.pixel_w, layer.pixel_h, &layer.rgba);
+                self.footer = Some(GridFooterTex {
                     key,
                     tex,
                     x: layer.x,
@@ -1113,10 +1222,11 @@ impl GridFx {
                     h: layer.h,
                     pixel_w: layer.pixel_w,
                     pixel_h: layer.pixel_h,
-                };
-            } else {
+                });
+            }
+            None => {
                 let tex = presenter.upload_rgba(layer.pixel_w, layer.pixel_h, &layer.rgba);
-                self.tiles.push(GridTileTex {
+                self.footer = Some(GridFooterTex {
                     key,
                     tex,
                     x: layer.x,
@@ -1128,59 +1238,310 @@ impl GridFx {
                 });
             }
         }
+    }
 
-        let footer_ok = self
-            .footer
-            .as_ref()
-            .is_some_and(|footer| footer.key == footer_key);
-        if !footer_ok {
-            if let Some(layer) = session.render_grid_footer_layer() {
-                let key = footer_key.to_string();
-                match self.footer.take() {
-                    Some(mut old) if old.pixel_w == layer.pixel_w && old.pixel_h == layer.pixel_h => {
-                        presenter.update_rgba(old.tex, layer.pixel_w, layer.pixel_h, &layer.rgba);
-                        old.key = key;
-                        old.x = layer.x;
-                        old.y = layer.y;
-                        old.w = layer.w;
-                        old.h = layer.h;
-                        self.footer = Some(old);
-                    }
-                    Some(old) => {
-                        presenter.delete_rgba(old.tex);
-                        let tex = presenter.upload_rgba(layer.pixel_w, layer.pixel_h, &layer.rgba);
-                        self.footer = Some(GridFooterTex {
-                            key,
-                            tex,
-                            x: layer.x,
-                            y: layer.y,
-                            w: layer.w,
-                            h: layer.h,
-                            pixel_w: layer.pixel_w,
-                            pixel_h: layer.pixel_h,
-                        });
-                    }
-                    None => {
-                        let tex = presenter.upload_rgba(layer.pixel_w, layer.pixel_h, &layer.rgba);
-                        self.footer = Some(GridFooterTex {
-                            key,
-                            tex,
-                            x: layer.x,
-                            y: layer.y,
-                            w: layer.w,
-                            h: layer.h,
-                            pixel_w: layer.pixel_w,
-                            pixel_h: layer.pixel_h,
-                        });
-                    }
+    fn sync_tiles(
+        &mut self,
+        presenter: &mut HostPresenter,
+        session: &mut HostSession,
+        target_page: (usize, usize),
+        count: usize,
+    ) {
+        if self.page != Some(target_page) || self.tiles.len() != count {
+            for tile in self.tiles.drain(..) {
+                presenter.delete_rgba(tile.tex);
+            }
+            self.page = Some(target_page);
+        }
+        for slot in 0..count {
+            let idx = target_page.0 + slot;
+            let Some(key) = session.grid_tile_key(idx) else {
+                continue;
+            };
+            if slot < self.tiles.len() && self.tiles[slot].key == key {
+                continue;
+            }
+            let Some(layer) = session.render_grid_tile_layer(idx) else {
+                continue;
+            };
+            if slot < self.tiles.len() {
+                let old = &mut self.tiles[slot];
+                if old.pixel_w == layer.pixel_w && old.pixel_h == layer.pixel_h {
+                    presenter.update_rgba(old.tex, layer.pixel_w, layer.pixel_h, &layer.rgba);
+                    old.key = key;
+                    old.x = layer.x;
+                    old.y = layer.y;
+                    old.w = layer.w;
+                    old.h = layer.h;
+                } else {
+                    presenter.delete_rgba(old.tex);
+                    *old = upload_tile(presenter, key, layer);
                 }
+            } else {
+                self.tiles.push(upload_tile(presenter, key, layer));
             }
         }
-        self.base.is_some() && self.tiles.len() == count && self.footer.is_some()
+    }
+
+    fn start_transition(
+        &mut self,
+        presenter: &mut HostPresenter,
+        session: &mut HostSession,
+        target_page: (usize, usize),
+        count: usize,
+    ) {
+        self.cancel_transition(presenter);
+        self.transition = Some(GridTransition {
+            target_page,
+            pending: (0..count).map(|_| None).collect(),
+            built: 0,
+            started: Instant::now(),
+            ready_at: None,
+            ready_from: 0.0,
+            panel: None,
+        });
+        self.ensure_panel(presenter, session);
+    }
+
+    fn ensure_panel(
+        &mut self,
+        presenter: &mut HostPresenter,
+        session: &mut HostSession,
+    ) {
+        if self.transition.is_none() {
+            return;
+        }
+        let (page_no, pages) = session.grid_page_info();
+        let key = format!("{page_no}/{pages}");
+        let need = self
+            .transition
+            .as_ref()
+            .and_then(|tr| tr.panel.as_ref())
+            .is_none_or(|panel| panel.key != key);
+        if !need {
+            return;
+        }
+        let Some(layer) = session.render_grid_transition_layer(page_no, pages) else {
+            return;
+        };
+        let Some(tr) = self.transition.as_mut() else {
+            return;
+        };
+        let panel = match tr.panel.take() {
+            Some(mut old) if old.pixel_w == layer.pixel_w && old.pixel_h == layer.pixel_h => {
+                presenter.update_rgba(old.tex, layer.pixel_w, layer.pixel_h, &layer.rgba);
+                old.key = key;
+                old.x = layer.x;
+                old.y = layer.y;
+                old.w = layer.w;
+                old.h = layer.h;
+                old.bar_x = layer.bar_x;
+                old.bar_y = layer.bar_y;
+                old.bar_w = layer.bar_w;
+                old.bar_h = layer.bar_h;
+                old
+            }
+            Some(old) => {
+                presenter.delete_rgba(old.tex);
+                GridTransitionPanel {
+                    key,
+                    tex: presenter.upload_rgba(layer.pixel_w, layer.pixel_h, &layer.rgba),
+                    x: layer.x,
+                    y: layer.y,
+                    w: layer.w,
+                    h: layer.h,
+                    pixel_w: layer.pixel_w,
+                    pixel_h: layer.pixel_h,
+                    bar_x: layer.bar_x,
+                    bar_y: layer.bar_y,
+                    bar_w: layer.bar_w,
+                    bar_h: layer.bar_h,
+                }
+            }
+            None => GridTransitionPanel {
+                key,
+                tex: presenter.upload_rgba(layer.pixel_w, layer.pixel_h, &layer.rgba),
+                x: layer.x,
+                y: layer.y,
+                w: layer.w,
+                h: layer.h,
+                pixel_w: layer.pixel_w,
+                pixel_h: layer.pixel_h,
+                bar_x: layer.bar_x,
+                bar_y: layer.bar_y,
+                bar_w: layer.bar_w,
+                bar_h: layer.bar_h,
+            },
+        };
+        tr.panel = Some(panel);
+    }
+
+    fn step_transition(
+        &mut self,
+        presenter: &mut HostPresenter,
+        session: &mut HostSession,
+        target_page: (usize, usize),
+        count: usize,
+        footer_key: &str,
+        context_key: &str,
+    ) {
+        let now = Instant::now();
+        let budget_start = Instant::now();
+        loop {
+            let next = {
+                let Some(tr) = self.transition.as_ref() else {
+                    return;
+                };
+                let mut found = None;
+                for slot in 0..count {
+                    let idx = target_page.0 + slot;
+                    let Some(key) = session.grid_tile_key(idx) else {
+                        continue;
+                    };
+                    let ok = tr
+                        .pending
+                        .get(slot)
+                        .and_then(|tile| tile.as_ref())
+                        .is_some_and(|tile| tile.key == key);
+                    if !ok {
+                        found = Some((slot, idx, key));
+                        break;
+                    }
+                }
+                found
+            };
+            let Some((slot, idx, key)) = next else {
+                break;
+            };
+            let Some(layer) = session.render_grid_tile_layer(idx) else {
+                break;
+            };
+            if let Some(tr) = self.transition.as_mut() {
+                refresh_tile_slot(&mut tr.pending[slot], presenter, key, layer);
+            }
+            if budget_start.elapsed() >= GRID_XFER_BUDGET {
+                break;
+            }
+        }
+
+        let mut built = 0usize;
+        if let Some(tr) = self.transition.as_ref() {
+            for slot in 0..count {
+                let idx = target_page.0 + slot;
+                let Some(key) = session.grid_tile_key(idx) else {
+                    continue;
+                };
+                if tr
+                    .pending
+                    .get(slot)
+                    .and_then(|tile| tile.as_ref())
+                    .is_some_and(|tile| tile.key == key)
+                {
+                    built += 1;
+                }
+            }
+        } else {
+            return;
+        }
+        let Some(tr) = self.transition.as_mut() else {
+            return;
+        };
+        tr.built = built;
+        if built >= count {
+            let elapsed = now.saturating_duration_since(tr.started);
+            if tr.ready_at.is_none() {
+                let from = if elapsed < Duration::from_millis(45) {
+                    (elapsed.as_secs_f32() / GRID_XFER_MIN.as_secs_f32()).clamp(0.0, 1.0) * 0.95
+                } else {
+                    tr.live_progress(now)
+                };
+                tr.ready_from = from.min(0.95);
+                tr.ready_at = Some(now);
+            }
+            let ready_at = tr.ready_at.unwrap_or(now);
+            let finish = (ready_at + GRID_XFER_TAIL).max(tr.started + GRID_XFER_MIN);
+            if now >= finish {
+                self.finish_transition(presenter, session, footer_key, context_key);
+            }
+        } else {
+            tr.ready_at = None;
+            tr.ready_from = 0.0;
+        }
+    }
+
+    fn finish_transition(
+        &mut self,
+        presenter: &mut HostPresenter,
+        session: &mut HostSession,
+        footer_key: &str,
+        context_key: &str,
+    ) {
+        let Some(mut tr) = self.transition.take() else {
+            return;
+        };
+        for tile in self.tiles.drain(..) {
+            presenter.delete_rgba(tile.tex);
+        }
+        self.tiles = tr.pending.drain(..).flatten().collect();
+        if let Some(panel) = tr.panel.take() {
+            presenter.delete_rgba(panel.tex);
+        }
+        self.page = Some(tr.target_page);
+        self.context_key = context_key.to_string();
+        self.ensure_footer(presenter, session, footer_key);
+    }
+
+    /// Refresh only the layers whose key changed. Same-page moves stay fully
+    /// incremental (old/new selected tile + footer strip). A page or context
+    /// change enters a short host-style transition: the old page stays dimmed
+    /// behind a progress card while the next page's tiles are built a few at a
+    /// time within a small per-frame budget (never blocking on all 18 at once).
+    fn update(
+        &mut self,
+        presenter: &mut HostPresenter,
+        session: &mut HostSession,
+        ctx: &RenderContext<'_>,
+        base_key: &str,
+        footer_key: &str,
+    ) -> bool {
+        let target_page = session.grid_page_range();
+        let count = target_page.1.saturating_sub(target_page.0);
+        if count == 0 {
+            self.cancel_transition(presenter);
+            return false;
+        }
+        let context_key = format!(
+            "{}|{}|{}",
+            session.platform().action_name(),
+            session.sort_mode().label(),
+            session.shelf_game_count()
+        );
+        self.ensure_base(presenter, session, ctx, base_key);
+
+        if let Some(tr) = self.transition.as_ref() {
+            if tr.target_page != target_page || tr.pending.len() != count {
+                self.cancel_transition(presenter);
+            }
+        }
+        let page_changed = self.page != Some(target_page) || self.tiles.len() != count;
+        let context_changed = self.context_key != context_key;
+        if self.transition.is_none() {
+            if page_changed || context_changed || self.tiles.is_empty() {
+                self.start_transition(presenter, session, target_page, count);
+            } else {
+                self.sync_tiles(presenter, session, target_page, count);
+                self.ensure_footer(presenter, session, footer_key);
+                self.context_key = context_key;
+                return self.base.is_some() && self.tiles.len() == count && self.footer.is_some();
+            }
+        }
+        self.ensure_panel(presenter, session);
+        self.step_transition(presenter, session, target_page, count, footer_key, &context_key);
+        self.base.is_some()
     }
 
     fn draws(&self) -> Vec<Draw> {
-        let mut out = Vec::with_capacity(2 + self.tiles.len());
+        let mut out = Vec::with_capacity(6 + self.tiles.len());
         if let Some((tex, _, _, _)) = self.base {
             out.push(Draw::Tex {
                 x: 0.0,
@@ -1210,6 +1571,64 @@ impl GridFx {
                 tex: footer.tex,
                 alpha: 1.0,
             });
+        }
+        if let Some(tr) = self.transition.as_ref() {
+            let has_old = !self.tiles.is_empty();
+            out.push(Draw::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: HOST_W as f32,
+                h: HOST_H as f32,
+                colour: [
+                    4.0 / 255.0,
+                    7.0 / 255.0,
+                    12.0 / 255.0,
+                    if has_old { 0.62 } else { 0.48 },
+                ],
+            });
+            if let Some(panel) = tr.panel.as_ref() {
+                out.push(Draw::Tex {
+                    x: panel.x,
+                    y: panel.y,
+                    w: panel.w,
+                    h: panel.h,
+                    tex: panel.tex,
+                    alpha: 1.0,
+                });
+                let p = tr.progress(Instant::now());
+                if p > 0.001 {
+                    let inset = 1.0f32;
+                    let inner_x = panel.bar_x + inset;
+                    let inner_y = panel.bar_y + inset;
+                    let inner_w = (panel.bar_w - inset * 2.0).max(0.0);
+                    let inner_h = (panel.bar_h - inset * 2.0).max(1.0);
+                    let fw = (inner_w * p).clamp(0.0, inner_w);
+                    out.push(Draw::Rect {
+                        x: inner_x,
+                        y: inner_y,
+                        w: fw,
+                        h: inner_h,
+                        colour: [53.0 / 255.0, 208.0 / 255.0, 224.0 / 255.0, 1.0],
+                    });
+                    if p < 0.999 {
+                        let hx = (inner_x + fw).clamp(inner_x + 1.5, inner_x + inner_w - 1.5);
+                        out.push(Draw::Rect {
+                            x: hx - 6.0,
+                            y: inner_y - 4.0,
+                            w: 12.0,
+                            h: inner_h + 8.0,
+                            colour: [53.0 / 255.0, 208.0 / 255.0, 224.0 / 255.0, 0.24],
+                        });
+                        out.push(Draw::Rect {
+                            x: hx - 1.5,
+                            y: inner_y - 2.0,
+                            w: 3.0,
+                            h: inner_h + 4.0,
+                            colour: [156.0 / 255.0, 234.0 / 255.0, 242.0 / 255.0, 0.98],
+                        });
+                    }
+                }
+            }
         }
         out
     }
@@ -2853,20 +3272,29 @@ fn run_host_loop(
                         fade = Duration::ZERO;
                         timed_redraw = true;
                     }
+                    let grid_view = gba.view_mode() == ViewMode::Grid
+                        && !gba.menu_open()
+                        && !gba.dialog_open()
+                        && !gba.launch_dialog_open()
+                        && !gba.options_open()
+                        && !gba.search_open()
+                        && gba.shelf_game_count() > 0;
+                    if !want_render && grid_view && grid_fx.is_transitioning() {
+                        // Keep the page-transition progress card animating and
+                        // building the next page's tiles a few at a time.
+                        want_render = true;
+                        fade = Duration::ZERO;
+                    }
                     let mut presented = false;
                     if want_render {
-                        let grid_view = gba.view_mode() == ViewMode::Grid
-                            && !gba.menu_open()
-                            && !gba.dialog_open()
-                            && !gba.launch_dialog_open()
-                            && !gba.options_open()
-                            && !gba.search_open()
-                            && gba.shelf_game_count() > 0;
                         if grid_view {
                             // Smooth compact-grid navigation: cache the opaque
                             // grid base + each visible tile + footer strip, and
                             // only refresh the two tiles whose selection state
                             // changed (plus the small footer strip) per move.
+                            // Crossing pages builds the new page incrementally
+                            // behind a progress card instead of stalling on all
+                            // 18 tiles in one frame.
                             let began = Instant::now();
                             let ctx = RenderContext {
                                 now_secs,

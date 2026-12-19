@@ -870,6 +870,35 @@ pub struct GridFooterLayer {
     pub pixel_h: u32,
 }
 
+/// Host-style page-transition panel shown over the dimmed grid while the next
+/// page's tile layers are prepared incrementally. The progress track is baked
+/// into the layer; `bar_*` gives the logical rect the GPU fills on top.
+pub struct GridTransitionLayer {
+    pub rgba: Vec<u8>,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub pixel_w: u32,
+    pub pixel_h: u32,
+    pub bar_x: f32,
+    pub bar_y: f32,
+    pub bar_w: f32,
+    pub bar_h: f32,
+}
+
+const GRID_XFER_X: f32 = 396.0;
+const GRID_XFER_Y: f32 = 292.0;
+const GRID_XFER_W: f32 = 488.0;
+const GRID_XFER_H: f32 = 136.0;
+const GRID_XFER_PANEL_X: f32 = 14.0;
+const GRID_XFER_PANEL_Y: f32 = 8.0;
+const GRID_XFER_PANEL_W: f32 = 460.0;
+const GRID_XFER_PANEL_H: f32 = 108.0;
+const GRID_XFER_BAR_INSET: f32 = 24.0;
+const GRID_XFER_BAR_Y: f32 = 82.0;
+const GRID_XFER_BAR_H: f32 = 6.0;
+
 pub(super) fn grid_geometry() -> (f32, f32) {
     let width = GRID_COLUMNS as f32 * GRID_TILE + (GRID_COLUMNS as f32 - 1.0) * GRID_GAP_X;
     let start_x = ((WIDTH as f32 - width) / 2.0).max(PAD_X);
@@ -1210,6 +1239,92 @@ pub(crate) fn render_grid_footer_layer(session: &mut HostSession) -> Option<Grid
         h: GRID_FOOTER_LAYER_H,
         pixel_w,
         pixel_h,
+    })
+}
+
+/// Render the host-style "switching list" transition card for the compact
+/// grid page change. `page` is 1-based; `pages` is the total page count.
+pub(crate) fn render_grid_transition_layer(
+    session: &mut HostSession,
+    page: usize,
+    pages: usize,
+) -> Option<GridTransitionLayer> {
+    if session.library.is_empty() {
+        return None;
+    }
+    let scale = session.scale();
+    let HostSession { text, .. } = session;
+    let x = GRID_XFER_PANEL_X;
+    let y = GRID_XFER_PANEL_Y;
+    let w = GRID_XFER_PANEL_W;
+    let h = GRID_XFER_PANEL_H;
+    let mut layer = Canvas::new_layer_scaled(GRID_XFER_W as u32, GRID_XFER_H as u32, scale);
+    // Soft drop shadow + cyan halo + dark glass panel.
+    layer.fill_rounded_rect(x + 1.0, y + 10.0, w - 2.0, h, 26.0, [0, 0, 0, 120]);
+    layer.fill_rounded_rect(x - 3.0, y - 3.0, w + 6.0, h + 6.0, 29.0, [53, 208, 224, 20]);
+    layer.fill_rounded_rect(x, y, w, h, 26.0, [20, 26, 36, 246]);
+    layer.stroke_rounded_rect(x, y, w, h, 26.0, 1.6, [53, 208, 224, 126]);
+    // Header accent + copy.
+    layer.fill_rounded_rect(x + 24.0, y + 20.0, 4.0, 24.0, 2.0, CYAN);
+    text.draw_left_centered(
+        &mut layer,
+        "正在切换列表",
+        x + 38.0,
+        y + 32.0,
+        20.0,
+        TEXT,
+        true,
+    );
+    text.draw_left_centered(
+        &mut layer,
+        "正在准备封面",
+        x + 38.0,
+        y + 57.0,
+        12.0,
+        MUTED,
+        false,
+    );
+    let page_label = format!("第 {} / {} 页", page.max(1), pages.max(1));
+    let page_w = text.measure(&page_label, 15.0);
+    let pill_w = page_w + 28.0;
+    let pill_x = x + w - 24.0 - pill_w;
+    layer.fill_rounded_rect(pill_x, y + 18.0, pill_w, 30.0, 15.0, [53, 208, 224, 22]);
+    layer.stroke_rounded_rect(pill_x, y + 18.0, pill_w, 30.0, 15.0, 1.0, [53, 208, 224, 96]);
+    text.draw_left_centered(
+        &mut layer,
+        &page_label,
+        pill_x + 14.0,
+        y + 33.0,
+        15.0,
+        CYAN_SOFT,
+        true,
+    );
+    // Progress track (the GPU fills the inner part as tiles become ready).
+    layer.fill_rounded_rect(
+        x + GRID_XFER_BAR_INSET,
+        y + GRID_XFER_BAR_Y,
+        w - GRID_XFER_BAR_INSET * 2.0,
+        GRID_XFER_BAR_H,
+        GRID_XFER_BAR_H / 2.0,
+        [255, 255, 255, 28],
+    );
+    let (pixel_w, pixel_h) = layer.pixel_size();
+    let rgba = layer.into_rgba();
+    let bar_x = GRID_XFER_X + GRID_XFER_PANEL_X + GRID_XFER_BAR_INSET;
+    let bar_y = GRID_XFER_Y + GRID_XFER_PANEL_Y + GRID_XFER_BAR_Y;
+    let bar_w = GRID_XFER_PANEL_W - GRID_XFER_BAR_INSET * 2.0;
+    Some(GridTransitionLayer {
+        rgba,
+        x: GRID_XFER_X,
+        y: GRID_XFER_Y,
+        w: GRID_XFER_W,
+        h: GRID_XFER_H,
+        pixel_w,
+        pixel_h,
+        bar_x,
+        bar_y,
+        bar_w,
+        bar_h: GRID_XFER_BAR_H,
     })
 }
 

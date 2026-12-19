@@ -732,3 +732,52 @@ fn grid_layers_match_full_grid_render_and_only_touch_moved_tiles() {
         );
     }
 }
+
+#[test]
+fn grid_transition_layer_renders_host_style_progress_card() {
+    let tmp = TempRoot::new("grid-xfer");
+    make_library(&tmp.0, false);
+    for res in [HostResolution::P720, HostResolution::P1080] {
+        let mut s = HostSession::load_with_resolution(&tmp.0, res).unwrap();
+        let layer = s.render_grid_transition_layer(2, 3).unwrap();
+        assert_eq!(
+            layer.rgba.len(),
+            layer.pixel_w as usize * layer.pixel_h as usize * 4
+        );
+        assert!(layer.pixel_w >= layer.w as u32);
+        assert!(layer.pixel_h >= layer.h as u32);
+        // Panel is centered on the 1280x720 logical frame; the progress track
+        // sits inside the panel and the layer corners remain transparent.
+        assert!((layer.x + layer.w / 2.0 - WIDTH as f32 / 2.0).abs() <= 1.0);
+        assert!((layer.y + layer.h / 2.0 - HEIGHT as f32 / 2.0).abs() <= 8.0);
+        assert!(layer.bar_x > layer.x + 20.0);
+        assert!(layer.bar_x + layer.bar_w < layer.x + layer.w - 20.0);
+        assert!(layer.bar_y > layer.y + layer.h / 2.0);
+        let physical = |lx: f32, ly: f32| -> (usize, usize) {
+            let scale = layer.pixel_w as f32 / layer.w;
+            (
+                ((lx - layer.x) * scale) as usize,
+                ((ly - layer.y) * scale) as usize,
+            )
+        };
+        let (cx, cy) = physical(WIDTH as f32 / 2.0, 354.0);
+        let center = (cy * layer.pixel_w as usize + cx) * 4;
+        assert!(
+            layer.rgba[center + 3] > 220,
+            "panel center must be opaque at {res:?}"
+        );
+        assert_eq!(layer.rgba[3], 0, "outer layer corner stays transparent");
+        let (bx, by) = physical(layer.bar_x + layer.bar_w / 2.0, layer.bar_y + 1.0);
+        let track = (by * layer.pixel_w as usize + bx) * 4;
+        assert!(layer.rgba[track + 3] > 0, "progress track is drawn");
+    }
+
+    let s = HostSession::load(&tmp.0).unwrap();
+    assert_eq!(s.grid_page_info(), (1, 1));
+    for ch in "正在切换列表正在准备封面第页"
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+    {
+        assert!(s.text.has_glyph(ch), "embedded UI font lacks glyph {ch:?}");
+    }
+}

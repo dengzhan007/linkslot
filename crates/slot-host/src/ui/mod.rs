@@ -593,6 +593,17 @@ impl HostSession {
         (start, (start + GRID_PAGE_SIZE).min(len))
     }
 
+    /// 1-based `(current page, total pages)` for the compact grid, used by the
+    /// page-transition progress card.
+    pub fn grid_page_info(&self) -> (usize, usize) {
+        let len = self.library.games().len();
+        if len == 0 {
+            return (1, 1);
+        }
+        let selected = self.selected.min(len - 1);
+        (selected / GRID_PAGE_SIZE + 1, len.div_ceil(GRID_PAGE_SIZE))
+    }
+
     /// Stable cache key for one grid tile layer; `selected` is part of the key so
     /// moving the cursor only invalidates the old and the new selected tile.
     pub fn grid_tile_key(&self, idx: usize) -> Option<String> {
@@ -641,6 +652,16 @@ impl HostSession {
 
     pub fn render_grid_footer_layer(&mut self) -> Option<render::GridFooterLayer> {
         render::render_grid_footer_layer(self)
+    }
+
+    /// Host-style transition card shown while the next compact-grid page is
+    /// prepared incrementally. `page` is 1-based.
+    pub fn render_grid_transition_layer(
+        &mut self,
+        page: usize,
+        pages: usize,
+    ) -> Option<render::GridTransitionLayer> {
+        render::render_grid_transition_layer(self, page, pages)
     }
 
     pub fn render(&mut self, ctx: &RenderContext<'_>) -> Vec<u8> {
