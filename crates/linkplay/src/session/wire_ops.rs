@@ -1173,11 +1173,18 @@ impl Session {
     }
 
     /// Whether a host needs its listener re-armed: it is the host, has no
-    /// session wire, is not attached to a game and has no accepted socket in
-    /// the room-SEAT grace. (`pending_seat` holds a live wire still waiting
-    /// for SEAT; re-arming there would reset the hotspot AP under the peer.)
+    /// session wire or attached cable, and holds no accepted socket still in a
+    /// handshake grace. `pending_joins` holds freshly accepted pair/room wires
+    /// waiting for `LINK_JOIN`; `pending_seat` holds a room wire waiting for
+    /// `SEAT`. Re-arming either would run `link host` again and reset the
+    /// hotspot AP under a connected peer before its handshake or first state
+    /// transfer completes.
     pub fn host_needs_waiting(&self, is_host: bool) -> bool {
-        is_host && self.link_wire.is_none() && !self.link_attached && self.pending_seat.is_none()
+        is_host
+            && self.link_wire.is_none()
+            && !self.link_attached
+            && self.pending_joins.is_empty()
+            && self.pending_seat.is_none()
     }
 
     /// Advance the old-peer grace for the current session wire: attached and
@@ -2996,7 +3003,7 @@ mod tests {
     }
 
     #[test]
-    fn only_an_idle_host_without_a_pending_seat_needs_rearming() {
+    fn only_an_idle_host_without_pending_handshakes_needs_rearming() {
         let now = Instant::now();
         let mut session = Session::new(now);
         assert!(session.host_needs_waiting(true));
@@ -3019,6 +3026,20 @@ mod tests {
             now,
         ));
         assert!(!session.host_needs_waiting(true));
+        session.pending_seat = None;
+        // A freshly accepted pair socket waiting for the joiner's LINK_JOIN is
+        // live too: re-arming here would reset the AP before the handshake can
+        // finish and reproduce the 2026-12-18 "peer never announced" drops.
+        session.queue_pending_join(None, 0, Box::new(LoopbackLink::default()), now);
+        assert!(
+            !session.host_needs_waiting(true),
+            "an accepted socket awaiting LINK_JOIN must keep the listener parked"
+        );
+        session.clear_pending_handshakes();
+        assert!(
+            session.host_needs_waiting(true),
+            "the host must re-arm after the pending connection is released"
+        );
     }
 
     #[test]

@@ -32874,6 +32874,14 @@ impl App {
         if self.link_client_id() != Some(0) || !self.link_active() || self.starting.is_some() {
             return;
         }
+        // A freshly accepted socket sits here until the session drains it into
+        // its pending-join handshake on this same update.  Re-arming in that
+        // window would restart `link host` and reset the hotspot AP under the
+        // new peer.  `host_needs_waiting` then keeps covering pending_joins and
+        // pending_seat until the cable is attached or the handshake is over.
+        if !self.link_transports.is_empty() {
+            return;
+        }
         // The session asks for a re-arm every frame while no transport is
         // live; the backoff has to live here or it is bypassed.  Without it a
         // port another copy holds re-arms at frame rate.
@@ -35962,6 +35970,23 @@ mod notice_tests {
         assert_eq!(link_rearm_delay(5), 8_000);
         assert_eq!(link_rearm_delay(9), 8_000, "the delay is capped");
         assert!(LINK_REARM_LIMIT >= 3, "give up, do not spin");
+    }
+
+    #[test]
+    fn an_accepted_transport_keeps_the_host_from_rearming() {
+        let mut app = linked_app(0);
+        assert!(
+            app.starting.is_none(),
+            "the test needs an idle host session"
+        );
+        app.link_transports
+            .push((0, Box::new(slot_retro::LoopbackLink::default())));
+        app.ensure_host_waiting();
+        assert!(
+            app.starting.is_none(),
+            "the host started another listener (and would reset the hotspot AP) \
+             while an accepted transport was still waiting to be handed over"
+        );
     }
 
     #[test]
