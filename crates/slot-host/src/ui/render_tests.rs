@@ -427,3 +427,75 @@ fn native_1080p_renders_frames_menu_and_layers_at_1920x1080() {
     let mut s720 = HostSession::load(&tmp.0).unwrap();
     assert_eq!(s720.render(&ctx(1_700_000_000)).len(), 1280 * 720 * 4);
 }
+
+#[test]
+fn menu_layer_splits_cached_desktop_base_from_panel() {
+    let tmp = TempRoot::new("menu-layer");
+    make_library(&tmp.0, false);
+    let mut s = HostSession::load(&tmp.0).unwrap();
+    let desktop = s.render(&ctx(1_700_000_000));
+    assert!(s.render_menu_layer().is_none());
+
+    assert!(s.handle_button(Button::Exit).is_redraw());
+    let base = s.render_base(&ctx(1_700_000_000));
+    assert_eq!(base, desktop, "base frame must not include the M menu overlay");
+
+    let layer = s.render_menu_layer().unwrap();
+    assert_eq!((layer.x, layer.y, layer.w, layer.h), (328.0, 98.0, 624.0, 566.0));
+    assert_eq!((layer.pixel_w, layer.pixel_h), (624, 566));
+    assert_eq!(layer.rgba.len(), 624 * 566 * 4);
+    // Crop corner is transparent; panel interior is opaque.
+    assert_eq!(layer.rgba[3], 0);
+    let center = ((262 * 624 + 312) * 4) as usize;
+    assert!(layer.rgba[center + 3] > 200);
+
+    // Moving the menu cursor only changes the panel layer.
+    assert!(s.handle_button(Button::Down).is_redraw());
+    let layer2 = s.render_menu_layer().unwrap();
+    assert_ne!(layer.rgba, layer2.rgba);
+    assert_eq!(s.render_base(&ctx(1_700_000_000)), desktop);
+
+    // Software-compose base + dim + layer2 and compare with the full CPU
+    // render: verifies crop bounds, dim colour and straight-alpha export.
+    let full = s.render(&ctx(1_700_000_000));
+    let mut composed = desktop.clone();
+    for px in composed.chunks_exact_mut(4) {
+        for c in 0..3 {
+            let src = [8u32, 10, 14][c];
+            px[c] = ((src * 176 + u32::from(px[c]) * 79) / 255) as u8;
+        }
+    }
+    let ox = layer2.x as usize;
+    let oy = layer2.y as usize;
+    for row in 0..layer2.pixel_h as usize {
+        for col in 0..layer2.pixel_w as usize {
+            let si = (row * layer2.pixel_w as usize + col) * 4;
+            let a = u32::from(layer2.rgba[si + 3]);
+            if a == 0 {
+                continue;
+            }
+            let di = ((oy + row) * WIDTH as usize + ox + col) * 4;
+            for c in 0..3 {
+                let src = u32::from(layer2.rgba[si + c]);
+                let dst = u32::from(composed[di + c]);
+                composed[di + c] = ((src * a + dst * (255 - a)) / 255) as u8;
+            }
+        }
+    }
+    let mut max_diff = 0u8;
+    let mut max_at = (0usize, 0usize, 0usize);
+    for (i, (a, b)) in full.iter().zip(composed.iter()).enumerate() {
+        let d = a.abs_diff(*b);
+        if d > max_diff {
+            max_diff = d;
+            max_at = ((i / 4) % WIDTH as usize, (i / 4) / WIDTH as usize, i % 4);
+        }
+    }
+    assert!(
+        max_diff <= 4,
+        "GPU menu composition should match full CPU frame (max diff {max_diff} at x={} y={} c={} full={} composed={})",
+        max_at.0, max_at.1, max_at.2,
+        full[(max_at.1 * WIDTH as usize + max_at.0) * 4 + max_at.2],
+        composed[(max_at.1 * WIDTH as usize + max_at.0) * 4 + max_at.2],
+    );
+}

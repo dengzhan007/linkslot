@@ -467,6 +467,21 @@ impl HostSession {
         render::render_frame(self, ctx)
     }
 
+    /// Render the current desktop without M-menu/dialog overlays. Used as the
+    /// cached opaque base under the GPU-composed M menu panel.
+    pub fn render_base(&mut self, ctx: &RenderContext<'_>) -> Vec<u8> {
+        self.last_minute = Some(ctx.now_secs / 60);
+        self.last_power = Some(ctx.external_power);
+        self.last_output_height = Some(ctx.output_height);
+        render::render_base_rgba(self, ctx)
+    }
+
+    /// Render only the M-menu panel as a transparent cropped layer (logical
+    /// 1280x720 coordinates); returns `None` when the menu is closed.
+    pub fn render_menu_layer(&mut self) -> Option<render::MenuLayer> {
+        render::render_menu_layer(self)
+    }
+
     /// Render the in-game quick menu natively at 1280x720 over the host
     /// background, reusing the session's text glyph cache.
     pub fn render_quick_menu(&mut self, snapshot: &quick_menu::QuickMenuSnapshot) -> Vec<u8> {

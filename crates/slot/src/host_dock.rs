@@ -591,6 +591,10 @@ impl HostPresenter {
         self.tex[self.current]
     }
 
+    fn cancel_fade(&mut self) {
+        self.fade = None;
+    }
+
     /// Draw a caller-composed layer list (used by the enter/exit transition
     /// scenes) through the presenter's own compositor.
     fn draw_scene(&mut self, surface: &mut FbdevSurface, draws: &[Draw]) {
@@ -747,6 +751,51 @@ impl ShelfFx {
 fn upload_layer(presenter: &mut HostPresenter, layer: &Layer) -> (TexId, u32, u32) {
     let id = presenter.upload_rgba(layer.pixel_width, layer.pixel_height, &layer.rgba);
     (id, layer.width, layer.height)
+}
+
+// ---------------------------------------------------------------------------
+// GPU-composed M menu overlay (cached desktop base + small panel texture)
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct MenuFx {
+    base: Option<TexId>,
+    panel: Option<(TexId, u32, u32)>,
+}
+
+impl MenuFx {
+    fn clear(&mut self, presenter: &mut HostPresenter) {
+        if let Some(tex) = self.base.take() {
+            presenter.delete_rgba(tex);
+        }
+        if let Some((tex, _, _)) = self.panel.take() {
+            presenter.delete_rgba(tex);
+        }
+    }
+
+    fn upload_base(&mut self, presenter: &mut HostPresenter, rgba: &[u8]) {
+        let id = presenter.upload_rgba(presenter.physical_w, presenter.physical_h, rgba);
+        if let Some(old) = self.base.replace(id) {
+            presenter.delete_rgba(old);
+        }
+    }
+
+    fn upload_panel(
+        &mut self,
+        presenter: &mut HostPresenter,
+        layer: &slot_host::ui::render::MenuLayer,
+    ) {
+        if let Some((id, w, h)) = self.panel {
+            if w == layer.pixel_w && h == layer.pixel_h {
+                presenter.update_rgba(id, layer.pixel_w, layer.pixel_h, &layer.rgba);
+                return;
+            }
+            presenter.delete_rgba(id);
+            self.panel = None;
+        }
+        let id = presenter.upload_rgba(layer.pixel_w, layer.pixel_h, &layer.rgba);
+        self.panel = Some((id, layer.pixel_w, layer.pixel_h));
+    }
 }
 
 impl ShelfFx {
@@ -2046,6 +2095,7 @@ fn run_host_loop(
     let mut game_cpu_mode: Option<slot_store::CpuPerformanceMode> = None;
     let mut testcard_deadline: Option<Instant> = None;
     let mut shelf_fx = ShelfFx::default();
+    let mut menu_fx = MenuFx::default();
     // True while the front buffer shows a GPU-composited shelf frame, so the
     // presenter's 1280x720 desktop texture does not yet match the screen.
     let mut desktop_from_gpu = false;
@@ -2322,6 +2372,7 @@ fn run_host_loop(
                         opened = g.frontend.host_settings_open();
                     }
                     if opened {
+                        menu_fx.clear(&mut presenter);
                         eprintln!("slot: host: M menu -> settings page ({page:?})");
                         mode = Mode::Settings(page);
                         continue 'outer;
@@ -2377,21 +2428,99 @@ fn run_host_loop(
 
                 if let Some(gba) = session.as_mut() {
                     let now_secs = unix_secs();
+                    let mut timed_redraw = false;
                     if !want_render
                         && gba.needs_redraw(now_secs, external_power, host.host_output.1)
                     {
                         want_render = true;
                         fade = Duration::ZERO;
-                    }
-                    if want_render {
-                        // A cross-fade would blend from the presenter's stale
-                        // pre-GPU desktop texture; skip straight to the new frame.
-                        let duration = if desktop_from_gpu { Duration::ZERO } else { fade };
-                        render_host(gba, &mut presenter, host, external_power, duration);
-                        desktop_from_gpu = false;
+                        timed_redraw = true;
                     }
                     let mut presented = false;
-                    if want_render && !presenter.animating(Instant::now()) {
+                    if want_render {
+                        let plain_menu = gba.menu_open()
+                            && !gba.dialog_open()
+                            && !gba.launch_dialog_open();
+                        if plain_menu {
+                            // Smooth M-menu navigation: cache the desktop base
+                            // texture once, render only the small panel layer
+                            // per cursor step, and compose them on the GPU.
+                            // This avoids a full 1280x720 CPU redraw + whole
+                            // screen texture upload + cross-fade per key press.
+                            let began = Instant::now();
+                            if menu_fx.base.is_none() || timed_redraw {
+                                let ctx = RenderContext {
+                                    now_secs,
+                                    target: host.target,
+                                    external_power,
+                                    output_height: host.host_output.1,
+                                    input_connected: true,
+                                };
+                                let base = gba.render_base(&ctx);
+                                menu_fx.upload_base(&mut presenter, &base);
+                            }
+                            if let Some(layer) = gba.render_menu_layer() {
+                                menu_fx.upload_panel(&mut presenter, &layer);
+                                if let (Some(base), Some((panel, _, _))) =
+                                    (menu_fx.base, menu_fx.panel)
+                                {
+                                    let draws = [
+                                        Draw::Tex {
+                                            x: 0.0,
+                                            y: 0.0,
+                                            w: HOST_W as f32,
+                                            h: HOST_H as f32,
+                                            tex: base,
+                                            alpha: 1.0,
+                                        },
+                                        Draw::Rect {
+                                            x: 0.0,
+                                            y: 0.0,
+                                            w: HOST_W as f32,
+                                            h: HOST_H as f32,
+                                            colour: [
+                                                8.0 / 255.0,
+                                                10.0 / 255.0,
+                                                14.0 / 255.0,
+                                                176.0 / 255.0,
+                                            ],
+                                        },
+                                        Draw::Tex {
+                                            x: layer.x,
+                                            y: layer.y,
+                                            w: layer.w,
+                                            h: layer.h,
+                                            tex: panel,
+                                            alpha: 1.0,
+                                        },
+                                    ];
+                                    presenter.cancel_fade();
+                                    presenter.draw_scene(surface, &draws);
+                                    if let Err(err) = surface.swap() {
+                                        eprintln!("slot: host: swap failed: {err}");
+                                        outcome = "swap_failed".into();
+                                        break 'outer;
+                                    }
+                                    if let Some(left) =
+                                        Duration::from_millis(16).checked_sub(began.elapsed())
+                                    {
+                                        std::thread::sleep(left);
+                                    }
+                                    desktop_from_gpu = true;
+                                    presented = true;
+                                }
+                            }
+                        }
+                        if !presented {
+                            menu_fx.clear(&mut presenter);
+                            // A cross-fade would blend from the presenter's stale
+                            // pre-GPU desktop texture; skip straight to the new frame.
+                            let duration = if desktop_from_gpu { Duration::ZERO } else { fade };
+                            render_host(gba, &mut presenter, host, external_power, duration);
+                            desktop_from_gpu = false;
+                        }
+                    }
+                    if !presented && want_render && !presenter.animating(Instant::now()) {
                         // Zero-duration updates (clock/power/error redraws) have
                         // no fade to drive the animation loop, so present once
                         // immediately instead of leaving the new frame queued.

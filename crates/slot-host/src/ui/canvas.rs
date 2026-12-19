@@ -30,6 +30,11 @@ impl Canvas {
         Self::from_rgba_scaled(width, height, 1.0, rgba)
     }
 
+    /// Physical backing-buffer size (logical size multiplied by `scale`).
+    pub fn pixel_size(&self) -> (u32, u32) {
+        (self.pixel_width, self.pixel_height)
+    }
+
     /// Build a canvas whose logical layout is `width x height` but whose
     /// backing buffer is `scale` times larger (1.0 = 720p, 1.5 = 1080p).
     pub fn from_rgba_scaled(width: u32, height: u32, scale: f32, rgba: Vec<u8>) -> Self {

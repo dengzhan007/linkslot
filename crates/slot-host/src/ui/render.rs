@@ -43,7 +43,7 @@ pub fn render_rgba(session: &mut HostSession, ctx: &RenderContext<'_>) -> Vec<u8
 }
 
 pub(crate) fn render_frame(session: &mut HostSession, ctx: &RenderContext<'_>) -> Vec<u8> {
-    let scale = session.scale();
+    let mut canvas = render_base_canvas(session, ctx);
     let HostSession {
         library,
         selected,
@@ -52,13 +52,46 @@ pub(crate) fn render_frame(session: &mut HostSession, ctx: &RenderContext<'_>) -
         launch_clean,
         menu_open,
         menu_cursor,
+        text,
+        resolution,
+        native_1080p_supported,
+        ..
+    } = session;
+    if *launch_dialog {
+        let title = library
+            .games()
+            .get(*selected)
+            .map(|game| game.title.as_str())
+            .unwrap_or("游戏");
+        draw_launch_dialog(&mut canvas, text, title, *launch_clean);
+    }
+    if *menu_open {
+        draw_host_menu(&mut canvas, text, *menu_cursor, *resolution, *native_1080p_supported);
+    }
+    if *dialog {
+        draw_exit_dialog(&mut canvas, text);
+    }
+    canvas.into_rgba()
+}
+
+/// Render the desktop without transient overlays (M menu / dialogs). Used by
+/// the host compositor to cache the static desktop under the GPU menu layer so
+/// navigating the M menu does not redraw the whole shelf/text scene each step.
+pub(crate) fn render_base_rgba(session: &mut HostSession, ctx: &RenderContext<'_>) -> Vec<u8> {
+    render_base_canvas(session, ctx).into_rgba()
+}
+
+fn render_base_canvas(session: &mut HostSession, ctx: &RenderContext<'_>) -> Canvas {
+    let scale = session.scale();
+    let HostSession {
+        library,
+        selected,
         background,
         text,
         cover_cache,
         options_page,
         view,
         resolution,
-        native_1080p_supported,
         ..
     } = session;
     let mut canvas = Canvas::from_rgba_scaled(WIDTH, HEIGHT, scale, background.clone());
@@ -84,22 +117,79 @@ pub(crate) fn render_frame(session: &mut HostSession, ctx: &RenderContext<'_>) -
 
         draw_bottombar(&mut canvas, text, library.is_empty());
     }
+    canvas
+}
 
-    if *launch_dialog {
-        let title = library
-            .games()
-            .get(*selected)
-            .map(|game| game.title.as_str())
-            .unwrap_or("游戏");
-        draw_launch_dialog(&mut canvas, text, title, *launch_clean);
+/// A cropped transparent RGBA layer holding only the M menu panel (shadows,
+/// panel, rows, footer), in logical 1280x720 coordinates. The host compositor
+/// draws a full-screen dim quad underneath it in GL, then overlays this texture
+/// on top of a cached desktop base.
+pub struct MenuLayer {
+    pub rgba: Vec<u8>,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub pixel_w: u32,
+    pub pixel_h: u32,
+}
+
+const MENU_CROP_X: f32 = 328.0;
+const MENU_CROP_Y: f32 = 98.0;
+const MENU_CROP_W: f32 = 624.0;
+const MENU_CROP_H: f32 = 566.0;
+
+pub(crate) fn render_menu_layer(session: &mut HostSession) -> Option<MenuLayer> {
+    if !session.menu_open {
+        return None;
     }
-    if *menu_open {
-        draw_host_menu(&mut canvas, text, *menu_cursor, *resolution, *native_1080p_supported);
+    let scale = session.scale();
+    let HostSession {
+        menu_cursor,
+        resolution,
+        native_1080p_supported,
+        text,
+        ..
+    } = session;
+    let mut layer = Canvas::new_layer_scaled(WIDTH, HEIGHT, scale);
+    draw_host_menu_inner(
+        &mut layer,
+        text,
+        *menu_cursor,
+        *resolution,
+        *native_1080p_supported,
+        false,
+    );
+    let (full_pixel_w, full_pixel_h) = layer.pixel_size();
+    let sx = (MENU_CROP_X * scale).round() as u32;
+    let sy = (MENU_CROP_Y * scale).round() as u32;
+    let pixel_w = (MENU_CROP_W * scale).round() as u32;
+    let pixel_h = (MENU_CROP_H * scale).round() as u32;
+    let mut rgba = Vec::with_capacity((pixel_w * pixel_h * 4) as usize);
+    let row_bytes = (pixel_w * 4) as usize;
+    for row in 0..pixel_h {
+        let y = sy + row;
+        if y >= full_pixel_h {
+            rgba.resize(rgba.len() + row_bytes, 0);
+            continue;
+        }
+        let start = ((y * full_pixel_w + sx) * 4) as usize;
+        let end = start + row_bytes;
+        if end <= layer.rgba.len() {
+            rgba.extend_from_slice(&layer.rgba[start..end]);
+        } else {
+            rgba.resize(rgba.len() + row_bytes, 0);
+        }
     }
-    if *dialog {
-        draw_exit_dialog(&mut canvas, text);
-    }
-    canvas.into_rgba()
+    Some(MenuLayer {
+        rgba,
+        x: MENU_CROP_X,
+        y: MENU_CROP_Y,
+        w: MENU_CROP_W,
+        h: MENU_CROP_H,
+        pixel_w,
+        pixel_h,
+    })
 }
 
 pub fn build_background() -> Vec<u8> {
@@ -1042,6 +1132,17 @@ fn draw_host_menu(
     resolution: HostResolution,
     native_1080p_supported: bool,
 ) {
+    draw_host_menu_inner(c, text, cursor, resolution, native_1080p_supported, true);
+}
+
+fn draw_host_menu_inner(
+    c: &mut Canvas,
+    text: &mut TextRenderer,
+    cursor: usize,
+    resolution: HostResolution,
+    native_1080p_supported: bool,
+    draw_dim: bool,
+) {
     const PANEL: [u8; 4] = [33, 40, 51, 255];
     let px = 350.0f32;
     let py = 100.0f32;
@@ -1050,8 +1151,11 @@ fn draw_host_menu(
     let cx = px + 28.0;
     let cw = pw - 56.0;
 
-    // Dim the whole TV desktop and cast two soft panel shadows.
-    c.fill_rect(0.0, 0.0, WIDTH as f32, HEIGHT as f32, [8, 10, 14, 176]);
+    // Dim the whole TV desktop and cast two soft panel shadows. The GPU overlay
+    // path draws the dim in GL and renders only the shadow/panel into a layer.
+    if draw_dim {
+        c.fill_rect(0.0, 0.0, WIDTH as f32, HEIGHT as f32, [8, 10, 14, 176]);
+    }
     c.fill_rounded_rect(px - 20.0, py + 14.0, pw + 40.0, ph + 28.0, 40.0, [0, 0, 0, 76]);
     c.fill_rounded_rect(px - 8.0, py + 18.0, pw + 16.0, ph + 14.0, 32.0, [0, 0, 0, 130]);
     c.fill_rounded_rect(px, py, pw, ph, 26.0, PANEL);
