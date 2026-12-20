@@ -56,6 +56,12 @@ const SCANNER_ARCADE_ZIP: &str = "arcade_zip_v1";
 const UI_ARCADE_CABINET: &str = "arcade_cabinet_v1";
 /// 平台包里唯一被认识的输入模板（6 键 + COIN）。
 const INPUT_ARCADE_6BUTTON: &str = "arcade_6button_v1";
+/// ONS 平台扩展包模板：扫描 `Games/ONS/*.zip` 与已解压目录。
+const SCANNER_ONS_V1: &str = "ons_scan_v1";
+/// ONS 书形卡带 UI 模板。
+const UI_ONS_CARTRIDGE: &str = "ons_cartridge_v1";
+/// ONS 输入模板（视觉小说映射 + 鼠标模拟修饰键）。
+const INPUT_ONS_V1: &str = "ons_visual_novel_v1";
 /// 平台包允许的封面/铭牌扩展名。
 const ASSET_EXTENSIONS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
 /// 单张资产上限：铭牌/封面是贴图，不该比一张照片大。
@@ -421,29 +427,38 @@ fn validate_platform_decl(
     if decl.rom_extensions.len() != 1 || !decl.rom_extensions[0].trim().eq_ignore_ascii_case("zip") {
         return Err(format!("平台 {id} 的 rom_extensions 必须是 [\"zip\"]"));
     }
-    if decl.scanner.trim() != SCANNER_ARCADE_ZIP {
+    let (scanner, ui, input, profile) = if platform == slot_model::Platform::Ons {
+        (SCANNER_ONS_V1, UI_ONS_CARTRIDGE, INPUT_ONS_V1, "ons")
+    } else {
+        (
+            SCANNER_ARCADE_ZIP,
+            UI_ARCADE_CABINET,
+            INPUT_ARCADE_6BUTTON,
+            id.as_str(),
+        )
+    };
+    if decl.scanner.trim() != scanner {
         return Err(format!(
             "平台 {id} 的 scanner 未知（{}），请更新 linkSlot",
             decl.scanner.trim()
         ));
     }
-    if decl.ui.trim() != UI_ARCADE_CABINET {
+    if decl.ui.trim() != ui {
         return Err(format!(
             "平台 {id} 的 ui 未知（{}），请更新 linkSlot",
             decl.ui.trim()
         ));
     }
-    if decl.input.trim() != INPUT_ARCADE_6BUTTON {
+    if decl.input.trim() != input {
         return Err(format!(
             "平台 {id} 的 input 未知（{}），请更新 linkSlot",
             decl.input.trim()
         ));
     }
-    // ui_profile 决定柜子/PCB 的画法，必须与机种一一对应（arcade 走 4:3 拉伸，
-    // neogeo 走 304×224 整数缩放）。
-    if decl.ui_profile.trim().to_ascii_lowercase() != id {
+    // ui_profile 决定画面与卡带的画法，必须与机种一一对应。
+    if decl.ui_profile.trim().to_ascii_lowercase() != profile {
         return Err(format!(
-            "平台 {id} 的 ui_profile 必须是 {id}：{}",
+            "平台 {id} 的 ui_profile 必须是 {profile}：{}",
             decl.ui_profile
         ));
     }
@@ -468,20 +483,43 @@ fn validate_platform_decl(
             decl.default_core.trim()
         ));
     }
+    if platform == slot_model::Platform::Ons && !decl.bios.is_empty() {
+        return Err(format!("平台 {id} 不接受 BIOS 文件（ONS 第一版不需要 BIOS）"));
+    }
     for bios in &decl.bios {
         let name = bios.trim().to_ascii_lowercase();
         if !KNOWN_BIOS_SETS.contains(&name.as_str()) {
             return Err(format!("平台 {id} 不接受 BIOS 文件：{}", bios.trim()));
         }
     }
+    if platform == slot_model::Platform::Ons {
+        if meta.cores[0].id.trim() != "onsyuri" {
+            return Err("ONS 平台包的核心必须是 onsyuri".into());
+        }
+        if !meta.cores[0].system_dir.trim().is_empty() {
+            return Err("ONS 平台包不支持 system_dir（不需要 BIOS/系统目录）".into());
+        }
+        if meta.platforms.len() != 1 {
+            return Err("ONS 平台包只能声明 ons 一个平台".into());
+        }
+        for file in &meta.files {
+            if !matches!(
+                platform_file(&meta.id, &[id.clone()], &["onsyuri".to_string()], &file.path)?,
+                PlatformFile::Core(_)
+            ) {
+                return Err(format!("ONS 平台包只允许携带核心文件：{}", file.path));
+            }
+        }
+    }
     Ok(())
 }
 
-/// 平台包只允许激活 app 里预置的两台机种。
+/// 平台包只允许激活 app 里预置的平台机种（Arcade / NeoGeo / ONS）。
 fn known_platform(raw: &str) -> Result<slot_model::Platform, String> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "arcade" => Ok(slot_model::Platform::Arcade),
         "neogeo" => Ok(slot_model::Platform::Neogeo),
+        "ons" => Ok(slot_model::Platform::Ons),
         _ => Err(format!("未知平台 {}，请更新 linkSlot", raw.trim())),
     }
 }

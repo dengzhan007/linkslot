@@ -226,7 +226,7 @@ fn the_picker_board_has_exactly_two_sockets() {
 
 #[test]
 fn every_core_we_ship_is_in_the_every_list() {
-    assert_eq!(Core::EVERY.len(), 9);
+    assert_eq!(Core::EVERY.len(), 10);
     assert_eq!(
         Core::EVERY,
         [
@@ -238,7 +238,8 @@ fn every_core_we_ship_is_in_the_every_list() {
             Core::Snes9x,
             Core::Nestopia,
             Core::Arqgba,
-            Core::Fbneo
+            Core::Fbneo,
+            Core::Onsyuri
         ]
     );
     for core in Core::EVERY {

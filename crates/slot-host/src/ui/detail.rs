@@ -78,11 +78,21 @@ pub struct DetailVideoFrame {
     pub height: u32,
 }
 
+/// Installation state of an ONS card on the host detail page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnsState {
+    Installed,
+    Pending,
+    Incomplete,
+}
+
 /// Interaction state for the currently open game detail page.
 #[derive(Clone, Debug)]
 pub struct DetailState {
     pub game: HostGame,
     pub core_name: String,
+    /// `Some` when this is an ONS card (no quick-save / restart choice).
+    pub ons_state: Option<OnsState>,
     /// Timestamp of the auto-resume state, resolved when the page opens.
     pub quick_save_at: Option<u64>,
     /// 0 = 继续游戏 (instant save), 1 = 重新开始.  When no quick save exists
@@ -100,11 +110,25 @@ pub struct DetailState {
 
 impl DetailState {
     pub fn new(library: &HostLibrary, game: HostGame, text: &TextRenderer) -> Self {
-        let quick_save_at = library.quick_save_at(game.platform, &game.stem);
+        let ons_state = if game.platform.is_ons() {
+            Some(match slot_store::ons_game_state(&library.root, &game.stem) {
+                slot_store::OnsGameState::Installed { .. } => OnsState::Installed,
+                slot_store::OnsGameState::Pending { .. } => OnsState::Pending,
+                slot_store::OnsGameState::Incomplete { .. } => OnsState::Incomplete,
+            })
+        } else {
+            None
+        };
+        let quick_save_at = if game.platform.is_ons() {
+            None
+        } else {
+            library.quick_save_at(game.platform, &game.stem)
+        };
         let lines = wrap_intro_lines(text, game.intro.as_deref().unwrap_or(""));
         let intro_max_scroll = lines.len().saturating_sub(INTRO_VISIBLE_LINES);
         Self {
             core_name: library.current_core_for(game.platform, &game.stem).name.to_string(),
+            ons_state,
             game,
             quick_save_at,
             cursor: if quick_save_at.is_some() { 0 } else { 1 },
@@ -123,8 +147,12 @@ impl DetailState {
         self.quick_save_at.is_some()
     }
 
+    pub fn is_ons(&self) -> bool {
+        self.ons_state.is_some()
+    }
+
     pub fn selected_clean(&self) -> bool {
-        self.cursor == 1 || !self.has_quick_save()
+        self.is_ons() || self.cursor == 1 || !self.has_quick_save()
     }
 
     pub fn video_available(&self) -> bool {
@@ -451,15 +479,21 @@ fn draw_info_card(
         Some(last) => format_last_played(last, now_secs, library.utc_offset_min),
         None => "尚未启动".to_string(),
     };
-    let save_text = match detail.quick_save_at {
-        Some(saved) => format!("可用 · {}", format_saved_ago(saved, now_secs, library.utc_offset_min)),
-        None => "暂无即时存档".to_string(),
+    let save_text = match (detail.ons_state, detail.quick_save_at) {
+        (Some(OnsState::Installed), _) => "游戏内保存".to_string(),
+        (Some(OnsState::Pending), _) => "待安装".to_string(),
+        (Some(OnsState::Incomplete), _) => "不完整".to_string(),
+        (None, Some(saved)) => {
+            format!("可用 · {}", format_saved_ago(saved, now_secs, library.utc_offset_min))
+        }
+        (None, None) => "暂无即时存档".to_string(),
     };
+    let save_label = if detail.is_ons() { "安装状态" } else { "即时存档" };
     let cells = [
         ("游戏平台", detail.game.platform.display_name().to_string()),
         ("当前核心", detail.core_name.clone()),
         ("上次启动", last_text),
-        ("即时存档", save_text),
+        (save_label, save_text),
     ];
     for (i, (label, value)) in cells.iter().enumerate() {
         let col = i % 2;
@@ -469,7 +503,13 @@ fn draw_info_card(
         text.draw(c, label, cx, top, 8.67, FAINT, false);
         let value_y = top + 14.0;
         if i == 3 {
-            let dot = if detail.has_quick_save() { GREEN } else { [102, 115, 135, 255] };
+            let dot = match detail.ons_state {
+                Some(OnsState::Installed) => GREEN,
+                Some(OnsState::Pending) => [245, 179, 80, 255],
+                Some(OnsState::Incomplete) => [235, 110, 110, 255],
+                None if detail.has_quick_save() => GREEN,
+                None => [102, 115, 135, 255],
+            };
             c.fill_circle(cx + 3.5, value_y + 7.0, 2.6, dot);
             let value = text.fit(value, 11.67, col_w - 10.0);
             text.draw_left_centered(c, &value, cx + 9.5, value_y + 7.0, 11.67, [223, 231, 241, 255], false);
@@ -844,6 +884,55 @@ fn draw_launch_panel(
     c.stroke_rounded_rect(hint_x, hint_y, hint_w, 20.0, 5.33, 1.0, [255, 255, 255, 33]);
     text.draw_centered(c, hint, hint_x + hint_w / 2.0, hint_y + 10.0, hint_font, [145, 160, 181, 255], false);
 
+    if let Some(state) = detail.ons_state {
+        let (sub, title, desc, foot, disabled) = match state {
+            OnsState::Installed => (
+                "ONS 视觉小说 · 从游戏内存档继续或重新开始",
+                "开始游戏",
+                "进入 ONS 视觉小说",
+                "存档在游戏内进行；脚本编码可在掌机详情页切换",
+                false,
+            ),
+            OnsState::Pending => (
+                "首次启动会先解压游戏资源，完成后再进入游戏",
+                "安装并开始",
+                "安装到 Games/ONS 并自动启动，原压缩包保留",
+                "安装期间可在游戏画面中长按 B 取消",
+                false,
+            ),
+            OnsState::Incomplete => (
+                "未找到 ONS 脚本或可用压缩包",
+                "无法启动",
+                "请重新放入 Games/ONS/<名称>.zip 或完整解压目录",
+                "可先在掌机或 Web 端重新安装",
+                true,
+            ),
+        };
+        text.draw(c, sub, inner_x + 10.0, head_y + 22.67, 10.33, [146, 161, 181, 255], false);
+        let opt_top = y + 61.7;
+        draw_launch_option(
+            c,
+            text,
+            inner_x,
+            opt_top,
+            inner_w,
+            90.67,
+            !disabled,
+            disabled,
+            false,
+            !disabled,
+            title,
+            None,
+            desc,
+            None,
+        );
+        let foot_y = y + 249.0;
+        draw_info_icon(c, inner_x + 5.0, foot_y + 5.0, [130, 145, 166, 255]);
+        let foot = text.fit(foot, 8.67, inner_w - 16.0);
+        text.draw_left_centered(c, &foot, inner_x + 14.0, foot_y + 5.0, 8.67, [130, 145, 166, 255], false);
+        return;
+    }
+
     let sub = if detail.has_quick_save() {
         "选择本次启动方式"
     } else {
@@ -1049,10 +1138,12 @@ fn draw_detail_bottombar(c: &mut Canvas, text: &mut TextRenderer, detail: &Detai
     let cy = 681.33;
     let mut x = 60.0;
     let mut hints: Vec<(&str, &str, bool, bool)> = vec![
-        ("A", "启动", false, true),
+        ("A", if detail.is_ons() { "开始游戏 / 安装" } else { "启动" }, false, true),
         ("B", "返回游戏库", false, false),
-        ("↑ ↓", "选择启动方式", true, false),
     ];
+    if !detail.is_ons() {
+        hints.push(("↑ ↓", "选择启动方式", true, false));
+    }
     if detail.video_available() {
         hints.push(("X", "播放 / 暂停视频", false, false));
     }

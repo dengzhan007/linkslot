@@ -54,6 +54,7 @@ pub fn parse_action_platform(value: &str) -> Option<Platform> {
         "md" | "genesis" | "megadrive" | "mega-drive" => Some(Platform::Md),
         "arcade" => Some(Platform::Arcade),
         "neogeo" | "neo-geo" | "neo" => Some(Platform::Neogeo),
+        "ons" => Some(Platform::Ons),
         _ => None,
     }
 }

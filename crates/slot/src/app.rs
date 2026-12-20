@@ -156,7 +156,7 @@ pub fn machine_picture_rect(
     aspect: ConsoleAspect,
 ) -> (f32, f32, f32, f32) {
     // 街机 / NeoGeo 的画面就是柜子屏幕上那块 4:3 的 CRT，不吃 `frame()` 的补边。
-    if matches!(platform, Platform::Arcade | Platform::Neogeo) {
+    if matches!(platform, Platform::Arcade | Platform::Neogeo | Platform::Ons) {
         let r = arcade_game_rect_for(canvas.w() as f32, canvas.h() as f32);
         let top = canvas.h() as f32 - (r[1] + r[3]);
         return (r[0], top, r[2], r[3]);
@@ -165,7 +165,7 @@ pub fn machine_picture_rect(
     let legacy = canvas.is_legacy_wide();
     let stretch = mode == VideoMode::Stretch;
     let fit = match platform {
-        Platform::Arcade | Platform::Neogeo => true,
+        Platform::Arcade | Platform::Neogeo | Platform::Ons => true,
         Platform::Fc | Platform::Sfc | Platform::Md => stretch,
         // GBA 在 Wide 上维持整数倍；GB/GBC 的「全屏」在任何画幅都按画面
         // 铺满高度（Wide 上同样 533×480，不再把补边当画面拉成全屏）。
@@ -197,7 +197,7 @@ pub fn machine_picture_rect(
 /// [`App::picture_fit`] 的纯函数版本，便于按画幅组合测试。
 fn picture_fit_for(legacy: bool, platform: Platform, mode: VideoMode) -> bool {
     match platform {
-        Platform::Arcade | Platform::Neogeo => true,
+        Platform::Arcade | Platform::Neogeo | Platform::Ons => true,
         Platform::Fc | Platform::Sfc | Platform::Md => mode == VideoMode::Stretch,
         // GBA 在 Wide 上维持 v1.1.34 的整数倍；GB/GBC 的「全屏」是保持 10:9
         // 铺满高度——34XX（720×480）上不再把 160×144 拉成 3:2 全屏。
@@ -225,7 +225,7 @@ fn picture_aspect_for(
         Platform::Fc | Platform::Sfc | Platform::Md => aspect.aspect(),
         // 这几个的画面本来就是方块像素、或者画布就是画面：不套 4:3。
         // 穷举写出来，多一个机种时编译器会问"它要不要跟 CRT 那一套"。
-        Platform::Gba | Platform::Gb | Platform::Gbc | Platform::Arcade | Platform::Neogeo => None,
+        Platform::Gba | Platform::Gb | Platform::Gbc | Platform::Arcade | Platform::Neogeo | Platform::Ons => None,
     }
 }
 
@@ -470,6 +470,7 @@ pub(crate) fn intro_back_label_box(platform: Platform) -> (f32, f32, f32, f32) {
         Platform::Md => (100.0, 120.0, 160.0, 72.0),
         // 街机 / NeoGeo 的卡面借 MD 的几何，背面标签框跟着走。
         Platform::Arcade | Platform::Neogeo => (100.0, 120.0, 160.0, 72.0),
+        Platform::Ons => (100.0, 150.0, 160.0, 92.0),
     }
 }
 
@@ -1481,9 +1482,22 @@ fn cloud_sync_choice(lang: Language) -> SyncModChoice {
 
 /// The game-intro overlay opened by holding X on the shelf. Description and
 /// cover are read lazily; the frontend rasterises the text faces.
+/// State of the ONS zip install modal.  A task is present while extraction
+/// runs; `error` keeps the modal open with a retry/back path after failures.
+struct OnsInstallUi {
+    stem: String,
+    task: Option<crate::ons::InstallTask>,
+    start_after: bool,
+    error: Option<String>,
+    cancelling: bool,
+    cancel_hold: Option<Millis>,
+    started: Millis,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GameIntro {
     pub platform: Platform,
+    pub stem: String,
     /// The cartridge's plastic colour, so the back matches the front face.
     pub shell: [u8; 3],
     pub title: String,
@@ -1509,6 +1523,9 @@ pub struct GameIntro {
     /// The back of the cartridge: paper label with title and a short summary.
     pub back: Option<(TexId, u32, u32)>,
     pub faces: Option<GameIntroFaces>,
+    /// Set when the text baked into `faces` changed (e.g. ONS script encoding)
+    /// so the frontend releases its textures and rebuilds the card once.
+    pub rebuild: bool,
     /// First visible description line.
     pub scroll: usize,
     /// Last useful scroll offset, filled in by the frontend after wrapping.
@@ -2528,6 +2545,7 @@ pub struct App {
     audio_control: Option<crate::audio::AudioControl>,
     pub sync_ui: Option<SyncUi>,
     upgrade_ui: Option<UpgradeUi>,
+    ons_install: Option<OnsInstallUi>,
     sync_refresh_at: Millis,
     pub mods_ui: Option<ModsUi>,
     pub keyboard: Option<KeyboardState>,
@@ -3302,6 +3320,7 @@ impl Rack {
                 // 兜底用途。
                 Platform::Arcade => slot_i18n::t(lang, "device.app.arcade.title"),
                 Platform::Neogeo => slot_i18n::t(lang, "device.app.arcade.neogeo"),
+                Platform::Ons => slot_i18n::t(lang, "device.app.platform.ons"),
             },
         }
     }
@@ -3331,6 +3350,7 @@ impl Rack {
             Rack::Of(Platform::Fc) => slot_ui::CollectionKind::Fc,
             Rack::Of(Platform::Sfc) => slot_ui::CollectionKind::Sfc,
             Rack::Of(Platform::Md) => slot_ui::CollectionKind::Md,
+            Rack::Of(Platform::Ons) => slot_ui::CollectionKind::Ons,
         }
     }
 
@@ -3382,7 +3402,13 @@ pub(crate) fn shelves_of(
     ];
     rows.extend(Platform::BUILTIN.iter().map(|p| (Rack::Of(*p), Vec::new())));
     // 柜子追加在**末尾**，顺序与 `hosted` 一致（Arcade 在前、NeoGeo 在后）。
-    rows.extend(hosted.iter().map(|p| (Rack::Cabinet(*p), Vec::new())));
+    rows.extend(hosted.iter().map(|p| {
+        if *p == Platform::Ons {
+            (Rack::Of(*p), Vec::new())
+        } else {
+            (Rack::Cabinet(*p), Vec::new())
+        }
+    }));
     let original: Vec<Cart> = carts.clone();
     for cart in carts {
         if let Some((_, row)) = rows
@@ -3776,6 +3802,7 @@ impl App {
             audio_control: None,
             sync_ui: None,
             upgrade_ui: None,
+            ons_install: None,
             sync_refresh_at: 0,
             mods_ui: None,
             keyboard: None,
@@ -4320,6 +4347,7 @@ impl App {
             );
         }
         crate::boot_time::mark("root and theme");
+        crate::ons::cleanup_interrupted(root);
         crate::boot_time::mark("scan start");
         let mut carts = Self::take_prefetched_scan(root)
             .unwrap_or_else(|| scan_cached(root).unwrap_or_default());
@@ -8575,6 +8603,7 @@ impl App {
             // 只有装了街机平台包才可能有可选项，没装时扫描结果为空。
             Platform::Arcade => Some("ARCADE"),
             Platform::Neogeo => Some("NEOGEO"),
+            Platform::Ons => None,
         }
     }
 
@@ -8592,6 +8621,7 @@ impl App {
             Platform::Md => Some((&self.md_masks, self.md_mask_index)),
             Platform::Arcade => Some((&self.arcade_masks, self.arcade_mask_index)),
             Platform::Neogeo => Some((&self.neogeo_masks, self.neogeo_mask_index)),
+            Platform::Ons => None,
         }
     }
 
@@ -8673,6 +8703,7 @@ impl App {
                 self.neogeo_mask_index = next;
                 self.state.neogeo_mask = name;
             }
+            Platform::Ons => {}
         }
     }
 
@@ -8903,6 +8934,7 @@ impl App {
             // 街机与 NeoGeo 复用平台包里的显示名，避免再造一套 `platform.*` 键。
             Platform::Arcade => slot_i18n::t(self.language, "device.app.arcade.title"),
             Platform::Neogeo => slot_i18n::t(self.language, "device.app.arcade.neogeo"),
+            Platform::Ons => slot_i18n::t(self.language, "device.app.platform.ons"),
         };
         if self.shelf_playtime_compact.is_empty() {
             platform.to_string()
@@ -9350,7 +9382,7 @@ impl App {
     /// the switch on would swallow them (the reported "ABC 映射消失").
     pub fn button_layout_for(&self, platform: Platform) -> slot_store::ButtonLayout {
         let layout = self.state.button_layout;
-        let has_xy = matches!(platform, Platform::Sfc | Platform::Md | Platform::Arcade | Platform::Neogeo);
+        let has_xy = matches!(platform, Platform::Sfc | Platform::Md | Platform::Arcade | Platform::Neogeo | Platform::Ons);
         if !has_xy {
             return layout;
         }
@@ -9374,7 +9406,7 @@ impl App {
             }
             return [0.0, 0.0, 1.0, 1.0];
         }
-        if matches!(self.platform, Platform::Arcade | Platform::Neogeo) {
+        if matches!(self.platform, Platform::Arcade | Platform::Neogeo | Platform::Ons) {
             return self.arcade_source_rect();
         }
         video_mode::source_rect(self.platform, self.video_mode)
@@ -10446,6 +10478,9 @@ impl App {
     /// Whether the cart in the slot can use a link at all on the core it is
     /// running on. Session bookkeeping asks this before announcing a game.
     pub fn game_can_link(&self) -> bool {
+        if self.platform == Platform::Ons {
+            return false;
+        }
         if self.single_machine_link() || self.arcade_link() {
             return true;
         }
@@ -10821,7 +10856,7 @@ impl App {
         // Arcade / NeoGeo canvases are the game picture; `platform.picture()`
         // is the PCB sticker size for the cabinet art, so using it here would
         // shrink the CRT effect to a patch in the middle of the frame.
-        if matches!(self.platform, Platform::Arcade | Platform::Neogeo) {
+        if matches!(self.platform, Platform::Arcade | Platform::Neogeo | Platform::Ons) {
             return [0.0, 0.0, 1.0, 1.0];
         }
         let (fw, fh) = self.frame_size();
@@ -11214,6 +11249,7 @@ impl App {
                 Platform::Md => "md",
                 Platform::Arcade => "arcade",
                 Platform::Neogeo => "neogeo",
+                Platform::Ons => "ons",
             },
         }
     }
@@ -11293,6 +11329,7 @@ impl App {
             // TODO(phase 5): 街机的扫描线要按柜子的 CRT 单独一套预设；本阶段
             // 让它跟其它 2x 非 Advance 画面共用 Game Boy 那一桶。
             Platform::Arcade | Platform::Neogeo => self.state.shader_gb,
+            Platform::Ons => self.state.shader_gb,
         }
     }
 
@@ -13239,6 +13276,14 @@ impl App {
     }
 
     fn game_menu_rows(&self) -> Vec<GameMenuRow> {
+        if self.platform == Platform::Ons {
+            return vec![
+                GameMenuRow::Guide,
+                GameMenuRow::Shortcuts,
+                GameMenuRow::CpuPerf,
+                GameMenuRow::Exit,
+            ];
+        }
         GameMenuRow::ALL.to_vec()
     }
 
@@ -14629,6 +14674,9 @@ impl App {
         if self.upgrade_ui.is_some() {
             return self.upgrade_input(action);
         }
+        if self.ons_install.is_some() {
+            return self.ons_install_input(action);
+        }
         if self.game_intro.is_some() {
             // The intro overlay otherwise swallows the system keys because its
             // input branch returns for every unmatched action.  Keep lid and
@@ -14691,18 +14739,40 @@ impl App {
             let intro = self.game_intro.as_mut().expect("intro checked");
             let closing = intro.closing.is_some();
             match action {
+                Action::GbaDown(Btn::A) if !closing && intro.platform == Platform::Ons => {
+                    let stem = intro.stem.clone();
+                    self.game_intro = None;
+                    self.ons_activate(&stem, true);
+                }
                 Action::GbaDown(Btn::Down) if !closing => {
                     intro.scroll = (intro.scroll + 1).min(intro.max_scroll);
                 }
                 Action::GbaDown(Btn::Up) if !closing => {
                     intro.scroll = intro.scroll.saturating_sub(1);
                 }
-                Action::GbaDown(Btn::Y) if !closing => {
+                Action::GbaDown(Btn::Y) if !closing && intro.platform == Platform::Ons => {
+                    if let Some(root) = self.root.clone() {
+                        let current = crate::ons::encoding_for(&root, &intro.stem);
+                        let next = crate::ons::next_encoding(&current, true);
+                        if let Err(error) = crate::ons::set_encoding(&root, &intro.stem, next) {
+                            eprintln!("slot: ons encoding: {error}");
+                        } else {
+                            intro.description = format!(
+                                "ONS 视觉小说 · 已安装\n脚本编码：{next}（详情页按 Y 切换）\n存档保存在游戏目录内，首次启动需初始化字体与资源，请耐心等待。\n按 A 开始游戏；按 B 返回书架。"
+                            );
+                            intro.stats = format!("脚本编码：{next}");
+                            intro.scroll = 0;
+                            intro.max_scroll = 0;
+                            intro.rebuild = true;
+                        }
+                    }
+                }
+                Action::GbaDown(Btn::Y) if !closing && intro.platform != Platform::Ons => {
                     // Y is the easier key to reach; achievements are the
                     // frequent read-only action.
                     self.open_game_achievements();
                 }
-                Action::GbaDown(Btn::X) if !closing => {
+                Action::GbaDown(Btn::X) if !closing && intro.platform != Platform::Ons => {
                     // X keeps the destructive action off the main button, and
                     // the confirmation opens on Cancel so a double-press cannot
                     // delete the cart.
@@ -14931,10 +15001,10 @@ impl App {
                 Action::GbaDown(Btn::A) => self.play_held = Some(now),
                 Action::GbaUp(Btn::A) => {
                     if self.play_held.take().is_some() {
-                        self.insert(false);
+                        self.activate_current();
                     }
                 }
-                Action::Insert => self.insert(false),
+                Action::Insert => self.activate_current(),
                 Action::FfStart if !self.link_active() => self.toggle_favorite(),
 
                 Action::GbaDown(Btn::Y) => self.start_sync_hold(),
@@ -19933,6 +20003,7 @@ impl App {
             Platform::Arcade | Platform::Neogeo => {
                 (&mut self.state.shader_gb, &Shader::GB[..])
             }
+            Platform::Ons => (&mut self.state.shader_gb, &Shader::GB[..]),
         };
         *shader = shader.step(choices, right);
         let said = match *shader {
@@ -20148,6 +20219,7 @@ impl App {
     }
 
     pub fn update(&mut self, dt: f32) {
+        self.poll_ons_install();
         self.poll_hostmode_probe();
         // 街机主界面的动画（插板 / attract 闪烁 / token）只在这里推进。
         if let Phase::Arcade { screen } = &mut self.phase {
@@ -22988,7 +23060,12 @@ impl App {
         if !intro.armed {
             return;
         }
-        let hints = [faces.hint, faces.hint_delete, faces.hint_achievements];
+        let hints: Vec<(TexId, u32, u32)> = if intro.platform == Platform::Ons {
+            // ONS: B back + Y switch script encoding; no X delete or Y achievements.
+            vec![faces.hint, faces.hint_delete]
+        } else {
+            vec![faces.hint, faces.hint_delete, faces.hint_achievements]
+        };
         let total_w: f32 = hints.iter().map(|(_, w, _)| *w as f32 + 14.0).sum();
         let mut hint_x = plate_x + (INTRO_PLATE_W - total_w) / 2.0;
         for (tex, w, h) in hints {
@@ -27372,7 +27449,7 @@ impl App {
         if matches!(platform, Platform::Arcade | Platform::Neogeo) {
             return self.apply_host_arcade_action(action, platform);
         }
-        if !Platform::BUILTIN.contains(&platform) {
+        if !Platform::BUILTIN.contains(&platform) && platform != Platform::Ons {
             eprintln!(
                 "slot: linkdock action ignored: unsupported platform {:?}",
                 platform
@@ -27409,8 +27486,21 @@ impl App {
                     action.stem,
                     action.rom
                 );
-                self.insert(action.clean);
-                matches!(self.phase, Phase::Inserting { .. })
+                if platform == Platform::Ons {
+                    if let Some(root) = self.root.clone() {
+                        if matches!(
+                            slot_store::ons_game_state(&root, &action.stem),
+                            slot_store::OnsGameState::Installed { .. }
+                        ) {
+                            self.insert(false);
+                        } else {
+                            self.ons_activate(&action.stem, true);
+                        }
+                    }
+                } else {
+                    self.insert(action.clean);
+                }
+                matches!(self.phase, Phase::Inserting { .. }) || self.ons_install.is_some()
             }
             HostActionKind::Options => {
                 eprintln!(
@@ -27862,6 +27952,10 @@ impl App {
         let Some(cart) = self.shelf().carts.get(self.shelf().index).cloned() else {
             return;
         };
+        // ONS ships exactly one core; the detail page is its only entry.
+        if cart.platform == Platform::Ons {
+            return;
+        }
         self.sync_picker = None;
         // Opening the PCB is the one moment where a disabled/uninstalled mod
         // is removed from the chip and the default cloud route is restored.
@@ -29482,6 +29576,13 @@ impl App {
         }
     }
 
+    pub fn clear_game_intro_faces(&mut self) {
+        if let Some(intro) = self.game_intro.as_mut() {
+            intro.faces = None;
+            intro.rebuild = false;
+        }
+    }
+
     pub fn set_game_intro_video(&mut self, video: IntroVideoFaces) {
         let now = self.now();
         if let Some(intro) = self.game_intro.as_mut() {
@@ -29528,7 +29629,279 @@ impl App {
         }
     }
 
-    fn delete_current_cart(&mut self) {
+    /// A on the shelf: ONS opens the game detail page (where A starts or
+    /// installs); every other platform keeps the direct insert path.
+    fn activate_current(&mut self) {
+        let Some(cart) = self.shelf().carts.get(self.shelf().index).cloned() else {
+            return;
+        };
+        if cart.platform == Platform::Ons {
+            if let Some(root) = self.root.clone() {
+                crate::ons::ensure_registered(&root, &cart.stem);
+            }
+            self.open_game_intro();
+            if let Some(intro) = self.game_intro.as_mut() {
+                intro.armed = true;
+            }
+        } else {
+            self.insert(false);
+        }
+    }
+
+    fn select_ons_cart(&mut self, stem: &str) -> bool {
+        for at in 0..self.shelves.len() {
+            if self.shelves[at].0 != Rack::Of(Platform::Ons) {
+                continue;
+            }
+            if let Some(index) = self.shelves[at]
+                .1
+                .carts
+                .iter()
+                .position(|cart| cart.stem == stem)
+            {
+                self.shelves[at].1.select(index);
+                self.shelf_at = at;
+                self.folder_mode = false;
+                return true;
+            }
+        }
+        false
+    }
+
+    fn ons_activate(&mut self, stem: &str, start_after: bool) {
+        if self.ons_install.is_some() {
+            return;
+        }
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        crate::ons::ensure_registered(&root, stem);
+        let now = self.now();
+        match slot_store::ons_game_state(&root, stem) {
+            slot_store::OnsGameState::Installed { .. } => {
+                if self.select_ons_cart(stem) {
+                    self.insert(false);
+                }
+            }
+            slot_store::OnsGameState::Pending { .. } => {
+                match crate::ons::start_install(root.clone(), stem.to_string(), start_after) {
+                    Some(task) => {
+                        self.game_intro = None;
+                        self.ons_install = Some(OnsInstallUi {
+                            stem: stem.to_string(),
+                            task: Some(task),
+                            start_after,
+                            error: None,
+                            cancelling: false,
+                            cancel_hold: None,
+                            started: now,
+                        });
+                    }
+                    None => {
+                        self.ons_install = Some(OnsInstallUi {
+                            stem: stem.to_string(),
+                            task: None,
+                            start_after,
+                            error: Some("已有另一个 ONS 游戏正在安装，请稍候".into()),
+                            cancelling: false,
+                            cancel_hold: None,
+                            started: now,
+                        });
+                    }
+                }
+            }
+            slot_store::OnsGameState::Incomplete { .. } => {
+                self.ons_install = Some(OnsInstallUi {
+                    stem: stem.to_string(),
+                    task: None,
+                    start_after,
+                    error: Some(
+                        "未找到可安装的 ONS 压缩包或有效脚本。请确认 Games/ONS/<名称>.zip 或解压目录根存在 nscript.dat / 0.txt / 00.txt。"
+                            .into(),
+                    ),
+                    cancelling: false,
+                    cancel_hold: None,
+                    started: now,
+                });
+            }
+        }
+    }
+
+    fn ons_install_input(&mut self, action: Action) {
+        let now = self.now();
+        let (has_task, cancelling) = match self.ons_install.as_ref() {
+            Some(ui) => (ui.task.is_some(), ui.cancelling),
+            None => return,
+        };
+        if !has_task {
+            // Error panel: B returns, A retries when the zip is still there.
+            if matches!(action, Action::GbaDown(Btn::B) | Action::QuickMenu) {
+                let Some(ui) = self.ons_install.take() else {
+                    return;
+                };
+                if ui.start_after {
+                    self.open_game_intro_on_ons(&ui.stem);
+                }
+                return;
+            }
+            if matches!(action, Action::GbaDown(Btn::A) | Action::Insert) {
+                let Some(ui) = self.ons_install.take() else {
+                    return;
+                };
+                let Some(root) = self.root.clone() else {
+                    self.ons_install = Some(ui);
+                    return;
+                };
+                let state = slot_store::ons_game_state(&root, &ui.stem);
+                if matches!(state, slot_store::OnsGameState::Pending { .. }) {
+                    if let Some(task) =
+                        crate::ons::start_install(root, ui.stem.clone(), ui.start_after)
+                    {
+                        self.ons_install = Some(OnsInstallUi {
+                            task: Some(task),
+                            error: None,
+                            cancelling: false,
+                            cancel_hold: None,
+                            started: now,
+                            ..ui
+                        });
+                    } else {
+                        self.ons_install = Some(ui);
+                    }
+                } else {
+                    self.ons_install = Some(ui);
+                }
+            }
+            return;
+        }
+        if cancelling {
+            return;
+        }
+        if let Some(ui) = self.ons_install.as_mut() {
+            match action {
+                Action::GbaDown(Btn::B) => {
+                    // Long hold: the timer is watched in `poll_ons_install`.
+                    ui.cancel_hold = Some(now);
+                }
+                Action::GbaUp(Btn::B) => {
+                    ui.cancel_hold = None;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn open_game_intro_on_ons(&mut self, stem: &str) {
+        if self.select_ons_cart(stem) {
+            self.open_game_intro();
+            if let Some(intro) = self.game_intro.as_mut() {
+                intro.armed = true;
+            }
+        }
+    }
+
+    fn poll_ons_install(&mut self) {
+        let now = self.now();
+        let Some(ui) = self.ons_install.as_mut() else {
+            return;
+        };
+        if let Some(task) = &ui.task {
+            if !ui.cancelling {
+                if let Some(hold) = ui.cancel_hold {
+                    if now.saturating_sub(hold) >= 900 {
+                        ui.cancelling = true;
+                        task.cancel
+                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+            }
+            if !task.done.load(std::sync::atomic::Ordering::Acquire) {
+                return;
+            }
+            let outcome = task.result.lock().ok().and_then(|mut slot| slot.take());
+            let Some(outcome) = outcome else {
+                return;
+            };
+            let ui = self.ons_install.take().expect("install ui checked");
+            match outcome {
+                Ok(_) => {
+                    self.reload_shelves();
+                    if ui.start_after && self.select_ons_cart(&ui.stem) {
+                        self.insert(false);
+                    }
+                }
+                Err(error) if error == "cancelled" => {
+                    eprintln!("slot: ons install cancelled: {}", ui.stem);
+                    if ui.start_after {
+                        self.open_game_intro_on_ons(&ui.stem);
+                    }
+                }
+                Err(error) => {
+                    eprintln!("slot: ons install failed: {}: {error}", ui.stem);
+                    self.ons_install = Some(OnsInstallUi {
+                        task: None,
+                        error: Some(error),
+                        cancelling: false,
+                        cancel_hold: None,
+                        ..ui
+                    });
+                }
+            }
+        }
+    }
+
+    pub fn ons_install_view(&self) -> Option<slot_ui::ons_install::OnsInstallView> {
+        let ui = self.ons_install.as_ref()?;
+        if let Some(error) = &ui.error {
+            let retryable = self.root.as_ref().is_some_and(|root| {
+                !matches!(
+                    slot_store::ons_game_state(root, &ui.stem),
+                    slot_store::OnsGameState::Incomplete { zip: None, .. }
+                )
+            });
+            return Some(slot_ui::ons_install::OnsInstallView {
+                stem: ui.stem.clone(),
+                phase: "inspect",
+                fraction: 0.0,
+                message: String::new(),
+                error: Some(error.clone()),
+                cancelling: false,
+                can_cancel: false,
+                retryable,
+                started_ms: ui.started,
+            });
+        }
+        let (progress, has_task) = match &ui.task {
+            Some(task) => (
+                task.progress
+                    .lock()
+                    .map(|p| p.clone())
+                    .unwrap_or_default(),
+                true,
+            ),
+            None => (crate::ons::InstallProgress::default(), false),
+        };
+        let phase = match progress.phase {
+            crate::ons::InstallPhase::Inspect => "inspect",
+            crate::ons::InstallPhase::Extract => "extract",
+            crate::ons::InstallPhase::Verify => "verify",
+            crate::ons::InstallPhase::Commit => "commit",
+            crate::ons::InstallPhase::Done => "done",
+        };
+        Some(slot_ui::ons_install::OnsInstallView {
+            stem: ui.stem.clone(),
+            phase,
+            fraction: progress.fraction(),
+            message: progress.message,
+            error: None,
+            cancelling: ui.cancelling,
+            can_cancel: has_task && !ui.cancelling,
+            retryable: false,
+            started_ms: ui.started,
+        })
+    }
+
+    pub fn delete_current_cart(&mut self) {
         self.cart_delete_confirm = false;
         let Some(root) = self.root.clone() else {
             return;
@@ -29536,6 +29909,36 @@ impl App {
         let Some(cart) = self.shelf().carts.get(self.shelf().index).cloned() else {
             return;
         };
+        if cart.platform == Platform::Ons {
+            if !matches!(
+                slot_store::ons_game_state(&root, &cart.stem),
+                slot_store::OnsGameState::Installed { .. }
+            ) {
+                return;
+            }
+            if self.card_read_only
+                || self
+                    .power
+                    .as_ref()
+                    .is_some_and(|power| power.card_read_only())
+            {
+                self.hud.toast(Toast::CartDeleteFailed, self.now());
+                return;
+            }
+            match crate::ons::delete_installed(&root, &cart.stem) {
+                Ok(()) => {
+                    self.game_intro = None;
+                    self.utility = None;
+                    self.reload_shelves();
+                    self.hud.toast(Toast::CartDeleted, self.now());
+                }
+                Err(error) => {
+                    eprintln!("slot: ons delete failed: {error}");
+                    self.hud.toast(Toast::CartDeleteFailed, self.now());
+                }
+            }
+            return;
+        }
         if self.card_read_only
             || self
                 .power
@@ -29589,7 +29992,7 @@ impl App {
         let cover = cart.label.clone();
         let mut description = slot_i18n::t(lang, "device.app.guide.no_intro").to_string();
         self.achievement_init();
-        let (achievements, ach_done, ach_total) = self.game_achievement_summary(&cart, lang);
+        let (mut achievements, mut ach_done, mut ach_total) = self.game_achievement_summary(&cart, lang);
         let mut stats = slot_i18n::t(lang, "device.app.intro.stats_never").to_string();
         let mut demo = None;
         if let Some(root) = self.root.clone() {
@@ -29623,8 +30026,38 @@ impl App {
                 };
             }
         }
+        if cart.platform == Platform::Ons {
+            demo = None;
+            achievements = "ONS · 不支持成就".to_string();
+            ach_done = 0;
+            ach_total = 0;
+            if let Some(root) = self.root.clone() {
+                match slot_store::ons_game_state(&root, &cart.stem) {
+                    slot_store::OnsGameState::Installed { .. } => {
+                        let encoding = crate::ons::encoding_for(&root, &cart.stem);
+                        description = format!(
+                            "ONS 视觉小说 · 已安装\n脚本编码：{encoding}（详情页按 Y 切换）\n存档保存在游戏目录内，首次启动需初始化字体与资源，请耐心等待。\n按 A 开始游戏；按 B 返回书架。"
+                        );
+                        stats = format!("脚本编码：{encoding}");
+                    }
+                    slot_store::OnsGameState::Pending { .. } => {
+                        description =
+                            "ONS 视觉小说 · 待安装\n压缩包尚未解压。按 A 开始安装，完成后会自动启动游戏；安装期间长按 B 可取消，不会破坏原压缩包。"
+                                .to_string();
+                        stats = "待安装".to_string();
+                    }
+                    slot_store::OnsGameState::Incomplete { .. } => {
+                        description =
+                            "ONS 视觉小说 · 安装不完整\n未在目录根找到 ONS 脚本（nscript.dat / 0.txt / 00.txt 等），且没有可用的同名 zip。请重新放入完整压缩包或手动解压到 Games/ONS/<名称>/。"
+                                .to_string();
+                        stats = "不可用".to_string();
+                    }
+                }
+            }
+        }
         self.game_intro = Some(GameIntro {
             platform: cart.platform,
+            stem: cart.stem.clone(),
             shell,
             title,
             description,
@@ -29640,6 +30073,7 @@ impl App {
             cancel: None,
             back: None,
             faces: None,
+            rebuild: false,
             scroll: 0,
             max_scroll: 0,
         });
@@ -33948,6 +34382,9 @@ impl App {
     fn autosave(&mut self) {
         self.autosave_at = self.now() + AUTOSAVE_MS;
         self.settle_saves();
+        if !self.core.uses_libretro_state() && !self.core.uses_libretro_save_ram() {
+            return;
+        }
         let (Some(root), Some(snapshot), Some(cart)) = (&self.root, &self.snapshot, self.seated())
         else {
             return;
@@ -33989,6 +34426,9 @@ impl App {
     pub fn flush_resume(&mut self) {
         self.settle_saves();
         self.autosave_at = self.now() + AUTOSAVE_MS;
+        if !self.core.uses_libretro_state() && !self.core.uses_libretro_save_ram() {
+            return;
+        }
         let (Some(root), Some(snapshot), Some(cart)) = (&self.root, &self.snapshot, self.seated())
         else {
             return;

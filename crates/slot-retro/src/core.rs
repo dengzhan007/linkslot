@@ -12,7 +12,7 @@ pub const GBA_H: u32 = 160;
 /// (Game Boy is 160x144, GBA 240x160, Famicom 256x224): it only has to be at
 /// least as large as the biggest canvas the frontend can ask for.
 pub const MAX_FRAME_W: u32 = 1024;
-pub const MAX_FRAME_H: u32 = 576;
+pub const MAX_FRAME_H: u32 = 768;
 
 /// Joypad mask shared with LinkPlay; re-exported under its historical name.
 pub use linkplay::input::ButtonMask;

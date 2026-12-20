@@ -36,6 +36,9 @@ pub enum Core {
     /// FBNeo：街机 + NeoGeo 的唯一核心，由平台扩展包提供。追加在最后，
     /// 因为 `index()` 就是判别值，中间插入会让旧记录错位。
     Fbneo,
+    /// OnscripterYuri：ONS 视觉小说核心，由平台扩展包提供。追加在最后，
+    /// 因为 `index()` 就是判别值，中间插入会让旧记录错位。
+    Onsyuri,
 }
 
 impl Core {
@@ -47,7 +50,7 @@ impl Core {
 
     /// Every core the app can load, including ones with no picker socket
     /// (the Famicom core is chosen by the cart's platform, not by hand).
-    pub const EVERY: [Core; 9] = [
+    pub const EVERY: [Core; 10] = [
         Core::Mgba,
         Core::Gpsp,
         Core::Nes,
@@ -57,6 +60,7 @@ impl Core {
         Core::Nestopia,
         Core::Arqgba,
         Core::Fbneo,
+        Core::Onsyuri,
     ];
 
     /// 核心 id（与 `slot-model` 表一致）。
@@ -71,6 +75,7 @@ impl Core {
             Core::Nestopia => "nestopia",
             Core::Arqgba => "arqgba",
             Core::Fbneo => "fbneo",
+            Core::Onsyuri => "onsyuri",
         }
     }
 
@@ -92,8 +97,9 @@ impl Core {
         /// SFC 默认 snes9x；supafaust 为可选核心（用户自备，见 README）。
         const SFC: [Core; 2] = [Core::Snes9x, Core::Snes];
         const GENESIS: [Core; 1] = [Core::Gpgx];
-        /// 街机与 NeoGeo 共用 FBNeo；它在卡上出现之前选择器里不该有它。
+        /// 街机与 NeoGeo 共用 FBNeo；ONS 使用 OnscripterYuri。
         const FBNEO: [Core; 1] = [Core::Fbneo];
+        const ONS: [Core; 1] = [Core::Onsyuri];
         match platform {
             Platform::Gba => &GBA,
             Platform::Gb | Platform::Gbc => &MGBA,
@@ -101,6 +107,7 @@ impl Core {
             Platform::Sfc => &SFC,
             Platform::Md => &GENESIS,
             Platform::Arcade | Platform::Neogeo => &FBNEO,
+            Platform::Ons => &ONS,
         }
     }
 
@@ -136,6 +143,24 @@ impl Core {
         !matches!(self, Core::Gpgx)
     }
 
+    /// 该核心是否支持 libretro 即时存档/读档。onsyuri 的 `retro_serialize*`
+    /// 是空实现（size 返回 0），必须在会话/UI 层禁用，避免写出 0 字节假存档。
+    pub fn uses_libretro_state(self) -> bool {
+        !matches!(self, Core::Onsyuri)
+    }
+
+    /// 该核心是否使用 libretro 的 SRAM 电池存档。ONS 的存档由核心直接写在
+    /// 可写游戏目录里，不走 `Saves/<平台>`，因此跳过 `.sav` 的读写。
+    pub fn uses_libretro_save_ram(self) -> bool {
+        !matches!(self, Core::Onsyuri)
+    }
+
+    /// ONS 核心需要把内容路径原样交给 `retro_load_game()`，不能把目录或
+    /// GB 级 zip 读进内存。
+    pub fn path_only(self) -> bool {
+        matches!(self, Core::Onsyuri)
+    }
+
     pub fn index(self) -> usize {
         self as usize
     }
@@ -162,6 +187,7 @@ impl Core {
             "arqgba" | "arqgba_libretro" | "arq_gba" | "arq_gba_libretro"
             | "armgba" | "armgba_libretro" => Some(Core::Arqgba),
             "fbneo" | "fbneo_libretro" => Some(Core::Fbneo),
+            "onsyuri" | "onsyuri_libretro" => Some(Core::Onsyuri),
             _ => None,
         }
     }
@@ -222,7 +248,10 @@ pub fn core_for_platform(root: &Path, stem: &str, platform: Platform) -> Core {
 /// 而不是回退到默认核心。否则"没装包"也会被当成"有 FBNeo 可跑"，屏蔽条件就
 /// 从平台包跑到选择器里去了。
 pub fn available_options(root: &Path, platform: Platform) -> Vec<Core> {
-    if matches!(platform, Platform::Arcade | Platform::Neogeo) {
+    if matches!(
+        platform,
+        Platform::Arcade | Platform::Neogeo | Platform::Ons
+    ) {
         if !crate::platform_packs::active(root, platform) {
             return Vec::new();
         }

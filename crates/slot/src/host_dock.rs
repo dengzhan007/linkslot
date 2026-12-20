@@ -3721,6 +3721,34 @@ let mut mode = if opts.ui == "testcard" {
                         // synchronously opens the core) to the next frame so a slow
                         // dlopen/resume read can never block the first paint.
                         let first_frame = !primed;
+                        if !first_frame && g.frontend.app().ons_install_view().is_some() {
+                            // ONS first launch: the Frontend owns the install
+                            // progress modal (with long-press B cancel), so show
+                            // its frame instead of the generic launch card until
+                            // extraction commits and insertion starts.
+                            g.pacer.wait();
+                            let began = Instant::now();
+                            g.frontend.advance(&mut input);
+                            sync_game_cpu(&mut g.frontend, &mut game_cpu_mode);
+                            if g.frontend.app().ons_install_view().is_some() {
+                                g.frontend.render(&mut g.compositor, window);
+                                let swap_started = Instant::now();
+                                if let Err(err) = surface.swap() {
+                                    eprintln!("slot: host game: ons install swap failed: {err}");
+                                    outcome = "swap_failed".into();
+                                    break 'outer;
+                                }
+                                g.pacer.swapped(
+                                    began.elapsed(),
+                                    swap_started.elapsed() > Duration::from_millis(1),
+                                );
+                                if let Some(left) = MIN_FRAME.checked_sub(began.elapsed()) {
+                                    std::thread::sleep(left);
+                                }
+                                continue 'outer;
+                            }
+                            continue 'outer;
+                        }
                         let started = if first_frame {
                             let now = Instant::now();
                             g.anim = GameAnim::Entering {

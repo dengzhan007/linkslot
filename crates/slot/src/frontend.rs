@@ -342,6 +342,8 @@ pub struct Frontend {
     /// Full-screen system-upgrade confirmation/progress modal.
     upgrade_tex: Option<TexId>,
     upgrade_shown: Option<(slot_ui::mod_choice::ModChoiceView, Language)>,
+    ons_install_tex: Option<TexId>,
+    ons_install_shown: Option<slot_ui::ons_install::OnsInstallView>,
     intro_video: Option<IntroVideoJob>,
     /// Every GL texture owned by the current intro card.  Deleted together
     /// when the card closes, so opening videos repeatedly cannot grow the
@@ -624,6 +626,8 @@ impl Frontend {
             mod_choice_shown: None,
             upgrade_tex: None,
             upgrade_shown: None,
+            ons_install_tex: None,
+            ons_install_shown: None,
             intro_video: None,
             intro_texs: Vec::new(),
             arcade_video: None,
@@ -3194,6 +3198,15 @@ impl Frontend {
             self.release_intro(compositor);
             return;
         };
+        let rebuild = intro.rebuild;
+        if rebuild {
+            self.release_intro(compositor);
+            self.session.app_mut().clear_game_intro_faces();
+        }
+        let Some(intro) = self.session.app().game_intro() else {
+            self.release_intro(compositor);
+            return;
+        };
         let scroll = intro.scroll;
         if let Some(faces) = intro.faces.as_ref() {
             if faces.body_scroll != scroll {
@@ -3252,10 +3265,14 @@ impl Frontend {
         } else {
             slot_ui::hint_face("B", slot_i18n::t(lang, "device.app.common.back"))
         };
-        let hint_delete = slot_ui::hint_face(
-            "X",
-            slot_i18n::t(lang, "device.app.intro.delete_cart"),
-        );
+        let hint_delete = if platform == slot_store::Platform::Ons {
+            slot_ui::hint_face("Y", "切换脚本编码")
+        } else {
+            slot_ui::hint_face(
+                "X",
+                slot_i18n::t(lang, "device.app.intro.delete_cart"),
+            )
+        };
         let hint_achievements = slot_ui::hint_face(
             "Y",
             slot_i18n::t(lang, "device.app.intro.achievements"),
@@ -4286,7 +4303,36 @@ impl Frontend {
         self.draw_conflict_page(compositor);
         self.draw_mod_choice(compositor);
         self.draw_upgrade(compositor);
+        self.draw_ons_install(compositor);
         compositor.draw_list(&self.draws);
+    }
+
+    fn draw_ons_install(&mut self, compositor: &mut Compositor) {
+        let Some(view) = self.session.app().ons_install_view() else {
+            self.ons_install_shown = None;
+            return;
+        };
+        if self.ons_install_shown.as_ref() != Some(&view) {
+            let face = slot_ui::ons_install::face(&view, self.session.app().language());
+            match self.ons_install_tex {
+                Some(id) => compositor.update_texture(id, face.w, face.h, &face.rgba),
+                None => {
+                    self.ons_install_tex =
+                        Some(compositor.create_texture(face.w, face.h, &face.rgba));
+                }
+            }
+            self.ons_install_shown = Some(view);
+        }
+        if let Some(tex) = self.ons_install_tex {
+            self.draws.push(Draw::Tex {
+                x: 0.0,
+                y: 0.0,
+                w: slot_ui::out_w() as f32,
+                h: slot_ui::out_h() as f32,
+                tex,
+                alpha: 1.0,
+            });
+        }
     }
 
     /// Render (or re-use) the three-page conflict texture and blit it
@@ -5759,6 +5805,7 @@ fn intro_back_face(
         // 还没有版式，先用机种短名占位。
         Platform::Arcade => "ARCADE",
         Platform::Neogeo => "NEOGEO",
+        Platform::Ons => "ONS",
     };
     let scale = |factor: f32| {
         [

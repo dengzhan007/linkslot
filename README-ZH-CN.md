@@ -74,6 +74,7 @@ linkSlot 是面向 Anbernic H700 系列掌机的 Game Boy 系前端，基于上�
 | FC | `Games/FC/` | `.nes` | fceumm | Nestopia（LSP 扩展包） | 2–4 人：单机双人 / 4 人房间（Four Score；热点 / 同一 Wi-Fi） |
 | SFC | `Games/SFC/` | `.sfc` `.smc` `.fig` | snes9x | supafaust（自行放入 / LSP 扩展包） | 单机双人（热点 / 同一 Wi-Fi） |
 | MD | `Games/MD/` | `.md` `.gen` `.smd` `.bin` | Genesis Plus GX | — | 单机双人（热点 / 同一 Wi-Fi） |
+| ONS | `Games/ONS/` | `.zip`（或已解压目录） | OnscripterYuri（LSP 扩展包） | — | 不支持 |
 
 补充说明：
 
@@ -152,6 +153,19 @@ H700 系列有三种**画幅**，前端按面板的宽高比**自动选画幅**�
 - arqGBA 的联机沿用 gpSP 的 carried 白名单；未验证游戏（例如马里奥赛车）会被拒绝，
   请改用 mGBA 电缆联机。arqGBA 的 netpacket 协议按构建匹配，**两端需同一构建**。
 - 只安装可信来源的核心：核心是原生代码，会以设备权限运行。
+
+### 2.5 ONS 视觉小说（扩展包）
+
+- ONS 通过平台扩展包接入：安装 `ons` 扩展包后才会扫描 `Games/ONS/` 并显示 ONS 书架和核心；
+  未安装时不会扫描该目录。扩展包清单模板与打包说明在 `packs/ons/`。
+- 每个游戏是 `Games/ONS/<游戏名>/`（已解压、目录根部含 `nscript.dat` / `0.txt` 等脚本）
+  或 `Games/ONS/<游戏名>.zip`（GBK 文件名可直接识别）。zip 首次启动时在卡带详情页点按 A，
+  进入安装进度页并解压到 `Games/ONS/<游戏名>/`；安装过程可长按 B 取消，失败可 A 重试。
+  原 zip 保留；需要重装时，在书架选中该卡带按 X 删除已解压文件（保留 zip），再按 A 重新安装。
+- 脚本编码默认 GBK，可在卡带详情页按 Y 在 `GBK → UTF-8 → SHIFTJIS` 间切换。
+  安装记录保存在 `linkSlot/Config/ons-games.json`；游戏内存档留在游戏自己的目录，不写入
+  `Saves/` / `States/`。ONS 不支持即时存档、联机、金手指与成就。
+- ONS 使用深墨绿书形卡带；掌机与主机模式（TV 桌面 ONS 页签、专属详情页、安装进度画面）均支持。
 
 ---
 
@@ -1137,9 +1151,9 @@ lane 需要 LinkSave ≥ 0.0.6（`state-format`），旧引擎会退回私有 la
 - `--profile linkslot`：卡布局（`States/`、`Saves/`、`Games/`，即时存档为时间戳环）；
 - `--data-dir linkSlot`：私有目录（配置、缓存、同步锁、设备号、日志）。漏掉会被当成
   一张新卡——配置读不到、缓存与设备号重新生成，云同步会直接报配置错误；
-- `--platform`：`GBA` / `GB` / `GBC` / `FC` / `SFC` / `MD` / `Arcade` / `NeoGeo`（大小写敏感）；
+- `--platform`：`GBA` / `GB` / `GBC` / `FC` / `SFC` / `MD` / `Arcade` / `NeoGeo` / `ONS`（大小写敏感）；
 - `--emulator`：核心 id（`mgba`、`gpsp`、`fceumm`、`snes9x`、`genesis_plus_gx`、
-  `nestopia`、`supafaust`、`arqgba`、`fbneo`），必须与平台配对；
+  `nestopia`、`supafaust`、`arqgba`、`fbneo`、`onsyuri`），必须与平台配对；
 - `--game`：本地 `States/<平台>/<核心>/<游戏名>` 目录名；
 - `--rom`：显式指定 ROM；省略时在 `Games/<平台>/` 下递归查找唯一同名 ROM；
 - `--only`：`state` 或 `sav`，只处理指定单元；

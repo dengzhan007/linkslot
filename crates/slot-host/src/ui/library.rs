@@ -36,10 +36,11 @@ pub enum HostPlatform {
     Md,
     Arcade,
     Neogeo,
+    Ons,
 }
 
 impl HostPlatform {
-    pub const COUNT: usize = 8;
+    pub const COUNT: usize = 9;
     pub const ALL: [HostPlatform; Self::COUNT] = [
         HostPlatform::Gba,
         HostPlatform::Gb,
@@ -49,6 +50,7 @@ impl HostPlatform {
         HostPlatform::Md,
         HostPlatform::Arcade,
         HostPlatform::Neogeo,
+        HostPlatform::Ons,
     ];
 
     pub fn index(self) -> usize {
@@ -61,6 +63,7 @@ impl HostPlatform {
             HostPlatform::Md => 5,
             HostPlatform::Arcade => 6,
             HostPlatform::Neogeo => 7,
+            HostPlatform::Ons => 8,
         }
     }
 
@@ -75,6 +78,7 @@ impl HostPlatform {
             HostPlatform::Md => "MD",
             HostPlatform::Arcade => "Arcade",
             HostPlatform::Neogeo => "NeoGeo",
+            HostPlatform::Ons => "ONS",
         }
     }
 
@@ -89,6 +93,7 @@ impl HostPlatform {
             HostPlatform::Md => "MD",
             HostPlatform::Arcade => "ARCADE",
             HostPlatform::Neogeo => "NEOGEO",
+            HostPlatform::Ons => "ONS",
         }
     }
 
@@ -103,6 +108,7 @@ impl HostPlatform {
             HostPlatform::Md => "MD",
             HostPlatform::Arcade => "街机",
             HostPlatform::Neogeo => "NEO",
+            HostPlatform::Ons => "ONS",
         }
     }
 
@@ -117,11 +123,21 @@ impl HostPlatform {
             HostPlatform::Md => "MD",
             HostPlatform::Arcade => "街机",
             HostPlatform::Neogeo => "NEO GEO",
+            HostPlatform::Ons => "ONS 视觉小说",
         }
     }
 
     pub fn is_arcade(self) -> bool {
         matches!(self, HostPlatform::Arcade | HostPlatform::Neogeo)
+    }
+
+    pub fn is_ons(self) -> bool {
+        self == HostPlatform::Ons
+    }
+
+    /// Whether the user may pick a different libretro core for this platform.
+    pub fn has_core_picker(self) -> bool {
+        !self.is_arcade() && !self.is_ons()
     }
 
     pub fn default_core_id(self) -> &'static str {
@@ -131,6 +147,7 @@ impl HostPlatform {
             HostPlatform::Sfc => "snes9x",
             HostPlatform::Md => "genesis_plus_gx",
             HostPlatform::Arcade | HostPlatform::Neogeo => "fbneo",
+            HostPlatform::Ons => "onsyuri",
         }
     }
 
@@ -142,6 +159,7 @@ impl HostPlatform {
         const SFC: [&str; 2] = ["snes9x", "supafaust"];
         const MD: [&str; 1] = ["genesis_plus_gx"];
         const FBNEO: [&str; 1] = ["fbneo"];
+        const ONS: [&str; 1] = ["onsyuri"];
         match self {
             HostPlatform::Gba => &GBA,
             HostPlatform::Gb | HostPlatform::Gbc => &MGBA,
@@ -149,6 +167,7 @@ impl HostPlatform {
             HostPlatform::Sfc => &SFC,
             HostPlatform::Md => &MD,
             HostPlatform::Arcade | HostPlatform::Neogeo => &FBNEO,
+            HostPlatform::Ons => &ONS,
         }
     }
 
@@ -162,6 +181,7 @@ impl HostPlatform {
             "md" | "genesis" | "megadrive" | "mega-drive" => Some(HostPlatform::Md),
             "arcade" => Some(HostPlatform::Arcade),
             "neogeo" | "neo-geo" | "neo" => Some(HostPlatform::Neogeo),
+            "ons" => Some(HostPlatform::Ons),
             _ => None,
         }
     }
@@ -176,7 +196,7 @@ pub struct HostCoreInfo {
     pub dylib: &'static str,
 }
 
-pub const HOST_CORES: [HostCoreInfo; 9] = [
+pub const HOST_CORES: [HostCoreInfo; 10] = [
     HostCoreInfo {
         id: "mgba",
         name: "mGBA",
@@ -230,6 +250,12 @@ pub const HOST_CORES: [HostCoreInfo; 9] = [
         name: "FBNeo",
         note: "街机核心",
         dylib: "fbneo",
+    },
+    HostCoreInfo {
+        id: "onsyuri",
+        name: "OnscripterYuri",
+        note: "ONS 核心",
+        dylib: "onsyuri",
     },
 ];
 
@@ -288,7 +314,7 @@ pub fn core_options_for(root: &Path, platform: HostPlatform) -> Vec<CoreChoice> 
         })
         .filter(|choice| choice.installed)
         .collect();
-    if choices.is_empty() && !platform.is_arcade() {
+    if choices.is_empty() && platform.has_core_picker() {
         if let Some(info) = core_info(platform.default_core_id()) {
             choices.push(CoreChoice {
                 info,
@@ -738,6 +764,9 @@ impl HostLibrary {
     /// Missing or empty files mean “continue” is not available.
     pub fn quick_save_at(&self, platform: HostPlatform, stem: &str) -> Option<u64> {
         let core = slot_store::Core::parse(self.current_core_id_for(platform, stem))?;
+        if !core.uses_libretro_state() {
+            return None;
+        }
         let platform = host_platform_to_store(platform);
         let dir = slot_store::StateRing::new(&self.root, platform, core, stem).dir().to_path_buf();
         let meta = fs::metadata(dir.join("resume.state")).ok()?;
@@ -921,6 +950,7 @@ fn host_platform_to_store(platform: HostPlatform) -> slot_store::Platform {
         HostPlatform::Md => slot_store::Platform::Md,
         HostPlatform::Arcade => slot_store::Platform::Arcade,
         HostPlatform::Neogeo => slot_store::Platform::Neogeo,
+        HostPlatform::Ons => slot_store::Platform::Ons,
     }
 }
 
@@ -1283,7 +1313,7 @@ mod tests {
                 .iter()
                 .map(|p| p.dir_name())
                 .collect::<Vec<_>>(),
-            vec!["GBA", "GB", "GBC", "FC", "SFC", "MD", "Arcade", "NeoGeo"]
+            vec!["GBA", "GB", "GBC", "FC", "SFC", "MD", "Arcade", "NeoGeo", "ONS"]
         );
         for (index, platform) in HostPlatform::ALL.iter().copied().enumerate() {
             assert_eq!(platform.index(), index);

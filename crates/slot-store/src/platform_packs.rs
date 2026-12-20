@@ -29,7 +29,7 @@ const KIND_PLATFORM: &str = "platform";
 ///
 /// 顺序即 [`active_platforms`] 的输出顺序，与 `Platform::BUILTIN` 之后的追加
 /// 顺序一致。
-pub const HOSTED: [Platform; 2] = [Platform::Arcade, Platform::Neogeo];
+pub const HOSTED: [Platform; 3] = [Platform::Arcade, Platform::Neogeo, Platform::Ons];
 
 /// 一条已安装包记录。
 ///

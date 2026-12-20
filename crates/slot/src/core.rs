@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use slot_retro::{LibretroCore, MockCore, RetroCore};
+use slot_retro::{LibretroCore, MockCore, OpenOptions, RetroCore};
 use slot_store::{Core, GbPalette, Platform};
 
 use crate::root;
@@ -198,6 +198,59 @@ pub fn open_core_for_palette(
     })
 }
 
+/// Open an ONS core.  The script-encoding option must exist before
+/// `retro_init()` (the core reads it there), and loading is path-only so a
+/// multi-gigabyte game directory is never read into memory.
+pub fn open_core_ons(
+    root: &Path,
+    core: Core,
+    platform: Platform,
+    serial: &str,
+    stem: &str,
+) -> Opened {
+    let paths = candidates(root, core);
+    let pre_options = ons_initial_options(root, stem);
+    match open_named_pre(
+        root,
+        core,
+        platform,
+        serial,
+        false,
+        None,
+        None,
+        &paths,
+        None,
+        &pre_options,
+        true,
+    ) {
+        Some(core) => Opened { core, named: true },
+        None => {
+            report_missing(core, &paths);
+            Opened {
+                core: Box::new(MockCore::new()),
+                named: false,
+            }
+        }
+    }
+}
+
+pub fn ons_initial_options(root: &Path, stem: &str) -> Vec<(String, String)> {
+    let encoding = crate::ons::encoding_for(root, stem);
+    Core::Onsyuri
+        .spec()
+        .fixed_options
+        .iter()
+        .map(|(key, value)| {
+            let value = if *key == "onsyuri_script_encoding" {
+                encoding.clone()
+            } else {
+                (*value).to_string()
+            };
+            ((*key).to_string(), value)
+        })
+        .collect()
+}
+
 fn open_named(
     root: &Path,
     core: Core,
@@ -209,6 +262,25 @@ fn open_named(
     paths: &[PathBuf],
     system_dir: Option<&Path>,
 ) -> Option<Box<dyn RetroCore>> {
+    open_named_pre(
+        root, core, platform, serial, colour, palette, link, paths, system_dir, &[], false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_named_pre(
+    root: &Path,
+    core: Core,
+    platform: Platform,
+    serial: &str,
+    colour: bool,
+    palette: Option<GbPalette>,
+    link: Option<LinkSetup>,
+    paths: &[PathBuf],
+    system_dir: Option<&Path>,
+    pre_options: &[(String, String)],
+    path_only: bool,
+) -> Option<Box<dyn RetroCore>> {
     let bios = system_dir
         .map(Path::to_path_buf)
         .unwrap_or_else(|| root::bios_dir(root));
@@ -217,27 +289,34 @@ fn open_named(
         if !path.exists() {
             continue;
         }
-        match LibretroCore::open_with(path, &bios, &saves) {
+        let open_options = OpenOptions {
+            system_dir: Some(bios.clone()),
+            save_dir: Some(saves.clone()),
+            initial_options: pre_options.to_vec(),
+            path_only,
+        };
+        match LibretroCore::open_with_options(path, open_options) {
             Ok(mut opened) => {
-                // The canvas the core's frames are cut at: 240x160 for the
-                // handhelds, 256x224 for a Famicom. Told before `load`, because
-                // the first frame is already sized by it.
                 let (frame_w, frame_h) = platform.frame();
                 opened.set_canvas(frame_w, frame_h);
                 opened.set_six_button_pads(six_button_pads(platform));
-                let bios_intro = slot_store::read_slot_state(root).gba_bios_intro;
-                apply_core_options(
-                    &mut opened,
-                    core,
-                    serial,
-                    root::has_real_bios(root) && bios_intro,
-                    colour,
-                    palette,
-                );
-                // 卡上的开关（Web 设置页写）：FC 的「无精灵限制」。
-                apply_card_options(&mut opened, core, root);
-                if let Some(link) = link {
-                    apply_link_options(&mut opened, core, link);
+                // ONScripterYuri already received every option before init;
+                // resetting the fixed encoding here would clobber a per-game
+                // UTF-8/SHIFTJIS override.
+                if core != Core::Onsyuri {
+                    let bios_intro = slot_store::read_slot_state(root).gba_bios_intro;
+                    apply_core_options(
+                        &mut opened,
+                        core,
+                        serial,
+                        root::has_real_bios(root) && bios_intro,
+                        colour,
+                        palette,
+                    );
+                    apply_card_options(&mut opened, core, root);
+                    if let Some(link) = link {
+                        apply_link_options(&mut opened, core, link);
+                    }
                 }
                 eprintln!("slot: core {}", path.display());
                 return Some(Box::new(opened));

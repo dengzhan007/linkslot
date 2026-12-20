@@ -186,6 +186,8 @@ fn both_cores_are_told_about_colour_correction_in_their_own_words() {
             Core::Arqgba => "arq_gba_color_correction",
             // FBNeo has no colour-correction key either (see `colour_option`).
             Core::Fbneo => "fbneo_palette",
+            // OnscripterYuri has no colour-correction option.
+            Core::Onsyuri => "onsyuri_palette",
         };
         assert_eq!(
             core.option(theirs),

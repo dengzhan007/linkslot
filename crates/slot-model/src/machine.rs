@@ -30,7 +30,22 @@ pub enum Platform {
     Arcade,
     /// NeoGeo（同一个 FBNeo 核心，独立目录与独立货架）。
     Neogeo,
+    /// ONS（ONScripter 视觉小说）。同样需要 ONS 平台扩展包点亮。
+    Ons,
 }
+
+/// ONS 根目录脚本候选，按优先级排列。只检查游戏目录根部，不递归子目录
+/// （避免把 `日文原版/nscript.dat` 这类嵌套副本误当主脚本）。
+pub const ONS_ROOT_SCRIPTS: [&str; 8] = [
+    "nscript.dat",
+    "nscript_utf8.dat",
+    "nscript.___",
+    "0.txt",
+    "00.txt",
+    "nscript.txt",
+    "nscript.nt2",
+    "nscript.nt3",
+];
 
 /// 稳定机种标识：落盘、云端路径、SQLite 里使用的那串大写目录名（如 `GBA`）。
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -261,12 +276,35 @@ pub const NEOGEO: Machine = Machine {
     palette: false,
 };
 
+/// ONS 视觉小说。书形卡带、目录 `Games/ONS`，需要平台扩展包激活。
+/// 画布取 1024×768：样本里有 640×480 / 800×600 / 960×640 三种分辨率，
+/// wrapper 居中补边后再按核心上报的实际画面矩形裁切。
+pub const ONS: Machine = Machine {
+    id: MachineId("ONS"),
+    dir: "ONS",
+    name: "ONS",
+    rom_ext: &["zip"],
+    canvas: (1024, 768),
+    picture: (240, 300),
+    cores: &["onsyuri"],
+    default_core: "onsyuri",
+    art: MachineArt {
+        board: "board.svg",
+        cart: "ons_cart.png",
+        label: "sticker.svg",
+        slot_back: "slot_back_ons.png",
+    },
+    overlay: None,
+    quick: &[],
+    palette: false,
+};
+
 /// 机种表。顺序即落盘槽序，**只能追加**。
-pub const MACHINES: &[Machine] = &[GBA, GB, GBC, FC, SFC, MD, ARCADE, NEOGEO];
+pub const MACHINES: &[Machine] = &[GBA, GB, GBC, FC, SFC, MD, ARCADE, NEOGEO, ONS];
 
 impl Platform {
     /// 顺序必须与 [`MACHINES`] 一致；两者由 `tests/registry.rs` 校验。
-    pub const ALL: [Platform; 8] = [
+    pub const ALL: [Platform; 9] = [
         Platform::Gba,
         Platform::Gb,
         Platform::Gbc,
@@ -275,6 +313,7 @@ impl Platform {
         Platform::Md,
         Platform::Arcade,
         Platform::Neogeo,
+        Platform::Ons,
     ];
 
     /// 出厂即可用的机种（卡上无需任何扩展包）。
@@ -300,6 +339,7 @@ impl Platform {
             Platform::Md => &MD,
             Platform::Arcade => &ARCADE,
             Platform::Neogeo => &NEOGEO,
+            Platform::Ons => &ONS,
         }
     }
 
@@ -345,7 +385,9 @@ impl Platform {
     pub fn xy_is_turbo(self) -> bool {
         match self {
             Platform::Gba | Platform::Gb | Platform::Gbc | Platform::Fc => true,
-            Platform::Sfc | Platform::Md | Platform::Arcade | Platform::Neogeo => false,
+            Platform::Sfc | Platform::Md | Platform::Arcade | Platform::Neogeo | Platform::Ons => {
+                false
+            }
         }
     }
 
@@ -432,7 +474,9 @@ pub fn default_performance_for(platform: Platform, core_id: &str) -> CpuPerforma
                 CpuPerformanceMode::Balanced
             }
         }
-        Platform::Md | Platform::Sfc | Platform::Neogeo => CpuPerformanceMode::Balanced,
+        Platform::Md | Platform::Sfc | Platform::Neogeo | Platform::Ons => {
+            CpuPerformanceMode::Balanced
+        }
         Platform::Arcade => CpuPerformanceMode::Performance,
     }
 }

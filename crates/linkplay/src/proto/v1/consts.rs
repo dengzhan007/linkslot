@@ -194,6 +194,7 @@ pub const PLATFORM_IDS: &[(u8, &str)] = &[
     (5, "MD"),
     (6, "Arcade"),
     (7, "NeoGeo"),
+    (8, "ONS"),
 ];
 
 /// Wire discriminants of an emulator core (`GameStart.core`, `Hello.core`).
@@ -210,6 +211,7 @@ pub const CORE_IDS: &[(u8, &str)] = &[
     (6, "nestopia"),
     (7, "arqgba"),
     (8, "fbneo"),
+    (9, "onsyuri"),
 ];
 
 /// Wire id of a machine name from [`PLATFORM_IDS`].

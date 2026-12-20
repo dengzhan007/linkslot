@@ -201,9 +201,31 @@ pub const FBNEO: CoreSpec = CoreSpec {
     colour: None,
 };
 
+/// OnscripterYuri：ONS 视觉小说核心，由平台扩展包提供（不随 app 发布）。
+///
+/// 选项在 `retro_init()` 阶段就会被读取，前端打开核心前必须先注入
+/// `fixed_options`（编码可由每游戏配置覆盖）。
+pub const ONSYURI: CoreSpec = CoreSpec {
+    id: CoreId("onsyuri"),
+    dylib: "onsyuri",
+    display: "OnscripterYuri",
+    chip: "ONS",
+    machines: &[MachineId("ONS")],
+    frameskip: false,
+    link: false,
+    netpacket: false,
+    fixed_options: &[
+        ("onsyuri_script_encoding", "GBK"),
+        ("onsyuri_mouse_mode", "Classical"),
+        ("onsyuri_mouse_joybtn", "SELECT"),
+        ("onsyuri_mouse_sensitivity", "1.0"),
+    ],
+    colour: None,
+};
+
 /// 核心表。顺序用于稳定输出（不是落盘契约）。
 pub const CORES: &[CoreSpec] = &[
-    MGBA, GPSP, FCEUMM, NESTOPIA, SNES9X, SUPAFAUST, GENESIS, ARQGBA, FBNEO,
+    MGBA, GPSP, FCEUMM, NESTOPIA, SNES9X, SUPAFAUST, GENESIS, ARQGBA, FBNEO, ONSYURI,
 ];
 
 pub fn core(id: &str) -> Option<&'static CoreSpec> {

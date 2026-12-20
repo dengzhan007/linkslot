@@ -130,6 +130,7 @@ fn platform_subtitle(platform: HostPlatform) -> &'static str {
         HostPlatform::Md => "MEGA DRIVE · TV OUTPUT",
         HostPlatform::Arcade => "ARCADE · TV OUTPUT",
         HostPlatform::Neogeo => "NEO GEO · TV OUTPUT",
+        HostPlatform::Ons => "ONSCRIPTER · TV OUTPUT",
     }
 }
 
@@ -143,6 +144,7 @@ fn platform_watermark(platform: HostPlatform) -> &'static str {
         HostPlatform::Md => "MD",
         HostPlatform::Arcade => "ARCADE",
         HostPlatform::Neogeo => "NEO",
+        HostPlatform::Ons => "ONS",
     }
 }
 

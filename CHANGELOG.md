@@ -1,6 +1,7 @@
 # Changelog
 
 ## v1.4.1（2026-12-20 构建）
+- **ONS 扩展包**：新增 `ons` 平台（`Games/ONS/`，支持已解压目录与 GBK 文件名 zip）和 `onsyuri` 核心（OnscripterYuri libretro，路径直通加载，不把大游戏读入内存）；新增 ONS 游戏扫描、安装配置 `linkSlot/Config/ons-games.json`、zip 首次启动安装进度页（检查/解压/校验/提交、可长按 B 取消、A 重试）、失败回滚与中断清理、详情页按 Y 切换脚本编码 GBK/UTF-8/SHIFTJIS、书架按 X 删除已解压文件并保留 zip 以便重装；ONS 不写 `Saves/`/`States/`，不支持即时存档、联机、金手指和成就；掌机新增书形卡带美术与 ONS 书架，主机模式新增 ONS 页签、专属详情页（开始游戏/安装并开始）及安装进度展示；`packs/ons/` 提供扩展包清单模板与打包说明（核心 `.so` 与 `.lsp` 由发布流程生成）。LinkPlay 协议表追加 ONS 平台与 onsyuri 核心编号（仅占位，ONS 不参与联机）。
 - **arqGBA 升级**：GBA 第三核心由 armGBA 升级为 arqGBA v2.5（核心 id `arqgba`，库文件 `arq_gba_libretro.so`，核心选项前缀 `arq_gba_*`，netpacket 协议 `arqGBA link 3`）；扩展包 `linkslot-pack-arqgba-v2.5.0.lsp` 使用上游官方 aarch64 预编译核心；核心选择器丝印与切换素材更新为 `arqGBA`；旧 `selected_core.txt` 中的 `armgba` 自动迁移为 `arqgba`，旧 armGBA 扩展包需卸载后安装新包，`.sav` 存档兼容、旧即时存档不保证兼容。
 - **TV 主机模式（linkDock 并入 linkslot）**：linkDock 的 TV 主机模式合并进单一 `linkslot` 二进制（`linkslot --host`），可在主机桌面直接启动游戏并保持桌面；手柄 Start 切换到核心选择、X 打开游戏搜索；货架封面优先使用 `BoxFronts` 盒绘；新增 M 菜单与 GPU 焦点滑动货架切换、原生 720p 游戏内快捷菜单、TV 风格进出游戏过渡与网格换页进度过渡；支持 FC / Arcade / NeoGeo 并跟随配置的 CPU 档位（桌面 Performance、游戏内 Max）；HDMI 交换锁定 vblank 减少撕裂，新增可选原生 1080p 输出（带 fb0 内存限制保护），顶栏显示实际 720p 渲染分辨率；新增 TV 游戏详情页；主机音频路由到 HDMI；退出主机模式可直接回到掌机 linkSlot。
 - **主机桌面细节**：首个进入主页后自动开启一次蓝牙；保留真实手柄名称；手柄映射设置保持打开不被关闭；桌面可直接选择启动模式；游戏内菜单改用手持端同款菜单的原生风格渲染。

@@ -288,7 +288,7 @@ impl GameButton {
 
     pub fn of(platform: Platform) -> &'static [GameButton] {
         match platform {
-            Platform::Gba => &GameButton::ALL,
+            Platform::Gba | Platform::Ons => &GameButton::ALL,
             // GAME_BOY is exactly the ten buttons a Famicom pad has.
             Platform::Gb | Platform::Gbc | Platform::Fc => &GameButton::GAME_BOY,
             Platform::Sfc | Platform::Md => &GameButton::SFC,
@@ -463,7 +463,7 @@ impl Shortcut {
 }
 
 /// How many per-platform maps a [`Controls`] carries: one per `Platform`.
-pub const PLATFORM_MAPS: usize = 8;
+pub const PLATFORM_MAPS: usize = 9;
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct Controls {
