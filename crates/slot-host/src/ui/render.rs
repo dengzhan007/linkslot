@@ -47,7 +47,7 @@ pub fn render_rgba(session: &mut HostSession, ctx: &RenderContext<'_>) -> Vec<u8
 }
 
 pub(crate) fn render_frame(session: &mut HostSession, ctx: &RenderContext<'_>) -> Vec<u8> {
-    let mut canvas = render_base_canvas(session, ctx);
+    let mut canvas = render_base_canvas(session, ctx, true);
     let HostSession {
         dialog,
         menu_open,
@@ -70,10 +70,23 @@ pub(crate) fn render_frame(session: &mut HostSession, ctx: &RenderContext<'_>) -
 /// the host compositor to cache the static desktop under the GPU menu layer so
 /// navigating the M menu does not redraw the whole shelf/text scene each step.
 pub(crate) fn render_base_rgba(session: &mut HostSession, ctx: &RenderContext<'_>) -> Vec<u8> {
-    render_base_canvas(session, ctx).into_rgba()
+    render_base_canvas(session, ctx, true).into_rgba()
 }
 
-fn render_base_canvas(session: &mut HostSession, ctx: &RenderContext<'_>) -> Canvas {
+/// Render the detail page without its video card. The GPU compositor layers
+/// the cropped video card on top so playback only redraws/upload that region.
+pub(crate) fn render_detail_base_rgba(
+    session: &mut HostSession,
+    ctx: &RenderContext<'_>,
+) -> Vec<u8> {
+    render_base_canvas(session, ctx, false).into_rgba()
+}
+
+fn render_base_canvas(
+    session: &mut HostSession,
+    ctx: &RenderContext<'_>,
+    include_detail_video: bool,
+) -> Canvas {
     let scale = session.scale();
     let HostSession {
         library,
@@ -94,7 +107,18 @@ fn render_base_canvas(session: &mut HostSession, ctx: &RenderContext<'_>) -> Can
 
     draw_topbar(&mut canvas, text, &target_label, &clock, resolution.fb_size().1, ctx);
     if let Some(page) = detail.as_ref() {
-        detail::draw_detail_body(&mut canvas, text, library, cover_cache, page, ctx);
+        if include_detail_video {
+            detail::draw_detail_body(&mut canvas, text, library, cover_cache, page, ctx);
+        } else {
+            detail::draw_detail_body_without_video(
+                &mut canvas,
+                text,
+                library,
+                cover_cache,
+                page,
+                ctx,
+            );
+        }
     } else if let Some(page) = search.as_ref() {
         draw_search_page(&mut canvas, text, library, page, cover_cache);
         draw_search_bottombar(

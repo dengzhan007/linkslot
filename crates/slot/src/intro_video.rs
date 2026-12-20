@@ -1,9 +1,11 @@
-//! Tiny H.264-in-MP4 clip loader for the game-intro popup.
+//! Tiny H.264-in-MP4 clip loader for the game-intro popup and host preview.
 //!
 //! The device build uses Cisco's OpenH264 (BSD) to decode the first H.264
-//! video track and keeps a small, 15 fps RGBA frame strip. Audio is ignored;
-//! the UI only needs the moving picture. Linux and the Windows host decode for
-//! real; other hosts compile a stub so the crate stays dependency-light there.
+//! video track. The handheld popup keeps a small, 15 fps frame strip; the TV
+//! detail page uses the timed streaming path to play at up to 30 fps without
+//! the popup's frame-count cap. Audio is ignored. Linux and the Windows host
+//! decode for real; other hosts compile a stub so the crate stays
+//! dependency-light there.
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VideoFrame {
@@ -39,20 +41,36 @@ mod mp4_bitstream_converter;
 const FRAME_MS: u64 = 66;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 const MAX_FRAMES: usize = 180;
+/// Minimum spacing for the host detail player. Web uploads are capped at
+/// 30 fps, so 33 ms keeps every 29/30 fps frame while still sampling legacy
+/// 60 fps clips down to the playback budget.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+const TIMED_FRAME_MS: u64 = 33;
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub fn decode(path: &std::path::Path) -> Option<VideoClip> {
     let mut frames = Vec::new();
     let mut width = 0;
     let mut height = 0;
-    let ok = decode_frames(path, 260, 220, |rgba, w, h, duration_ms| {
-        if width == 0 {
-            width = w;
-            height = h;
-        }
-        frames.push(VideoFrame { rgba, duration_ms });
-        true
-    });
+    let ok = decode_frames(
+        path,
+        260,
+        220,
+        FRAME_MS,
+        MAX_FRAMES,
+        false,
+        |rgba, w, h, _pts_ms, duration_ms| {
+            if width == 0 {
+                width = w;
+                height = h;
+            }
+            frames.push(VideoFrame {
+                rgba,
+                duration_ms: duration_ms.min(u64::from(u32::MAX)) as u32,
+            });
+            true
+        },
+    );
     if !ok || frames.is_empty() {
         return None;
     }
@@ -68,31 +86,85 @@ pub fn decode(path: &std::path::Path) -> Option<VideoClip> {
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub fn decode_stream(
     path: &std::path::Path,
-    on_frame: impl FnMut(Vec<u8>, u32, u32, u32) -> bool,
+    mut on_frame: impl FnMut(Vec<u8>, u32, u32, u32) -> bool,
 ) -> bool {
-    decode_frames(path, 260, 220, on_frame)
+    decode_frames(
+        path,
+        260,
+        220,
+        FRAME_MS,
+        MAX_FRAMES,
+        false,
+        |rgba, w, h, _pts_ms, duration_ms| {
+            on_frame(
+                rgba,
+                w,
+                h,
+                duration_ms.min(u64::from(u32::MAX)) as u32,
+            )
+        },
+    )
 }
 
 /// Like [`decode_stream`], but scales the emitted RGBA frames to fit a custom
-/// bounding box.  Host mode's detail page uses this for a sharper 16:9 video
-/// card while the handheld popup keeps its compact 260x220 budget.
+/// bounding box. Keeps the handheld popup's 15 fps / 180-frame budget.
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub fn decode_stream_sized(
     path: &std::path::Path,
     max_w: u32,
     max_h: u32,
-    on_frame: impl FnMut(Vec<u8>, u32, u32, u32) -> bool,
+    mut on_frame: impl FnMut(Vec<u8>, u32, u32, u32) -> bool,
 ) -> bool {
-    decode_frames(path, max_w.max(1), max_h.max(1), on_frame)
+    decode_frames(
+        path,
+        max_w.max(1),
+        max_h.max(1),
+        FRAME_MS,
+        MAX_FRAMES,
+        false,
+        |rgba, w, h, _pts_ms, duration_ms| {
+            on_frame(
+                rgba,
+                w,
+                h,
+                duration_ms.min(u64::from(u32::MAX)) as u32,
+            )
+        },
+    )
+}
+
+/// Stream a clip for real-time host playback: emit every source frame up to
+/// 30 fps, pass through the source timestamp and display duration (ms), and do
+/// not apply the popup's 180-frame cap. The consumer's bounded channel provides
+/// backpressure, so memory stays flat for clips of any length.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub fn decode_stream_timed(
+    path: &std::path::Path,
+    max_w: u32,
+    max_h: u32,
+    on_frame: impl FnMut(Vec<u8>, u32, u32, u64, u64) -> bool,
+) -> bool {
+    decode_frames(
+        path,
+        max_w.max(1),
+        max_h.max(1),
+        TIMED_FRAME_MS,
+        0,
+        true,
+        on_frame,
+    )
 }
 
 /// Clip duration from the MP4 container (`mvhd`), used by the host detail
-/// page's progress bar before the decoder reaches the final frame.
+/// page's progress bar before the decoder reaches the final frame. Reads only
+/// the MP4 box headers from disk instead of slurping the whole file.
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub fn duration_ms(path: &std::path::Path) -> Option<u64> {
-    use std::io::Cursor;
-    let bytes = std::fs::read(path).ok()?;
-    let reader = mp4::Mp4Reader::read_header(Cursor::new(&bytes), bytes.len() as u64).ok()?;
+    use std::fs::File;
+    use std::io::BufReader;
+    let file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let reader = mp4::Mp4Reader::read_header(BufReader::new(file), len).ok()?;
     let ms = reader.duration().as_millis() as u64;
     (ms > 0).then_some(ms)
 }
@@ -121,6 +193,16 @@ pub fn decode_stream_sized(
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+pub fn decode_stream_timed(
+    _path: &std::path::Path,
+    _max_w: u32,
+    _max_h: u32,
+    _on_frame: impl FnMut(Vec<u8>, u32, u32, u64, u64) -> bool,
+) -> bool {
+    false
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 pub fn duration_ms(_path: &std::path::Path) -> Option<u64> {
     None
 }
@@ -130,9 +212,13 @@ fn decode_frames(
     path: &std::path::Path,
     max_w: u32,
     max_h: u32,
-    mut on_frame: impl FnMut(Vec<u8>, u32, u32, u32) -> bool,
+    min_frame_ms: u64,
+    max_frames: usize,
+    report_source_timing: bool,
+    mut on_frame: impl FnMut(Vec<u8>, u32, u32, u64, u64) -> bool,
 ) -> bool {
-    use std::io::Cursor;
+    use std::fs::File;
+    use std::io::BufReader;
 
     use mp4::MediaType;
     use openh264::decoder::{Decoder, DecoderConfig, Flush};
@@ -141,10 +227,13 @@ fn decode_frames(
 
     use mp4_bitstream_converter::Mp4BitstreamConverter;
 
-    let Ok(bytes) = std::fs::read(path) else {
+    let Ok(file) = File::open(path) else {
         return false;
     };
-    let Ok(mut reader) = mp4::Mp4Reader::read_header(Cursor::new(&bytes), bytes.len() as u64) else {
+    let Ok(len) = file.metadata().map(|m| m.len()) else {
+        return false;
+    };
+    let Ok(mut reader) = mp4::Mp4Reader::read_header(BufReader::new(file), len) else {
         return false;
     };
     let Some((track_id, width, height, timescale)) = reader
@@ -186,14 +275,15 @@ fn decode_frames(
     let mut stopped = false;
     let mut push = |image: openh264::decoder::DecodedYUV<'_>,
                     pts_ms: u64,
+                    source_duration_ms: u64,
                     next_keep_ms: &mut u64,
                     full: &mut Vec<u8>,
                     kept: &mut usize|
      -> bool {
-        if pts_ms < *next_keep_ms || *kept >= MAX_FRAMES {
+        if pts_ms < *next_keep_ms || (max_frames > 0 && *kept >= max_frames) {
             return true;
         }
-        *next_keep_ms = pts_ms + FRAME_MS;
+        *next_keep_ms = pts_ms + min_frame_ms;
         let (w, h) = image.dimensions();
         if w == 0 || h == 0 {
             return false;
@@ -202,8 +292,13 @@ fn decode_frames(
         image.write_rgba8(full);
         let (tw, th) = fit_size(w as u32, h as u32, max_w, max_h);
         let rgba = scale_rgba(full, w as u32, h as u32, tw, th);
+        let reported_duration = if report_source_timing {
+            source_duration_ms.max(min_frame_ms)
+        } else {
+            min_frame_ms
+        };
         *kept += 1;
-        on_frame(rgba, tw, th, FRAME_MS as u32)
+        on_frame(rgba, tw, th, pts_ms, reported_duration)
     };
 
     for index in 1..=sample_count {
@@ -211,10 +306,18 @@ fn decode_frames(
             continue;
         };
         let pts_ms = sample.start_time.saturating_mul(1000) / timescale as u64;
+        let source_duration_ms = (u64::from(sample.duration) * 1000 / timescale as u64).max(1);
         converter.convert_packet(&sample.bytes, &mut packet);
         match decoder.decode(&packet) {
             Ok(Some(image)) => {
-                if !push(image, pts_ms, &mut next_keep_ms, &mut full, &mut kept) {
+                if !push(
+                    image,
+                    pts_ms,
+                    source_duration_ms,
+                    &mut next_keep_ms,
+                    &mut full,
+                    &mut kept,
+                ) {
                     stopped = true;
                     break;
                 }
@@ -222,20 +325,27 @@ fn decode_frames(
             Ok(None) => {}
             Err(error) => eprintln!("slot: intro video decode: {error}"),
         }
-        if kept >= MAX_FRAMES {
+        if max_frames > 0 && kept >= max_frames {
             break;
         }
     }
-    if !stopped && kept < MAX_FRAMES {
+    if !stopped && (max_frames == 0 || kept < max_frames) {
         if let Ok(rest) = decoder.flush_remaining() {
             let mut pts = next_keep_ms;
             for image in rest {
-                if !push(image, pts, &mut next_keep_ms, &mut full, &mut kept) {
+                if !push(
+                    image,
+                    pts,
+                    min_frame_ms,
+                    &mut next_keep_ms,
+                    &mut full,
+                    &mut kept,
+                ) {
                     stopped = true;
                     break;
                 }
-                pts += FRAME_MS;
-                if kept >= MAX_FRAMES {
+                pts += min_frame_ms;
+                if max_frames > 0 && kept >= max_frames {
                     break;
                 }
             }
@@ -314,5 +424,25 @@ mod tests {
         });
         assert!(ok, "no frame was emitted");
         assert_eq!(frames, 2, "the consumer could not stop the decoder");
+    }
+
+    #[test]
+    fn timed_stream_keeps_at_most_30_fps_and_exposes_source_timing() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/carousel.mp4");
+        let mut frames: Vec<(u64, u64)> = Vec::new();
+        let ok = super::decode_stream_timed(&path, 640, 360, |_rgba, width, height, pts_ms, duration_ms| {
+            assert!(width > 0 && height > 0);
+            frames.push((pts_ms, duration_ms));
+            true
+        });
+        assert!(ok, "no timed frame was emitted");
+        assert!(frames.len() >= 2);
+        assert!(frames[0].0 <= 33, "first timestamp was {}", frames[0].0);
+        assert!(
+            frames.windows(2).all(|pair| pair[1].0 - pair[0].0 >= 33),
+            "timed stream kept frames closer than 30 fps: {frames:?}"
+        );
+        assert!(frames.iter().all(|(_, duration)| *duration >= 33));
     }
 }

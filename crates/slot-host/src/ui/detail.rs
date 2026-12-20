@@ -14,8 +14,9 @@ use super::canvas::Canvas;
 use super::library::{
     format_duration, format_last_played, format_saved_ago, HostGame, HostLibrary,
 };
-use super::render::{self, RenderContext};
+use super::render::{self, RenderContext, HEIGHT, WIDTH};
 use super::text::TextRenderer;
+use super::HostSession;
 
 const TEXT: [u8; 4] = [244, 247, 251, 255];
 const MUTED: [u8; 4] = [156, 168, 185, 255];
@@ -33,6 +34,32 @@ pub const INTRO_SCROLL_STEP: usize = 3;
 /// 640x360 keeps 16:9 clips crisp at 1080p output without huge memory use.
 pub const VIDEO_MAX_W: u32 = 640;
 pub const VIDEO_MAX_H: u32 = 360;
+
+const VIDEO_CARD_X: f32 = 365.33;
+const VIDEO_CARD_Y: f32 = 158.67;
+const VIDEO_CARD_W: f32 = 506.67;
+const VIDEO_CARD_H: f32 = 285.33;
+const VIDEO_CARD_RADIUS: f32 = 18.67;
+// The video card's drop shadow extends 4 px left/right and 20 px down. The
+// intro card starts at y = 461.33 and paints over the bottom of that shadow,
+// so the cached overlay stops exactly at the intro card's top edge.
+const VIDEO_LAYER_X: f32 = VIDEO_CARD_X - 4.0;
+const VIDEO_LAYER_Y: f32 = 157.67;
+const VIDEO_LAYER_W: f32 = VIDEO_CARD_W + 8.0;
+const VIDEO_LAYER_H: f32 = 461.33 - VIDEO_LAYER_Y;
+
+/// Cropped transparent layer for the detail page's video card. The host loop
+/// keeps the rest of the page in a cached base texture and only refreshes this
+/// small texture while a clip is playing.
+pub struct DetailVideoLayer {
+    pub rgba: Vec<u8>,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub pixel_w: u32,
+    pub pixel_h: u32,
+}
 
 /// Snapshot handed to the host loop so it can manage the streaming decoder
 /// without reaching into `HostSession` internals.
@@ -160,8 +187,6 @@ impl DetailState {
     pub fn finish_video(&mut self, elapsed_ms: u64, total_ms: u64) {
         self.video_playing = false;
         self.video_ended = true;
-        // The decoder caps clips at 180 frames; always settle the progress bar
-        // at 100% when it reports Done, using the probed clip duration when known.
         let total = if total_ms > 0 { total_ms } else { elapsed_ms };
         self.video_total_ms = total;
         self.video_elapsed_ms = total;
@@ -203,14 +228,74 @@ pub fn draw_detail_body(
     detail: &DetailState,
     ctx: &RenderContext<'_>,
 ) {
+    draw_detail_body_inner(c, text, library, cover_cache, detail, ctx, true);
+}
+
+/// Draw the detail page without the video card; paired with the cropped video
+/// layer so GPU composition produces the same page without a full CPU redraw
+/// on every video frame.
+pub fn draw_detail_body_without_video(
+    c: &mut Canvas,
+    text: &mut TextRenderer,
+    library: &HostLibrary,
+    cover_cache: &mut HashMap<PathBuf, Option<DecodedImage>>,
+    detail: &DetailState,
+    ctx: &RenderContext<'_>,
+) {
+    draw_detail_body_inner(c, text, library, cover_cache, detail, ctx, false);
+}
+
+fn draw_detail_body_inner(
+    c: &mut Canvas,
+    text: &mut TextRenderer,
+    library: &HostLibrary,
+    cover_cache: &mut HashMap<PathBuf, Option<DecodedImage>>,
+    detail: &DetailState,
+    ctx: &RenderContext<'_>,
+    include_video: bool,
+) {
     draw_page_head(c, text);
     draw_cover(c, text, detail, cover_cache);
     draw_title_row(c, text, detail);
     draw_info_card(c, text, library, detail, ctx.now_secs);
-    draw_video_card(c, text, detail, cover_cache);
+    if include_video {
+        draw_video_card(c, text, detail, cover_cache);
+    }
     draw_launch_panel(c, text, detail, ctx.now_secs, library.utc_offset_min);
     draw_intro_card(c, text, detail);
     draw_detail_bottombar(c, text, detail);
+}
+
+/// Render only the video card as a transparent, cropped layer in logical
+/// 1280x720 coordinates for GPU composition over a cached detail-page base.
+pub(crate) fn render_video_layer(session: &mut HostSession) -> Option<DetailVideoLayer> {
+    let scale = session.scale();
+    let HostSession {
+        detail,
+        text,
+        cover_cache,
+        ..
+    } = session;
+    let detail = detail.as_ref()?;
+    let sx = (VIDEO_LAYER_X * scale).round() as u32;
+    let sy = (VIDEO_LAYER_Y * scale).round() as u32;
+    let pixel_w = (VIDEO_LAYER_W * scale).round() as u32;
+    let pixel_h = (VIDEO_LAYER_H * scale).round() as u32;
+    let mut layer =
+        Canvas::new_layer_region_scaled(WIDTH, HEIGHT, scale, sx, sy, pixel_w, pixel_h);
+    draw_video_card(&mut layer, text, detail, cover_cache);
+    let (backing_w, backing_h) = layer.backing_size();
+    // Keep the GPU quad on exact physical pixel boundaries so the cropped
+    // texture maps 1:1 without a sub-pixel bilinear blur.
+    Some(DetailVideoLayer {
+        rgba: layer.into_rgba(),
+        x: sx as f32 / scale,
+        y: sy as f32 / scale,
+        w: backing_w as f32 / scale,
+        h: backing_h as f32 / scale,
+        pixel_w: backing_w,
+        pixel_h: backing_h,
+    })
 }
 
 fn draw_page_head(c: &mut Canvas, text: &mut TextRenderer) {
@@ -409,7 +494,13 @@ fn draw_video_card(
     detail: &DetailState,
     cover_cache: &mut HashMap<PathBuf, Option<DecodedImage>>,
 ) {
-    let (x, y, w, h, radius) = (365.33, 158.67, 506.67, 285.33, 18.67);
+    let (x, y, w, h, radius) = (
+        VIDEO_CARD_X,
+        VIDEO_CARD_Y,
+        VIDEO_CARD_W,
+        VIDEO_CARD_H,
+        VIDEO_CARD_RADIUS,
+    );
     if !detail.video_available() {
         c.fill_rounded_rect(x, y, w, h, radius, [17, 24, 35, 210]);
         c.overlay_gradient_rounded(

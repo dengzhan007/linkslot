@@ -740,6 +740,56 @@ impl HostSession {
         render::render_menu_layer(self)
     }
 
+    /// Render the detail page without its video card; the host compositor
+    /// caches this as an opaque base texture under the small video-card layer.
+    pub fn render_detail_base(&mut self, ctx: &RenderContext<'_>) -> Vec<u8> {
+        self.last_minute = Some(ctx.now_secs / 60);
+        self.last_power = Some(ctx.external_power);
+        self.last_output_height = Some(ctx.output_height);
+        render::render_detail_base_rgba(self, ctx)
+    }
+
+    /// Render only the detail page's video card as a transparent cropped layer.
+    pub fn render_detail_video_layer(&mut self) -> Option<detail::DetailVideoLayer> {
+        detail::render_video_layer(self)
+    }
+
+    /// Stable cache key for the detail page base (everything except the video
+    /// card). Video playback progress/frame changes intentionally do not
+    /// invalidate it.
+    pub fn detail_base_key(
+        &self,
+        now_secs: u64,
+        external_power: bool,
+        output_height: u32,
+        target: &str,
+    ) -> Option<String> {
+        let detail = self.detail.as_ref()?;
+        let game = &detail.game;
+        let cover = game
+            .cover
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        Some(format!(
+            "{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}",
+            game.platform.action_name(),
+            game.stem,
+            game.title,
+            cover,
+            game.playtime_seconds,
+            game.last_played_at.unwrap_or(0),
+            detail.cursor,
+            detail.intro_scroll,
+            detail.quick_save_at,
+            now_secs / 60,
+            external_power,
+            output_height,
+            self.resolution.label(),
+            target
+        ))
+    }
+
     /// Pre-render the GPU layers used by the host-mode game launch / exit
     /// transitions for the currently selected game.
     pub fn transition_assets(
