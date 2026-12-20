@@ -375,6 +375,9 @@ pub const UNDO_GRACE_MS: Millis = 30_000;
 pub const LINK_LOST_MS: Millis = 2000;
 
 const PLAY_HOLD_MS: Millis = 500;
+/// Two SELECT+M presses within this window confirm switching a wireless GBA
+/// cart from mGBA to gpSP (which restarts the game from its battery save).
+const GPSP_CONFIRM_MS: Millis = 5_000;
 /// Long-pressing SELECT on the shelf enters or leaves folder browsing.
 const FOLDER_HOLD_MS: Millis = 1_000;
 /// The progress bar stays hidden for this long so a tap cannot flash it.
@@ -2784,6 +2787,12 @@ pub struct App {
     exit_hold_committed: bool,
     /// A restart was asked for in place: the session drops the old core once.
     restart_pending: bool,
+    /// First SELECT+M on an mGBA wireless cart arms this offer; a second press
+    /// inside [`GPSP_CONFIRM_MS`] switches the cart to gpSP and restarts it.
+    gpsp_offer: Option<(String, Millis)>,
+    /// After a gpSP switch restarts the core, reopen the link menu once the
+    /// fresh core is ready.
+    reopen_link_after_switch: bool,
     /// The replacement core must not restore the resume state written by the
     /// restart itself.  Unlike `restart_pending`, this stays set until the
     /// fresh core reports ready.
@@ -3954,6 +3963,8 @@ impl App {
             pending_game_menu: false,
             exit_hold_committed: false,
             restart_pending: false,
+            gpsp_offer: None,
+            reopen_link_after_switch: false,
             restart_clean: false,
             insert_after_eject: None,
             follow_ask: None,
@@ -26870,10 +26881,46 @@ impl App {
 
     pub fn on_core_restarted(&mut self) {
         self.restart_clean = false;
+        if std::mem::take(&mut self.reopen_link_after_switch)
+            && matches!(self.phase, Phase::Playing { .. })
+        {
+            self.open_game_menu();
+        }
     }
 
     pub fn on_restart_failed(&mut self) {
         self.restart_clean = false;
+        self.reopen_link_after_switch = false;
+        self.gpsp_offer = None;
+    }
+
+    /// Switch a wireless GBA cart from mGBA to gpSP in place: remember gpSP as
+    /// the cart's core, save, and let the session reopen the core.  gpSP cannot
+    /// load mGBA's in-memory resume state, so the game restarts from its battery
+    /// save; the link menu reopens when the new core is ready.
+    fn switch_wireless_cart_to_gpsp(&mut self, stem: &str) {
+        if !matches!(self.phase, Phase::Playing { .. }) || self.seated() != Some(stem) {
+            return;
+        }
+        let Some(cart) = self.seated().map(str::to_string) else {
+            return;
+        };
+        self.write_core_for(stem, Core::Gpsp);
+        self.utility = None;
+        self.close_game_menu();
+        self.flush_eject(&cart);
+        self.flush_playtime_now();
+        self.pending = None;
+        self.refusal = None;
+        self.refused_from = None;
+        self.restart_pending = true;
+        self.restart_clean = true;
+        self.reopen_link_after_switch = true;
+        self.gpsp_offer = None;
+        self.hud.toast(Toast::SwitchingGpsp, self.now());
+        crate::link_log::debug(format!(
+            "link: switching {stem:?} from mGBA to gpSP for wireless link; restarting from battery save"
+        ));
     }
 
     fn play_hold(&mut self) {
@@ -26964,6 +27011,8 @@ impl App {
         // its clean flag into the next cartridge.
         self.restart_clean = false;
         self.restart_pending = false;
+        self.gpsp_offer = None;
+        self.reopen_link_after_switch = false;
         // The old fallback-cover refresh is gone; the default label is baked
         // into the cart face and does not depend on the exit screenshot.
         // A link lives with its game.  Ejecting ends the session, host and
@@ -27939,7 +27988,36 @@ impl App {
                 .seated()
                 .is_some_and(|stem| self.link_mode(stem).0 == LinkKind::Wireless);
             if wireless {
-                self.hud.toast(Toast::NeedsGpsp, self.now());
+                let Some(stem) = self.seated().map(str::to_string) else {
+                    return;
+                };
+                let gpsp_ready = self.root.as_deref().is_some_and(|root| {
+                    Core::Gpsp.is_available(root)
+                        && self.auto_link(&stem).is_some_and(|(cart, _)| {
+                            link_carried(&cart.code, &cart.title)
+                        })
+                });
+                if !gpsp_ready {
+                    self.gpsp_offer = None;
+                    self.hud.toast(Toast::GpspMissing, self.now());
+                    return;
+                }
+                let now = self.now();
+                let confirmed = self
+                    .gpsp_offer
+                    .take()
+                    .is_some_and(|(offered, at)| {
+                        offered == stem && now.saturating_sub(at) <= GPSP_CONFIRM_MS
+                    });
+                if confirmed {
+                    self.switch_wireless_cart_to_gpsp(&stem);
+                } else {
+                    self.gpsp_offer = Some((stem, now));
+                    self.hud.toast(Toast::NeedsGpspConfirm, now);
+                    crate::link_log::debug(
+                        "link: mGBA cannot use the Wireless Adapter; waiting for a second SELECT+M to switch to gpSP",
+                    );
+                }
                 return;
             }
             self.link_hardware = LinkKind::Cable;
@@ -33764,13 +33842,20 @@ impl App {
     }
 
     fn write_core(&self, core: Core) {
-        let (Some(root), Some(cart)) = (
-            self.root.clone(),
-            self.shelf().carts.get(self.shelf().index),
-        ) else {
+        let stem = self
+            .seated()
+            .map(str::to_string)
+            .or_else(|| self.shelf().carts.get(self.shelf().index).map(|cart| cart.stem.clone()));
+        if let Some(stem) = stem {
+            self.write_core_for(&stem, core);
+        }
+    }
+
+    fn write_core_for(&self, stem: &str, core: Core) {
+        let Some(root) = self.root.clone() else {
             return;
         };
-        if let Err(e) = slot_store::write_selected_core(&root, &cart.stem, core) {
+        if let Err(e) = slot_store::write_selected_core(&root, stem, core) {
             eprintln!("slot: core: could not write selected_core.txt: {e}");
         }
     }

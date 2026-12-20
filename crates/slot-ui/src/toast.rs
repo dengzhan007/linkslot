@@ -104,10 +104,16 @@ pub enum Toast {
     LinkSyncing,
     /// 握手与存档同步都完成了，可以从同一帧开始玩。
     LinkReady,
+    /// mGBA 上遇到无线卡：提醒再按一次 SELECT+M 切换到 gpSP。
+    NeedsGpspConfirm,
+    /// 已确认切换 gpSP，正在保存并重启游戏。
+    SwitchingGpsp,
+    /// mGBA 上遇到无线卡，但本机没有安装 gpSP 扩展核心。
+    GpspMissing,
 }
 
 impl Toast {
-    const FIXED: [Toast; 61] = [
+    const FIXED: [Toast; 64] = [
         Toast::StateSaved,
         Toast::StateLoaded,
         Toast::NeedsGpsp,
@@ -169,6 +175,9 @@ impl Toast {
         Toast::LinkHandshakeJoin,
         Toast::LinkSyncing,
         Toast::LinkReady,
+        Toast::NeedsGpspConfirm,
+        Toast::SwitchingGpsp,
+        Toast::GpspMissing,
     ];
 
     pub fn all() -> Vec<Toast> {
@@ -202,6 +211,8 @@ impl Toast {
             | Toast::LinkReady => ToastTone::Success,
             // Something is wrong or cannot be done right now.
             Toast::NeedsGpsp
+            | Toast::NeedsGpspConfirm
+            | Toast::GpspMissing
             | Toast::NoLink
             | Toast::CoreNoLink
             | Toast::CoreMissing
@@ -264,6 +275,11 @@ impl Toast {
             Toast::ShotSaved => slot_i18n::t(lang, "device.toast.shot_saved"),
             Toast::ShotFailed => slot_i18n::t(lang, "device.toast.shot_failed"),
             Toast::NeedsGpsp => slot_i18n::t(lang, "device.toast.needs_gpsp"),
+            Toast::NeedsGpspConfirm => {
+                slot_i18n::t(lang, "device.toast.needs_gpsp_confirm")
+            }
+            Toast::SwitchingGpsp => slot_i18n::t(lang, "device.toast.switching_gpsp"),
+            Toast::GpspMissing => slot_i18n::t(lang, "device.toast.gpsp_missing"),
             Toast::NoLink => slot_i18n::t(lang, "device.toast.no_link"),
             Toast::CoreNoLink => slot_i18n::t(lang, "device.toast.core_no_link"),
             Toast::TransferUnsupported => {

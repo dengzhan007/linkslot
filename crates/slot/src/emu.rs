@@ -196,6 +196,9 @@ struct Shared {
     /// evidence of progress.
     link_rx: AtomicU64,
     link_tx: AtomicU64,
+    link_rx_packets: AtomicU64,
+    link_tx_packets: AtomicU64,
+    link_active: AtomicBool,
     peer_ended: AtomicBool,
     bios_mismatch: AtomicBool,
     /// The newest room roster a joiner received from the host, waiting for the
@@ -210,6 +213,11 @@ struct Shared {
     /// Log a video/state signature every two seconds: set when a two-machine
     /// link wants the lockstep watchdog on (arcade), never for solo play.
     link_probe: AtomicBool,
+    /// Whether state signatures may be sent and compared for this session.
+    /// Paired handhelds are two independent machines, and some cores (GPGX)
+    /// have non-deterministic savestates, so the probe alone must not turn
+    /// state-signature packets into resync triggers.
+    link_state_sig: AtomicBool,
     /// The latest save-state signature, and the cable frame it belongs to.
     /// Both ends number cable frames the same way, so the two can be compared.
     sig_frame: AtomicU64,
@@ -293,6 +301,9 @@ impl Shared {
             linked: AtomicU64::new(0),
             link_rx: AtomicU64::new(0),
             link_tx: AtomicU64::new(0),
+            link_rx_packets: AtomicU64::new(0),
+            link_tx_packets: AtomicU64::new(0),
+            link_active: AtomicBool::new(false),
             peer_ended: AtomicBool::new(false),
             bios_mismatch: AtomicBool::new(false),
             room_roster: Mutex::new(None),
@@ -300,6 +311,7 @@ impl Shared {
             hello_watch: linkplay::transport::hello_watch::HelloWatch::new(),
             driven: AtomicBool::new(false),
             link_probe: AtomicBool::new(false),
+            link_state_sig: AtomicBool::new(false),
             sig_frame: AtomicU64::new(0),
             sig_value: AtomicU64::new(0),
             locked: AtomicBool::new(false),
@@ -447,6 +459,17 @@ impl EmuHandle {
             self.shared.link_rx.load(Ordering::Relaxed),
             self.shared.link_tx.load(Ordering::Relaxed),
         )
+    }
+
+    /// Full netpacket counters (packets, bytes, active) for diagnostics.
+    pub fn link_stats(&self) -> slot_retro::LinkStats {
+        slot_retro::LinkStats {
+            rx_packets: self.shared.link_rx_packets.load(Ordering::Relaxed),
+            tx_packets: self.shared.link_tx_packets.load(Ordering::Relaxed),
+            rx_bytes: self.shared.link_rx.load(Ordering::Relaxed),
+            tx_bytes: self.shared.link_tx.load(Ordering::Relaxed),
+            active: self.shared.link_active.load(Ordering::Relaxed),
+        }
     }
 
     pub fn link_lost(&self) -> bool {
@@ -683,6 +706,12 @@ impl EmuHandle {
     /// diffed for a divergence.
     pub fn set_link_probe(&self, on: bool) {
         self.shared.link_probe.store(on, Ordering::Relaxed);
+    }
+
+    /// Allow or forbid state-signature packets for the active link.  Only
+    /// single-machine/arcade sessions with a deterministic core turn this on.
+    pub fn set_link_state_sig(&self, on: bool) {
+        self.shared.link_state_sig.store(on, Ordering::Relaxed);
     }
 
     pub fn locked(&self) -> bool {
@@ -1246,11 +1275,13 @@ impl Worker {
                     self.shared.link_resync.store(true, Ordering::Relaxed);
                 }
                 EngineFrame::Sig { at, peer } => {
-                    if let Some(ours) = sig_history.conflict(at, peer) {
-                        crate::link_log::warn(format!(
-                            "link: desync at frame {at}: ours={ours:016x} peer={peer:016x}"
-                        ));
-                        self.shared.link_resync.store(true, Ordering::Relaxed);
+                    if self.shared.link_state_sig.load(Ordering::Relaxed) {
+                        if let Some(ours) = sig_history.conflict(at, peer) {
+                            crate::link_log::warn(format!(
+                                "link: desync at frame {at}: ours={ours:016x} peer={peer:016x}"
+                            ));
+                            self.shared.link_resync.store(true, Ordering::Relaxed);
+                        }
                     }
                 }
                 EngineFrame::Control => {
@@ -1425,6 +1456,7 @@ impl Worker {
         // The last few state signatures we sent, so a peer's signature for the
         // same frame can be compared after it arrives.
         let mut sig_history = linkplay::session::sig::SigHistory::new();
+        let mut probe_bucket = u64::MAX;
         let mut ff = (0u32, 0u32, Duration::ZERO, Instant::now());
         let mut cheevos = cheevos.and_then(CheevoRuntime::new);
         while !self.shared.stop.load(Ordering::Relaxed) {
@@ -1606,9 +1638,18 @@ impl Worker {
             flush_outbound(&mut transport, &link);
             // Cached for the session's probe: two atomic stores a frame is
             // cheaper than the session asking through a channel.
-            let (link_rx, link_tx) = link.bytes();
-            self.shared.link_rx.store(link_rx, Ordering::Relaxed);
-            self.shared.link_tx.store(link_tx, Ordering::Relaxed);
+            let stats = link.stats();
+            self.shared.link_rx.store(stats.rx_bytes, Ordering::Relaxed);
+            self.shared.link_tx.store(stats.tx_bytes, Ordering::Relaxed);
+            self.shared
+                .link_rx_packets
+                .store(stats.rx_packets, Ordering::Relaxed);
+            self.shared
+                .link_tx_packets
+                .store(stats.tx_packets, Ordering::Relaxed);
+            self.shared
+                .link_active
+                .store(stats.active, Ordering::Relaxed);
 
             let speed = self.speed();
             self.shared.observed.store(speed as u8, Ordering::Release);
@@ -1974,24 +2015,12 @@ impl Worker {
                 // Sample on the shared frame counter, so two machines log the
                 // same number and their state signatures can be compared.  A
                 // room counts `linked`, a two-machine cable counts published
-                // frames; taking the larger covers both.
-                static PROBE_BUCKET: std::sync::atomic::AtomicU64 =
-                    std::sync::atomic::AtomicU64::new(u64::MAX);
-                // A live cable or room counts linked; solo play counts presents.
-                // Sampling on the shared counter is what makes two machines log
-                // the very same frame number.
-                let bucket = if linked_now != 0 {
-                    linked_now / 120
-                } else {
-                    published_now / 120
-                };
-                // Sample every frame for the first four seconds of a room, so a
-                // divergence can be pinned to the exact shared frame; afterwards
-                // sample twice a second.
-                let sample = linked_now <= 240
-                    || PROBE_BUCKET.swap(bucket, Ordering::Relaxed) != bucket;
-                let probing = std::env::var_os("SLOT_LINK_PROBE").is_some()
-                    || self.shared.link_probe.load(Ordering::Relaxed);
+                // frames; taking the larger covers both.  A netpacket link
+                // keeps `linked` at 0, so it is bucketed by `published_now`
+                // instead of being sampled every frame forever.
+                let sample = probe_sample_due(linked_now, published_now, &mut probe_bucket);
+                let probe_on = self.shared.link_probe.load(Ordering::Relaxed);
+                let probing = std::env::var_os("SLOT_LINK_PROBE").is_some() || probe_on;
                 if sample && probing {
                     let video = core.video_xrgb8888();
                     let mut sig = 0xcbf2_9ce4_8422_2325u64;
@@ -2013,24 +2042,38 @@ impl Worker {
                         Err(_) => None,
                     };
                     let shown = state_sig.map_or("err".to_string(), |s| format!("{s:016x}"));
+                    let stats = link.stats();
                     crate::link_log::debug(format!(
-                        "link: probe video={sig:016x} state={shown} epoch={} geom={:?} ptr={:x} bytes={video_bytes} linked={linked_now} published={published_now}",
+                        "link: probe video={sig:016x} state={shown} epoch={} geom={:?} ptr={:x} bytes={video_bytes} linked={linked_now} published={published_now} net_rx_packets={} net_tx_packets={} net_rx_bytes={} net_tx_bytes={} net_active={}",
                         core.video_epoch(),
                         core.video_geom(),
-                        core.video_ptr()
+                        core.video_ptr(),
+                        stats.rx_packets,
+                        stats.tx_packets,
+                        stats.rx_bytes,
+                        stats.tx_bytes,
+                        stats.active
                     ));
                     // A two-machine link swaps its state signature every two
                     // seconds so the two ends can catch a silent divergence.
-                    if let Some(state) = state_sig {
-                        if linked_now != 0 && linked_now % 120 == 0 {
-                            self.shared.sig_frame.store(linked_now, Ordering::Relaxed);
-                            self.shared.sig_value.store(state, Ordering::Relaxed);
-                            sig_history.record(linked_now, state);
-                            let packet = cable::sig_packet(linked_now, state);
-                            if let Some(engine) = cable.as_mut() {
-                                engine.send_control(&packet);
-                            } else if let Some(t) = transport.as_deref_mut() {
-                                t.send(NETPACKET_RELIABLE, &packet);
+                    // Only the session-enabled probe may do this, and only on
+                    // cores whose whole-machine state is deterministic: a
+                    // bare SLOT_LINK_PROBE env var stays log-only for paired
+                    // handhelds, and GPGX never sends state signatures.
+                    let state_sig_allowed =
+                        probe_on && self.shared.link_state_sig.load(Ordering::Relaxed);
+                    if state_sig_allowed {
+                        if let Some(state) = state_sig {
+                            if linked_now != 0 && linked_now % 120 == 0 {
+                                self.shared.sig_frame.store(linked_now, Ordering::Relaxed);
+                                self.shared.sig_value.store(state, Ordering::Relaxed);
+                                sig_history.record(linked_now, state);
+                                let packet = cable::sig_packet(linked_now, state);
+                                if let Some(engine) = cable.as_mut() {
+                                    engine.send_control(&packet);
+                                } else if let Some(t) = transport.as_deref_mut() {
+                                    t.send(NETPACKET_RELIABLE, &packet);
+                                }
                             }
                         }
                     }
@@ -2204,6 +2247,9 @@ impl Worker {
                 link.clear();
                 self.shared.link_rx.store(0, Ordering::Relaxed);
                 self.shared.link_tx.store(0, Ordering::Relaxed);
+                self.shared.link_rx_packets.store(0, Ordering::Relaxed);
+                self.shared.link_tx_packets.store(0, Ordering::Relaxed);
+                self.shared.link_active.store(false, Ordering::Relaxed);
                 core.start_link(client_id);
                 link.set_active(true);
                 *transport = Some(t);
@@ -2478,6 +2524,20 @@ impl Worker {
     fn speed(&self) -> Speed {
         Speed::from_u8(self.shared.speed.load(Ordering::Relaxed))
     }
+}
+
+/// Whether the probe should emit a sample this frame.  Rooms/cables sample
+/// every frame while `linked <= 240`; a netpacket link (`linked == 0`) is
+/// bucketed every 120 published frames so it cannot log once per frame.
+fn probe_sample_due(linked: u64, published: u64, last_bucket: &mut u64) -> bool {
+    let bucket = if linked != 0 {
+        linked / 120
+    } else {
+        published / 120
+    };
+    let changed = *last_bucket != bucket;
+    *last_bucket = bucket;
+    (linked != 0 && linked <= 240) || changed
 }
 
 fn flush_outbound(transport: &mut Option<Box<dyn LinkChannel>>, link: &Link) {
@@ -3026,6 +3086,41 @@ mod tests {
             [xy; INPUT_PORTS],
             "a direct-XY platform must keep X/Y on every port"
         );
+    }
+
+    #[test]
+    fn netpacket_probe_samples_are_bucketed_instead_of_every_frame() {
+        let mut bucket = u64::MAX;
+        assert!(probe_sample_due(0, 0, &mut bucket), "first frame logs once");
+        for published in 1..120 {
+            assert!(
+                !probe_sample_due(0, published, &mut bucket),
+                "netpacket linked=0 must not log every frame (published {published})"
+            );
+        }
+        assert!(
+            probe_sample_due(0, 120, &mut bucket),
+            "the next 120-frame bucket must log"
+        );
+        assert!(!probe_sample_due(0, 239, &mut bucket));
+        assert!(probe_sample_due(0, 240, &mut bucket));
+    }
+
+    #[test]
+    fn room_probe_still_samples_every_frame_during_the_early_window() {
+        let mut bucket = u64::MAX;
+        for linked in 1..=240 {
+            assert!(
+                probe_sample_due(linked, 1, &mut bucket),
+                "linked frame {linked} should be sampled for exact divergence"
+            );
+        }
+        let mut bucket = 2;
+        assert!(
+            !probe_sample_due(241, 1, &mut bucket),
+            "after the early window sampling returns to 120-frame buckets"
+        );
+        assert!(probe_sample_due(360, 1, &mut bucket));
     }
 }
 

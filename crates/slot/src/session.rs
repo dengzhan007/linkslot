@@ -142,6 +142,8 @@ pub struct Session {
     /// A requested in-place restart has dropped the old core and is waiting for
     /// the replacement to finish loading.
     restart_in_place: bool,
+    /// Next periodic netpacket traffic log for the attached netpacket link.
+    net_stats_at: Option<Instant>,
     driven: bool,
 }
 
@@ -203,6 +205,7 @@ impl Session {
             pulse: None,
             prefetch: Prefetch::default(),
             restart_in_place: false,
+            net_stats_at: None,
             driven: false,
         }
     }
@@ -1445,12 +1448,7 @@ impl Session {
         // desync check yet: at least record a video/state signature every two
         // seconds, so a divergence shows up in the two logs instead of a
         // silently different picture.
-        if let Some(emu) = &self.emu {
-            emu.set_link_probe(
-                self.app.link_active()
-                    && (self.app.arcade_link() || self.app.single_machine_link()),
-            );
-        }
+        self.refresh_link_probe();
         self.bridge_link(|app| app.update(dt));
         if let Some(emu) = &self.emu {
             emu.set_volume(self.app.output_volume());
@@ -2281,6 +2279,15 @@ impl Session {
     ///
     /// Runs before `sync_core`, because that is what drops the worker the
     /// socket would otherwise die with.
+    fn refresh_link_probe(&self) {
+        let probe = self.app.link_active()
+            && (self.app.arcade_link() || self.app.single_machine_link());
+        if let Some(emu) = &self.emu {
+            emu.set_link_probe(probe);
+            emu.set_link_state_sig(probe && self.app.core().supports_state_sig());
+        }
+    }
+
     fn sync_link(&mut self) {
         if !self.app.link_active() {
             // The app ended the session through one of its own exits (menu,
@@ -2369,6 +2376,7 @@ impl Session {
             // The status page's "waiting for game data" / "connected" line,
             // and the cross-version record's evidence.
             self.poll_cross_probe();
+            self.poll_netpacket_stats(Instant::now());
             // A Famicom/SFC/MD pair cannot step until each end has the other's
             // hello. If it never arrives (it can be eaten while the peer is
             // still in the session window) retry the attach instead of
@@ -2546,6 +2554,36 @@ impl Session {
 
     /// Feed the status page and the verdict record.  Netpacket links only: the
     /// lockstep cable has its own counters and never crosses versions.
+    /// Periodic evidence that gpSP's netpacket link is alive even though the
+    /// session's shared-frame counter stays at zero: packet/byte totals in
+    /// both directions and whether the core still holds the link open.
+    fn poll_netpacket_stats(&mut self, now: Instant) {
+        if self.cable_link() {
+            self.net_stats_at = None;
+            return;
+        }
+        if self
+            .net_stats_at
+            .is_some_and(|at| now.duration_since(at) < Duration::from_secs(2))
+        {
+            return;
+        }
+        let Some(emu) = &self.emu else {
+            return;
+        };
+        self.net_stats_at = Some(now);
+        let stats = emu.link_stats();
+        crate::link_log::debug(format!(
+            "link: netpacket rx_packets={} tx_packets={} rx_bytes={} tx_bytes={} active={} peer_alive={}",
+            stats.rx_packets,
+            stats.tx_packets,
+            stats.rx_bytes,
+            stats.tx_bytes,
+            stats.active,
+            !emu.peer_ended() && !emu.link_lost()
+        ));
+    }
+
     fn poll_cross_probe(&mut self) {
         if self.cable_link() {
             return;
@@ -3355,12 +3393,20 @@ impl Session {
             },
             crate::rom_id::digest_hex(&game.rom)
         ));
+        if !cable {
+            self.net_stats_at = None;
+            // The host logs this line when its pause lifts; gpSP's joiner
+            // attaches while its own menu pause is still held, so record the
+            // same attached state explicitly for log comparisons.
+            crate::link_log::debug("link: core running attached=true paired=true handshake=false");
+        }
     }
 
     /// Close the cable, keep the session.
     fn detach_link(&mut self, tell_peer: bool) {
         self.app.clear_link_waiting();
         self.finish_cross();
+        self.net_stats_at = None;
         if self.link_session.link_attached {
             if let Some(emu) = &self.emu {
                 use linkplay::session::wire_ops::DetachWire;

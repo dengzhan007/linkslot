@@ -13,6 +13,6 @@ pub use ffi::{
     NETPACKET_UNRELIABLE, NETPACKET_UNSEQUENCED,
 };
 pub use libretro::LibretroCore;
-pub use link::{Link, LinkChannel, LoopbackLink};
+pub use link::{Link, LinkChannel, LinkStats, LoopbackLink};
 pub use mock::MockCore;
 pub use rumble::Rumble;

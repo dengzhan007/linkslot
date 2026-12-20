@@ -23,6 +23,18 @@ struct LinkState {
     /// other evidence), so they are cumulative rather than queue lengths.
     in_bytes: AtomicU64,
     out_bytes: AtomicU64,
+    in_packets: AtomicU64,
+    out_packets: AtomicU64,
+}
+
+/// Cumulative netpacket traffic on one [`Link`].
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct LinkStats {
+    pub rx_packets: u64,
+    pub tx_packets: u64,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub active: bool,
 }
 
 fn lock(queue: &Mutex<VecDeque<Vec<u8>>>) -> MutexGuard<'_, VecDeque<Vec<u8>>> {
@@ -34,6 +46,7 @@ impl Link {
         self.0
             .in_bytes
             .fetch_add(packet.len() as u64, Ordering::Relaxed);
+        self.0.in_packets.fetch_add(1, Ordering::Relaxed);
         lock(&self.0.inbound).push_back(packet);
     }
 
@@ -45,6 +58,7 @@ impl Link {
         self.0
             .out_bytes
             .fetch_add(packet.len() as u64, Ordering::Relaxed);
+        self.0.out_packets.fetch_add(1, Ordering::Relaxed);
         lock(&self.0.outbound).push_back(packet);
     }
 
@@ -60,9 +74,22 @@ impl Link {
         )
     }
 
+    /// Packet and byte totals plus whether the core still holds this link open.
+    pub fn stats(&self) -> LinkStats {
+        LinkStats {
+            rx_packets: self.0.in_packets.load(Ordering::Relaxed),
+            tx_packets: self.0.out_packets.load(Ordering::Relaxed),
+            rx_bytes: self.0.in_bytes.load(Ordering::Relaxed),
+            tx_bytes: self.0.out_bytes.load(Ordering::Relaxed),
+            active: self.is_active(),
+        }
+    }
+
     pub fn reset_bytes(&self) {
         self.0.in_bytes.store(0, Ordering::Relaxed);
         self.0.out_bytes.store(0, Ordering::Relaxed);
+        self.0.in_packets.store(0, Ordering::Relaxed);
+        self.0.out_packets.store(0, Ordering::Relaxed);
     }
 
     pub fn is_active(&self) -> bool {
@@ -184,6 +211,16 @@ mod tests {
         link.push_inbound(b"abc".to_vec());
         link.push_outbound(b"de".to_vec());
         assert_eq!(link.bytes(), (3, 2));
+        let stats = link.stats();
+        assert_eq!(
+            (stats.rx_packets, stats.tx_packets),
+            (1, 1),
+            "packet counts must follow the packets pushed"
+        );
+        assert_eq!(
+            (stats.rx_bytes, stats.tx_bytes, stats.active),
+            (3, 2, true)
+        );
 
         let _ = link.take_inbound();
         let _ = link.take_outbound();
@@ -192,8 +229,18 @@ mod tests {
             (3, 2),
             "draining the queues is not the same as the games never talking"
         );
+        assert_eq!(
+            (link.stats().rx_packets, link.stats().tx_packets),
+            (1, 1)
+        );
 
         link.clear();
         assert_eq!(link.bytes(), (0, 0), "a new session starts from zero");
+        let cleared = link.stats();
+        assert_eq!(
+            (cleared.rx_packets, cleared.tx_packets),
+            (0, 0),
+            "packet counters must clear with the byte counters"
+        );
     }
 }

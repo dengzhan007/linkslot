@@ -6,6 +6,8 @@ use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+
+static PROBE_ENV_LOCK: Mutex<()> = Mutex::new(());
 use std::time::{Duration, Instant};
 
 use slot::audio::Ring;
@@ -124,7 +126,76 @@ impl RetroCore for SeenCore {
     }
 }
 
-fn spawn(core: SeenCore) -> EmuHandle {
+struct TaggedCore {
+    inner: MockCore,
+    tag: u8,
+}
+
+impl TaggedCore {
+    fn new(tag: u8) -> Self {
+        Self {
+            inner: MockCore::new(),
+            tag,
+        }
+    }
+}
+
+impl RetroCore for TaggedCore {
+    fn load(&mut self, rom: &Path) -> Result<(), CoreError> {
+        self.inner.load(rom)
+    }
+
+    fn run_frame(&mut self, input: ButtonMask) {
+        self.inner.run_frame(input);
+    }
+
+    fn run_frame_pads(&mut self, pads: [ButtonMask; 4]) {
+        self.inner.run_frame_pads(pads);
+    }
+
+    fn video_xrgb8888(&self) -> &[u8] {
+        self.inner.video_xrgb8888()
+    }
+
+    fn take_audio(&mut self) -> Vec<i16> {
+        self.inner.take_audio()
+    }
+
+    fn serialize(&mut self) -> Result<Vec<u8>, CoreError> {
+        let mut state = self.inner.serialize()?;
+        // A core whose whole-machine savestate contains one end-specific byte
+        // that does not affect emulation (the GPGX failure mode).
+        state.push(self.tag);
+        Ok(state)
+    }
+
+    fn unserialize(&mut self, data: &[u8]) -> Result<(), CoreError> {
+        let state = data
+            .len()
+            .checked_sub(1)
+            .map(|len| &data[..len])
+            .ok_or_else(|| CoreError::State("tagged state missing its tag byte".into()))?;
+        self.inner.unserialize(state)
+    }
+
+    fn save_ram(&self) -> Option<Vec<u8>> {
+        self.inner.save_ram()
+    }
+
+    fn load_save_ram(&mut self, data: &[u8]) -> Result<(), CoreError> {
+        self.inner.load_save_ram(data)
+    }
+
+    fn av_info(&self) -> AvInfo {
+        self.inner.av_info()
+    }
+
+    fn frame_size(&self) -> (u32, u32) {
+        self.inner.frame_size()
+    }
+}
+
+fn spawn<C: RetroCore + 'static>(core: C) -> EmuHandle {
     let emu = EmuHandle::spawn(
         Box::new(core),
         std::path::PathBuf::from("mock"),
@@ -280,6 +351,99 @@ fn a_mismatched_single_machine_state_never_reaches_the_joiner_core() {
     );
     assert_eq!(host_state_loads.load(Ordering::SeqCst), 0);
     assert_eq!(host_ram_loads.load(Ordering::SeqCst), 0);
+    host.end_link();
+    join.end_link();
+}
+
+/// Regression for GBC《口袋妖怪 水晶》: `SLOT_LINK_PROBE=1` is a log-only
+/// diagnostic and must not make a paired handheld compare whole-machine
+/// savestates or raise `link_resync`.
+#[test]
+fn a_paired_handheld_under_env_probe_never_resyncs_on_state_bytes() {
+    let _guard = PROBE_ENV_LOCK.lock().unwrap();
+    let previous = std::env::var_os("SLOT_LINK_PROBE");
+    // SAFETY: guarded by PROBE_ENV_LOCK for this test binary; no other thread
+    // reads the probe env var in this test.
+    unsafe {
+        std::env::set_var("SLOT_LINK_PROBE", "1");
+    }
+    let wire = Arc::new(Mutex::new(Wire::default()));
+    let host = spawn(TaggedCore::new(0));
+    let join = spawn(TaggedCore::new(1));
+    host.begin_cable(
+        0,
+        Box::new(End {
+            wire: wire.clone(),
+            host: true,
+        }),
+        Pairing::PairedGba,
+    );
+    join.begin_cable(
+        1,
+        Box::new(End {
+            wire: wire.clone(),
+            host: false,
+        }),
+        Pairing::PairedGba,
+    );
+    host.set_speed(Speed::Normal);
+    join.set_speed(Speed::Normal);
+    wait_for("a paired link past the first signature frame", || {
+        host.linked_frames() >= 260 && join.linked_frames() >= 260
+    });
+    assert!(
+        !host.take_link_resync() && !join.take_link_resync(),
+        "SLOT_LINK_PROBE made a paired handheld treat state-byte differences as desync"
+    );
+    host.end_link();
+    join.end_link();
+    // SAFETY: same guard as above; restore the caller's environment.
+    unsafe {
+        match previous {
+            Some(value) => std::env::set_var("SLOT_LINK_PROBE", value),
+            None => std::env::remove_var("SLOT_LINK_PROBE"),
+        }
+    }
+}
+
+/// Regression for MD/GPGX: a single-machine session with state signatures
+/// disabled (the GPGX policy) keeps lockstep/video checks but never sends or
+/// compares whole-machine state signatures, so differing savestate bytes do
+/// not trigger a resync.
+#[test]
+fn a_single_machine_without_state_sig_permission_ignores_state_byte_differences() {
+    let wire = Arc::new(Mutex::new(Wire::default()));
+    let host = spawn(TaggedCore::new(0));
+    let join = spawn(TaggedCore::new(1));
+    host.set_link_probe(true);
+    host.set_link_state_sig(false);
+    join.set_link_probe(true);
+    join.set_link_state_sig(false);
+    host.begin_cable(
+        0,
+        Box::new(End {
+            wire: wire.clone(),
+            host: true,
+        }),
+        single(5, 6, [7u8; 32]),
+    );
+    join.begin_cable(
+        1,
+        Box::new(End {
+            wire: wire.clone(),
+            host: false,
+        }),
+        single(5, 6, [7u8; 32]),
+    );
+    host.set_speed(Speed::Normal);
+    join.set_speed(Speed::Normal);
+    wait_for("a single-machine link past the first signature frame", || {
+        host.linked_frames() >= 260 && join.linked_frames() >= 260
+    });
+    assert!(
+        !host.take_link_resync() && !join.take_link_resync(),
+        "a session with state signatures disabled must not resync on savestate bytes"
+    );
     host.end_link();
     join.end_link();
 }

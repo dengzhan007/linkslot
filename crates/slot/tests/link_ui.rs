@@ -1599,19 +1599,76 @@ fn armgba_refuses_mario_kart_until_it_is_in_the_carried_list() {
 }
 
 #[test]
-fn a_wireless_adapter_cart_on_mgba_still_says_to_switch_to_gpsp() {
+fn a_wireless_adapter_cart_on_mgba_offers_a_confirmed_gpsp_switch() {
     let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
     common::write_retail_header(&d, "Emerald", "POKEMON EMER", "BPEE");
     let mut app = seated_on(&d, Core::Mgba);
     app.apply(Action::GameMenu);
     assert!(
         !app.game_menu_open(),
-        "mGBA offered a cable to a cart that talks to the Wireless Adapter"
+        "the first SELECT+M must not silently restart the game"
     );
     assert_eq!(
         app.toast(),
-        Some(Toast::NeedsGpsp),
-        "a cart gpSP can carry was told there is no link support for it"
+        Some(Toast::NeedsGpspConfirm),
+        "the user was not told how to confirm the gpSP switch"
+    );
+    app.apply(Action::GameMenu);
+    assert_eq!(
+        app.toast(),
+        Some(Toast::SwitchingGpsp),
+        "the confirmed switch did not start"
+    );
+    assert_eq!(
+        slot_store::core_for(d.path(), "Emerald"),
+        Core::Gpsp,
+        "the cart's selected core was not saved as gpSP"
+    );
+    assert!(
+        app.take_restart_pending(),
+        "the app did not ask the session to restart the cart on gpSP"
+    );
+    // The session drops the old mGBA core and reopens the cart with gpSP;
+    // once it reports ready, the link menu reopens instead of leaving a dead end.
+    app.set_core(Core::Gpsp);
+    app.on_core_restarted();
+    assert_eq!(
+        app.game_menu(),
+        Some(GameMenu::Pick(LinkRow::Host)),
+        "the link menu did not reopen after switching to gpSP"
+    );
+    assert!(
+        app.game_can_link(),
+        "gpSP still did not announce the wireless cart as linkable"
+    );
+}
+
+#[test]
+fn a_wireless_adapter_cart_on_mgba_without_gpsp_says_to_install_it() {
+    let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
+    common::write_retail_header(&d, "Emerald", "POKEMON EMER", "BPEE");
+    let gpsp = d
+        .path()
+        .join(slot::root::SYSTEM_CORES)
+        .join("gpsp")
+        .join(format!(
+            "gpsp_libretro.{}",
+            std::env::consts::DLL_EXTENSION
+        ));
+    std::fs::remove_file(&gpsp).expect("remove fake gpSP core");
+    assert!(!Core::Gpsp.is_available(d.path()));
+    let mut app = seated_on(&d, Core::Mgba);
+    app.apply(Action::GameMenu);
+    assert!(!app.game_menu_open());
+    assert_eq!(
+        app.toast(),
+        Some(Toast::GpspMissing),
+        "a missing gpSP pack was not explained"
+    );
+    app.apply(Action::GameMenu);
+    assert!(
+        !app.take_restart_pending(),
+        "without gpSP installed the cart must not be restarted"
     );
 }
 
