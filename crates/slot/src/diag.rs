@@ -112,3 +112,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 }
+
+/// Route LinkPlay's transport diagnostics into linkSlot's card log. Call once
+/// at process startup (the link transport otherwise falls back to stderr-only
+/// warnings and drops debug lines).
+pub fn install_linkplay_logging() {
+    crate::link_log::install();
+    // The cross-version link trust file records the running frontend's build;
+    // LinkPlay must compare against this app version, not its own crate one.
+    linkplay::sync::trust::set_app_version(env!("CARGO_PKG_VERSION"));
+}

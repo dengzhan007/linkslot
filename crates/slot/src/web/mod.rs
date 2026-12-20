@@ -23,7 +23,7 @@ mod arcade_zip;
 mod assets;
 mod files;
 mod gbastation;
-mod http;
+pub(crate) mod http;
 mod i18n;
 mod led;
 mod link_trust;
@@ -31,6 +31,7 @@ mod logs;
 mod masks;
 mod backdrops;
 mod bezels;
+mod bgm;
 mod boot_intro;
 mod sfx;
 mod mod_docs;
@@ -61,6 +62,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use http::{Method, Request, Response};
+pub(crate) use bgm::BgmRequest;
 
 /// First port tried by [`WebServer::start`].
 pub const PORT_START: u16 = 8080;
@@ -77,10 +79,17 @@ const IO_TIMEOUT: Duration = Duration::from_secs(10);
 /// frontend draws it at, which differs per panel.
 pub const DEFAULT_CANVAS: (u32, u32) = (720, 480);
 
+/// Cached `/api/roms` answer: `(generation, language, built_at, json)`.
+type LibraryCacheEntry = (u64, slot_i18n::Language, Instant, Vec<u8>);
+
 /// State shared by the listener and every connection thread.
 pub(crate) struct Shared {
     pub(crate) root: PathBuf,
     pub(crate) writable: AtomicBool,
+    /// Opt-in developer mode: lifts the Web file browser's Config/System and
+    /// symlink/root protections. Booted from the card's saved setting and kept
+    /// live in sync with the handheld menu by [`WebServer::set_developer_mode`].
+    developer_mode: AtomicBool,
     /// True while a web-triggered linkSlot sync is running.  The device UI
     /// reads this so it cannot start a game in the middle of a sync.
     pub(crate) busy: Arc<AtomicBool>,
@@ -115,8 +124,8 @@ pub(crate) struct Shared {
     /// Bumped whenever the Web page changes the library, so the browser's
     /// game list can be reused instead of rescanning the card per request.
     pub(crate) library_generation: Arc<AtomicU64>,
-    /// `(generation, language, built_at, json)` of the last `/api/roms` answer.
-    pub(crate) library_cache: Mutex<Option<(u64, slot_i18n::Language, Instant, Vec<u8>)>>,
+    /// Last `/api/roms` answer, keyed by library generation and language.
+    pub(crate) library_cache: Mutex<Option<LibraryCacheEntry>>,
     /// `(built_at, network json)`: the Wi-Fi probe forks a script, so page
     /// polls must not reach it every time.
     pub(crate) network_cache: Mutex<Option<(Instant, serde_json::Value)>>,
@@ -127,6 +136,9 @@ pub(crate) struct Shared {
     /// frame so the live `Power`/`SlotState` stay authoritative instead of two
     /// writers racing over `slot.state`.
     pub(crate) clock_request: Mutex<Option<(i64, i16)>>,
+    /// Live background-music switches from `POST /api/bgm/settings`; the app
+    /// applies them to its authoritative `SlotState` on the next frame.
+    pub(crate) bgm_request: Mutex<Option<bgm::BgmRequest>>,
     /// The canvas the frontend draws on (720×480 / 640×480 / 720×720).  A mask
     /// is authored at exactly this size, so the editor and the upload check
     /// both need it.
@@ -137,9 +149,11 @@ impl Shared {
     fn new(root: PathBuf, ip: &str, port: u16, canvas: (u32, u32)) -> Arc<Shared> {
         let upload_limit = settings::upload_bytes(&root);
         let wp_effects = settings::wallpaper_effects(&root);
+        let developer_mode = crate::linkcfg::read_developer_mode(&root);
         Arc::new(Shared {
             root,
             writable: AtomicBool::new(true),
+            developer_mode: AtomicBool::new(developer_mode),
             busy: Arc::new(AtomicBool::new(false)),
             library_changed: Arc::new(AtomicBool::new(false)),
             stop: AtomicBool::new(false),
@@ -168,12 +182,21 @@ impl Shared {
             network_cache: Mutex::new(None),
             storage_cache: Mutex::new(None),
             clock_request: Mutex::new(None),
+            bgm_request: Mutex::new(None),
             canvas,
         })
     }
 
     pub(crate) fn writable(&self) -> bool {
         self.writable.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn developer_mode(&self) -> bool {
+        self.developer_mode.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_developer_mode(&self, enabled: bool) {
+        self.developer_mode.store(enabled, Ordering::Relaxed);
     }
 
     pub(crate) fn touch_library_changed(&self) {
@@ -200,6 +223,13 @@ impl Shared {
 
     pub(crate) fn set_upload_limit(&self, bytes: usize) {
         self.upload_limit.store(bytes, Ordering::Relaxed);
+    }
+
+    pub(crate) fn take_bgm_request(&self) -> Option<BgmRequest> {
+        self.bgm_request
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take()
     }
 
     pub(crate) fn wallpaper_effects(&self) -> settings::WallpaperEffects {
@@ -296,6 +326,7 @@ impl WebServer {
             .local_addr()
             .map_err(|error| format!("无法读取 Web 监听端口：{error}"))?
             .port();
+        crate::upgrade::cleanup_stale_temps(&root);
         let shared = Shared::new(root, &ip, port, canvas);
         let accept_shared = shared.clone();
         let accept = std::thread::Builder::new()
@@ -320,6 +351,11 @@ impl WebServer {
     /// Pause/resume all mutating endpoints (game or sync running).
     pub fn set_writable(&self, writable: bool) {
         self.shared.writable.store(writable, Ordering::Relaxed);
+    }
+
+    /// Apply a handheld developer-mode toggle to an already running server.
+    pub fn set_developer_mode(&self, enabled: bool) {
+        self.shared.set_developer_mode(enabled);
     }
 
     /// True while the accept thread is alive and [`WebServer::stop`] was not
@@ -374,6 +410,10 @@ impl WebServer {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .take()
+    }
+
+    pub(crate) fn take_bgm_request(&self) -> Option<BgmRequest> {
+        self.shared.take_bgm_request()
     }
 
     /// Stop accepting connections and join the accept thread.  Idempotent.
@@ -442,12 +482,20 @@ fn serve_connection(mut stream: std::net::TcpStream, shared: &Arc<Shared>) {
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_nodelay(true);
-    // 请求体上限取"用户设置"与"扩展包安装需要"的较大者：FBNeo 的平台包有
-    // 80 MB 级，而上传大小默认 32 MB。放宽的只有**读进内存**这一步；每个
-    // handler 仍按 `shared.upload_limit()` 自己拒绝超限请求（`/api/packs/install`
-    // 用的是 `http::PACK_BODY_BYTES`），所以别处的语义没有变。
+    // Ordinary whole-body requests keep the in-memory ceiling. Only the
+    // upgrade route streams to card storage, where it may use up to 512 MiB
+    // (still bounded by the user's upload limit). Each handler continues to
+    // enforce its own limit too.
     let body_limit = shared.upload_limit().max(http::PACK_BODY_BYTES);
-    match http::read_request_with_limit(&mut stream, body_limit) {
+    let upgrade_limit = shared.upload_limit().min(crate::upgrade::MAX_ZIP_BYTES);
+    let upgrade_dir = crate::upgrade::upgrade_dir(&shared.root);
+    match http::read_request_with_spool(
+        &mut stream,
+        body_limit,
+        upgrade_limit,
+        "/api/upgrade",
+        &upgrade_dir,
+    ) {
         Ok(request) => {
             let head_only = request.method == Method::Head;
             let response = route(shared, &request);
@@ -528,6 +576,7 @@ mod test_support {
             query: query.to_string(),
             headers: Default::default(),
             body: Vec::new(),
+            body_file: None,
         }
     }
 

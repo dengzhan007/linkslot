@@ -6,6 +6,7 @@ mod draw;
 mod fbdev;
 mod fbo;
 mod four_pass;
+mod glow;
 mod gl;
 mod grade;
 #[cfg(target_os = "macos")]

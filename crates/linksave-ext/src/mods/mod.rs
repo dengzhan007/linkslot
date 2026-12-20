@@ -153,10 +153,10 @@ impl ManualSummary {
         }
         if self.detail.trim().is_empty() {
             self.detail = match self.status {
-                ManualStatus::Ok => "手动 mod 执行完成".to_string(),
-                ManualStatus::Noop => "没有启用的手动 mod 动作".to_string(),
+                ManualStatus::Ok => "手动插件执行完成".to_string(),
+                ManualStatus::Noop => "没有启用的手动插件动作".to_string(),
                 ManualStatus::Choice => "需要用户选择".to_string(),
-                ManualStatus::Error => "手动 mod 执行失败".to_string(),
+                ManualStatus::Error => "手动插件执行失败".to_string(),
             };
         }
         if self.status == ManualStatus::Ok && self.error != ErrorKind::None {
@@ -291,12 +291,12 @@ pub fn load_mod_set(root: &Path, config: &Config, rep: &mut Reporter) -> ModSet 
                 if let Some(error) = &entry.error {
                     // An invalid action is reported here too, but its siblings
                     // may still be valid and should run.
-                    rep.warn(format!("mod {} 有无效内容：{error}", entry.id));
+                    rep.warn(format!("插件 {} 有无效内容：{error}", entry.id));
                 }
                 let detail = match slot_mods::read_mod(root, &entry.id) {
                     Ok(detail) => detail,
                     Err(error) => {
-                        rep.warn(format!("无法读取 mod {}：{error}", entry.id));
+                        rep.warn(format!("无法读取插件 {}：{error}", entry.id));
                         continue;
                     }
                 };
@@ -306,14 +306,14 @@ pub fn load_mod_set(root: &Path, config: &Config, rep: &mut Reporter) -> ModSet 
                     }
                     let Some(timing) = action.timing else {
                         rep.warn(format!(
-                            "mod {}/动作 {} 已跳过：timing 无效",
+                            "插件 {}/动作 {} 已跳过：timing 无效",
                             entry.id, action.id
                         ));
                         continue;
                     };
                     if let Some(error) = &action.error {
                         rep.warn(format!(
-                            "mod {}/动作 {} 已跳过：{error}",
+                            "插件 {}/动作 {} 已跳过：{error}",
                             entry.id, action.id
                         ));
                         continue;
@@ -322,7 +322,7 @@ pub fn load_mod_set(root: &Path, config: &Config, rep: &mut Reporter) -> ModSet 
                         Ok(detail) => detail,
                         Err(error) => {
                             rep.warn(format!(
-                                "无法读取 mod {}/动作 {}：{error}",
+                                "无法读取插件 {}/动作 {}：{error}",
                                 entry.id, action.id
                             ));
                             continue;
@@ -330,7 +330,7 @@ pub fn load_mod_set(root: &Path, config: &Config, rep: &mut Reporter) -> ModSet 
                     };
                     if let Some(error) = &action_detail.entry.error {
                         rep.warn(format!(
-                            "mod {}/动作 {} 已跳过：{error}",
+                            "插件 {}/动作 {} 已跳过：{error}",
                             entry.id, action.id
                         ));
                         continue;
@@ -348,7 +348,7 @@ pub fn load_mod_set(root: &Path, config: &Config, rep: &mut Reporter) -> ModSet 
                 }
             }
         }
-        Err(error) => rep.warn(format!("无法读取 mods 目录：{error}")),
+        Err(error) => rep.warn(format!("无法读取插件目录：{error}")),
     }
     // The mod's own priority comes first, then the action's: a lower `order`
     // runs (and wins) earlier, and the device's mod list shows the same queue.
@@ -396,7 +396,7 @@ fn load_remote_profiles(_root: &Path, config: &Config, rep: &mut Reporter) -> Ve
             Ok(endpoint) => endpoint,
             Err(error) => {
                 rep.warn(format!(
-                    "同步方式「{}」的地址无效，远程 mods API 已跳过：{}",
+                    "同步方式「{}」的地址无效，远程插件 API 已跳过：{}",
                     storage.id,
                     error.message()
                 ));
@@ -431,7 +431,7 @@ pub fn run_hooks(set: &ModSet, ctx: &HookContext<'_>, rep: &mut Reporter) -> Hoo
             continue;
         }
         if start.elapsed() >= TOTAL_HOOK_BUDGET {
-            rep.warn("mods 总执行时间超过 30 秒，剩余动作已跳过");
+            rep.warn("插件总执行时间超过 30 秒，剩余动作已跳过");
             break;
         }
         report.ran += 1;
@@ -440,14 +440,14 @@ pub fn run_hooks(set: &ModSet, ctx: &HookContext<'_>, rep: &mut Reporter) -> Hoo
             Ok(runtime::ScriptEnd::Choice(_)) => {
                 report.failed += 1;
                 rep.warn(format!(
-                    "mod {}/动作 {} 在后台同步中请求了用户选择，已跳过",
+                    "插件 {}/动作 {} 在后台同步中请求了用户选择，已跳过",
                     loaded.mod_id, loaded.action_id
                 ));
             }
             Err(error) => {
                 report.failed += 1;
                 rep.warn(format!(
-                    "mod {}/动作 {} 在 {} 执行失败：{}",
+                    "插件 {}/动作 {} 在 {} 执行失败：{}",
                     loaded.mod_id,
                     loaded.action_id,
                     ctx.timing.label(),
@@ -504,13 +504,13 @@ pub fn run_boot(
         Ok(runtime::ScriptEnd::Choice(_)) => {
             report.failed = 1;
             rep.warn(format!(
-                "mod {mod_id}/动作 {action_id} 在开机后执行中请求了用户选择，已跳过"
+                "插件 {mod_id}/动作 {action_id} 在开机后执行中请求了用户选择，已跳过"
             ));
         }
         Err(error) => {
             report.failed = 1;
             rep.warn(format!(
-                "mod {mod_id}/动作 {action_id} 在开机后执行失败：{error}"
+                "插件 {mod_id}/动作 {action_id} 在开机后执行失败：{error}"
             ));
         }
     }
@@ -562,7 +562,7 @@ fn run_manual_hooks(
     let Some(loaded) = queue.next() else {
         if mod_id.is_some() || action_id.is_some() {
             rep.warn(format!(
-                "没有找到已启用的手动动作：mod={mod_id:?} action={action_id:?}"
+                "没有找到已启用的手动动作：插件 {mod_id:?}，动作 {action_id:?}"
             ));
         }
         return ManualSummary::default().finish();
@@ -576,8 +576,8 @@ fn run_manual_hooks(
     // rest are named in the log so a skipped mod is not a silent mystery.
     for skipped in queue {
         rep.warn(format!(
-            "mod「{}」的动作「{}」优先级低于「{}」，长按 Y 已跳过；\
-             如需它生效，请在 mod 设置里把它排到前面",
+            "插件「{}」的动作「{}」优先级低于「{}」，长按 Y 已跳过；\
+             如需它生效，请在插件管理里把它排到前面",
             skipped.mod_name, skipped.action_name, loaded.mod_name
         ));
     }
@@ -611,7 +611,7 @@ fn run_manual_hooks(
             summary.error = classify_manual_error(&error);
             summary.detail = error.clone();
             rep.warn(format!(
-                "mod {}/动作 {} 在 {} 执行失败：{}",
+                "插件 {}/动作 {} 在 {} 执行失败：{}",
                 loaded.mod_id,
                 loaded.action_id,
                 ctx.timing.label(),

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::client::{get_op, mkdir_op, put_op, Client, Entry};
+use crate::client::{get_op, write_ops, Client, Entry};
 use crate::error::{fs_error, LinkError, Result};
 use crate::fsutil as store;
 use crate::report::Reporter;
@@ -303,7 +303,6 @@ pub fn sync(cloud: &Client, root: &Path, rep: &mut Reporter) {
 }
 
 fn try_sync(cloud: &Client, root: &Path, rep: &mut Reporter) -> Result<()> {
-    let local_global = read_local(root);
     let games = game_files(root);
 
     // One network round for every read: the global file plus one per game.
@@ -315,78 +314,94 @@ fn try_sync(cloud: &Client, root: &Path, rep: &mut Reporter) -> Result<()> {
     let mut replies = cloud.call(&ops)?;
     let global_reply = replies.remove(0);
 
-    let mut puts: Vec<(String, Vec<u8>)> = Vec::new();
-    let mut mkdirs: Vec<String> = Vec::new();
-    let mut notices: Vec<(String, String, BTreeSet<String>)> = Vec::new();
-    let mut game_local: Vec<(PathBuf, GameUnlocks)> = Vec::new();
+    // Post-sync runs in the background after the save-sync screen is released.
+    // The player may already be in a game, writing playtime/unlocks through
+    // the same local lock. Read local files fresh only inside this short
+    // commit section; never hold the lock across the network rounds above or
+    // below. Cloud writes are built from this fresh merge; unlocks added after
+    // it are kept locally and picked up by the next sync.
+    let mut cloud_ops = None;
+    {
+        let _local = slot_state_lock::LocalStateLock::acquire(root)
+            .map_err(|error| LinkError::fs(format!("获取本地成就同步锁失败：{error}")))?;
+        let local_global = read_local(root);
+        let mut puts: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut notices: Vec<(String, String, BTreeSet<String>)> = Vec::new();
+        let mut game_local: Vec<(PathBuf, GameUnlocks)> = Vec::new();
 
-    // --- global unlocks ---------------------------------------------------
-    if let Some(cloud_global) = parse_global(global_reply, rep) {
-        if !(local_global.is_empty() && cloud_global.is_empty()) {
-            let merged = merge(&local_global, &cloud_global);
+        // --- global unlocks -----------------------------------------------
+        if let Some(cloud_global) = parse_global(global_reply, rep) {
+            if !(local_global.is_empty() && cloud_global.is_empty()) {
+                let merged = merge(&local_global, &cloud_global);
+                if merged.local_changed {
+                    write_local(root, &merged.local)?;
+                }
+                if merged.cloud_changed {
+                    puts.push((CLOUD_FILE.to_string(), cloud_bytes(&merged.cloud)?));
+                }
+            }
+        }
+
+        // --- per-game unlocks ---------------------------------------------
+        for ((platform, sha, path), reply) in games.iter().zip(replies) {
+            let bytes = match std::fs::read(path) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    rep.warn(format!("读取 {} 失败：{error}", path.display()));
+                    continue;
+                }
+            };
+            let local = match GameUnlocks::parse(&bytes) {
+                Some(unlocks) if unlocks.schema <= SCHEMA => unlocks,
+                Some(_) => {
+                    rep.warn(format!("{platform}/{sha} 成就文件版本不支持，跳过"));
+                    continue;
+                }
+                None => {
+                    rep.warn(format!("{platform}/{sha} 成就文件损坏，跳过"));
+                    continue;
+                }
+            };
+            let cloud_copy = match parse_game(reply, platform, sha, &local, rep) {
+                Some(unlocks) => unlocks,
+                None => continue,
+            };
+            let mut new_ids = BTreeSet::new();
+            collect_cloud_new(&local, &cloud_copy, &mut new_ids);
+            let merged = merge_game(&local, &cloud_copy);
             if merged.local_changed {
-                write_local(root, &merged.local)?;
+                game_local.push((path.clone(), merged.local));
             }
             if merged.cloud_changed {
-                puts.push((CLOUD_FILE.to_string(), cloud_bytes(&merged.cloud)?));
+                puts.push((
+                    format!("{platform}/{sha}/{CLOUD_FILE}"),
+                    merged.cloud.to_bytes()?,
+                ));
+            }
+            if !new_ids.is_empty() {
+                notices.push((platform.clone(), sha.clone(), new_ids));
+            }
+        }
+
+        // Every put names its full parent path (`platform/sha`). The remote
+        // engine creates that directory chain before the file is uploaded, so
+        // local-only games no longer fail with HTTP 409.
+        if !puts.is_empty() {
+            cloud_ops = Some(write_ops(&puts));
+        }
+
+        for (path, unlocks) in &game_local {
+            write_game(path, unlocks)?;
+        }
+        for (platform, sha, ids) in &notices {
+            if let Err(error) = record_cloud_merged(root, platform, sha, ids) {
+                rep.warn(format!("写入云端成就提示失败（不影响结果）：{error}"));
             }
         }
     }
 
-    // --- per-game unlocks -------------------------------------------------
-    for ((platform, sha, path), reply) in games.iter().zip(replies) {
-        let bytes = match std::fs::read(path) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                rep.warn(format!("读取 {} 失败：{error}", path.display()));
-                continue;
-            }
-        };
-        let local = match GameUnlocks::parse(&bytes) {
-            Some(unlocks) if unlocks.schema <= SCHEMA => unlocks,
-            Some(_) => {
-                rep.warn(format!("{platform}/{sha} 成就文件版本不支持，跳过"));
-                continue;
-            }
-            None => {
-                rep.warn(format!("{platform}/{sha} 成就文件损坏，跳过"));
-                continue;
-            }
-        };
-        let cloud_copy = match parse_game(reply, platform, sha, &local, rep) {
-            Some(unlocks) => unlocks,
-            None => continue,
-        };
-        let mut new_ids = BTreeSet::new();
-        collect_cloud_new(&local, &cloud_copy, &mut new_ids);
-        let merged = merge_game(&local, &cloud_copy);
-        if merged.local_changed {
-            game_local.push((path.clone(), merged.local));
-        }
-        if merged.cloud_changed {
-            mkdirs.push(platform.clone());
-            puts.push((
-                format!("{platform}/{sha}/{CLOUD_FILE}"),
-                merged.cloud.to_bytes()?,
-            ));
-        }
-        if !new_ids.is_empty() {
-            notices.push((platform.clone(), sha.clone(), new_ids));
-        }
-    }
-
-    // --- one write round --------------------------------------------------
-    if !puts.is_empty() {
-        let mut ops = Vec::new();
-        let mut seen = BTreeSet::new();
-        for platform in &mkdirs {
-            if seen.insert(platform.clone()) {
-                ops.push(mkdir_op(platform));
-            }
-        }
-        for (path, bytes) in &puts {
-            ops.push(put_op(path, bytes));
-        }
+    // --- one network write round (local lock already released) -------------
+    if let Some(ops) = cloud_ops {
         let replies = cloud.call(&ops)?;
         for (index, reply) in replies.iter().enumerate() {
             if !reply.ok {
@@ -396,15 +411,6 @@ fn try_sync(cloud: &Client, root: &Path, rep: &mut Reporter) -> Result<()> {
                     reply.message()
                 ));
             }
-        }
-    }
-
-    for (path, unlocks) in &game_local {
-        write_game(path, unlocks)?;
-    }
-    for (platform, sha, ids) in &notices {
-        if let Err(error) = record_cloud_merged(root, platform, sha, ids) {
-            rep.warn(format!("写入云端成就提示失败（不影响结果）：{error}"));
         }
     }
     Ok(())

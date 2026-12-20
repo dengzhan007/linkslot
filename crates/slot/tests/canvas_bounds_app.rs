@@ -28,7 +28,7 @@ fn rect_of(item: &Draw) -> Option<(f32, f32, f32, f32, f32)> {
         Draw::Turned {
             x, y, w, h, alpha, ..
         } => Some((x, y, w, h, alpha)),
-        Draw::Game | Draw::Shot { .. } => None,
+        Draw::Game | Draw::Glow | Draw::Shot { .. } => None,
     }
 }
 

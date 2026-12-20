@@ -50,10 +50,27 @@ pub(crate) fn warn(message: impl AsRef<str>) {
     }
 }
 
+/// Route LinkPlay's transport diagnostics (`linkplay::diag`) into the card log
+/// and hand it the debug-trace-path hook. Call once at startup.
+pub(crate) fn install() {
+    linkplay::diag::install(|level, message| match level {
+        linkplay::diag::Level::Debug => debug(message),
+        linkplay::diag::Level::Warn => warn(message),
+    });
+    linkplay::diag::install_trace(trace_file);
+}
+
 /// Path for `slotlink.sh`'s own trace, but only while Debug is enabled.
-#[cfg(any(feature = "device", test))]
 pub(crate) fn trace_file(root: &Path) -> Option<PathBuf> {
-    crate::diag::enabled(root, LogLevel::Debug).then(|| root.join(TRACE_REL))
+    #[cfg(any(feature = "device", test))]
+    {
+        crate::diag::enabled(root, LogLevel::Debug).then(|| root.join(TRACE_REL))
+    }
+    #[cfg(not(any(feature = "device", test)))]
+    {
+        let _ = root;
+        None
+    }
 }
 
 #[cfg(test)]

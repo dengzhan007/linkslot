@@ -313,6 +313,29 @@ pub fn scan_bgm_dir(root: &Path) -> Vec<PathBuf> {
     scan_bgm_tracks_for_platform(root, None).1
 }
 
+/// Validate a background-music file with the exact decoder the handheld uses.
+///
+/// Returns `(source sample rate, source channels)` after at least one block of
+/// real PCM has been decoded. Used before a Web upload replaces a live file, so
+/// a renamed text file or unsupported codec never ends up in the playlist.
+pub fn probe_bgm_file(path: &Path) -> Result<(u32, usize), String> {
+    let ext = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if !matches!(ext.as_str(), "wav" | "ogg" | "mp3") {
+        return Err("仅支持 WAV、OGG、MP3 背景音乐".to_string());
+    }
+    let mut decoder = TrackDecoder::open(path)?;
+    let mut samples = Vec::new();
+    let frames = decoder.read_stereo(48_000, 512, &mut samples);
+    if frames == 0 || samples.is_empty() {
+        return Err("音频文件无法解码出有效声音".to_string());
+    }
+    Ok((decoder.src_rate, decoder.channels))
+}
+
 fn collect_audio(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -734,7 +757,7 @@ impl RhythmTracker {
         if flux > 0.24 && since_beat >= 320.0 {
             self.last_beat_ms = self.elapsed_ms;
             self.beat_count = self.beat_count.wrapping_add(1);
-            if self.beat_count % 2 == 0 {
+            if self.beat_count.is_multiple_of(2) {
                 self.alt_target = if self.alt_target < 0.5 { 1.0 } else { 0.0 };
                 self.last_alt_flip_ms = self.elapsed_ms;
             }
@@ -1015,6 +1038,23 @@ mod tests {
         assert!(!is_supported_audio(Path::new("._01_theme.wav")));
         assert!(!is_supported_audio(Path::new(".hidden.mp3")));
         assert!(!is_supported_audio(Path::new("readme.txt")));
+    }
+
+    #[test]
+    fn background_music_probe_accepts_playable_wav_and_rejects_junk() {
+        let dir = tempfile::tempdir().unwrap();
+        let good = dir.path().join("theme.wav");
+        let pcm = vec![0i16; 800];
+        std::fs::write(&good, crate::audio::switch_sfx::encode_wav_mono_48k(&pcm)).unwrap();
+        assert!(probe_bgm_file(&good).is_ok());
+
+        let junk = dir.path().join("junk.mp3");
+        std::fs::write(&junk, b"this is not an audio stream").unwrap();
+        assert!(probe_bgm_file(&junk).is_err());
+
+        let unsupported = dir.path().join("theme.flac");
+        std::fs::write(&unsupported, b"anything").unwrap();
+        assert!(probe_bgm_file(&unsupported).is_err());
     }
 
     #[test]

@@ -22,6 +22,15 @@ pub struct BtEntry {
     pub unsupported: bool,
 }
 
+/// One confirmation dialog laid over the panel: disconnect a connected device.
+/// The app owns the question and choice labels.
+#[derive(Clone, Copy, Debug)]
+pub struct BtPromptView<'a> {
+    pub question: &'a str,
+    pub choices: &'a [String],
+    pub selected: usize,
+}
+
 /// Everything the Bluetooth panel prints.
 #[derive(Clone, Debug, Default)]
 pub struct BtPanelView<'a> {
@@ -42,6 +51,8 @@ pub struct BtPanelView<'a> {
     /// A power/pair/connect/forget job is running.
     pub busy: Option<&'a str>,
     pub scanning: bool,
+    /// Disconnect confirmation dialog; `None` means no dialog is open.
+    pub prompt: Option<BtPromptView<'a>>,
 }
 
 const SIDE: f32 = 24.0;
@@ -73,6 +84,24 @@ pub fn list_rows() -> usize {
 }
 
 pub fn bt_panel(view: &BtPanelView, lang: Language) -> UndoFace {
+    let mut face = bt_panel_base(view, lang);
+    // The confirmation dialog sits on top of the opaque panel and carries its
+    // own 45% dim layer, matching the Wi-Fi manage prompt.
+    if let Some(prompt) = view.prompt {
+        let dialog = crate::service_dialog::service_confirm_face(
+            &crate::service_dialog::ServiceConfirmView {
+                question: prompt.question,
+                choices: prompt.choices,
+                selected: prompt.selected,
+            },
+            lang,
+        );
+        blit_over(&mut face, &dialog);
+    }
+    face
+}
+
+fn bt_panel_base(view: &BtPanelView, lang: Language) -> UndoFace {
     let mut face = kb::blank(out_w(), out_h(), sw::bg());
     heading(
         &mut face,
@@ -342,4 +371,26 @@ fn right_text(
     let ink = kb::ink_width(&line, px);
     let x = (right - ink).max(0.0);
     kb::draw_left(face, &line, px, px, max_w, x, y, h, colour);
+}
+
+/// Blend a dialog face (with transparent dim/card pixels) over the panel.
+fn blit_over(dst: &mut UndoFace, src: &UndoFace) {
+    if src.w != dst.w || src.h != dst.h {
+        return;
+    }
+    for (d, s) in dst.rgba.chunks_exact_mut(4).zip(src.rgba.chunks_exact(4)) {
+        let a = s[3] as u32;
+        if a == 0 {
+            continue;
+        }
+        if a == 255 {
+            d.copy_from_slice(s);
+            continue;
+        }
+        let inv = 255 - a;
+        for c in 0..3 {
+            d[c] = ((s[c] as u32 * a + d[c] as u32 * inv + 127) / 255) as u8;
+        }
+        d[3] = 255;
+    }
 }

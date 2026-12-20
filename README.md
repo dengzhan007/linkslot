@@ -53,8 +53,8 @@ FC / SFC / MD 机种、Web 管理端与云存档同步（`linkSlot` CLI）。
 | `card/` | 卡内脚本与默认资源 |
 | `cores/` | 模拟器核心补丁与构建脚本 |
 | `manifest/` | 核心与打包清单 |
-| `doc/` | 设计文档与 mod API |
-| `mods/` | 示例 mod |
+| `doc/` | 设计文档与插件 API |
+| `mods/` | 示例插件 |
 
 ## 许可与归属
 

@@ -242,6 +242,10 @@ if [ "$DRY" = 0 ]; then
 	# 回退到引擎默认的私有 lane（同 profile 设备共享），同步仍可用。
 	grep -qa -- 'state-format' "$SYNC_BIN" ||
 		warn "同步引擎不含 state-format（LinkSave < 0.0.6）：即时存档不按核心构建分 lane，走默认私有 lane"
+	# 0.0.9 起 `kind = "s3"` 走 S3 兼容对象存储；缺特性只提示、不阻断：
+	# 现有 WebDAV / HTTP 仍可同步（linkSlot 设置页目前也只编辑这两种类型）。
+	grep -qa -- 's3-backend' "$SYNC_BIN" ||
+		warn "同步引擎不含 s3-backend（LinkSave < 0.0.9）：无法使用 S3 兼容对象存储同步"
 fi
 
 
@@ -270,6 +274,9 @@ fi
 run cp "$BUILD/release/slot" "$OUT/System/linkSlot/bin/linkslot"
 run cp "$SYNC_BIN" "$OUT/System/linkSlot/bin/linksave"
 run cp "$BUILD/linkslot/linksave-ext" "$OUT/System/linkSlot/bin/linksave_ext"
+# Host mode is built into linkslot (`linkslot --host`); drop any stale binary
+# left in an old output directory.
+run rm -f "$OUT/System/linkSlot/bin/linkdock"
 run cp -R "$ROOT/card/System/." "$OUT/System/"
 # 完整字体只在首帧之后由前端从卡上按需解析，开机只解析内嵌的 2.1 MB 子集。
 run mkdir -p "$OUT/System/linkSlot/assets/fonts"

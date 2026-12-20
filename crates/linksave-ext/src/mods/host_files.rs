@@ -187,10 +187,10 @@ impl LocalFiles {
                 || !segments[1].eq_ignore_ascii_case("mods")
                 || segments[2] != self.mod_id
             {
-                return Err("只允许访问当前 mod 自己的 linkSlot/mods/<id>/ 目录".to_string());
+                return Err("只允许访问当前插件自己的 linkSlot/mods/<id>/ 目录".to_string());
             }
         } else {
-            return Err("只允许访问 States/、Saves/ 和当前 mod 目录".to_string());
+            return Err("只允许访问 States/、Saves/ 和当前插件目录".to_string());
         }
         Ok(segments)
     }

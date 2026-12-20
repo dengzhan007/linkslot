@@ -11,7 +11,7 @@ use crate::switch_style;
 use crate::text;
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
-pub(crate) enum MenuIcon {
+pub enum MenuIcon {
     Clock,
     Globe,
     Calendar,
@@ -303,13 +303,44 @@ pub enum QuickRow {
     Controllers,
     /// 快捷键 → 截图：把整屏存成卡上的 PNG（默认 SELECT+X）。
     ShortcutScreenshot,
+    /// 主界面 → 切换卡带音效：同一卡带架内换卡时公用的提示音，可循环切换
+    /// 轻咔 / 轻扫 / 复古轻点 / 关闭。追加在所有旧行之后，旧序号不变。
+    ShelfCartSfx,
+    /// 按键与手柄 → 内置手柄按键映射：A 直接打开内置手柄的机种选择页。
+    ControlMap,
+    /// 主界面 → 声音与音效：背景音乐四行 + 两个音效开关合成的一页。
+    ShelfSound,
+    /// 存档设置 → 按机种设置：每个机种一行，进入后是该机种的两行三态开关。
+    SavePlatforms,
+    SavePlatformGba,
+    SavePlatformGb,
+    SavePlatformGbc,
+    SavePlatformFc,
+    SavePlatformSfc,
+    SavePlatformMd,
+    LoadFc,
+    SaveFc,
+    LoadSfc,
+    SaveSfc,
+    LoadMd,
+    SaveMd,
+    /// 网络 → 联机与传输：卡带传输模式 + 热点频段。
+    LinkTransfer,
+    /// 系统 → 电源管理：休眠后关机时间 + 游戏内长按电源关机。
+    PowerManage,
+    /// 系统 → 维护与更新：导入整合包 / 重新扫描 / 插件管理 / 安装更新 / 开发者模式。
+    Maintenance,
+    /// 系统设置 → 主机模式：切到电视上的 linkDock 主机界面。
+    HostMode,
+    /// 维护与更新 → 开发者模式：开启时自动切 Debug 日志并放开 Web 文件浏览限制。
+    DeveloperMode,
     /// The link session page: who is on the other end, and start/stop.  This
     /// row is intentionally absent from QuickRow::ALL.
     SplitLink,
 }
 
 impl QuickRow {
-    pub const ALL: [QuickRow; 129] = [
+    pub const ALL: [QuickRow; 150] = [
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Screen,
@@ -433,6 +464,27 @@ impl QuickRow {
         QuickRow::Bluetooth,
         QuickRow::Controllers,
         QuickRow::ShortcutScreenshot,
+        QuickRow::ShelfCartSfx,
+        QuickRow::ControlMap,
+        QuickRow::ShelfSound,
+        QuickRow::SavePlatforms,
+        QuickRow::SavePlatformGba,
+        QuickRow::SavePlatformGb,
+        QuickRow::SavePlatformGbc,
+        QuickRow::SavePlatformFc,
+        QuickRow::SavePlatformSfc,
+        QuickRow::SavePlatformMd,
+        QuickRow::LoadFc,
+        QuickRow::SaveFc,
+        QuickRow::LoadSfc,
+        QuickRow::SaveSfc,
+        QuickRow::LoadMd,
+        QuickRow::SaveMd,
+        QuickRow::LinkTransfer,
+        QuickRow::PowerManage,
+        QuickRow::Maintenance,
+        QuickRow::HostMode,
+        QuickRow::DeveloperMode,
     ];
 
     pub const MAIN: [QuickRow; 6] = [
@@ -444,12 +496,12 @@ impl QuickRow {
         QuickRow::SystemSettings,
     ];
 
-    pub const DISPLAY: [QuickRow; 5] = [
+    pub const DISPLAY: [QuickRow; 4] = [
         QuickRow::DisplayPanel,
         QuickRow::DisplayEffects,
         QuickRow::Masks,
-        // 主题 lives under 画面: it is a look, like the masks and shaders.
-        QuickRow::Theme,
+        // 竖屏方向 sits last: it is only shown when an arcade pack is hosted,
+        // and hiding it leaves the first three rows in place.
         QuickRow::TateFlip,
     ];
 
@@ -482,18 +534,26 @@ impl QuickRow {
     /// discriminants, but no page can select them any more.
     pub const THEMES: &[QuickRow] = &[QuickRow::ThemeWarm];
 
-    pub const SHELF: [QuickRow; 4] = [QuickRow::ShelfLook, QuickRow::ShelfKeys, QuickRow::ShelfBgm, QuickRow::ShelfSwitchSfx];
+    pub const SHELF: [QuickRow; 4] = [
+        QuickRow::RomTitle,
+        QuickRow::Recents,
+        QuickRow::ShelfKeys,
+        QuickRow::ShelfSound,
+    ];
 
-    pub const SHELF_BGM: [QuickRow; 4] = [
+    /// 声音与音效: the four BGM rows and the two sound-effect rows merged into
+    /// one six-row page (exactly one screen).
+    pub const SHELF_SOUND: [QuickRow; 6] = [
         QuickRow::BgmEnabled,
         QuickRow::BgmMode,
         QuickRow::BgmVolume,
         QuickRow::BgmNext,
+        QuickRow::ShelfSwitchSfx,
+        QuickRow::ShelfCartSfx,
     ];
 
-    pub const SHELF_LOOK: [QuickRow; 2] = [QuickRow::RomTitle, QuickRow::Recents];
-
-    pub const BUTTON_SETTINGS: [QuickRow; 5] = [
+    pub const BUTTON_SETTINGS: [QuickRow; 6] = [
+        QuickRow::ControlMap,
         QuickRow::Controllers,
         QuickRow::Shortcuts,
         QuickRow::ShortcutMap,
@@ -510,28 +570,38 @@ impl QuickRow {
         QuickRow::CpuPerfFc, QuickRow::CpuPerfSfc, QuickRow::CpuPerfMd,
         QuickRow::CpuPerfArcade, QuickRow::CpuPerfNeogeo,
     ];
-    pub const SYSTEM_SETTINGS: [QuickRow; 10] = [
+    pub const SYSTEM_SETTINGS: [QuickRow; 7] = [
         QuickRow::DateTime,
         QuickRow::Language,
-        QuickRow::LidTimeout,
+        QuickRow::HostMode,
+        QuickRow::PowerManage,
         QuickRow::CpuPerfAuto,
-        QuickRow::PowerHoldOff,
+        QuickRow::Maintenance,
+        QuickRow::About,
+    ];
+
+    pub const POWER_MANAGE: [QuickRow; 2] = [QuickRow::LidTimeout, QuickRow::PowerHoldOff];
+
+    /// Order matters: 安装更新 sits right above 关于's old slot in 系统, now at
+    /// the bottom of 维护与更新.
+    pub const MAINTENANCE: [QuickRow; 5] = [
         QuickRow::ImportPacks,
         QuickRow::LibraryRescan,
         QuickRow::Mods,
         QuickRow::SystemUpgrade,
-        QuickRow::About,
+        QuickRow::DeveloperMode,
     ];
 
-    pub const NETWORK: [QuickRow; 7] = [
+    pub const NETWORK: [QuickRow; 6] = [
         QuickRow::Wifi,
         QuickRow::Bluetooth,
         QuickRow::Web,
         QuickRow::SyncStorage,
         QuickRow::SyncContent,
-        QuickRow::CartTransfer,
-        QuickRow::HotspotBand,
+        QuickRow::LinkTransfer,
     ];
+
+    pub const LINK_TRANSFER: [QuickRow; 2] = [QuickRow::CartTransfer, QuickRow::HotspotBand];
 
     pub const SHELF_KEYS: [QuickRow; 4] = [
         QuickRow::ShelfPrev,
@@ -605,23 +675,35 @@ impl QuickRow {
         QuickRow::SaveSettings,
     ];
 
-    pub const SAVES: [QuickRow; 8] = [
+    pub const SAVES: [QuickRow; 3] = [
         QuickRow::DefaultLoad,
         QuickRow::DefaultSave,
-        QuickRow::LoadGba,
-        QuickRow::SaveGba,
-        QuickRow::LoadGb,
-        QuickRow::SaveGb,
-        QuickRow::LoadGbc,
-        QuickRow::SaveGbc,
+        QuickRow::SavePlatforms,
     ];
+
+    /// 存档设置 → 按机种设置: one row per machine that has save settings.
+    pub const SAVE_PLATFORMS: [QuickRow; 6] = [
+        QuickRow::SavePlatformGba,
+        QuickRow::SavePlatformGb,
+        QuickRow::SavePlatformGbc,
+        QuickRow::SavePlatformFc,
+        QuickRow::SavePlatformSfc,
+        QuickRow::SavePlatformMd,
+    ];
+
+    pub const SAVE_PLATFORM_GBA: [QuickRow; 2] = [QuickRow::LoadGba, QuickRow::SaveGba];
+    pub const SAVE_PLATFORM_GB: [QuickRow; 2] = [QuickRow::LoadGb, QuickRow::SaveGb];
+    pub const SAVE_PLATFORM_GBC: [QuickRow; 2] = [QuickRow::LoadGbc, QuickRow::SaveGbc];
+    pub const SAVE_PLATFORM_FC: [QuickRow; 2] = [QuickRow::LoadFc, QuickRow::SaveFc];
+    pub const SAVE_PLATFORM_SFC: [QuickRow; 2] = [QuickRow::LoadSfc, QuickRow::SaveSfc];
+    pub const SAVE_PLATFORM_MD: [QuickRow; 2] = [QuickRow::LoadMd, QuickRow::SaveMd];
 
     /// Translation keys for the page titles, indexed by [`QuickRow::page_index`].
     ///
     /// Stored as keys rather than titles: a `&'static [&'static str]` cannot hold
     /// two languages, and one constant per language would duplicate the table the
     /// parity test exists to keep single.
-    const PAGE_KEYS: [&'static str; 20] = [
+    const PAGE_KEYS: [&'static str; 31] = [
     "device.quick.title.settings",
     "device.quick.title.display",
     "device.quick.title.screen_light",
@@ -642,6 +724,17 @@ impl QuickRow {
     "device.quick.title.cpu_perf",
     "device.quick.title.turbo_platforms",
     "device.quick.title.shelf_bgm",
+    "device.quick.title.shelf_sound",
+    "device.quick.title.save_platforms",
+    "device.quick.title.save_platform_gba",
+    "device.quick.title.save_platform_gb",
+    "device.quick.title.save_platform_gbc",
+    "device.quick.title.save_platform_fc",
+    "device.quick.title.save_platform_sfc",
+    "device.quick.title.save_platform_md",
+    "device.quick.title.link_transfer",
+    "device.quick.title.power_manage",
+    "device.quick.title.maintenance",
     ];
     pub const QUICK_PAGES: usize = Self::PAGE_KEYS.len();
 
@@ -664,9 +757,7 @@ impl QuickRow {
         match self {
             QuickRow::DisplayPanel
             | QuickRow::DisplayEffects
-            | QuickRow::Masks
-            | QuickRow::Theme
-            | QuickRow::ThemeWeb => &QuickRow::DISPLAY,
+            | QuickRow::Masks => &QuickRow::DISPLAY,
             QuickRow::Brightness | QuickRow::BlueLight => &QuickRow::DISPLAY_PANEL,
             QuickRow::GbaShader
             | QuickRow::GbShader
@@ -675,15 +766,24 @@ impl QuickRow {
             QuickRow::FcMask | QuickRow::GbMask | QuickRow::GbcMask | QuickRow::SfcMask
             | QuickRow::GbaMask | QuickRow::MdMask | QuickRow::ArcadeMask
             | QuickRow::NeogeoMask => &QuickRow::MASKS,
-            QuickRow::ShelfLook | QuickRow::ShelfKeys | QuickRow::ShelfBgm | QuickRow::ShelfSwitchSfx => &QuickRow::SHELF,
+            QuickRow::RomTitle
+            | QuickRow::Recents
+            | QuickRow::ShelfKeys
+            | QuickRow::ShelfSound
+            // Compatibility rows that are no longer reachable from the UI.
+            | QuickRow::ShelfLook
+            | QuickRow::ShelfBgm
+            | QuickRow::FallbackCover => &QuickRow::SHELF,
             QuickRow::BgmEnabled
             | QuickRow::BgmMode
             | QuickRow::BgmVolume
-            | QuickRow::BgmNext => &QuickRow::SHELF_BGM,
-            QuickRow::ThemeDefault | QuickRow::ThemeWarm => &QuickRow::THEMES,
-            QuickRow::RomTitle | QuickRow::FallbackCover | QuickRow::Recents => {
-                &QuickRow::SHELF_LOOK
-            }
+            | QuickRow::BgmNext
+            | QuickRow::ShelfSwitchSfx
+            | QuickRow::ShelfCartSfx => &QuickRow::SHELF_SOUND,
+            QuickRow::Theme
+            | QuickRow::ThemeDefault
+            | QuickRow::ThemeWeb
+            | QuickRow::ThemeWarm => &QuickRow::THEMES,
             QuickRow::FastForward
             | QuickRow::FastForwardSound
             | QuickRow::Rewind
@@ -691,38 +791,49 @@ impl QuickRow {
             | QuickRow::GbaBiosIntro
             | QuickRow::SaveSettings
             => &QuickRow::GAME,
-            QuickRow::DefaultLoad
-            | QuickRow::DefaultSave
-            | QuickRow::LoadGba
-            | QuickRow::SaveGba
-            | QuickRow::LoadGb
-            | QuickRow::SaveGb
-            | QuickRow::LoadGbc
-            | QuickRow::SaveGbc => &QuickRow::SAVES,
+            QuickRow::DefaultLoad | QuickRow::DefaultSave | QuickRow::SavePlatforms => {
+                &QuickRow::SAVES
+            }
+            QuickRow::SavePlatformGba
+            | QuickRow::SavePlatformGb
+            | QuickRow::SavePlatformGbc
+            | QuickRow::SavePlatformFc
+            | QuickRow::SavePlatformSfc
+            | QuickRow::SavePlatformMd => &QuickRow::SAVE_PLATFORMS,
+            QuickRow::LoadGba | QuickRow::SaveGba => &QuickRow::SAVE_PLATFORM_GBA,
+            QuickRow::LoadGb | QuickRow::SaveGb => &QuickRow::SAVE_PLATFORM_GB,
+            QuickRow::LoadGbc | QuickRow::SaveGbc => &QuickRow::SAVE_PLATFORM_GBC,
+            QuickRow::LoadFc | QuickRow::SaveFc => &QuickRow::SAVE_PLATFORM_FC,
+            QuickRow::LoadSfc | QuickRow::SaveSfc => &QuickRow::SAVE_PLATFORM_SFC,
+            QuickRow::LoadMd | QuickRow::SaveMd => &QuickRow::SAVE_PLATFORM_MD,
             QuickRow::Wifi
             | QuickRow::Bluetooth
             | QuickRow::Web
             | QuickRow::SyncStorage
             | QuickRow::SyncContent
-            | QuickRow::CartTransfer
-            | QuickRow::HotspotBand
+            | QuickRow::LinkTransfer
             | QuickRow::SplitLink => &QuickRow::NETWORK,
+            QuickRow::CartTransfer | QuickRow::HotspotBand => &QuickRow::LINK_TRANSFER,
             // 按键与手柄: controller management, shortcuts and turbo live together.
-            QuickRow::Controllers
+            QuickRow::ControlMap
+            | QuickRow::Controllers
             | QuickRow::Shortcuts
             | QuickRow::ShortcutMap
             | QuickRow::Turbo
             | QuickRow::DpadGuard => &QuickRow::BUTTON_SETTINGS,
             QuickRow::DateTime
             | QuickRow::Language
-            | QuickRow::LidTimeout
-            | QuickRow::ImportPacks
+            | QuickRow::HostMode
+            | QuickRow::PowerManage
+            | QuickRow::CpuPerfAuto
+            | QuickRow::Maintenance
+            | QuickRow::About => &QuickRow::SYSTEM_SETTINGS,
+            QuickRow::LidTimeout | QuickRow::PowerHoldOff => &QuickRow::POWER_MANAGE,
+            QuickRow::ImportPacks
             | QuickRow::LibraryRescan
             | QuickRow::Mods
             | QuickRow::SystemUpgrade
-            | QuickRow::CpuPerfAuto
-            | QuickRow::PowerHoldOff
-            | QuickRow::About => &QuickRow::SYSTEM_SETTINGS,
+            | QuickRow::DeveloperMode => &QuickRow::MAINTENANCE,
             QuickRow::CpuPerfGba
             | QuickRow::CpuPerfGb
             | QuickRow::CpuPerfGbc
@@ -791,39 +902,59 @@ impl QuickRow {
             QuickRow::Brightness => 2,
             QuickRow::GbaShader => 3,
             QuickRow::FcMask => 4,
-            QuickRow::ShelfLook => 5,
-            QuickRow::ThemeDefault | QuickRow::ThemeWarm => 15,
-            QuickRow::RomTitle => 6,
+            QuickRow::RomTitle => 5,
             QuickRow::ShelfPrev => 7,
             QuickRow::FastForward => 8,
-            QuickRow::Controllers | QuickRow::Shortcuts => 9,
+            QuickRow::ControlMap | QuickRow::Controllers | QuickRow::Shortcuts => 9,
             QuickRow::ShortcutSaveState => 10,
             QuickRow::ControlUp => 11,
             QuickRow::Wifi => 12,
             QuickRow::DateTime => 13,
             QuickRow::DefaultLoad => 14,
+            QuickRow::ThemeWarm => 15,
             QuickRow::ControlPlatformDefault => 16,
             QuickRow::CpuPerfGba => 17,
             QuickRow::TurboGba => 18,
-            QuickRow::BgmEnabled => 19,
+            QuickRow::BgmEnabled => 20,
+            QuickRow::SavePlatformGba => 21,
+            QuickRow::LoadGba => 22,
+            QuickRow::LoadGb => 23,
+            QuickRow::LoadGbc => 24,
+            QuickRow::LoadFc => 25,
+            QuickRow::LoadSfc => 26,
+            QuickRow::LoadMd => 27,
+            QuickRow::CartTransfer => 28,
+            QuickRow::LidTimeout => 29,
+            QuickRow::ImportPacks => 30,
             _ => 0,
         }
     }
 
-    fn menu_icon(self) -> MenuIcon {
+    pub fn menu_icon(self) -> MenuIcon {
         match self {
             QuickRow::FastForward | QuickRow::ShortcutFastForward => MenuIcon::FastForward,
-            QuickRow::FastForwardSound | QuickRow::ShelfBgm | QuickRow::ShelfSwitchSfx | QuickRow::BgmEnabled | QuickRow::BgmVolume => MenuIcon::Speaker,
+            QuickRow::FastForwardSound
+            | QuickRow::ShelfBgm
+            | QuickRow::ShelfSound
+            | QuickRow::BgmEnabled
+            | QuickRow::BgmVolume => MenuIcon::Speaker,
+            // The shelf page already spends Speaker on 背景音乐: platform
+            // signatures get the console sound-chip glyph, the shared cart
+            // switch tick gets the cartridge glyph.
+            QuickRow::ShelfSwitchSfx => MenuIcon::Chip,
+            QuickRow::ShelfCartSfx => MenuIcon::Cart,
             QuickRow::BgmMode => MenuIcon::Arrows,
             QuickRow::BgmNext => MenuIcon::Next,
             QuickRow::Screen => MenuIcon::Monitor,
             QuickRow::DisplayPanel => MenuIcon::MonitorSun,
             QuickRow::Rumble => MenuIcon::Rumble,
             QuickRow::DateTime => MenuIcon::Clock,
+            QuickRow::HostMode => MenuIcon::Monitor,
             QuickRow::Recents => MenuIcon::History,
             QuickRow::Mods => MenuIcon::Grid,
             QuickRow::About => MenuIcon::Info,
             QuickRow::CpuPerfAuto => MenuIcon::Gear,
+            QuickRow::DeveloperMode => MenuIcon::Chip,
             QuickRow::CpuPerfGba => MenuIcon::Cart,
             QuickRow::CpuPerfGb => MenuIcon::Cover,
             QuickRow::CpuPerfGbc => MenuIcon::Palette,
@@ -861,6 +992,7 @@ impl QuickRow {
             | QuickRow::ShortcutBlueLightUp => MenuIcon::Moon,
             QuickRow::Game => MenuIcon::Cart,
             QuickRow::ButtonSettings
+            | QuickRow::ControlMap
             | QuickRow::ControlA
             | QuickRow::ControlB
             | QuickRow::ControlSelect
@@ -872,12 +1004,25 @@ impl QuickRow {
             | QuickRow::SaveGba
             | QuickRow::SaveGb
             | QuickRow::SaveGbc
+            | QuickRow::SaveFc
+            | QuickRow::SaveSfc
+            | QuickRow::SaveMd
             | QuickRow::DefaultSave
             | QuickRow::ShortcutSaveState => MenuIcon::Save,
+            QuickRow::SavePlatforms
+            | QuickRow::SavePlatformGba
+            | QuickRow::SavePlatformGb
+            | QuickRow::SavePlatformGbc
+            | QuickRow::SavePlatformFc
+            | QuickRow::SavePlatformSfc
+            | QuickRow::SavePlatformMd => MenuIcon::Cart,
             QuickRow::ShortcutScreenshot => MenuIcon::Monitor,
             QuickRow::LoadGba
             | QuickRow::LoadGb
             | QuickRow::LoadGbc
+            | QuickRow::LoadFc
+            | QuickRow::LoadSfc
+            | QuickRow::LoadMd
             | QuickRow::DefaultLoad
             | QuickRow::ShortcutLoadState => MenuIcon::Load,
             QuickRow::Turbo | QuickRow::ControlTurboA | QuickRow::ControlTurboB => MenuIcon::Turbo,
@@ -893,6 +1038,9 @@ impl QuickRow {
             QuickRow::ImportPacks => MenuIcon::Transfer,
             QuickRow::LibraryRescan => MenuIcon::Reset,
             QuickRow::SystemSettings => MenuIcon::Gear,
+            QuickRow::PowerManage => MenuIcon::Moon,
+            QuickRow::Maintenance => MenuIcon::Grid,
+            QuickRow::LinkTransfer => MenuIcon::Link,
             QuickRow::Shortcuts => MenuIcon::Keyboard,
             QuickRow::Network => MenuIcon::Router,
             QuickRow::Wifi => MenuIcon::Wifi,
@@ -938,6 +1086,15 @@ impl QuickRow {
             QuickRow::SaveGba | QuickRow::LoadGba => Badge::CartGba,
             QuickRow::SaveGb | QuickRow::LoadGb => Badge::CartGb,
             QuickRow::SaveGbc | QuickRow::LoadGbc => Badge::CartGbc,
+            QuickRow::SaveFc | QuickRow::LoadFc => Badge::ScreenFc,
+            QuickRow::SaveSfc | QuickRow::LoadSfc => Badge::ScreenSfc,
+            QuickRow::SaveMd | QuickRow::LoadMd => Badge::ScreenMd,
+            QuickRow::SavePlatformGba => Badge::CartGba,
+            QuickRow::SavePlatformGb => Badge::CartGb,
+            QuickRow::SavePlatformGbc => Badge::CartGbc,
+            QuickRow::SavePlatformFc => Badge::ScreenFc,
+            QuickRow::SavePlatformSfc => Badge::ScreenSfc,
+            QuickRow::SavePlatformMd => Badge::ScreenMd,
             QuickRow::FcMask => Badge::ScreenFc,
             QuickRow::GbMask => Badge::ScreenGb,
             QuickRow::GbcMask => Badge::ScreenGbc,
@@ -988,6 +1145,7 @@ impl QuickRow {
             QuickRow::Screen => "device.quick.label.screen",
             QuickRow::Rumble => "device.quick.label.rumble",
             QuickRow::DateTime => "device.quick.label.date_time",
+            QuickRow::HostMode => "device.quick.label.host_mode",
             QuickRow::Mods => "device.quick.label.mods",
             QuickRow::About => "device.quick.label.about",
             QuickRow::CpuPerfAuto => "device.quick.label.cpu_perf_auto",
@@ -1004,11 +1162,13 @@ impl QuickRow {
             QuickRow::DpadGuard => "device.quick.label.dpad_guard",
             QuickRow::ShelfBgm => "device.quick.label.shelf_bgm",
             QuickRow::ShelfSwitchSfx => "device.quick.label.shelf_switch_sfx",
+            QuickRow::ShelfCartSfx => "device.quick.label.shelf_cart_sfx",
             QuickRow::BgmEnabled => "device.quick.label.bgm_enabled",
             QuickRow::BgmMode => "device.quick.label.bgm_mode",
             QuickRow::BgmVolume => "device.quick.label.bgm_volume",
             QuickRow::BgmNext => "device.quick.label.bgm_next",
             QuickRow::SystemUpgrade => "device.quick.label.system_upgrade",
+            QuickRow::DeveloperMode => "device.quick.label.developer_mode",
             QuickRow::GbaShader => "device.quick.label.gba_shader",
             QuickRow::GbShader => "device.quick.label.gb_shader",
             QuickRow::ColourCorrection => "device.quick.label.colour_correction",
@@ -1022,6 +1182,24 @@ impl QuickRow {
             QuickRow::SaveGb => "device.quick.label.save_gb",
             QuickRow::LoadGbc => "device.quick.label.load_gbc",
             QuickRow::SaveGbc => "device.quick.label.save_gbc",
+            QuickRow::LoadFc => "device.quick.label.load_fc",
+            QuickRow::SaveFc => "device.quick.label.save_fc",
+            QuickRow::LoadSfc => "device.quick.label.load_sfc",
+            QuickRow::SaveSfc => "device.quick.label.save_sfc",
+            QuickRow::LoadMd => "device.quick.label.load_md",
+            QuickRow::SaveMd => "device.quick.label.save_md",
+            QuickRow::ControlMap => "device.quick.label.control_map",
+            QuickRow::ShelfSound => "device.quick.label.shelf_sound",
+            QuickRow::SavePlatforms => "device.quick.label.save_platforms",
+            QuickRow::SavePlatformGba => "device.quick.label.control_platform_gba",
+            QuickRow::SavePlatformGb => "device.quick.label.control_platform_gb",
+            QuickRow::SavePlatformGbc => "device.quick.label.control_platform_gbc",
+            QuickRow::SavePlatformFc => "device.quick.label.control_platform_fc",
+            QuickRow::SavePlatformSfc => "device.quick.label.control_platform_sfc",
+            QuickRow::SavePlatformMd => "device.quick.label.control_platform_md",
+            QuickRow::LinkTransfer => "device.quick.label.link_transfer",
+            QuickRow::PowerManage => "device.quick.label.power_manage",
+            QuickRow::Maintenance => "device.quick.label.maintenance",
             QuickRow::Recents => "device.quick.label.recents",
             QuickRow::Turbo => "device.quick.label.turbo",
             QuickRow::TurboGba => "device.quick.label.control_platform_gba",
@@ -1130,21 +1308,30 @@ impl QuickRow {
                 | QuickRow::ButtonSettings
                 | QuickRow::Turbo
                 | QuickRow::Controllers
+                | QuickRow::ControlMap
                 | QuickRow::SystemSettings
                 | QuickRow::About
                 | QuickRow::SystemUpgrade
                 | QuickRow::Screen
                 | QuickRow::Shelf
-                | QuickRow::ShelfLook
-                | QuickRow::Theme
+                | QuickRow::ShelfSound
                 | QuickRow::DisplayPanel
                 | QuickRow::DisplayEffects
                 | QuickRow::Masks
                 | QuickRow::Game
                 | QuickRow::Network
+                | QuickRow::LinkTransfer
                 | QuickRow::SaveSettings
+                | QuickRow::SavePlatforms
+                | QuickRow::SavePlatformGba
+                | QuickRow::SavePlatformGb
+                | QuickRow::SavePlatformGbc
+                | QuickRow::SavePlatformFc
+                | QuickRow::SavePlatformSfc
+                | QuickRow::SavePlatformMd
+                | QuickRow::PowerManage
+                | QuickRow::Maintenance
                 | QuickRow::ShelfKeys
-                | QuickRow::ShelfBgm
                 | QuickRow::ShortcutMap
                 | QuickRow::Wifi
                 | QuickRow::Bluetooth
@@ -1166,18 +1353,29 @@ impl QuickRow {
             | QuickRow::GbShader
             | QuickRow::ColourCorrection
             | QuickRow::GbPalettes => Some(QuickRow::DisplayEffects),
-            QuickRow::FcMask | QuickRow::GbMask | QuickRow::GbcMask | QuickRow::SfcMask
-            | QuickRow::GbaMask | QuickRow::MdMask => Some(QuickRow::Masks),
-            QuickRow::ShelfLook | QuickRow::ShelfKeys | QuickRow::ShelfBgm | QuickRow::ShelfSwitchSfx => Some(QuickRow::Shelf),
+            QuickRow::FcMask
+            | QuickRow::GbMask
+            | QuickRow::GbcMask
+            | QuickRow::SfcMask
+            | QuickRow::GbaMask
+            | QuickRow::MdMask
+            | QuickRow::ArcadeMask
+            | QuickRow::NeogeoMask => Some(QuickRow::Masks),
+            QuickRow::RomTitle
+            | QuickRow::Recents
+            | QuickRow::ShelfKeys
+            | QuickRow::ShelfSound
+            | QuickRow::ShelfLook
+            | QuickRow::ShelfBgm
+            | QuickRow::FallbackCover => Some(QuickRow::Shelf),
             QuickRow::BgmEnabled
             | QuickRow::BgmMode
             | QuickRow::BgmVolume
-            | QuickRow::BgmNext => Some(QuickRow::ShelfBgm),
+            | QuickRow::BgmNext
+            | QuickRow::ShelfSwitchSfx
+            | QuickRow::ShelfCartSfx => Some(QuickRow::ShelfSound),
             QuickRow::ThemeDefault | QuickRow::ThemeWeb | QuickRow::ThemeWarm => {
                 Some(QuickRow::Theme)
-            }
-            QuickRow::RomTitle | QuickRow::FallbackCover | QuickRow::Recents => {
-                Some(QuickRow::ShelfLook)
             }
             QuickRow::ShelfPrev
             | QuickRow::ShelfNext
@@ -1189,15 +1387,23 @@ impl QuickRow {
             | QuickRow::Rumble
             | QuickRow::GbaBiosIntro
             | QuickRow::SaveSettings => Some(QuickRow::Game),
-            QuickRow::DefaultLoad
-            | QuickRow::DefaultSave
-            | QuickRow::LoadGba
-            | QuickRow::SaveGba
-            | QuickRow::LoadGb
-            | QuickRow::SaveGb
-            | QuickRow::LoadGbc
-            | QuickRow::SaveGbc => Some(QuickRow::SaveSettings),
-            QuickRow::Shortcuts
+            QuickRow::DefaultLoad | QuickRow::DefaultSave | QuickRow::SavePlatforms => {
+                Some(QuickRow::SaveSettings)
+            }
+            QuickRow::SavePlatformGba
+            | QuickRow::SavePlatformGb
+            | QuickRow::SavePlatformGbc
+            | QuickRow::SavePlatformFc
+            | QuickRow::SavePlatformSfc
+            | QuickRow::SavePlatformMd => Some(QuickRow::SavePlatforms),
+            QuickRow::LoadGba | QuickRow::SaveGba => Some(QuickRow::SavePlatformGba),
+            QuickRow::LoadGb | QuickRow::SaveGb => Some(QuickRow::SavePlatformGb),
+            QuickRow::LoadGbc | QuickRow::SaveGbc => Some(QuickRow::SavePlatformGbc),
+            QuickRow::LoadFc | QuickRow::SaveFc => Some(QuickRow::SavePlatformFc),
+            QuickRow::LoadSfc | QuickRow::SaveSfc => Some(QuickRow::SavePlatformSfc),
+            QuickRow::LoadMd | QuickRow::SaveMd => Some(QuickRow::SavePlatformMd),
+            QuickRow::ControlMap
+            | QuickRow::Shortcuts
             | QuickRow::ShortcutMap
             | QuickRow::Controllers
             | QuickRow::Turbo
@@ -1245,25 +1451,28 @@ impl QuickRow {
             | QuickRow::ControlPlatformSfc
             | QuickRow::ControlPlatformMd
             | QuickRow::ControlPlatformArcade
-            | QuickRow::ControlPlatformNeogeo => Some(QuickRow::Controllers),
+            | QuickRow::ControlPlatformNeogeo => Some(QuickRow::ControlMap),
             QuickRow::Wifi
             | QuickRow::Bluetooth
             | QuickRow::Web
             | QuickRow::SyncStorage
             | QuickRow::SyncContent
-            | QuickRow::CartTransfer
-            | QuickRow::HotspotBand
+            | QuickRow::LinkTransfer
             | QuickRow::SplitLink => Some(QuickRow::Network),
+            QuickRow::CartTransfer | QuickRow::HotspotBand => Some(QuickRow::LinkTransfer),
             QuickRow::DateTime
             | QuickRow::Language
-            | QuickRow::LidTimeout
-            | QuickRow::ImportPacks
+            | QuickRow::HostMode
+            | QuickRow::PowerManage
+            | QuickRow::CpuPerfAuto
+            | QuickRow::Maintenance
+            | QuickRow::About => Some(QuickRow::SystemSettings),
+            QuickRow::LidTimeout | QuickRow::PowerHoldOff => Some(QuickRow::PowerManage),
+            QuickRow::ImportPacks
             | QuickRow::LibraryRescan
             | QuickRow::Mods
             | QuickRow::SystemUpgrade
-            | QuickRow::CpuPerfAuto
-            | QuickRow::PowerHoldOff
-            | QuickRow::About => Some(QuickRow::SystemSettings),
+            | QuickRow::DeveloperMode => Some(QuickRow::Maintenance),
             QuickRow::CpuPerfGba
             | QuickRow::CpuPerfGb
             | QuickRow::CpuPerfGbc
@@ -1283,18 +1492,30 @@ impl QuickRow {
             QuickRow::DisplayEffects => Some(QuickRow::DISPLAY_EFFECTS[0]),
             QuickRow::Masks => Some(QuickRow::MASKS[0]),
             QuickRow::Shelf => Some(QuickRow::SHELF[0]),
-            QuickRow::ShelfLook => Some(QuickRow::SHELF_LOOK[0]),
+            QuickRow::ShelfSound => Some(QuickRow::SHELF_SOUND[0]),
+            QuickRow::ShelfLook => Some(QuickRow::SHELF[0]),
             QuickRow::Theme => Some(QuickRow::THEMES[0]),
             QuickRow::Game => Some(QuickRow::GAME[0]),
             QuickRow::Network => Some(QuickRow::NETWORK[0]),
+            QuickRow::LinkTransfer => Some(QuickRow::LINK_TRANSFER[0]),
             QuickRow::ShelfKeys => Some(QuickRow::SHELF_KEYS[0]),
-            QuickRow::ShelfBgm => Some(QuickRow::SHELF_BGM[0]),
+            QuickRow::ShelfBgm => Some(QuickRow::SHELF_SOUND[0]),
             QuickRow::ShortcutMap => Some(QuickRow::SHORTCUTS[0]),
+            QuickRow::ControlMap => Some(QuickRow::CONTROL_PLATFORMS[0]),
             QuickRow::ButtonSettings => Some(QuickRow::BUTTON_SETTINGS[0]),
             QuickRow::SystemSettings => Some(QuickRow::SYSTEM_SETTINGS[0]),
+            QuickRow::PowerManage => Some(QuickRow::POWER_MANAGE[0]),
+            QuickRow::Maintenance => Some(QuickRow::MAINTENANCE[0]),
             QuickRow::Turbo => Some(QuickRow::TURBO_PLATFORMS[0]),
             QuickRow::CpuPerfAuto => Some(QuickRow::CPU_PERF[0]),
             QuickRow::SaveSettings => Some(QuickRow::SAVES[0]),
+            QuickRow::SavePlatforms => Some(QuickRow::SAVE_PLATFORMS[0]),
+            QuickRow::SavePlatformGba => Some(QuickRow::SAVE_PLATFORM_GBA[0]),
+            QuickRow::SavePlatformGb => Some(QuickRow::SAVE_PLATFORM_GB[0]),
+            QuickRow::SavePlatformGbc => Some(QuickRow::SAVE_PLATFORM_GBC[0]),
+            QuickRow::SavePlatformFc => Some(QuickRow::SAVE_PLATFORM_FC[0]),
+            QuickRow::SavePlatformSfc => Some(QuickRow::SAVE_PLATFORM_SFC[0]),
+            QuickRow::SavePlatformMd => Some(QuickRow::SAVE_PLATFORM_MD[0]),
             _ => None,
         }
     }
@@ -1322,6 +1543,12 @@ impl QuickRow {
             QuickRow::SaveGb => Some((Platform::Gb, ResumeKind::Save)),
             QuickRow::LoadGbc => Some((Platform::Gbc, ResumeKind::Load)),
             QuickRow::SaveGbc => Some((Platform::Gbc, ResumeKind::Save)),
+            QuickRow::LoadFc => Some((Platform::Fc, ResumeKind::Load)),
+            QuickRow::SaveFc => Some((Platform::Fc, ResumeKind::Save)),
+            QuickRow::LoadSfc => Some((Platform::Sfc, ResumeKind::Load)),
+            QuickRow::SaveSfc => Some((Platform::Sfc, ResumeKind::Save)),
+            QuickRow::LoadMd => Some((Platform::Md, ResumeKind::Load)),
+            QuickRow::SaveMd => Some((Platform::Md, ResumeKind::Save)),
             _ => None,
         }
     }
@@ -1371,7 +1598,9 @@ impl QuickRow {
                     | QuickRow::PowerHoldOff
                     | QuickRow::GbaBiosIntro
                     | QuickRow::DpadGuard
+                    | QuickRow::DeveloperMode
                     | QuickRow::ShelfSwitchSfx
+                    | QuickRow::ShelfCartSfx
                     | QuickRow::BgmEnabled
                     | QuickRow::BgmMode
                     | QuickRow::BgmVolume
@@ -1431,6 +1660,7 @@ pub enum QuickValue {
     Halftone,
     Simpletex,
     FourPass,
+    Reflective,
     SwapShoulders,
     XyShoulders,
     Both,
@@ -1478,7 +1708,7 @@ pub enum QuickValue {
 }
 
 impl QuickValue {
-    pub const ALL: [QuickValue; 63] = [
+    pub const ALL: [QuickValue; 65] = [
         QuickValue::Speed2,
         QuickValue::Speed3,
         QuickValue::Speed4,
@@ -1508,8 +1738,10 @@ impl QuickValue {
         QuickValue::Lcd3x,
         QuickValue::Grid,
         QuickValue::Dot,
+        QuickValue::Halftone,
         QuickValue::Simpletex,
         QuickValue::FourPass,
+        QuickValue::Reflective,
         QuickValue::SwapShoulders,
         QuickValue::XyShoulders,
         QuickValue::Both,
@@ -1641,6 +1873,7 @@ impl QuickValue {
             QuickValue::Halftone => slot_i18n::t(lang, "device.quick.value.halftone"),
             QuickValue::Simpletex => slot_i18n::t(lang, "device.quick.value.simpletex"),
             QuickValue::FourPass => slot_i18n::t(lang, "device.quick.value.four_pass"),
+            QuickValue::Reflective => slot_i18n::t(lang, "device.quick.value.reflective"),
             QuickValue::SwapShoulders => slot_i18n::t(lang, "device.quick.value.swap_shoulders"),
             QuickValue::XyShoulders => slot_i18n::t(lang, "device.quick.value.xy_shoulders"),
             QuickValue::Both => slot_i18n::t(lang, "device.quick.value.both"),
@@ -2084,12 +2317,16 @@ pub struct QuickMenu<'a> {
     pub version_value: Option<[(TexId, u32, u32); 2]>,
     pub bgm_track_value: Option<[(TexId, u32, u32); 2]>,
     pub switch_sfx_value: Option<[(TexId, u32, u32); 2]>,
+    pub cart_sfx_value: Option<[(TexId, u32, u32); 2]>,
     /// Chords are runtime text (`A+B`), so the mapping rows get ready faces,
     /// indexed by `QuickRow::index()`.
     pub chord_values: Vec<Option<[(TexId, u32, u32); 2]>>,
     /// Which platform's map the 按键映射 page is showing (`GBA`, `默认`); only
     /// present on that page.
     pub platform_chip: Option<(TexId, u32, u32)>,
+    /// A row that is not shown on its page right now (竖屏方向 when no arcade
+    /// pack is installed).  Selection skips it and the window closes over it.
+    pub hidden_row: Option<QuickRow>,
     pub faces: Option<&'a QuickMenuFaces>,
 }
 
@@ -2138,8 +2375,22 @@ impl QuickMenu<'_> {
         }
         let card_x = QUICK_EDGE;
         let card_right = card_x + faces.cards[0].1 as f32;
-        let page = self.row.page();
-        let (offset, take) = page_window(page, self.row.position());
+        // A row can be hidden for the current machine state (竖屏方向 without
+        // an arcade pack).  Build the visible page on the stack so selection,
+        // windowing and the scroll cue all follow the shortened list.
+        let source = self.row.page();
+        let mut visible = [self.row; 16];
+        let mut visible_len = 0;
+        for &row in source {
+            if self.hidden_row == Some(row) {
+                continue;
+            }
+            visible[visible_len] = row;
+            visible_len += 1;
+        }
+        let page = &visible[..visible_len];
+        let selected = page.iter().position(|row| *row == self.row).unwrap_or(0);
+        let (offset, take) = page_window(page, selected);
         let pitch = quick_pitch();
         for (at, &row) in page.iter().enumerate().skip(offset).take(take) {
             let y = CARD_Y + pitch * (at - offset) as f32;
@@ -2183,6 +2434,7 @@ impl QuickMenu<'_> {
                 QuickRow::SystemUpgrade => self.version_value.map(|v| v[state]),
                 QuickRow::BgmNext => self.bgm_track_value.map(|v| v[state]),
                 QuickRow::ShelfSwitchSfx => self.switch_sfx_value.map(|v| v[state]),
+                QuickRow::ShelfCartSfx => self.cart_sfx_value.map(|v| v[state]),
                 QuickRow::ControlUp
                 | QuickRow::ControlDown
                 | QuickRow::ControlLeft
@@ -2229,6 +2481,34 @@ impl QuickMenu<'_> {
                 cw,
                 ch,
             );
+        }
+
+        // Pages taller than the six-row window get a slim scroll bar so rows
+        // below the fold are visible instead of silent.
+        if page.len() > take {
+            let track_x = out_w() as f32 - 16.0;
+            let track_top = CARD_Y + 4.0;
+            let track_h = pitch * (take - 1) as f32 + quick_card_h() as f32 - 8.0;
+            let track = switch_style::ink_dim();
+            out.push(Draw::Rect {
+                x: track_x,
+                y: track_top,
+                w: 3.0,
+                h: track_h,
+                colour: colour([track[0], track[1], track[2], 90]),
+            });
+            let thumb_h = (track_h * take as f32 / page.len() as f32).max(20.0);
+            let travel = (track_h - thumb_h).max(0.0);
+            let steps = page.len().saturating_sub(take).max(1) as f32;
+            let thumb_y = track_top + travel * offset as f32 / steps;
+            let accent = switch_style::accent();
+            out.push(Draw::Rect {
+                x: track_x,
+                y: thumb_y,
+                w: 3.0,
+                h: thumb_h,
+                colour: colour([accent[0], accent[1], accent[2], 230]),
+            });
         }
 
         // Old warm menu keybar: B 返回 / A 打开·调整 on the left, M 关闭 on
@@ -2293,23 +2573,32 @@ mod tests {
 
     #[test]
     fn every_page_has_distinct_menu_icons() {
-        let pages: [&[QuickRow]; 18] = [
+        let pages: [&[QuickRow]; 27] = [
             &QuickRow::MAIN,
             &QuickRow::DISPLAY,
             &QuickRow::DISPLAY_PANEL,
             &QuickRow::DISPLAY_EFFECTS,
             &QuickRow::MASKS,
             &QuickRow::SHELF,
-            &QuickRow::SHELF_LOOK,
             &QuickRow::SHELF_KEYS,
             &QuickRow::GAME,
+            &QuickRow::SAVES,
+            &QuickRow::SAVE_PLATFORMS,
+            &QuickRow::SAVE_PLATFORM_GBA,
+            &QuickRow::SAVE_PLATFORM_GB,
+            &QuickRow::SAVE_PLATFORM_GBC,
+            &QuickRow::SAVE_PLATFORM_FC,
+            &QuickRow::SAVE_PLATFORM_SFC,
+            &QuickRow::SAVE_PLATFORM_MD,
             &QuickRow::BUTTON_SETTINGS,
             &QuickRow::CONTROLS,
             &QuickRow::SHORTCUTS,
             &QuickRow::NETWORK,
+            &QuickRow::LINK_TRANSFER,
             &QuickRow::SYSTEM_SETTINGS,
+            &QuickRow::POWER_MANAGE,
+            &QuickRow::MAINTENANCE,
             &QuickRow::CPU_PERF,
-            &QuickRow::SAVES,
             QuickRow::THEMES,
             &QuickRow::TURBO_PLATFORMS,
         ];
@@ -2377,8 +2666,26 @@ mod tests {
     fn the_main_page_keeps_all_six_rows_visible() {
         assert_eq!(page_window(&QuickRow::MAIN, 5), (0, 6));
         assert_eq!(QuickRow::MAIN.len(), 6);
-        // 主题 and 竖屏方向 live under 画面 too, and the page must still fit.
-        assert_eq!(page_window(&QuickRow::DISPLAY, 3), (0, 5));
+        // 画面 now holds four rows; with 竖屏方向 hidden it leaves three.
+        assert_eq!(page_window(&QuickRow::DISPLAY, 3), (0, 4));
+    }
+
+    #[test]
+    fn every_top_level_page_fits_the_six_row_window() {
+        for page in [
+            &QuickRow::DISPLAY[..],
+            &QuickRow::SHELF[..],
+            &QuickRow::GAME[..],
+            &QuickRow::BUTTON_SETTINGS[..],
+            &QuickRow::NETWORK[..],
+        ] {
+            assert!(page.len() <= MAX_ROWS, "{page:?} would scroll");
+        }
+        // 系统设置 gained 主机模式 as a seventh row: it scrolls one row at
+        // the bottom while keeping 日期与时间 pinned as the first visible row.
+        assert_eq!(QuickRow::SYSTEM_SETTINGS.len(), 7);
+        assert_eq!(page_window(&QuickRow::SYSTEM_SETTINGS, 0), (0, 6));
+        assert_eq!(page_window(&QuickRow::SYSTEM_SETTINGS, 6), (1, 6));
     }
 
     #[test]

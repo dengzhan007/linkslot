@@ -90,7 +90,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
     );
     assert_eq!(
         QuickRow::DISPLAY.map(|row| row.label(Language::ZhCn)),
-        ["屏幕与亮度", "画面效果", "遮罩", "主题", "竖屏方向"]
+        ["屏幕与亮度", "画面效果", "遮罩", "竖屏方向"]
     );
     assert_eq!(
         QuickRow::DISPLAY_PANEL.map(|row| row.label(Language::ZhCn)),
@@ -120,11 +120,18 @@ fn the_rows_run_in_the_order_the_user_chose() {
     );
     assert_eq!(
         QuickRow::SHELF.map(|row| row.label(Language::ZhCn)),
-        ["外观与显示", "主界面按键", "背景音乐"]
+        ["游戏标题", "显示最近游玩", "主界面按键", "声音与音效"]
     );
     assert_eq!(
-        QuickRow::SHELF_LOOK.map(|row| row.label(Language::ZhCn)),
-        ["游戏标题", "显示最近游玩"]
+        QuickRow::SHELF_SOUND.map(|row| row.label(Language::ZhCn)),
+        [
+            "背景音乐",
+            "播放模式",
+            "背景音量",
+            "切换曲目",
+            "平台切换音效",
+            "切换卡带音效",
+        ]
     );
     assert_eq!(
         QuickRow::GAME.map(|row| row.label(Language::ZhCn)),
@@ -133,10 +140,11 @@ fn the_rows_run_in_the_order_the_user_chose() {
     assert_eq!(
         QuickRow::BUTTON_SETTINGS.map(|row| row.label(Language::ZhCn)),
         [
+            "内置手柄按键映射",
             "手柄管理",
-            "内置手柄快捷键",
-            "内置手柄快捷键映射",
-            "连发按键",
+            "快捷键一览",
+            "快捷键映射",
+            "X/Y 连发",
             "十字键防串键",
         ]
     );
@@ -145,16 +153,21 @@ fn the_rows_run_in_the_order_the_user_chose() {
         [
             "日期与时间",
             "语言",
-            "休眠后关机时间",
+            "主机模式",
+            "电源管理",
             "性能模式",
-            "游戏内长按电源关机",
-            "导入整合包",
-            "重新扫描游戏库",
-            "mod 管理",
-            "安装更新",
+            "维护与更新",
             "关于",
         ],
-        "安装更新 must sit right above 关于"
+        "安装更新 must sit inside 维护与更新 above 关于"
+    );
+    assert_eq!(
+        QuickRow::POWER_MANAGE.map(|row| row.label(Language::ZhCn)),
+        ["休眠后关机时间", "游戏内长按电源关机"]
+    );
+    assert_eq!(
+        QuickRow::MAINTENANCE.map(|row| row.label(Language::ZhCn)),
+        ["导入整合包", "重新扫描游戏库", "插件管理", "安装更新", "开发者模式"]
     );
     assert_eq!(
         QuickRow::NETWORK.map(|row| row.label(Language::ZhCn)),
@@ -164,22 +177,44 @@ fn the_rows_run_in_the_order_the_user_chose() {
             "启动网络服务器",
             "同步方式",
             "云同步内容",
-            "卡带传输模式",
-            "热点频段",
+            "联机与传输",
         ]
     );
     assert_eq!(
+        QuickRow::LINK_TRANSFER.map(|row| row.label(Language::ZhCn)),
+        ["卡带传输模式", "热点频段"]
+    );
+    assert_eq!(
         QuickRow::SAVES.map(|row| row.label(Language::ZhCn)),
-        [
-            "默认插入时加载",
-            "默认退出时保存",
-            "GBA 插入时加载",
-            "GBA 自动保存",
-            "GB 插入时加载",
-            "GB 自动保存",
-            "GBC 插入时加载",
-            "GBC 自动保存",
-        ]
+        ["默认插入时加载", "默认退出时保存", "按机种设置"]
+    );
+    assert_eq!(
+        QuickRow::SAVE_PLATFORMS.map(|row| row.label(Language::ZhCn)),
+        ["GBA", "GB", "GBC", "FC", "SFC", "MD"]
+    );
+    assert_eq!(
+        QuickRow::SAVE_PLATFORM_GBA.map(|row| row.label(Language::ZhCn)),
+        ["GBA 插入时加载", "GBA 自动保存"]
+    );
+    assert_eq!(
+        QuickRow::SAVE_PLATFORM_GB.map(|row| row.label(Language::ZhCn)),
+        ["GB 插入时加载", "GB 自动保存"]
+    );
+    assert_eq!(
+        QuickRow::SAVE_PLATFORM_GBC.map(|row| row.label(Language::ZhCn)),
+        ["GBC 插入时加载", "GBC 自动保存"]
+    );
+    assert_eq!(
+        QuickRow::SAVE_PLATFORM_FC.map(|row| row.label(Language::ZhCn)),
+        ["FC 插入时加载", "FC 自动保存"]
+    );
+    assert_eq!(
+        QuickRow::SAVE_PLATFORM_SFC.map(|row| row.label(Language::ZhCn)),
+        ["SFC 插入时加载", "SFC 自动保存"]
+    );
+    assert_eq!(
+        QuickRow::SAVE_PLATFORM_MD.map(|row| row.label(Language::ZhCn)),
+        ["MD 插入时加载", "MD 自动保存"]
     );
     let opens: Vec<QuickRow> = QuickRow::ALL.into_iter().filter(|r| r.opens()).collect();
     assert_eq!(
@@ -206,12 +241,21 @@ fn the_rows_run_in_the_order_the_user_chose() {
             QuickRow::DisplayPanel,
             QuickRow::DisplayEffects,
             QuickRow::Shelf,
-            QuickRow::ShelfLook,
             QuickRow::Masks,
-            QuickRow::Theme,
-            QuickRow::ShelfBgm,
             QuickRow::Bluetooth,
             QuickRow::Controllers,
+            QuickRow::ControlMap,
+            QuickRow::ShelfSound,
+            QuickRow::SavePlatforms,
+            QuickRow::SavePlatformGba,
+            QuickRow::SavePlatformGb,
+            QuickRow::SavePlatformGbc,
+            QuickRow::SavePlatformFc,
+            QuickRow::SavePlatformSfc,
+            QuickRow::SavePlatformMd,
+            QuickRow::LinkTransfer,
+            QuickRow::PowerManage,
+            QuickRow::Maintenance,
         ]
     );
     let pages = [
@@ -221,20 +265,29 @@ fn the_rows_run_in_the_order_the_user_chose() {
         &QuickRow::DISPLAY_EFFECTS[..],
         &QuickRow::MASKS[..],
         &QuickRow::SHELF[..],
-        &QuickRow::SHELF_LOOK[..],
+        &QuickRow::SHELF_SOUND[..],
         &QuickRow::THEMES[..],
         &QuickRow::GAME[..],
         &QuickRow::SAVES[..],
+        &QuickRow::SAVE_PLATFORMS[..],
+        &QuickRow::SAVE_PLATFORM_GBA[..],
+        &QuickRow::SAVE_PLATFORM_GB[..],
+        &QuickRow::SAVE_PLATFORM_GBC[..],
+        &QuickRow::SAVE_PLATFORM_FC[..],
+        &QuickRow::SAVE_PLATFORM_SFC[..],
+        &QuickRow::SAVE_PLATFORM_MD[..],
         &QuickRow::NETWORK[..],
+        &QuickRow::LINK_TRANSFER[..],
         &QuickRow::SHELF_KEYS[..],
         &QuickRow::SHORTCUTS[..],
         &QuickRow::CONTROLS[..],
         &QuickRow::CONTROL_PLATFORMS[..],
         &QuickRow::BUTTON_SETTINGS[..],
         &QuickRow::SYSTEM_SETTINGS[..],
+        &QuickRow::POWER_MANAGE[..],
+        &QuickRow::MAINTENANCE[..],
         &QuickRow::CPU_PERF[..],
         &QuickRow::TURBO_PLATFORMS[..],
-        &QuickRow::SHELF_BGM[..],
     ];
     for page in pages {
         for &row in page {
@@ -255,20 +308,29 @@ fn the_pages_partition_the_rows_without_overlap() {
         &QuickRow::DISPLAY_EFFECTS[..],
         &QuickRow::MASKS[..],
         &QuickRow::SHELF[..],
-        &QuickRow::SHELF_LOOK[..],
+        &QuickRow::SHELF_SOUND[..],
         &QuickRow::THEMES[..],
         &QuickRow::GAME[..],
         &QuickRow::SAVES[..],
+        &QuickRow::SAVE_PLATFORMS[..],
+        &QuickRow::SAVE_PLATFORM_GBA[..],
+        &QuickRow::SAVE_PLATFORM_GB[..],
+        &QuickRow::SAVE_PLATFORM_GBC[..],
+        &QuickRow::SAVE_PLATFORM_FC[..],
+        &QuickRow::SAVE_PLATFORM_SFC[..],
+        &QuickRow::SAVE_PLATFORM_MD[..],
         &QuickRow::NETWORK[..],
+        &QuickRow::LINK_TRANSFER[..],
         &QuickRow::SHELF_KEYS[..],
         &QuickRow::SHORTCUTS[..],
         &QuickRow::CONTROLS[..],
         &QuickRow::CONTROL_PLATFORMS[..],
         &QuickRow::BUTTON_SETTINGS[..],
         &QuickRow::SYSTEM_SETTINGS[..],
+        &QuickRow::POWER_MANAGE[..],
+        &QuickRow::MAINTENANCE[..],
         &QuickRow::CPU_PERF[..],
         &QuickRow::TURBO_PLATFORMS[..],
-        &QuickRow::SHELF_BGM[..],
     ];
     for page in pages {
         for &row in page {
@@ -276,13 +338,17 @@ fn the_pages_partition_the_rows_without_overlap() {
             seen.push(row);
         }
     }
-    // Two compatibility slots stay in ALL to keep persisted indices stable but
-    // are no longer reachable from the UI: the removed save-screenshot toggle
-    // and the old Web Teal theme.
+    // Compatibility slots stay in ALL to keep persisted indices stable but
+    // are no longer reachable from the UI: the removed save-screenshot toggle,
+    // the old Web Teal theme, and the two pages that were merged or flattened
+    // into 主界面 (外观与显示, 背景音乐).
     let hidden = [
         QuickRow::FallbackCover,
+        QuickRow::Theme,
         QuickRow::ThemeDefault,
         QuickRow::ThemeWeb,
+        QuickRow::ShelfLook,
+        QuickRow::ShelfBgm,
     ];
     assert_eq!(seen.len(), QuickRow::ALL.len() - hidden.len());
     for row in QuickRow::ALL {
@@ -467,6 +533,11 @@ fn the_values_read_in_both_languages() {
     assert_eq!(QuickValue::Off.text(Language::EnUs), "Off");
     assert_eq!(QuickValue::Never.text(Language::EnUs), "Never");
     assert_eq!(QuickValue::SyncState.text(Language::EnUs), "States only");
+    assert_eq!(QuickValue::Reflective.text(Language::ZhCn), "反射");
+    assert_eq!(QuickValue::Reflective.text(Language::EnUs), "Reflective");
+    for value in [QuickValue::Halftone, QuickValue::Reflective] {
+        assert_eq!(QuickValue::ALL[value.index()], value, "{value:?} 缺少贴图槽");
+    }
     assert_ne!(
         QuickValue::On.text(Language::ZhCn),
         QuickValue::On.text(Language::EnUs)
@@ -563,8 +634,10 @@ fn the_values_read_as_the_menu_prints_them() {
             "LCD3x",
             "网格",
             "点阵",
+            "网点",
             "纸感",
             "四级 LCD",
+            "反射",
             "交换R1L1和R2L2",
             "XY替代LR",
             "同时启用",
@@ -613,8 +686,7 @@ fn sync_content_is_the_fifth_network_row_and_cycles_three_modes() {
             "启动网络服务器",
             "同步方式",
             "云同步内容",
-            "卡带传输模式",
-            "热点频段",
+            "联机与传输",
         ]
     );
     let row = QuickRow::SyncContent;
@@ -709,25 +781,81 @@ fn the_save_page_hangs_off_the_game_page() {
     for row in QuickRow::SAVES {
         assert_eq!(row.page(), &QuickRow::SAVES[..], "{row:?}");
         assert_eq!(row.parent(), Some(QuickRow::SaveSettings), "{row:?}");
-        assert!(!row.opens(), "{row:?}");
+    }
+    for row in [QuickRow::DefaultLoad, QuickRow::DefaultSave] {
         assert!(
-            row.resume().is_some() || row.resume_default().is_some(),
+            row.resume_default().is_some(),
             "{row:?}"
         );
+        assert!(row.is_adjust_only(), "{row:?}");
+        assert!(!row.opens(), "{row:?}");
     }
     assert_eq!(
         QuickRow::SAVES.map(|row| row.resume()),
-        [
-            None,
-            None,
-            Some((Platform::Gba, ResumeKind::Load)),
-            Some((Platform::Gba, ResumeKind::Save)),
-            Some((Platform::Gb, ResumeKind::Load)),
-            Some((Platform::Gb, ResumeKind::Save)),
-            Some((Platform::Gbc, ResumeKind::Load)),
-            Some((Platform::Gbc, ResumeKind::Save)),
-        ]
+        [None, None, None]
     );
+    assert_eq!(
+        QuickRow::SAVES.map(|row| row.resume_default().is_some()),
+        [true, true, false]
+    );
+    assert!(QuickRow::SavePlatforms.opens());
+    assert_eq!(
+        QuickRow::SavePlatforms.child(),
+        Some(QuickRow::SavePlatformGba)
+    );
+
+    assert_eq!(
+        QuickRow::SAVE_PLATFORMS.map(|row| row.label(Language::ZhCn)),
+        ["GBA", "GB", "GBC", "FC", "SFC", "MD"]
+    );
+    for (row, child) in [
+        (QuickRow::SavePlatformGba, QuickRow::LoadGba),
+        (QuickRow::SavePlatformGb, QuickRow::LoadGb),
+        (QuickRow::SavePlatformGbc, QuickRow::LoadGbc),
+        (QuickRow::SavePlatformFc, QuickRow::LoadFc),
+        (QuickRow::SavePlatformSfc, QuickRow::LoadSfc),
+        (QuickRow::SavePlatformMd, QuickRow::LoadMd),
+    ] {
+        assert_eq!(row.page(), &QuickRow::SAVE_PLATFORMS[..], "{row:?}");
+        assert_eq!(row.parent(), Some(QuickRow::SavePlatforms), "{row:?}");
+        assert!(row.opens(), "{row:?}");
+        assert_eq!(row.child(), Some(child), "{row:?}");
+        assert_eq!(row.resume(), None, "{row:?}");
+    }
+
+    let per_platform: [(&[QuickRow], Platform); 6] = [
+        (&QuickRow::SAVE_PLATFORM_GBA, Platform::Gba),
+        (&QuickRow::SAVE_PLATFORM_GB, Platform::Gb),
+        (&QuickRow::SAVE_PLATFORM_GBC, Platform::Gbc),
+        (&QuickRow::SAVE_PLATFORM_FC, Platform::Fc),
+        (&QuickRow::SAVE_PLATFORM_SFC, Platform::Sfc),
+        (&QuickRow::SAVE_PLATFORM_MD, Platform::Md),
+    ];
+    for (page, platform) in per_platform {
+        assert_eq!(page.len(), 2, "{platform:?}");
+        let load = page[0];
+        let save = page[1];
+        assert_eq!(load.parent(), Some(page_parent(platform)), "{load:?}");
+        assert_eq!(save.parent(), Some(page_parent(platform)), "{save:?}");
+        assert_eq!(load.resume(), Some((platform, ResumeKind::Load)), "{load:?}");
+        assert_eq!(save.resume(), Some((platform, ResumeKind::Save)), "{save:?}");
+        assert!(load.is_adjust_only(), "{load:?}");
+        assert!(save.is_adjust_only(), "{save:?}");
+        assert!(!load.opens(), "{load:?}");
+        assert!(!save.opens(), "{save:?}");
+    }
+}
+
+fn page_parent(platform: Platform) -> QuickRow {
+    match platform {
+        Platform::Gba => QuickRow::SavePlatformGba,
+        Platform::Gb => QuickRow::SavePlatformGb,
+        Platform::Gbc => QuickRow::SavePlatformGbc,
+        Platform::Fc => QuickRow::SavePlatformFc,
+        Platform::Sfc => QuickRow::SavePlatformSfc,
+        Platform::Md => QuickRow::SavePlatformMd,
+        _ => unreachable!(),
+    }
 }
 
 /// 连发从一行全局开关拆成「按键 → 连发 → 机种」：一台机器一行，A 只负责
@@ -760,34 +888,58 @@ fn the_turbo_page_hangs_off_the_button_page_one_row_per_machine() {
 fn every_page_has_its_own_title_and_index() {
     // Order must match `page_index`; the old 6-title array had three pages
     // sharing/borrowing a title and one with none, so this pins the mapping.
-    let pages = [
-        &QuickRow::MAIN[..],
-        &QuickRow::DISPLAY[..],
-        &QuickRow::DISPLAY_PANEL[..],
-        &QuickRow::DISPLAY_EFFECTS[..],
-        &QuickRow::MASKS[..],
-        &QuickRow::SHELF[..],
-        &QuickRow::SHELF_LOOK[..],
-        &QuickRow::SHELF_KEYS[..],
-        &QuickRow::GAME[..],
-        &QuickRow::BUTTON_SETTINGS[..],
-        &QuickRow::SHORTCUTS[..],
-        &QuickRow::CONTROLS[..],
-        &QuickRow::NETWORK[..],
-        &QuickRow::SYSTEM_SETTINGS[..],
-        &QuickRow::SAVES[..],
-        &QuickRow::THEMES[..],
-        &QuickRow::CONTROL_PLATFORMS[..],
-        &QuickRow::CPU_PERF[..],
-        &QuickRow::TURBO_PLATFORMS[..],
-        &QuickRow::SHELF_BGM[..],
+    // Slots 6 and 19 belonged to pages that were merged away (外观与显示,
+    // 背景音乐); the new pages were appended at 20.. so no live title moved.
+    let pages: [(usize, &[QuickRow]); 29] = [
+        (0, &QuickRow::MAIN[..]),
+        (1, &QuickRow::DISPLAY[..]),
+        (2, &QuickRow::DISPLAY_PANEL[..]),
+        (3, &QuickRow::DISPLAY_EFFECTS[..]),
+        (4, &QuickRow::MASKS[..]),
+        (5, &QuickRow::SHELF[..]),
+        (7, &QuickRow::SHELF_KEYS[..]),
+        (8, &QuickRow::GAME[..]),
+        (9, &QuickRow::BUTTON_SETTINGS[..]),
+        (10, &QuickRow::SHORTCUTS[..]),
+        (11, &QuickRow::CONTROLS[..]),
+        (12, &QuickRow::NETWORK[..]),
+        (13, &QuickRow::SYSTEM_SETTINGS[..]),
+        (14, &QuickRow::SAVES[..]),
+        (15, &QuickRow::THEMES[..]),
+        (16, &QuickRow::CONTROL_PLATFORMS[..]),
+        (17, &QuickRow::CPU_PERF[..]),
+        (18, &QuickRow::TURBO_PLATFORMS[..]),
+        (20, &QuickRow::SHELF_SOUND[..]),
+        (21, &QuickRow::SAVE_PLATFORMS[..]),
+        (22, &QuickRow::SAVE_PLATFORM_GBA[..]),
+        (23, &QuickRow::SAVE_PLATFORM_GB[..]),
+        (24, &QuickRow::SAVE_PLATFORM_GBC[..]),
+        (25, &QuickRow::SAVE_PLATFORM_FC[..]),
+        (26, &QuickRow::SAVE_PLATFORM_SFC[..]),
+        (27, &QuickRow::SAVE_PLATFORM_MD[..]),
+        (28, &QuickRow::LINK_TRANSFER[..]),
+        (29, &QuickRow::POWER_MANAGE[..]),
+        (30, &QuickRow::MAINTENANCE[..]),
     ];
-    assert_eq!(pages.len(), QuickRow::QUICK_PAGES);
-    for (i, page) in pages.iter().enumerate() {
+    let titles = QuickRow::pages(Language::ZhCn);
+    let mut seen_titles: HashSet<&str> = HashSet::new();
+    let mut seen_indices: HashSet<usize> = HashSet::new();
+    for (i, page) in pages {
+        assert!(i < QuickRow::QUICK_PAGES, "{i}");
+        assert!(seen_indices.insert(i), "page index {i} used twice");
         let row = page[0];
         assert_eq!(row.page_index(), i, "{row:?}");
-        assert_eq!(row.page_title(Language::ZhCn), QuickRow::pages(Language::ZhCn)[i], "{row:?}");
+        for &row in page {
+            assert_eq!(row.page_index(), i, "{row:?}");
+            assert_eq!(row.page_title(Language::ZhCn), titles[i], "{row:?}");
+        }
+        assert!(
+            seen_titles.insert(titles[i]),
+            "two pages share title {}",
+            titles[i]
+        );
     }
+    assert_eq!(titles.len(), QuickRow::QUICK_PAGES);
 }
 
 #[test]

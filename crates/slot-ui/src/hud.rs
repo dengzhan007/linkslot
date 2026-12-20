@@ -188,6 +188,14 @@ impl Hud {
         self.said = Some((toast, now));
     }
 
+    /// Hide a waiting row as soon as its stage finishes, without disturbing an
+    /// unrelated toast that has already replaced it.
+    pub fn dismiss_toast(&mut self, toast: Toast) {
+        if matches!(self.said, Some((shown, _)) if shown == toast) {
+            self.said = None;
+        }
+    }
+
     pub fn set_alarm(&mut self, on: bool, now: Millis) {
         self.alarm = match (on, self.alarm) {
             (true, Some(since)) => Some(since),

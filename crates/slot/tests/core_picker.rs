@@ -1,5 +1,6 @@
 use slot::core_picker::{
-    CorePicker, Outcome, Press, ThreeLayout, CLOSE_MS, HOP_MS, LIFT_MS, OPEN_MS, SLIDE_MS,
+    CorePicker, Exchange, GbaFocus, Outcome, Press, ThreeLayout, CLOSE_MS, EXCHANGE_MS, HOP_MS,
+    LIFT_MS, OPEN_MS, SLIDE_MS,
 };
 use slot_store::Core;
 use slot_ui::Millis;
@@ -124,6 +125,313 @@ fn a_hop_started_soon_after_a_refusal_does_not_carry_its_shake() {
     assert_eq!(p.press(Press::Left, 100), Outcome::Nothing);
     assert_eq!(p.chip(100).shake, 0.0, "the refusal rode along on the hop");
     assert_eq!(p.chip(150).shake, 0.0, "the refusal rode along on the hop");
+}
+
+// ── v4 GBA model: one running core in U1 + independent expansion-board standbys ──
+
+fn gba_three() -> Vec<Core> {
+    vec![Core::Mgba, Core::Gpsp, Core::Armgba]
+}
+
+fn opened_gba(active: Core, options: Vec<Core>, at: Millis) -> CorePicker {
+    let mut picker = CorePicker::open_gba(active, options, at);
+    picker.start(at);
+    picker
+}
+
+#[test]
+fn gba_opens_on_the_persisted_active_core_and_parks_the_rest_in_installed_order() {
+    let p = opened_gba(Core::Gpsp, gba_three(), 0);
+    assert!(p.is_gba());
+    assert_eq!(p.active(), Core::Gpsp, "U1 must not be hard-wired to mGBA");
+    assert_eq!(p.seat(), Core::Gpsp);
+    assert_eq!(p.standby(), &[Core::Mgba, Core::Armgba]);
+    assert_eq!(p.gba_focus(), Some(GbaFocus::Main));
+    assert!(!p.is_three(), "the old three-slot hot-swap layout is gone");
+
+    let two = opened_gba(Core::Gpsp, gba_options(), 0);
+    assert_eq!(two.active(), Core::Gpsp);
+    assert_eq!(two.standby(), &[Core::Mgba], "outgoing mGBA is now a numbered standby chip, not a fixed tray");
+}
+
+#[test]
+fn gba_arrows_only_move_focus_and_wrap_around_u1_and_both_standbys() {
+    let mut p = opened_gba(Core::Mgba, gba_three(), 0);
+    let at = 500;
+    assert_eq!(p.press(Press::Right, at), Outcome::Nothing);
+    assert_eq!(p.gba_focus(), Some(GbaFocus::Standby(0)));
+    assert_eq!(p.seat(), Core::Gpsp, "the focused chip is the tentative choice");
+    assert_eq!(p.active(), Core::Mgba, "merely looking at gpSP does not stop mGBA");
+
+    assert_eq!(p.press(Press::Right, at + 1), Outcome::Nothing);
+    assert_eq!(p.gba_focus(), Some(GbaFocus::Standby(1)));
+    assert_eq!(p.seat(), Core::Armgba);
+    assert_eq!(p.active(), Core::Mgba);
+
+    assert_eq!(p.press(Press::Right, at + 2), Outcome::Nothing);
+    assert_eq!(p.gba_focus(), Some(GbaFocus::Main), "right from the last bay returns to U1");
+    assert_eq!(p.seat(), Core::Mgba);
+
+    assert_eq!(p.press(Press::Left, at + 3), Outcome::Nothing);
+    assert_eq!(p.gba_focus(), Some(GbaFocus::Standby(1)), "left from U1 wraps to the bottom standby");
+    assert_eq!(p.seat(), Core::Armgba);
+    assert_eq!(p.active(), Core::Mgba);
+    assert_eq!(p.chip(at + 3).shake, 0.0, "cyclic focus never refuses at an edge");
+    assert!(!p.closing());
+}
+
+#[test]
+fn gba_with_only_mgba_never_offers_a_standby_or_a_hop() {
+    let mut p = opened_gba(Core::Mgba, vec![Core::Mgba], 0);
+    assert_eq!(p.active(), Core::Mgba);
+    assert!(p.standby().is_empty());
+    for press in [Press::Left, Press::Right] {
+        assert_eq!(p.press(press, 500), Outcome::Nothing);
+        assert_eq!(p.gba_focus(), Some(GbaFocus::Main));
+        assert_eq!(p.chip(500).shake, 0.0);
+    }
+    assert_eq!(p.press(Press::Back, 500), Outcome::Nothing);
+    assert!(p.closing());
+}
+
+#[test]
+fn gba_keep_on_u1_confirms_the_current_core_without_changing_the_standby_order() {
+    let mut p = opened_gba(Core::Mgba, gba_three(), 0);
+    assert_eq!(p.press(Press::Keep, 500), Outcome::Write(Core::Mgba));
+    assert!(p.closing());
+    assert!(p.finished(500 + CLOSE_MS));
+    assert_eq!(p.active(), Core::Mgba);
+    assert_eq!(p.standby(), &[Core::Gpsp, Core::Armgba]);
+}
+
+#[test]
+fn gba_keep_on_each_standby_promotes_it_and_returns_the_outgoing_core_to_a_stable_board_order() {
+    // Confirming the first standby reproduces the approved "gpSP active; mGBA, armGBA standby" state.
+    let mut p = opened_gba(Core::Mgba, gba_three(), 0);
+    assert_eq!(p.press(Press::Right, 100), Outcome::Nothing);
+    assert_eq!(p.press(Press::Keep, 200), Outcome::Write(Core::Gpsp));
+    assert_eq!(p.active(), Core::Gpsp);
+    assert_eq!(p.seat(), Core::Gpsp);
+    assert_eq!(p.gba_focus(), Some(GbaFocus::Main));
+    assert_eq!(p.standby(), &[Core::Mgba, Core::Armgba]);
+    assert!(p.closing());
+    assert_eq!(
+        p.exchange(),
+        Some(Exchange {
+            started: 200,
+            from: Core::Mgba,
+            to: Core::Gpsp,
+            bay: 0,
+        })
+    );
+    // The 900 ms dual-chip exchange still owns the page; the existing 320 ms close follows it.
+    assert!(!p.finished(200 + EXCHANGE_MS));
+    assert_eq!(p.openness(200 + EXCHANGE_MS - 1), 1.0);
+    assert!(p.finished(200 + EXCHANGE_MS + CLOSE_MS));
+
+    // Confirming the second standby is the same single-seat model, not the old tray hot-swap.
+    let mut p = opened_gba(Core::Mgba, gba_three(), 1000);
+    p.press(Press::Right, 1001);
+    p.press(Press::Right, 1002);
+    assert_eq!(p.seat(), Core::Armgba);
+    assert_eq!(p.press(Press::Keep, 1003), Outcome::Write(Core::Armgba));
+    assert_eq!(p.active(), Core::Armgba);
+    assert_eq!(p.gba_focus(), Some(GbaFocus::Main));
+    assert_eq!(p.standby(), &[Core::Mgba, Core::Gpsp]);
+    assert!(p.closing());
+    assert_eq!(
+        p.exchange(),
+        Some(Exchange {
+            started: 1003,
+            from: Core::Mgba,
+            to: Core::Armgba,
+            bay: 1,
+        })
+    );
+}
+
+#[test]
+fn gba_exchange_locks_input_until_the_animation_and_close_both_finish() {
+    let mut p = opened_gba(Core::Mgba, gba_three(), 0);
+    p.press(Press::Right, 100);
+    assert_eq!(p.press(Press::Keep, 200), Outcome::Write(Core::Gpsp));
+    for at in [201, 500, 200 + EXCHANGE_MS - 1] {
+        assert_eq!(p.press(Press::Left, at), Outcome::Nothing);
+        assert_eq!(p.press(Press::Right, at), Outcome::Nothing);
+        assert_eq!(p.press(Press::Keep, at), Outcome::Nothing);
+        assert_eq!(p.press(Press::Back, at), Outcome::Nothing);
+        assert_eq!(p.active(), Core::Gpsp, "the confirmed core never flips back mid-swap");
+        assert_eq!(p.exchange().map(|e| e.started), Some(200));
+    }
+    assert!(!p.finished(200 + EXCHANGE_MS + CLOSE_MS - 1));
+    assert!(p.finished(200 + EXCHANGE_MS + CLOSE_MS));
+}
+
+#[test]
+fn confirming_the_core_already_in_u1_skips_the_exchange() {
+    let mut p = opened_gba(Core::Mgba, gba_three(), 0);
+    assert_eq!(p.press(Press::Keep, 100), Outcome::Write(Core::Mgba));
+    assert_eq!(p.exchange(), None);
+    assert!(p.finished(100 + CLOSE_MS));
+}
+
+#[test]
+fn sfc_single_main_can_opt_into_the_same_900ms_exchange() {
+    let mut p = CorePicker::open_single_main_animated(Core::Snes9x, vec![Core::Snes9x, Core::Snes], 0);
+    p.start(0);
+    assert_eq!(p.press(Press::Right, 100), Outcome::Nothing);
+    assert_eq!(p.press(Press::Keep, 200), Outcome::Write(Core::Snes));
+    assert_eq!(
+        p.exchange(),
+        Some(Exchange {
+            started: 200,
+            from: Core::Snes9x,
+            to: Core::Snes,
+            bay: 0,
+        })
+    );
+    assert!(!p.finished(200 + EXCHANGE_MS));
+    assert!(p.finished(200 + EXCHANGE_MS + CLOSE_MS));
+}
+
+#[test]
+fn fc_keeps_the_immediate_swap_without_exchange_state() {
+    let mut p = CorePicker::open_single_main(Core::Nes, vec![Core::Nes, Core::Nestopia], 0);
+    p.start(0);
+    assert_eq!(p.press(Press::Right, 100), Outcome::Nothing);
+    assert_eq!(p.press(Press::Keep, 140), Outcome::Write(Core::Nestopia));
+    assert_eq!(p.exchange(), None);
+    assert!(p.finished(140 + CLOSE_MS), "FC keeps the original immediate close");
+}
+
+#[test]
+fn gba_back_cancels_even_with_focus_on_a_standby_or_before_the_board_is_ready() {
+    let mut p = opened_gba(Core::Mgba, gba_three(), 0);
+    p.press(Press::Right, 100);
+    assert_eq!(p.press(Press::Back, 200), Outcome::Nothing);
+    assert!(p.closing());
+    assert_eq!(p.active(), Core::Mgba, "back must not promote the highlighted standby");
+    assert!(p.finished(200 + CLOSE_MS));
+
+    let mut waiting = CorePicker::open_gba(Core::Mgba, gba_three(), 0);
+    assert!(waiting.waiting());
+    assert_eq!(waiting.press(Press::Right, 100), Outcome::Nothing);
+    assert_eq!(waiting.seat(), Core::Mgba);
+    assert_eq!(waiting.press(Press::Back, 200), Outcome::Nothing);
+    assert!(waiting.closing());
+    assert!(waiting.finished(200 + CLOSE_MS), "B during the face wait closes at once");
+}
+
+#[test]
+fn gba_keep_before_the_board_is_ready_confirms_the_already_running_core() {
+    let mut waiting = CorePicker::open_gba(Core::Gpsp, gba_options(), 0);
+    assert!(waiting.waiting());
+    assert_eq!(waiting.press(Press::Left, 100), Outcome::Nothing);
+    assert_eq!(waiting.seat(), Core::Gpsp, "arrows stay ignored until faces are ready");
+    assert_eq!(waiting.press(Press::Keep, 200), Outcome::Write(Core::Gpsp));
+    assert!(waiting.closing());
+    assert!(waiting.finished(200 + CLOSE_MS));
+}
+
+// ── SFC: same single-main + independent expansion-board model, two real cores ──
+
+fn opened_sfc(active: Core, options: Vec<Core>, at: Millis) -> CorePicker {
+    let mut picker = CorePicker::open_single_main(active, options, at);
+    picker.start(at);
+    picker
+}
+
+#[test]
+fn sfc_opens_on_persisted_core_and_other_installed_core_waits_on_expansion_board() {
+    let options = vec![Core::Snes9x, Core::Snes]; // snes9x bundled default, supafaust optional
+    let default = opened_sfc(Core::Snes9x, options.clone(), 0);
+    assert!(default.is_single_main());
+    assert_eq!(default.active(), Core::Snes9x);
+    assert_eq!(default.seat(), Core::Snes9x);
+    assert_eq!(default.standby(), &[Core::Snes], "supafaust waits on the independent board");
+    assert_eq!(default.gba_focus(), Some(GbaFocus::Main));
+    assert!(!default.is_three());
+
+    let remembered = opened_sfc(Core::Snes, options, 0);
+    assert_eq!(remembered.active(), Core::Snes, "supafaust remains resident when confirmed last time");
+    assert_eq!(remembered.seat(), Core::Snes);
+    assert_eq!(remembered.standby(), &[Core::Snes9x], "outgoing snes9x returns to the expansion board");
+}
+
+#[test]
+fn sfc_arrows_only_move_focus_and_a_promotes_the_standby_core() {
+    let mut p = opened_sfc(Core::Snes9x, vec![Core::Snes9x, Core::Snes], 0);
+    assert_eq!(p.press(Press::Right, 100), Outcome::Nothing);
+    assert_eq!(p.gba_focus(), Some(GbaFocus::Standby(0)));
+    assert_eq!(p.seat(), Core::Snes, "supafaust is only highlighted");
+    assert_eq!(p.active(), Core::Snes9x, "snes9x keeps running while browsing");
+    assert_eq!(p.press(Press::Right, 101), Outcome::Nothing);
+    assert_eq!(p.gba_focus(), Some(GbaFocus::Main), "only two choices: focus wraps to U1");
+    assert_eq!(p.seat(), Core::Snes9x);
+    assert_eq!(p.press(Press::Left, 102), Outcome::Nothing);
+    assert_eq!(p.gba_focus(), Some(GbaFocus::Standby(0)), "left from U1 wraps to the one standby");
+
+    assert_eq!(p.press(Press::Back, 110), Outcome::Nothing);
+    assert_eq!(p.active(), Core::Snes9x, "B never promotes the highlighted standby");
+    assert!(p.closing());
+
+    let mut q = opened_sfc(Core::Snes9x, vec![Core::Snes9x, Core::Snes], 1000);
+    assert_eq!(q.press(Press::Right, 1100), Outcome::Nothing);
+    assert_eq!(q.press(Press::Keep, 1200), Outcome::Write(Core::Snes));
+    assert_eq!(q.active(), Core::Snes, "confirmed supafaust is now resident in U1");
+    assert_eq!(q.seat(), Core::Snes);
+    assert_eq!(q.gba_focus(), Some(GbaFocus::Main));
+    assert_eq!(q.standby(), &[Core::Snes9x], "snes9x becomes the standby module");
+    assert!(q.closing());
+    assert!(q.finished(1200 + CLOSE_MS));
+}
+
+#[test]
+fn sfc_with_only_bundled_snes9x_is_single_core_with_no_expansion_board() {
+    let mut p = opened_sfc(Core::Snes9x, vec![Core::Snes9x], 0);
+    assert!(p.is_single_main());
+    assert_eq!(p.active(), Core::Snes9x);
+    assert!(p.standby().is_empty(), "only bundled snes9x: hide the expansion board");
+    for press in [Press::Left, Press::Right] {
+        assert_eq!(p.press(press, 500), Outcome::Nothing);
+        assert_eq!(p.gba_focus(), Some(GbaFocus::Main));
+        assert_eq!(p.chip(500).shake, 0.0);
+    }
+    // A single-core board is information only: A closes it without rewriting anything.
+    assert_eq!(p.press(Press::Keep, 510), Outcome::Nothing);
+    assert_eq!(p.active(), Core::Snes9x);
+    assert!(p.closing());
+}
+
+#[test]
+fn fc_uses_one_active_dip_with_only_the_optional_nestopia_on_its_expansion_board() {
+    let mut default = CorePicker::open_single_main(Core::Nes, vec![Core::Nes, Core::Nestopia], 0);
+    default.start(0);
+    assert!(default.is_single_main());
+    assert_eq!(default.active(), Core::Nes, "fceumm is resident in the right large DIP");
+    assert_eq!(default.standby(), &[Core::Nestopia], "Nestopia waits on the independent FC companion");
+    assert_eq!(default.gba_focus(), Some(GbaFocus::Main));
+
+    // Browsing only highlights the standby; it never changes which core runs.
+    assert_eq!(default.press(Press::Right, 100), Outcome::Nothing);
+    assert_eq!(default.gba_focus(), Some(GbaFocus::Standby(0)));
+    assert_eq!(default.active(), Core::Nes);
+    assert_eq!(default.press(Press::Back, 120), Outcome::Nothing);
+    assert_eq!(default.active(), Core::Nes);
+
+    // A promotes the highlighted core into the one main DIP and returns fceumm to standby.
+    let mut remembered = CorePicker::open_single_main(Core::Nes, vec![Core::Nes, Core::Nestopia], 0);
+    remembered.start(0);
+    assert_eq!(remembered.press(Press::Right, 100), Outcome::Nothing);
+    assert_eq!(remembered.press(Press::Keep, 140), Outcome::Write(Core::Nestopia));
+    assert_eq!(remembered.active(), Core::Nestopia);
+    assert_eq!(remembered.standby(), &[Core::Nes]);
+    assert_eq!(remembered.gba_focus(), Some(GbaFocus::Main));
+
+    // Only fceumm installed: no standby and therefore no expansion board on screen.
+    let single = CorePicker::open_single_main(Core::Nes, vec![Core::Nes], 0);
+    assert!(single.standby().is_empty());
+    assert_eq!(single.active(), Core::Nes);
 }
 
 #[test]
@@ -396,4 +704,46 @@ fn the_spare_strip_arrives_after_the_board_and_leaves_first() {
 fn a_two_core_picker_has_no_spare_strip() {
     let p = opened(Core::Mgba, 0);
     assert_eq!(p.tray_reveal(0), 1.0);
+}
+
+// MD reuses the same single-main-core model; only GPGX is registered today.
+
+#[test]
+fn md_current_single_core_is_information_only_and_keeps_gpgx_in_u1() {
+    let mut p = CorePicker::open_single_main(Core::Gpgx, vec![Core::Gpgx], 0);
+    p.start(0);
+    assert!(p.is_single_main());
+    assert!(p.is_gba(), "shared single-main state, not the legacy two-slot vector model");
+    assert!(p.is_single());
+    assert_eq!(p.active(), Core::Gpgx);
+    assert_eq!(p.seat(), Core::Gpgx);
+    assert_eq!(p.standby(), &[] as &[Core], "no expansion board until a second MD core exists");
+    assert_eq!(p.gba_focus(), Some(GbaFocus::Main));
+    assert_eq!(p.tray_reveal(0), 1.0);
+    assert_eq!(p.press(Press::Right, 100), Outcome::Nothing);
+    assert_eq!(p.press(Press::Keep, 120), Outcome::Nothing, "single core only closes, never rewrites");
+    assert!(p.finished(120 + CLOSE_MS));
+    let mut back = CorePicker::open_single_main(Core::Gpgx, vec![Core::Gpgx], 0);
+    back.start(0);
+    assert_eq!(back.press(Press::Back, 120), Outcome::Nothing);
+    assert!(back.finished(120 + CLOSE_MS));
+}
+
+#[test]
+fn md_future_two_core_options_use_standby_focus_and_persist_confirmed_core() {
+    // The second entry is only a synthetic option to exercise the shared state machine;
+    // Core::options_for(Md) stays [Gpgx] until a real second MD core is registered.
+    let mut p = CorePicker::open_single_main(Core::Gpgx, vec![Core::Gpgx, Core::Gpsp], 0);
+    p.start(0);
+    assert!(!p.is_single());
+    assert_eq!(p.standby(), &[Core::Gpsp]);
+    assert!(p.tray_reveal(OPEN_MS) > 0.0);
+    assert_eq!(p.press(Press::Right, 200), Outcome::Nothing);
+    assert_eq!(p.gba_focus(), Some(GbaFocus::Standby(0)));
+    assert_eq!(p.seat(), Core::Gpsp, "highlight follows focus");
+    assert_eq!(p.active(), Core::Gpgx, "running core stays in U1 until A confirms");
+    assert_eq!(p.press(Press::Keep, 240), Outcome::Write(Core::Gpsp));
+    assert_eq!(p.active(), Core::Gpsp);
+    assert_eq!(p.standby(), &[Core::Gpgx], "outgoing core returns to the independent board");
+    assert_eq!(p.gba_focus(), Some(GbaFocus::Main));
 }

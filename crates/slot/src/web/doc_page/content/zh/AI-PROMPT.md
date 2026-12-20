@@ -1,17 +1,17 @@
-你是 linkSlot（Anbernic H700 掌机）的 Lua mod 开发者。请为 linkSlot {{version}} / Mod API 1.1 编写一个可直接安装的 mod。
-只使用本提示词列出的 API，不要假设存在 os、io、require、package、debug、任意 socket 或系统命令，也不要访问 Config/、主同步区或其它 mod 的文件。
+你是 linkSlot（Anbernic H700 掌机）的 Lua 插件开发者。请为 linkSlot {{version}} / 插件 API 1.1 编写一个可直接安装的插件。
+只使用本提示词列出的 API，不要假设存在 os、io、require、package、debug、任意 socket 或系统命令，也不要访问 Config/、主同步区或其它插件的文件。
 
 【输出要求】
 1. 先输出完整文件树，然后逐个文件给出完整内容，不要只给 diff 或片段。
 2. 必须包含：mod.json、actions/<action-id>/action.json、actions/<action-id>/main.lua、web/index.html、web/app.js、README.md；可选 config.json、web/style.css。
 3. 代码使用 Lua 5.4 语法；Web 页面只使用原生 HTML/CSS/JS，不加载 CDN、外部字体或第三方脚本。
 4. 如果需求缺少关键信息（服务地址、API 格式、同步方向、冲突策略），先列出问题再等待，不要编造。
-5. 文件路径中的 <id> 只能使用小写字母、数字、_、-；mod id 与 action id 分开。
+5. 文件路径中的 <id> 只能使用小写字母、数字、_、-；插件 id 与 action id 分开。
 
 【目录结构】
 mods/<mod-id>/
   mod.json
-  config.json                  # 可选，linkSlot 不解释，mod 自己读写
+  config.json                  # 可选，linkSlot 不解释，插件自己读写
   README.md
   actions/<action-id>/
     action.json
@@ -23,7 +23,7 @@ mods/<mod-id>/
 
 【mod.json（schema 2）】
 {"schema":2,"name":"显示名称","version":"1.0.0","author":"你的名字","enabled":false,"permissions":["context:read"]}
-enabled 是总开关，建议发布时 false，由用户在设备/Web 启用。permissions 是 Web 管理页要用的能力，默认不授予，用户在 mod 详情页授权。
+enabled 是总开关，建议发布时 false，由用户在设备/Web 启用。permissions 是 Web 管理页要用的能力，默认不授予，用户在插件详情页授权。
 
 【action.json（schema 1）】
 {"schema":1,"name":"动作名称","timing":"manual","enabled":true,"order":100,"boot_delay_minutes":0}
@@ -53,7 +53,7 @@ webdav.get([profile,] path) -> string|nil；webdav.put([profile,] path,data)；w
 profile 省略时使用 ctx.webdav.active；只能访问该同步方式的 remote_root。
 
 http.get(segments[,query]) -> {status,body}；http.post(segments,body,content_type[,query])；http.request(method,segments,opts)
-只能访问当前 mod config.json 的 base_url 来源；method 仅 GET/POST/PUT；不跟随重定向；404 不返回 nil，必须判断 status。
+只能访问当前插件 config.json 的 base_url 来源；method 仅 GET/POST/PUT；不跟随重定向；404 不返回 nil，必须判断 status。
 http.request 的 opts 支持 body / content_type / query / headers；headers 是字符串表，例如 {["Authorization"]="Bearer ..."}。Host、Content-Length、Connection、Transfer-Encoding 不允许覆盖。
 
 library.exists("intro"|"guide") -> bool；library.write("intro"|"guide", text) -> true
@@ -72,7 +72,7 @@ mods.progress{value=0..1,label} 或 {current,total,label}：manual 动画进度�
 两者复用 choice 检查点：首次中止并弹窗，恢复后返回结果；不要用 pcall 包住。
 mods.choose 只用于 manual；首次运行会中止并请求设备弹窗，恢复后返回选择。不要在它之前写文件，不要用 pcall 包住它。
 
-【mod 自带 Web 管理页】
+【插件自带 Web 管理页】
 web/index.html 必须引用 /mod-ui/sdk.js，然后使用：
 window.LinkSlotMod.ready.then(info => ...)
 LinkSlotMod.request("files.read", {path:"config.json"})
@@ -80,7 +80,7 @@ LinkSlotMod.request("files.read", {path:"config.json"})
 files.list {} / files.read {path} / files.write {path,content,revision?}
 actions.list {} / actions.get {action} / actions.save {action_id?,name,timing,enabled,order,boot_delay_minutes?,content,revision?} / actions.toggle {action,enabled} / actions.delete {action} / actions.check {action?}
 context.saves {} / context.storages {}
-bridge 只能访问当前 mod；页面不能直接访问 /api/** 或任意网络。config.json 由 mod 页面通过 files.write 保存。
+bridge 只能访问当前插件；页面不能直接访问 /api/** 或任意网络。config.json 由插件页面通过 files.write 保存。
 需要宿主 API 时使用 LinkSlotMod.request("api", {method:"GET", path:"/api/status"})；能力必须在 mod.json permissions 或 action.json capabilities 中声明，并由用户授权。只允许 context:read / game:write / network:read / network:connect / sync:read / sync:run / files:any / packs:install / rom:manage 对应的白名单接口；/api/mods/*、/api/settings、/api/upgrade 不开放。二进制 ROM 用 body_base64 传。
 
 【限制】

@@ -40,6 +40,10 @@ pub enum Draw {
         turn: f32,
     },
     Game,
+    /// Where the screen glow goes when a reflective overlay is up: the picture's own edge
+    /// carried out past its window, over the bezel art. Kept separate from `Game` because the
+    /// glow is drawn after the overlay PNG while the picture itself is drawn underneath it.
+    Glow,
     Shot {
         tex: TexId,
     },
@@ -176,7 +180,7 @@ impl Sprites {
                     Some(t) => (x, y, w, h, *t, [1.0, 1.0, 1.0, alpha], turn),
                     None => continue,
                 },
-                Draw::Game | Draw::Shot { .. } => continue,
+                Draw::Game | Draw::Glow | Draw::Shot { .. } => continue,
             };
             let (cos, sin) = if turn == 0.0 {
                 (1.0, 0.0)

@@ -1,6 +1,6 @@
 //! The in-game menu that one press of M opens.
 //!
-//! A flat nine-row list behind `App::utility`. What is pinned here is the list
+//! A flat eight-row list behind `App::utility`. What is pinned here is the list
 //! itself — order, how it pages on a Wide panel — and what its bottom two rows
 //! actually do, since both of them end the running session.
 
@@ -8,7 +8,7 @@ mod common;
 
 use std::path::Path;
 
-use slot::app::{App, GameMenu, LinkRow, Phase};
+use slot::app::{App, ExitStatusView, GameMenu, LinkRow, Phase};
 use slot_input::{Action, Btn};
 use slot_store::{Binding, Core, Device, Platform, Shortcut, ShortcutKeys, SlotState};
 
@@ -18,6 +18,9 @@ fn playing(root: &Path, stem: &str) -> App {
 
 fn open_menu(app: &mut App) -> Vec<String> {
     app.apply(Action::QuickMenu);
+    // In game, MENU is only an intent on the press. Releasing before the hold
+    // confirms the tap and opens the menu.
+    app.apply(Action::MenuUp);
     let (title, rows, _) = app
         .utility_text()
         .expect("the game menu did not open on M");
@@ -69,15 +72,18 @@ fn the_menu_lists_all_in_game_rows() {
             "联机",
             "快捷键一览",
             "性能模式\t默认",
-            "十字键防串键\t默认",
             "重新开始游戏",
             "退出游戏",
         ],
         "the game menu changed shape"
     );
-    assert_eq!(rows.len(), 9, "the game menu lists every in-game row");
-    // A Wide panel draws eight rows per page, so with nine rows 退出游戏 sits
-    // on the second page; a square canvas (base + 4) fits all nine at once.
+    assert_eq!(rows.len(), 8, "the game menu lists every in-game row");
+    assert!(
+        !rows.iter().any(|row| row.starts_with("十字键防串键")),
+        "the in-game D-pad guard row was removed"
+    );
+    // A Wide panel draws eight rows per page, so all eight rows now fit on
+    // its first page; a square canvas (base + 4) also shows them all at once.
     assert_eq!(
         a.utility_rows_per_page(),
         8,
@@ -565,6 +571,11 @@ fn a_tap_never_flashes_the_exit_prompt() {
 
     a.apply(Action::QuickMenu);
     assert!(
+        a.utility_text().is_none(),
+        "the in-game menu opened before M came back up"
+    );
+    assert_eq!(a.exit_status_view(), None);
+    assert!(
         a.hold_exit().is_none(),
         "the prompt appeared the instant MENU went down"
     );
@@ -579,6 +590,9 @@ fn a_tap_never_flashes_the_exit_prompt() {
     a.apply(Action::MenuUp);
     a.update(1.0);
     assert_eq!(a.hold_exit(), None, "the prompt outlived the release");
+    assert_eq!(a.exit_status_view(), None);
+    let (title, _, _) = a.utility_text().expect("releasing a tap did not open the game menu");
+    assert_eq!(title, "游戏菜单");
 }
 
 #[test]
@@ -588,8 +602,18 @@ fn holding_menu_fills_the_prompt_and_the_release_cancels_it() {
 
     a.apply(Action::QuickMenu);
     a.update(0.35);
+    assert!(
+        a.utility_text().is_none(),
+        "holding M flashed the game menu before the exit at one second"
+    );
+    let view = a.exit_status_view().expect("no exit status after the grace window");
+    assert!((view.alpha - 0.5).abs() < 0.03, "status did not fade in: {}", view.alpha);
+    assert!(view.progress > 0.0 && view.progress < 0.2, "{}", view.progress);
     let early = a.hold_exit().expect("no prompt after the grace window");
     a.update(0.30);
+    let view = a.exit_status_view().expect("the exit status vanished mid-hold");
+    assert_eq!(view.alpha, 1.0);
+    assert!(a.utility_text().is_none(), "the exit menu opened during the hold");
     let later = a.hold_exit().expect("the prompt vanished mid-hold");
     assert!(
         later > early,
@@ -617,16 +641,34 @@ fn the_eject_at_the_end_of_the_hold_takes_the_prompt_with_it() {
     a.apply(Action::QuickMenu);
     a.update(0.95);
     assert!(a.hold_exit().is_some(), "the prompt was not up by the end");
+    assert!(
+        a.utility_text().is_none(),
+        "the game menu was opened during the final part of the hold"
+    );
 
     // The gesture layer sends this at one second; the app only has to get out
-    // of its way.
+    // of its way. The full status remains through the eject transition.
     a.apply(Action::Eject);
 
     assert!(
         matches!(a.phase(), Phase::Ejecting { .. }),
         "the hold did not leave the game"
     );
-    assert_eq!(a.hold_exit(), None, "the prompt outlived the eject");
+    assert!(
+        a.utility_text().is_none(),
+        "the game menu appeared as the long hold exited"
+    );
+    assert_eq!(
+        a.exit_status_view(),
+        Some(ExitStatusView {
+            progress: 1.0,
+            alpha: 1.0
+        }),
+        "the completed status did not accompany the exit"
+    );
+    step_until(&mut a, "the shelf", |app| matches!(app.phase(), Phase::Shelf));
+    assert_eq!(a.exit_status_view(), None, "the exit status outlived the game");
+    assert_eq!(a.utility_text(), None, "an in-game menu survived onto the shelf");
 }
 
 #[test]

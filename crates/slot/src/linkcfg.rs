@@ -33,6 +33,9 @@ pub const CONFIG_REL: &str = "linkSlot/Config/config.toml";
 /// working without a migration step.
 pub const STORAGES_REL: &str = "linkSlot/Config/storages.toml";
 pub const LOG_LEVEL_REL: &str = "linkSlot/Config/log_level.txt";
+/// Persistent opt-in for the advanced developer tools. Missing means off, so
+/// existing cards keep every Web/Config/System protection after an upgrade.
+pub const DEVELOPER_MODE_REL: &str = "linkSlot/Config/developer_mode.txt";
 pub const DEFAULT_STORAGE_ID: &str = "default";
 
 /// Cloud `layout.json` app name every linkSlot card must use.
@@ -93,6 +96,29 @@ pub fn write_log_level(root: &Path, level: LogLevel) -> Result<(), String> {
     }
     atomic_write(&path, format!("{}\n", level.as_str()).as_bytes())
         .map_err(|error| format!("无法写入日志级别 {}：{error}", path.display()))
+}
+
+/// Whether the user enabled developer mode. Only an explicit on value counts:
+/// a missing or damaged file must fail closed to the normal restricted mode.
+pub fn read_developer_mode(root: &Path) -> bool {
+    std::fs::read_to_string(root.join(DEVELOPER_MODE_REL))
+        .ok()
+        .is_some_and(|text| {
+            matches!(
+                text.trim().to_ascii_lowercase().as_str(),
+                "on" | "1" | "true" | "yes"
+            )
+        })
+}
+
+pub fn write_developer_mode(root: &Path, on: bool) -> Result<(), String> {
+    let path = root.join(DEVELOPER_MODE_REL);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|error| format!("无法创建配置目录 {}：{error}", dir.display()))?;
+    }
+    atomic_write(&path, if on { b"on\n".as_slice() } else { b"off\n".as_slice() })
+        .map_err(|error| format!("无法写入开发者模式 {}：{error}", path.display()))
 }
 
 /// A marker that lives only while a game is running or a link is open. It is
@@ -169,15 +195,28 @@ pub fn write_link_band(root: &Path, band: LinkBand) -> Result<(), String> {
         .map_err(|error| format!("无法写入热点频段 {}：{error}", path.display()))
 }
 
-/// Clock/timezone ownership flags.  `timezone_explicit` means the player
-/// changed the timezone themselves, so an IP-based lookup must not overwrite
-/// it unless `force_network_time` is enabled.
+/// Clock/timezone ownership flags. `auto_sync_time` (on when absent from an
+/// older file) allows automatic SNTP correction whenever the network comes up.
+/// `timezone_explicit` means the player changed the timezone themselves, so an
+/// IP-based lookup must not overwrite it unless `force_network_time` is enabled
+/// while automatic time sync is on.
 pub const CLOCK_CFG_REL: &str = "linkSlot/Config/clock.toml";
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClockSettings {
+    pub auto_sync_time: bool,
     pub timezone_explicit: bool,
     pub force_network_time: bool,
+}
+
+impl Default for ClockSettings {
+    fn default() -> Self {
+        Self {
+            auto_sync_time: true,
+            timezone_explicit: false,
+            force_network_time: false,
+        }
+    }
 }
 
 pub fn read_clock_settings(root: &Path) -> ClockSettings {
@@ -191,10 +230,15 @@ pub fn read_clock_settings(root: &Path) -> ClockSettings {
         };
         let on = matches!(value.trim(), "1" | "true" | "yes");
         match key.trim() {
+            "auto_sync_time" => settings.auto_sync_time = on,
             "timezone_explicit" => settings.timezone_explicit = on,
             "force_network_time" => settings.force_network_time = on,
             _ => {}
         }
+    }
+    // Forced synchronization only exists as a mode of an automatic sync.
+    if !settings.auto_sync_time {
+        settings.force_network_time = false;
     }
     settings
 }
@@ -206,8 +250,10 @@ pub fn write_clock_settings(root: &Path, settings: &ClockSettings) -> Result<(),
             .map_err(|error| format!("无法创建配置目录 {}：{error}", parent.display()))?;
     }
     let body = format!(
-        "# linkSlot clock settings\n# timezone_explicit: the player chose the timezone\n# force_network_time: overwrite time and timezone on every network sync\ntimezone_explicit = {}\nforce_network_time = {}\n",
-        settings.timezone_explicit as u8, settings.force_network_time as u8
+        "# linkSlot clock settings\n# auto_sync_time: automatically sync time when connected (default on)\n# timezone_explicit: the player chose the timezone\n# force_network_time: overwrite time and timezone on every network sync (requires auto_sync_time)\nauto_sync_time = {}\ntimezone_explicit = {}\nforce_network_time = {}\n",
+        settings.auto_sync_time as u8,
+        settings.timezone_explicit as u8,
+        (settings.auto_sync_time && settings.force_network_time) as u8
     );
     atomic_write(&path, body.as_bytes())
         .map_err(|error| format!("无法写入时钟设置：{error}"))
@@ -2174,19 +2220,63 @@ mod tests {
     fn clock_settings_round_trip_and_default_to_automatic() {
         let dir = temp_root();
         let defaults = read_clock_settings(dir.path());
+        assert!(defaults.auto_sync_time, "联网自动校时默认开启");
         assert!(!defaults.timezone_explicit);
         assert!(!defaults.force_network_time);
         write_clock_settings(
             dir.path(),
             &ClockSettings {
+                auto_sync_time: true,
                 timezone_explicit: true,
                 force_network_time: true,
             },
         )
         .unwrap();
         let saved = read_clock_settings(dir.path());
+        assert!(saved.auto_sync_time);
         assert!(saved.timezone_explicit);
         assert!(saved.force_network_time);
+
+        write_clock_settings(
+            dir.path(),
+            &ClockSettings {
+                auto_sync_time: false,
+                timezone_explicit: true,
+                force_network_time: true,
+            },
+        )
+        .unwrap();
+        let saved = read_clock_settings(dir.path());
+        assert!(!saved.auto_sync_time);
+        assert!(saved.timezone_explicit);
+        assert!(
+            !saved.force_network_time,
+            "自动校时关闭时不能保留矛盾的强制同步有效值"
+        );
+    }
+
+    #[test]
+    fn legacy_clock_settings_without_the_new_key_keep_auto_sync_on() {
+        let dir = temp_root();
+        let path = dir.path().join(CLOCK_CFG_REL);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            "timezone_explicit = 1\nforce_network_time = 1\n",
+        )
+        .unwrap();
+        let migrated = read_clock_settings(dir.path());
+        assert!(migrated.auto_sync_time, "旧配置缺省必须继承原来的自动校时");
+        assert!(migrated.timezone_explicit);
+        assert!(migrated.force_network_time);
+
+        std::fs::write(&path, "auto_sync_time = 0\nforce_network_time = 1\n").unwrap();
+        let normalized = read_clock_settings(dir.path());
+        assert!(!normalized.auto_sync_time);
+        assert!(
+            !normalized.force_network_time,
+            "手工写成矛盾组合时以自动校时总开关为准"
+        );
     }
 
     #[test]
@@ -3452,6 +3542,26 @@ this line is not toml
         assert_eq!(read_log_level(root.path()), LogLevel::Debug);
         std::fs::write(root.path().join(LOG_LEVEL_REL), "verbose\n").unwrap();
         assert_eq!(read_log_level(root.path()), LogLevel::Info);
+    }
+
+    #[test]
+    fn developer_mode_defaults_off_and_only_accepts_an_explicit_on() {
+        let root = temp_root();
+        assert!(!read_developer_mode(root.path()));
+        write_developer_mode(root.path(), true).expect("enable");
+        assert!(read_developer_mode(root.path()));
+        assert_eq!(
+            std::fs::read_to_string(root.path().join(DEVELOPER_MODE_REL))
+                .unwrap()
+                .trim(),
+            "on"
+        );
+        write_developer_mode(root.path(), false).expect("disable");
+        assert!(!read_developer_mode(root.path()));
+        for damaged in ["", "verbose", "off", "2"] {
+            std::fs::write(root.path().join(DEVELOPER_MODE_REL), damaged).unwrap();
+            assert!(!read_developer_mode(root.path()), "{damaged:?}");
+        }
     }
 
     #[test]

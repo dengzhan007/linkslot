@@ -30,4 +30,4 @@ mods.report{ status="ok", direction="download",
              detail="已同步（" .. choice .. "）" }
 ```
 
-示例只展示 API 组合方式；实际 mod 应校验长度、哈希、备份和错误分类。GBAStation / SaveDeck 两个完整示例在仓库 `workdoc/examples/`。
+示例只展示 API 组合方式；实际插件应校验长度、哈希、备份和错误分类。GBAStation / SaveDeck 两个完整示例在仓库 `workdoc/examples/`。

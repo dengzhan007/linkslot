@@ -426,22 +426,27 @@ pub enum Shader {
     Halftone,
     Simpletex,
     FourPass,
+    /// 屏幕漏光/反射：干净画面之上叠加 LUCKLUCK 式 3×3 模糊边缘外溢（不再有旧版
+    /// 慢响应残影和玻璃反光带）。仍保留原来的持久化名字 `reflective`。
+    Reflective,
 }
 
 impl Shader {
-    pub const GBA: [Shader; 6] = [
+    pub const GBA: [Shader; 7] = [
         Shader::Off,
         Shader::Lcd3x,
         Shader::Grid,
         Shader::Dot,
         Shader::Halftone,
         Shader::FourPass,
+        Shader::Reflective,
     ];
-    pub const GB: [Shader; 4] = [
+    pub const GB: [Shader; 5] = [
         Shader::Off,
         Shader::Grid,
         Shader::Simpletex,
         Shader::FourPass,
+        Shader::Reflective,
     ];
 
     pub fn name(self) -> &'static str {
@@ -453,6 +458,7 @@ impl Shader {
             Shader::Halftone => "halftone",
             Shader::Simpletex => "simpletex",
             Shader::FourPass => "four-pass",
+            Shader::Reflective => "reflective",
         }
     }
 
@@ -465,6 +471,7 @@ impl Shader {
             Shader::Halftone,
             Shader::Simpletex,
             Shader::FourPass,
+            Shader::Reflective,
         ]
         .into_iter()
         .find(|s| s.name() == name)

@@ -1,0 +1,39 @@
+GB cartridge picker artwork — photographic redesign
+==================================================
+
+Copyright (C) 2026 the linkSlot project contributors.
+Warm-smoke casing lineage: slot artwork by Markus
+(https://github.com/MarkusMaribu), GPL-3.0-or-later.
+
+Shipped files:
+
+  crates/slot-ui/assets/gb/stage.png
+      1388×1500 RGBA warm-smoke thick-wall GB casing surrounding the redesigned photographic
+      motherboard. The outer casing is the linkSlot warm-smoke GB derivative of upstream slot
+      artwork (gb_board.png / gb_interior.png lineage); its old dark-green board has been fully
+      replaced. The new tall pale-sage photorealistic PCB, dense escape routing, gold vias,
+      fiducials, SMD lands and warm silkscreen were composed for linkSlot by
+      .planning/gb_pcb_photo_redesign_v2.py. The dark-green game-title capsule is baked empty;
+      the real cart stem is stamped at runtime by slot-ui::gb_picker::stage_face.
+      The motherboard reuses, at native texel size and appearance, the photographed mGBA and
+      LS-SYNC cloud-save QFP sprites from linkSlot's GBC picker artwork (stage.png), plus a
+      small-scale photographic strip of GBC gold fingers. No upstream GBC board is copied into
+      this GB plate, and the GB layout (upper-left mGBA / lower-right cloud-save diagonal pair)
+      is distinct from the GBC side-by-side board.
+
+At runtime crates/slot-ui/src/gb_picker.rs also exposes the GBC project artwork unchanged:
+
+  crates/slot-ui/assets/gbc/extension.png     sage-olive independent companion board;
+  crates/slot-ui/assets/gbc/ext_armgba.png   upper armGBA standby module;
+  crates/slot-ui/assets/gbc/ext_gpsp.png     lower gpSP standby module;
+  crates/slot-ui/assets/gbc/chip_label_*.png mGBA photo label / cleaned alternate-core patch;
+  crates/slot-ui/assets/gbc/ext_gpsp_blank.png and selection frame/caret faces.
+
+The GBC photographic source files are linkSlot contributors' original artwork; see
+licenses/slot-gbc-art-NOTICE.txt. The GB game title reuses the same label typography as GBC.
+The GB opened front-lid face still uses upstream's warm-grey Game Boy cartridge front with the
+selected game's generated label. Design drafts and generation scripts under doc/ and
+.planning/ are not part of the built binary.
+
+The combined work is distributed under GPL-3.0-or-later; see the repository LICENSE. This
+notice supplements, and does not replace, the upstream project's copyright and licence terms.

@@ -29,7 +29,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::Duration;
 
 use slot_mods::ActionUi;
 
@@ -1234,27 +1235,58 @@ pub fn system_command(request: &SyncRequest) -> Command {
 
 /// Best-effort `linksave-ext post-sync`: playtime merge + achievements sync.
 ///
-/// Runs on the sync worker thread after a successful cloud sync, never on the
-/// render loop, and its exit status is ignored: the save outcome is already
-/// settled and one broken achievements file must not change it.  Its stderr is
-/// copied into the card log, though: while the ext could not talk to the engine
-/// at all (v1.2.12–1.3.0, argument order), playtime and achievements silently
-/// stopped syncing and nothing on the card said so.
-fn run_post_sync(root: &Path, platform: &str, emulator: &str, game: &str) {
+/// It runs after the save-sync result is settled, on a dedicated serial
+/// background queue rather than on the UI's sync worker. The save overlay can
+/// therefore finish as soon as the save engine returns, while these optional
+/// companion files keep syncing. Its exit status is ignored: one broken
+/// achievements file must never change the save outcome. Its stderr is copied
+/// into the card log so a broken helper cannot fail silently.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PostSyncJob {
+    root: PathBuf,
+    platform: String,
+    emulator: String,
+    game: String,
+}
+
+impl PostSyncJob {
+    fn from_request(request: &SyncRequest) -> Self {
+        Self {
+            root: request.root.clone(),
+            platform: request.platform.clone(),
+            emulator: request.emulator.clone(),
+            game: request.stem.clone(),
+        }
+    }
+}
+
+/// Upper bound for one background companion sync. This is deliberately not
+/// tied to the save-sync overlay timeout: the save already succeeded. Killing
+/// the timed-out child's process group keeps a broken network call from
+/// wedging every later queued job.
+const POST_SYNC_TIMEOUT: Duration = Duration::from_secs(120);
+
+fn run_post_sync(job: PostSyncJob) {
+    let PostSyncJob {
+        root,
+        platform,
+        emulator,
+        game,
+    } = job;
     let script = root.join(crate::root::SYSTEM_SHELL).join("linkslot.sh");
     let mut command = Command::new("/bin/sh");
     command
         .arg(script)
         .arg("post-sync")
         .arg("--platform")
-        .arg(platform)
+        .arg(&platform)
         .arg("--emulator")
-        .arg(emulator)
+        .arg(&emulator)
         .arg("--game")
-        .arg(game)
+        .arg(&game)
         .arg("--root")
-        .arg(root)
-        .env("SLOT_ROOT", root)
+        .arg(&root)
+        .env("SLOT_ROOT", &root)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
@@ -1263,15 +1295,30 @@ fn run_post_sync(root: &Path, platform: &str, emulator: &str, game: &str) {
         label: "post-sync".to_string(),
         game: game.to_string(),
     };
-    match command.output() {
+    log.note(
+        crate::linkcfg::LogLevel::Info,
+        "后台开始（不阻塞存档同步界面）",
+    );
+    match crate::web::util::run_with_timeout(command, POST_SYNC_TIMEOUT) {
         Ok(output) => {
-            let stderr: Vec<String> = String::from_utf8_lossy(&output.stderr)
+            let stderr: Vec<String> = output
+                .stderr
                 .lines()
                 .map(str::to_string)
                 .filter(|line| !line.trim().is_empty())
                 .collect();
             log.write_stderr(&stderr);
-            let level = if output.status.success() {
+            if output.timed_out {
+                log.note(
+                    crate::linkcfg::LogLevel::Warn,
+                    format!(
+                        "附加同步超时（{} 秒），已终止（不影响存档结果）",
+                        POST_SYNC_TIMEOUT.as_secs()
+                    ),
+                );
+                return;
+            }
+            let level = if output.code == Some(0) {
                 crate::linkcfg::LogLevel::Info
             } else {
                 crate::linkcfg::LogLevel::Warn
@@ -1281,8 +1328,7 @@ fn run_post_sync(root: &Path, platform: &str, emulator: &str, game: &str) {
                 format!(
                     "exit={}（游戏时长 / 成就合并）",
                     output
-                        .status
-                        .code()
+                        .code
                         .map(|code| code.to_string())
                         .unwrap_or_else(|| "signal".to_string())
                 ),
@@ -1295,6 +1341,97 @@ fn run_post_sync(root: &Path, platform: &str, emulator: &str, game: &str) {
             }
         }
     }
+}
+
+/// A tiny FIFO shared by one background worker. While a job is running it is
+/// no longer `pending`, so a newer request for the same game queues exactly
+/// one follow-up; further duplicates while waiting are coalesced. This keeps
+/// repeated sync taps from building an unbounded backlog.
+#[derive(Debug)]
+struct SerialQueue<J> {
+    pending: Mutex<VecDeque<J>>,
+    ready: Condvar,
+}
+
+impl<J: PartialEq> SerialQueue<J> {
+    fn new() -> Self {
+        Self {
+            pending: Mutex::new(VecDeque::new()),
+            ready: Condvar::new(),
+        }
+    }
+
+    fn enqueue(&self, job: J) -> bool {
+        let mut pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if pending.contains(&job) {
+            return false;
+        }
+        pending.push_back(job);
+        self.ready.notify_one();
+        true
+    }
+
+    fn next(&self) -> J {
+        let mut pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        loop {
+            if let Some(job) = pending.pop_front() {
+                return job;
+            }
+            pending = self
+                .ready
+                .wait(pending)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    }
+}
+
+static POST_SYNC_QUEUE: OnceLock<Option<Arc<SerialQueue<PostSyncJob>>>> = OnceLock::new();
+
+/// One worker per process means two games (or a quick repeat sync) can never
+/// race each other while merging the shared global achievements file.
+fn post_sync_queue() -> Option<&'static Arc<SerialQueue<PostSyncJob>>> {
+    POST_SYNC_QUEUE
+        .get_or_init(|| {
+            let queue = Arc::new(SerialQueue::new());
+            let worker = Arc::clone(&queue);
+            match std::thread::Builder::new()
+                .name("slot-post-sync".to_string())
+                .spawn(move || loop {
+                    let job = worker.next();
+                    // One failed helper must not kill the queue for later jobs.
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        run_post_sync(job);
+                    }));
+                }) {
+                Ok(_detached_worker) => Some(queue),
+                Err(_) => None,
+            }
+        })
+        .as_ref()
+}
+
+fn enqueue_post_sync(job: PostSyncJob) {
+    if let Some(queue) = post_sync_queue() {
+        queue.enqueue(job);
+        return;
+    }
+    // Spawning the single worker is the only failure path. Never run the
+    // helper inline as a fallback: that would put the wait back on the UI.
+    let log = ChildLog {
+        root: job.root,
+        label: "post-sync".to_string(),
+        game: job.game,
+    };
+    log.note(
+        crate::linkcfg::LogLevel::Warn,
+        "无法启动后台附加同步线程，本次已跳过（不影响存档结果）",
+    );
 }
 
 pub struct SystemRun {
@@ -1380,15 +1517,11 @@ impl SystemRun {
         let child_slot = child.clone();
         let stderr_slot = stderr.clone();
         // Save-adjacent extensions (playtime / achievements) live in
-        // `linksave-ext`; run them after a successful cloud sync only.
-        let post_sync = (request.mode == SyncRequestMode::Cloud).then(|| {
-            (
-                request.root.clone(),
-                request.platform.clone(),
-                request.emulator.clone(),
-                request.stem.clone(),
-            )
-        });
+        // `linksave-ext`; enqueue them after a successful cloud sync only.
+        // The queue is separate from this worker, so `Finished` below reports
+        // the save outcome without waiting for companion sync.
+        let post_sync =
+            (request.mode == SyncRequestMode::Cloud).then(|| PostSyncJob::from_request(&request));
         let worker = std::thread::Builder::new()
             .name("slot-sync".into())
             .spawn(move || {
@@ -1413,8 +1546,8 @@ impl SystemRun {
                 let outcome = block.finish(exit, &stderr_tail);
                 log.write(&outcome, &stderr_tail);
                 if matches!(outcome.result, SyncResult::Ok | SyncResult::Noop) {
-                    if let Some((root, platform, emulator, game)) = &post_sync {
-                        run_post_sync(root, platform, emulator, game);
+                    if let Some(job) = post_sync {
+                        enqueue_post_sync(job);
                     }
                 }
                 let _ = tx.send(SyncUpdate::Finished(outcome));
@@ -2622,5 +2755,53 @@ mod tests {
         }
         assert_eq!(UnitKind::parse("cheats"), None);
         assert_eq!(UnitKind::parse(" state "), Some(UnitKind::State));
+    }
+
+    #[test]
+    fn background_post_sync_jobs_are_serial_fifo_and_coalesce_waiting_duplicates() {
+        let queue = SerialQueue::new();
+        let job = |game: &str| PostSyncJob {
+            root: PathBuf::from("/mnt/sdcard"),
+            platform: "GBA".to_string(),
+            emulator: "mgba".to_string(),
+            game: game.to_string(),
+        };
+        assert!(queue.enqueue(job("光明之魂2")));
+        assert!(queue.enqueue(job("龙珠大冒险")), "a second game is queued");
+        assert!(
+            !queue.enqueue(job("光明之魂2")),
+            "the same waiting job must not pile up"
+        );
+        assert_eq!(queue.next().game, "光明之魂2", "jobs run in FIFO order");
+        assert!(
+            queue.enqueue(job("光明之魂2")),
+            "a game already running may queue one follow-up for newer state"
+        );
+        assert!(
+            !queue.enqueue(job("光明之魂2")),
+            "several taps while one follow-up waits still coalesce"
+        );
+        assert_eq!(queue.next().game, "龙珠大冒险");
+        assert_eq!(queue.next().game, "光明之魂2");
+        assert!(queue
+            .pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_empty());
+    }
+
+    #[test]
+    fn a_background_job_carries_the_same_unit_as_the_cloud_save_sync() {
+        let request = SyncRequest::new("GBA", "mgba", "龙珠大冒险", "/mnt/sdcard");
+        let job = PostSyncJob::from_request(&request);
+        assert_eq!(
+            job,
+            PostSyncJob {
+                root: PathBuf::from("/mnt/sdcard"),
+                platform: "GBA".to_string(),
+                emulator: "mgba".to_string(),
+                game: "龙珠大冒险".to_string(),
+            }
+        );
     }
 }

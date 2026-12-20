@@ -1,10 +1,11 @@
 use crate::canvas::Canvas;
 use crate::draw::{Draw, Sprites, TexId};
+use crate::glow::{GlowPass, REFLECT_GAIN, REFLECT_MARGIN};
 use crate::grade::blue_light_gain;
 use crate::pipeline::GamePass;
 use crate::quad::Quad;
 use crate::shaders::{BEZEL_FRAG, BLIT_FRAG, BLIT_VERT, TURN_VERT};
-use crate::surface::{blit_rect, GfxError, Surface};
+use crate::surface::{blit_rect, fill_rect, GfxError, Surface};
 
 pub const BACKDROP: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
@@ -27,11 +28,20 @@ pub struct Compositor {
     split: Option<f32>,
     gain: [f32; 3],
     shake: f32,
+    fill_window: bool,
     lift: f32,
     screen: f32,
     quad: Quad,
     game: GamePass,
     sprites: Sprites,
+    /// Optional screen-glow (reflective overlay) pass. Missing on a driver that rejects its
+    /// programs/FBO: the picture still renders normally without the effect.
+    glow: Option<GlowPass>,
+    /// The overlay texture whose alpha is the glow's hole/wall mask, set every frame.
+    glow_mask: Option<TexId>,
+    /// Whether the current frame asks for the glow (the Reflective shader or a reflective
+    /// overlay). A missing overlay with this set uses the pass's all-transparent mask.
+    glow_enabled: bool,
     bezel_prog: gl::types::GLuint,
     u_bezel_gain: gl::types::GLint,
     u_bezel_alpha: gl::types::GLint,
@@ -117,6 +127,13 @@ impl Compositor {
                 }
             };
             crate::boot_mark::mark("compositor sprites");
+            let glow = match GlowPass::new() {
+                Ok(pass) => Some(pass),
+                Err(err) => {
+                    eprintln!("slot: screen glow unavailable: {err}");
+                    None
+                }
+            };
 
             Ok(Compositor {
                 canvas,
@@ -129,11 +146,15 @@ impl Compositor {
                 split: None,
                 gain: blue_light_gain(0),
                 shake: 0.0,
+                fill_window: false,
                 lift: 1.0,
                 screen: 0.0,
                 quad: Quad::new(),
                 game,
                 sprites,
+                glow,
+                glow_mask: None,
+                glow_enabled: false,
                 bezel_prog,
                 u_bezel_gain,
                 u_bezel_alpha,
@@ -201,6 +222,10 @@ impl Compositor {
                     self.sprites.draw(&items[from..i], &self.quad);
                     self.game.draw(&self.quad);
                 }
+                Draw::Glow => {
+                    self.sprites.draw(&items[from..i], &self.quad);
+                    self.draw_glow();
+                }
                 Draw::Shot { tex } => {
                     self.sprites.draw(&items[from..i], &self.quad);
                     if let Some(tex) = self.sprites.source(tex) {
@@ -212,6 +237,61 @@ impl Compositor {
             from = i + 1;
         }
         self.sprites.draw(&items[from..], &self.quad);
+    }
+
+    /// Select (or clear) the reflective overlay whose alpha marks where the screen glow shows.
+    /// `None` disables the glow for this frame; a non-reflective overlay always passes `None`.
+    pub fn set_glow_mask(&mut self, mask: Option<TexId>) {
+        self.glow_mask = mask;
+    }
+
+    /// Enable the screen glow for this frame even without a reflective overlay (selecting the
+    /// Reflective shader). With no overlay mask the glow radiates around the whole window.
+    pub fn set_glow_enabled(&mut self, enabled: bool) {
+        self.glow_enabled = enabled;
+    }
+
+    /// The screen glow ported from LUCKLUCK-SLOT: blur the current frame, extend its nearest
+    /// edge outside the game window, fade with squared distance, and show only through the
+    /// overlay's transparent holes. It never reads a previous frame.
+    fn draw_glow(&mut self) {
+        if !self.glow_enabled {
+            return;
+        }
+        let Some(gain) = Some(self.screen.clamp(0.0, 1.0) * REFLECT_GAIN).filter(|g| *g > 0.0)
+        else {
+            return;
+        };
+        let mask_tex = self
+            .glow_mask
+            .and_then(|mask_id| self.sprites.source(mask_id))
+            .filter(|tex| *tex != 0);
+        let Some(present) = self.game.last_present() else {
+            return;
+        };
+        let Some(glow) = self.glow.as_mut() else {
+            return;
+        };
+        let sx = self.size.0 as f32 / self.canvas.w() as f32;
+        let sy = self.size.1 as f32 / self.canvas.h() as f32;
+        let win = [
+            present.rect[0] * sx,
+            present.rect[1] * sy,
+            present.rect[2] * sx,
+            present.rect[3] * sy,
+        ];
+        let margin = REFLECT_MARGIN * (sx + sy) * 0.5;
+        glow.draw(
+            &self.quad,
+            self.fbo,
+            self.size,
+            present.texture,
+            present.source,
+            win,
+            mask_tex,
+            gain,
+            margin,
+        );
     }
 
     pub fn create_texture(&mut self, w: u32, h: u32, rgba: &[u8]) -> TexId {
@@ -301,6 +381,13 @@ impl Compositor {
     pub fn set_screen_power(&mut self, t: f32) {
         self.screen = t;
         self.game.set_power(t);
+    }
+
+    /// Host-game/TV output: allow fractional aspect-preserving scaling to the
+    /// HDMI framebuffer window (1280x720 window renders the 720x480 canvas as
+    /// 1080x720, filling TV height instead of a small centered 1x picture).
+    pub fn set_fill_window(&mut self, on: bool) {
+        self.fill_window = on;
     }
 
     pub fn set_game_source_rect(&mut self, rect: [f32; 4]) {
@@ -450,7 +537,11 @@ impl Compositor {
         // 原生画布：1:1 全屏，抬屏/断屏这些"4:3 遮罩"特效一律不参与。
         let native = self.canvas.is_native(window);
         let framed = !native && self.canvas.is_wide() && crate::bezel::framed(window);
-        let (x, mut y, w, h) = blit_rect(self.canvas, window, self.shake);
+        let (x, mut y, w, h) = if self.fill_window {
+            fill_rect(self.canvas, window, self.shake)
+        } else {
+            blit_rect(self.canvas, window, self.shake)
+        };
         let drop = if framed {
             crate::bezel::lifted_rect(window, self.lift).1
         } else {

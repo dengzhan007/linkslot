@@ -1,6 +1,6 @@
 # Web Bridge 能力与 `mod.json` 权限
 
-mod 管理页运行在 sandbox iframe 中，不能直接请求 `/api/**`。所有宿主操作通过：
+插件管理页运行在 sandbox iframe 中，不能直接请求 `/api/**`。所有宿主操作通过：
 
 ```js
 LinkSlotMod.request(method, params)
@@ -20,13 +20,13 @@ LinkSlotMod.request(method, params)
 "capabilities": ["fs:saves", "fs:states", "fs:mod", "net:base_url", "ui:confirm"]
 ```
 
-Web 端展示两者的并集。权限默认不授予，用户在 mod 详情页勾选并保存后写入：
+Web 端展示两者的并集。权限默认不授予，用户在插件详情页勾选并保存后写入：
 
 ```text
 linkSlot/Config/mod_permissions.toml
 ```
 
-这个文件在 mod 目录之外，mod 不能自己批准权限。
+这个文件在插件目录之外，插件不能自己批准权限。
 
 ## 能力表
 

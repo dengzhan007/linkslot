@@ -6,9 +6,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#1a1a2e">
+<meta name="slot-asset-version" content="__SLOT_ASSET_VERSION__">
 <title data-i18n="web.page.title">linkSlot · Slot 掌机管理</title>
 <link rel="icon" type="image/svg+xml" href="/icon.svg">
-<link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/app.css?v=__SLOT_ASSET_VERSION__">
 </head>
 <body>
 
@@ -28,7 +29,7 @@
       <a class="tab" href="#saves" data-tab="saves" data-i18n="web.nav.saves">存档</a>
       <a class="tab" href="#shots" data-tab="shots" data-i18n="web.nav.shots">截图</a>
       <a class="tab" href="#sync" data-tab="sync" data-i18n="web.nav.sync">云同步</a>
-      <a class="tab" href="#mods" data-tab="mods" data-i18n="web.nav.mods">扩展</a>
+      <a class="tab" href="#mods" data-tab="mods" data-i18n="web.nav.mods">插件列表</a>
       <a class="tab" href="#files" data-tab="files" data-i18n="web.nav.files">文件</a>
       <a class="tab" href="#settings" data-tab="settings" data-i18n="web.nav.settings">设置</a>
     </nav>
@@ -303,7 +304,7 @@
           <button class="btn ghost small" type="button" id="fileUpload" data-file-write data-i18n="web.files.upload">上传文件</button>
         </span>
       </h2>
-      <p class="hint" data-i18n="web.files.hint">浏览存储卡上的游戏、存档、mod 与说明文件。点击文件夹进入；点击文件名预览图片/文本或下载。Config 目录包含凭据，不显示；System 目录只读。</p>
+      <p class="hint" id="fileHint" data-i18n="web.files.hint">浏览存储卡上的游戏、存档、插件与说明文件。点击文件夹进入；点击文件名预览图片/文本或下载。Config 目录包含凭据，不显示；System 目录只读。</p>
       <div class="file-tools">
         <div class="search-field rom-search">
           <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-4.3-4.3"></path></svg>
@@ -496,14 +497,14 @@
   <!-- ============================ mods ============================ -->
   <section class="page" data-page="mods" hidden>
     <div class="banner warn hidden" id="modsRuntimeBanner" role="status" data-i18n="web.mods.runtime_missing">
-      设备上的 linkSlot CLI 未报告 mods=1：同步时不会执行 mods，语法检查不可用；请升级设备端 linkSlot 以执行 mods。
+      设备上的 linkSlot CLI 未报告 mods=1：同步时不会执行插件，语法检查不可用；请升级设备端 linkSlot。
     </div>
 
     <div class="mod-tabs" id="modTabs" role="tablist">
       <button class="mod-tab active" type="button" role="tab" aria-selected="true"
               data-modtab="packs" data-i18n="web.about.packs">扩展包</button>
       <button class="mod-tab" type="button" role="tab" aria-selected="false"
-              data-modtab="mods" data-i18n="web.mods.list_title">mods 列表</button>
+              data-modtab="mods" data-i18n="web.mods.list_title">插件列表</button>
     </div>
     <div data-modpanel="packs">
     <section class="card">
@@ -529,23 +530,23 @@
     </div>
     <div data-modpanel="mods" hidden>
     <section class="card">
-      <h2><span data-i18n="web.mods.list_heading">已安装 mod</span>
+      <h2><span data-i18n="web.mods.list_heading">已安装插件</span>
         <span class="mods-toolbar">
           <button class="btn ghost small" type="button" id="refreshMods" data-i18n="web.common.refresh">刷新</button>
-          <button class="btn ghost small" type="button" id="modImport" title="导入完整 mod ZIP 包" data-i18n-title="web.mods.importTitle" data-i18n="web.mods.import">导入</button>
-          <button class="btn ghost small" type="button" id="modExport" title="导出全部 mod（含 web/README/config）为 ZIP 备份包" data-i18n-title="web.mods.exportTitle" data-i18n="web.mods.export">导出</button>
+          <button class="btn ghost small" type="button" id="modImport" title="导入完整插件 ZIP 包" data-i18n-title="web.mods.importTitle" data-i18n="web.mods.import">导入</button>
+          <button class="btn ghost small" type="button" id="modExport" title="导出全部插件（含 web/README/config）为 ZIP 备份包" data-i18n-title="web.mods.exportTitle" data-i18n="web.mods.export">导出</button>
         </span>
       </h2>
       <input id="modImportFile" type="file" accept=".zip,application/zip" hidden>
-      <p class="hint"><span data-i18n="web.mods.list_hint_prefix">mod 必须自带完整管理页面（</span><span class="mono">web/index.html</span><span data-i18n="web.mods.list_hint_tail">）。列表只显示名称、版本、作者和总开关；点击一行查看 README 并打开 mod 自己的管理页面，文件请到「文件」页浏览。mod 的 WebDAV 访问范围是它自己选择的同步方式的远程根目录。</span></p>
+      <p class="hint"><span data-i18n="web.mods.list_hint_prefix">插件必须自带完整管理页面（</span><span class="mono">web/index.html</span><span data-i18n="web.mods.list_hint_tail">）。列表只显示名称、版本、作者和总开关；点击一行查看 README 并打开插件自己的管理页面，文件请到「文件」页浏览。插件的 WebDAV 访问范围是它自己选择的同步方式的远程根目录。</span></p>
       <p class="muted small" id="modsSummary" data-i18n="web.common.reading">正在读取…</p>
       <div class="cache-wrap">
         <table class="mods-table">
           <thead>
-            <tr><th data-i18n="web.mods.col_name">mod 名称</th><th data-i18n="web.mods.col_author">作者</th><th data-i18n="web.mods.col_enabled">是否启用</th></tr>
+            <tr><th data-i18n="web.mods.col_name">插件名称</th><th data-i18n="web.mods.col_author">作者</th><th data-i18n="web.mods.col_enabled">是否启用</th></tr>
           </thead>
           <tbody id="modList">
-            <tr><td colspan="3" class="empty" data-i18n="web.mods.loading">正在读取 mod…</td></tr>
+            <tr><td colspan="3" class="empty" data-i18n="web.mods.loading">正在读取插件…</td></tr>
           </tbody>
         </table>
       </div>
@@ -553,13 +554,13 @@
 
     <section class="card docs-card" id="modsDocsCard">
       <div class="docs-head">
-        <h2><span data-i18n="web.mods.docs">mod 开发文档</span> <span class="pill">Mod API 1.1</span></h2>
+        <h2><span data-i18n="web.mods.docs">插件开发文档</span> <span class="pill">插件 API 1.1</span></h2>
         <div class="doc-actions">
           <a class="btn primary small" href="/mod-docs" target="_blank" rel="noopener" data-i18n="web.mods.openDocs">打开开发文档</a>
           <button class="btn ghost small" type="button" data-export-mod-docs title="导出 API、AI 提示词、模板和 Web Bridge 文档" data-i18n-title="web.mods.exportDocsTitle" data-i18n="web.mods.exportDocs">导出开发文档</button>
         </div>
       </div>
-      <p class="hint" data-i18n="web.mods.docsHint">面向 mod 作者的完整 API、AI 提示词、模板和 Web Bridge 文档，在独立页面打开。</p>
+      <p class="hint" data-i18n="web.mods.docsHint">面向插件作者的完整 API、AI 提示词、模板和 Web Bridge 文档，在独立页面打开。</p>
     </section>
 
     </div>
@@ -568,6 +569,7 @@
   <section class="page" data-page="settings" hidden>
     <div class="page-switch" role="tablist" aria-label="设置分类" data-i18n-aria="web.settings.tabsAria">
       <button class="chip active" type="button" role="tab" aria-selected="true" data-settings-tab="general" aria-controls="settingsGeneral" data-i18n="web.settings.tabGeneral">通用</button>
+      <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="sound" aria-controls="settingsSound" data-i18n="web.settings.tabSound">声音设置</button>
       <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="backdrops" aria-controls="settingsBackdrops" data-i18n="web.settings.tabBackdrops">游戏平台设置</button>
       <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="network" aria-controls="settingsNetwork" data-i18n="web.nav.network">网络</button>
       <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="maintenance" aria-controls="settingsMaintenance" data-i18n="web.settings.tabMaintenance">维护</button>
@@ -601,11 +603,20 @@
         <form id="webClockForm">
           <div class="field">
             <label class="check">
+              <input id="webAutoTime" type="checkbox" checked>
+              <span data-i18n="web.settings.autoTimeLabel">每次联网自动同步时间</span>
+            </label>
+            <p class="hint" data-i18n="web.settings.autoTimeHint">
+              开启后，联网时会自动用网络时间校准设备时钟；默认开启。关闭后不再自动校时，仍可在上方用浏览器时间手动校准。
+            </p>
+          </div>
+          <div class="field" id="webForceTimeField">
+            <label class="check">
               <input id="webForceTime" type="checkbox">
               <span data-i18n="web.settings.forceTimeLabel">联网时强制同步时间和时区</span>
             </label>
             <p class="hint" data-i18n="web.settings.forceTimeHint">
-              开启后，每次联网都会用网络时间和 IP 定位到的时区覆盖当前设置；默认关闭。
+              开启后，联网校时会同时用网络时间和 IP 定位到的时区覆盖当前设置；默认关闭。关闭时只校准时间，未主动设置过时区的设备会自动使用时区。
             </p>
           </div>
           <div class="actions">
@@ -875,6 +886,64 @@
         </div>
         <p id="webLedStatus" class="hint" role="status"></p>
       </section>
+      </div>
+    </div>
+
+    <div id="settingsSound" data-settings-panel="sound" role="tabpanel" hidden>
+      <div class="grid cols-2">
+      <section class="card" id="webBgmCard">
+        <h2 data-i18n="web.bgm.title">背景音乐</h2>
+        <p class="hint" data-i18n="web.bgm.hint">在掌机货架或主界面播放，进入游戏后自动停止。上传曲目后，开启背景音乐并保存，掌机即时生效。</p>
+        <form id="webBgmSettingsForm">
+          <div class="field">
+            <label class="check">
+              <input id="webBgmEnabled" type="checkbox">
+              <span data-i18n="web.bgm.enabledLabel">开启背景音乐</span>
+            </label>
+          </div>
+          <div class="field">
+            <label for="webBgmMode" data-i18n="web.bgm.modeLabel">播放模式</label>
+            <select id="webBgmMode">
+              <option value="folder" data-i18n="web.bgm.modeFolder">文件夹循环</option>
+              <option value="single" data-i18n="web.bgm.modeSingle">单曲循环</option>
+              <option value="shuffle" data-i18n="web.bgm.modeShuffle">随机播放</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="webBgmVolume" data-i18n="web.bgm.volumeLabel">背景音量</label>
+            <select id="webBgmVolume">
+              <option value="default" data-i18n="web.bgm.volumeSystem">跟随系统音量（默认）</option>
+              <option value="1">10%</option>
+              <option value="2">20%</option>
+              <option value="3">30%</option>
+              <option value="4">40%</option>
+              <option value="5">50%</option>
+              <option value="6">60%</option>
+              <option value="7">70%</option>
+              <option value="8">80%</option>
+              <option value="9">90%</option>
+              <option value="10">100%</option>
+            </select>
+          </div>
+          <div class="actions">
+            <button class="btn primary" type="submit" id="webBgmSave" data-i18n="web.bgm.save">保存背景音乐设置</button>
+          </div>
+          <p id="webBgmSettingsStatus" class="hint" role="status"></p>
+        </form>
+        <div class="bgm-library">
+          <h3 data-i18n="web.bgm.libraryTitle">背景音乐曲库</h3>
+          <p class="hint" id="webBgmUploadHint">支持 WAV、OGG、MP3，可一次选择多首上传；同名文件会替换。</p>
+          <div class="field">
+            <label for="webBgmInput" data-i18n="web.bgm.uploadLabel">上传背景音乐文件</label>
+            <input id="webBgmInput" type="file" multiple accept=".wav,.ogg,.mp3,audio/wav,audio/ogg,audio/mpeg">
+          </div>
+          <p id="webBgmSummary" class="hint"></p>
+          <div id="webBgmTracks" class="bgm-tracks"></div>
+          <p id="webBgmEmpty" class="hint bgm-empty" data-i18n="web.bgm.empty">BGM 文件夹里还没有音乐，先上传一首吧。</p>
+          <audio id="webBgmPlayer" class="bgm-player" controls hidden></audio>
+          <p id="webBgmStatus" class="hint" role="status"></p>
+        </div>
+      </section>
       <section class="card" id="webSwitchSfxCard">
         <h2>平台切换音效</h2>
         <p class="hint">在货架切换主机平台时播放短促提示音（与 BGM 混音叠加、不打断背景音乐）。内置机械滑轨与机种复古两套方案，也支持创建自己的混搭或自定义 WAV/OGG/MP3 方案。</p>
@@ -887,6 +956,19 @@
         <div class="field">
           <label for="webSfxVolume">切换音效音量（<span id="webSfxVolumeVal" class="mono">75%</span>）</label>
           <input id="webSfxVolume" type="range" min="10" max="100" step="5" value="75">
+        </div>
+        <div class="field">
+          <label for="webSfxCartSound">切换卡带音效</label>
+          <div class="sfx-profile-row">
+            <select id="webSfxCartSound">
+              <option value="cart_tick">轻咔 · 卡带触点（50 ms）</option>
+              <option value="cart_slide">轻扫 · 滑入下一槽（102 ms）</option>
+              <option value="cart_blip">复古轻点 · C6→G6 双音（70 ms）</option>
+              <option value="off">关闭</option>
+            </select>
+            <button class="btn" type="button" id="webSfxCartPlayBtn">▶ 试听</button>
+          </div>
+          <p class="hint">同一卡带架内换卡时共用的提示音，全机种通用；与平台切换音效互相独立，共用上方「切换音效音量」。保存后掌机即时生效，也可在掌机「设置 → 主界面 → 切换卡带音效」切换。</p>
         </div>
         <div class="field">
           <label for="webSfxProfile">当前音效方案</label>
@@ -1095,10 +1177,11 @@
     <div id="settingsMaintenance" data-settings-panel="maintenance" role="tabpanel" hidden>
     <section class="card">
       <h2 data-i18n="web.about.upgrade">上传系统更新</h2>
-      <p class="hint"><span data-i18n="web.about.upgradeHintPrefix">先在这里上传新的版本包；上传成功后，请在掌机上打开</span> <b data-i18n="web.about.upgradePath">系统设置 → 安装更新</b> <span data-i18n="web.about.upgradeHintTail">确认安装。安装会重启设备，但保留游戏、存档、配置和 mods。</span></p>
+      <p class="hint"><span data-i18n="web.about.upgradeHintPrefix">先在这里上传新的版本包；上传成功后，请在掌机上打开</span> <b data-i18n="web.about.upgradePath">系统设置 → 安装更新</b> <span data-i18n="web.about.upgradeHintTail">确认安装。安装会重启设备，但保留游戏、存档、配置和插件。</span></p>
       <div class="field">
         <label for="upgradeFile" data-i18n="web.about.upgradeFile">版本包（linkslot-v*.zip）</label>
         <input id="upgradeFile" type="file" accept=".zip,application/zip">
+        <p class="hint" data-i18n="web.about.upgradeLimitHint">升级包 ZIP 与解压总量上限均为 512 MiB（单文件 64 MiB），且不能超过 Web“上传限制”中设置的更低上限；大包需要约 1 GiB 临时存储空间。</p>
       </div>
       <div class="actions">
         <button id="upgradeUpload" class="btn primary" type="button" data-i18n="web.about.upgradeUpload">上传版本包</button>
@@ -1130,7 +1213,7 @@
             <label for="webUploadMb" data-i18n="web.settings.uploadLabel">单个上传文件上限（MB）</label>
             <input id="webUploadMb" type="number" min="1" max="4096" step="1" value="512">
             <p class="hint" data-i18n="web.settings.uploadHint">
-              默认 512 MB，可设置 1–4096 MB。游戏包 / 整合包是分块上传，不受单次请求的 256 MB 内存硬顶限制。
+              默认 512 MB，可设置 1–4096 MB。普通整包上传受 256 MB 内存硬顶限制；游戏包 / 整合包走分块上传；系统升级包走独立磁盘流式通道，最高 512 MB。
             </p>
           </div>
           <div class="actions">
@@ -1147,7 +1230,7 @@
             <label for="webCryptoKey" data-i18n="web.settings.cryptoLabel">用户自定义密钥（可选）</label>
             <input id="webCryptoKey" type="password" autocomplete="new-password" data-i18n-placeholder="web.settings.cryptoPlaceholder" placeholder="留空使用设备默认密钥">
             <p class="hint" data-i18n="web.settings.cryptoHint">
-              用于 mod 和应用的敏感字符串加密。修改或清除后，之前用旧密钥加密的数据将无法解密。
+              用于插件和应用的敏感字符串加密。修改或清除后，之前用旧密钥加密的数据将无法解密。
             </p>
           </div>
           <div class="actions">
@@ -1198,6 +1281,7 @@
         <h2 data-i18n="web.about.version">版本</h2>
         <div class="kv"><span>Slot</span><b id="aboutSlot">—</b></div>
         <div class="kv"><span>linkSlot CLI</span><b id="aboutLinkSlot">—</b></div>
+        <div class="kv"><span>BaseOS</span><b id="aboutBaseOS">—</b></div>
         <div class="kv"><span data-i18n="web.about.webService">Web 服务</span><b id="aboutWeb">—</b></div>
         <div class="kv"><span data-i18n="web.overview.address">访问地址</span><b class="mono small" id="aboutUrl">—</b></div>
       </section>
@@ -1662,7 +1746,7 @@
 <dialog id="modDetailDialog" class="modal mod-dialog" aria-labelledby="modDetailTitle">
   <div class="dialog-head">
     <div>
-      <h2 id="modDetailTitle" data-i18n="web.mod.detail">mod 详情</h2>
+      <h2 id="modDetailTitle" data-i18n="web.mod.detail">插件详情</h2>
       <p class="hint"><span class="pill dim mono" id="modDetailId" data-i18n="web.mod.unsaved">未保存</span><span class="pill dim" id="modDetailVersion"></span><span class="pill dim" id="modDetailAuthor" data-i18n="web.mod.noAuthor">无作者信息</span></p>
     </div>
     <button class="icon-btn" type="button" id="closeModDetail" aria-label="关闭" data-i18n-aria="web.common.close">×</button>
@@ -1670,7 +1754,7 @@
   <p class="hint" id="modDetailStatus" role="status">—</p>
   <div class="row-actions">
     <button class="btn primary" type="button" id="openModUi" data-i18n="web.mod.openPage">打开管理页面</button>
-    <button class="btn danger" type="button" id="uninstallMod" data-i18n="web.mod.uninstall">卸载 mod</button>
+    <button class="btn danger" type="button" id="uninstallMod" data-i18n="web.mod.uninstall">卸载插件</button>
   </div>
   <div class="battery-block">
     <h3 data-i18n="web.mod.readme">简介</h3>
@@ -1679,7 +1763,7 @@
   <div class="battery-block">
     <h3 data-i18n="web.mod.permissions">权限</h3>
     <p class="hint" data-i18n="web.mod.permissionsHint">
-      mod 只能使用勾选的能力；敏感权限请确认来源后再授权。
+      插件只能使用勾选的能力；敏感权限请确认来源后再授权。
     </p>
     <div id="modPermissionList"></div>
     <div class="row-actions">
@@ -1693,12 +1777,12 @@
 <dialog id="modUiDialog" class="modal mod-ui-dialog" aria-labelledby="modUiTitle">
   <div class="dialog-head">
     <div>
-      <h2 id="modUiTitle" data-i18n="web.mod.page">mod 管理页面</h2>
-      <p class="hint" id="modUiHint" data-i18n="web.mod.pageHint">页面在沙箱中运行，只能通过受限 API 操作当前 mod。</p>
+      <h2 id="modUiTitle" data-i18n="web.mod.page">插件管理页面</h2>
+      <p class="hint" id="modUiHint" data-i18n="web.mod.pageHint">页面在沙箱中运行，只能通过受限 API 操作当前插件。</p>
     </div>
     <button class="icon-btn" type="button" id="closeModUi" aria-label="关闭" data-i18n-aria="web.common.close">×</button>
   </div>
-  <iframe id="modUiFrame" sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer" title="mod 管理页面" data-i18n-title="web.mod.page"></iframe>
+  <iframe id="modUiFrame" sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer" title="插件管理页面" data-i18n-title="web.mod.page"></iframe>
   <p class="hint" id="modUiStatus" role="status">—</p>
 </dialog>
 
@@ -1824,6 +1908,10 @@
     </div>
   </div>
 </div>
+<div class="web-update-banner hidden" id="webUpdateNotice" role="status" aria-live="polite">
+  <span data-i18n="web.update.available">管理页面已更新，请刷新页面以使用最新功能。</span>
+  <button type="button" class="btn primary" id="webUpdateRefresh" data-i18n="web.update.refresh">立即刷新</button>
+</div>
 <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
 <dialog id="savePickDialog" class="modal save-pick-dialog" aria-labelledby="savePickTitle">
   <div class="dialog-head">
@@ -1887,6 +1975,6 @@
   </div>
 </dialog>
 <input type="file" id="uploadInput" hidden>
-<script src="/app.js"></script>
+<script src="/app.js?v=__SLOT_ASSET_VERSION__"></script>
 </body>
 </html>

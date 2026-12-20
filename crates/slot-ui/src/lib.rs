@@ -19,6 +19,15 @@ pub mod conflict;
 pub mod controllers_page;
 mod draw;
 mod footer;
+pub mod gba_picker;
+pub mod gb_picker;
+pub mod gbc_picker;
+pub mod core_swap;
+pub mod fc_picker;
+pub mod md_picker;
+pub mod sfc_picker;
+pub mod swap_art;
+pub mod pcb_mark;
 pub mod guide;
 mod hud;
 mod icon;
@@ -40,6 +49,7 @@ pub use net_slot::{
     net_slot_face_with_sticker, NetSlotSticker,
 };
 mod plate;
+mod picker_shell;
 mod polaroids;
 mod power_menu;
 mod quick_menu;
@@ -92,6 +102,7 @@ pub use cart::{
     clean_label, fc_label_panel, fit_front, front_size, gb_cart_shadow, gb_label_panel,
     gb_shell_of, label_colour, label_panel, label_rect, label_size, label_tags, label_text,
     labelled_cart_face, labelled_cart_face_with_sticker, labelled_cart_shadow, seated_box,
+    original_shell_face,
     sync_cart_face_with_sticker, CartFace, CartSticker, CART_H, CART_W, FC_BASE_H, FC_BASE_W,
     FC_CART_H, FC_CART_W, FC_LABEL_H, FC_LABEL_W, FC_LABEL_X, FC_LABEL_Y, GB_CART_H, GB_CART_W,
     GB_LABEL_H, GB_LABEL_W, GB_LABEL_X, GB_LABEL_Y, LABEL_H, LABEL_W, LABEL_X, LABEL_Y, SYNC_SHELL,
@@ -131,7 +142,8 @@ pub use quick_menu::{
     quick_icon_face, quick_icon_face_at, quick_label_face, quick_label_face_state,
     quick_legend_faces, quick_number_face, quick_page_meta_face, quick_title_face,
     quick_title_text_face,
-    quick_value_face, row_top, QuickMenu, QuickMenuFaces, QuickRow, QuickValue, QUICK_CARD_H,
+    quick_value_face, row_top, MenuIcon, QuickMenu, QuickMenuFaces, QuickRow, QuickValue,
+    QUICK_CARD_H,
     quick_card_h, quick_card_w, quick_pitch, QUICK_EDGE, QUICK_PITCH, QUICK_SPLIT, QUICK_TOP,
 };
 pub use rebuild::{rebuild_count_face, rebuild_title_face, RebuildScreen};
@@ -177,6 +189,7 @@ pub use sync_stage::{
 };
 pub use theme::{current as theme, set_theme};
 pub use toast::{
-    alarm_rect, small_result_face, small_status_face, toast_box, toast_face, toast_rect, Toast,
-    TOAST_TOP,
+    alarm_rect, exit_status_face, exit_status_fill, exit_status_rect, small_result_face,
+    small_status_face, toast_box, toast_face, toast_rect, Toast, EXIT_STATUS_BAR, EXIT_STATUS_H,
+    EXIT_STATUS_W, TOAST_TOP,
 };

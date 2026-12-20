@@ -62,7 +62,7 @@ impl ModMeta {
         validate_name(&self.name)?;
         validate_version(&self.version)?;
         if self.schema != MOD_SCHEMA {
-            return Err(format!("不支持的 mod schema {}", self.schema));
+            return Err(format!("不支持的插件 schema {}", self.schema));
         }
         if self.order < MIN_ORDER || self.order > MAX_ORDER {
             return Err(format!("order 必须在 {MIN_ORDER}..={MAX_ORDER} 之间"));
@@ -282,10 +282,10 @@ pub fn validate_name(name: &str) -> Result<(), String> {
     let name = name.trim();
     let chars = name.chars().count();
     if chars == 0 {
-        return Err("mod/动作名称不能为空".to_string());
+        return Err("插件/动作名称不能为空".to_string());
     }
     if chars > MAX_NAME_CHARS {
-        return Err(format!("mod/动作名称不能超过 {MAX_NAME_CHARS} 个字符"));
+        return Err(format!("插件/动作名称不能超过 {MAX_NAME_CHARS} 个字符"));
     }
     if name.chars().any(char::is_control) {
         return Err("名称不能包含控制字符".to_string());
@@ -298,17 +298,17 @@ pub fn validate_name(name: &str) -> Result<(), String> {
 pub fn validate_version(version: &str) -> Result<(), String> {
     let version = version.trim();
     if version.is_empty() {
-        return Err("mod 版本不能为空".to_string());
+        return Err("插件版本不能为空".to_string());
     }
     let count = version.chars().count();
     if count > MAX_VERSION_CHARS {
-        return Err(format!("mod 版本不能超过 {MAX_VERSION_CHARS} 个字符"));
+        return Err(format!("插件版本不能超过 {MAX_VERSION_CHARS} 个字符"));
     }
     if !version
         .chars()
         .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '+' | '-'))
     {
-        return Err("mod 版本只能包含字母、数字、. _ + -，且不能含空格或路径分隔符".to_string());
+        return Err("插件版本只能包含字母、数字、. _ + -，且不能含空格或路径分隔符".to_string());
     }
     Ok(())
 }
@@ -409,9 +409,9 @@ pub fn parse_mod(bytes: Option<&[u8]>) -> RawModMeta {
         }
     }
     if raw.schema == 1 {
-        errors.push("旧版单脚本 mod 结构，不支持；请重新安装新结构 mod".to_string());
+        errors.push("旧版单脚本插件结构，不支持；请重新安装新结构插件".to_string());
     } else if raw.schema != MOD_SCHEMA && raw.schema != 0 {
-        errors.push(format!("不支持的 mod schema {}", raw.schema));
+        errors.push(format!("不支持的插件 schema {}", raw.schema));
     }
     if let Err(error) = validate_name(&raw.name) {
         if !raw.name.is_empty() {

@@ -1,5 +1,5 @@
 -- linkSlot minimal manual action.
--- Replace this file with the real mod logic. Lua 5.4; no os/io/require.
+-- Replace this file with the real plugin logic. Lua 5.4; no os/io/require.
 
 local game = ctx.game
 if not game then
@@ -8,7 +8,7 @@ if not game then
 end
 
 mods.progress({ value = 0.25, label = "准备同步" })
-log.info("demo mod: " .. tostring(game.name))
+log.info("demo plugin: " .. tostring(game.name))
 
 mods.report({
   status = "ok",

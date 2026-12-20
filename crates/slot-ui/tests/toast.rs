@@ -11,6 +11,12 @@ fn saving_and_loading_say_which_one_happened() {
 }
 
 #[test]
+fn the_reflective_shader_has_its_own_banner() {
+    assert_eq!(Toast::ShaderReflective.text(Language::ZhCn), "着色器：反射");
+    assert_eq!(Toast::ShaderReflective.text(Language::EnUs), "Shader: reflective");
+}
+
+#[test]
 fn the_link_shortcut_on_the_wrong_core_says_to_switch() {
     assert_eq!(Toast::NeedsGpsp.text(Language::ZhCn), "请切换至 gpSP");
     let f = toast_face(Toast::NeedsGpsp, Language::ZhCn);
@@ -123,6 +129,60 @@ fn saying_the_same_thing_twice_re_shows_it_rather_than_stacking() {
     h.toast(Toast::StateSaved, 2_400);
     assert_eq!(h.said(4_700), Some(Toast::StateSaved), "it did not re-show");
     assert_eq!(h.said(4_800), None, "it never faded");
+}
+
+#[test]
+fn link_waiting_rows_explain_the_handshake_sync_and_ready_state() {
+    assert_eq!(
+        Toast::LinkHandshakeHost.text(Language::ZhCn),
+        "对方已接入，正在建立联机…"
+    );
+    assert_eq!(
+        Toast::LinkHandshakeJoin.text(Language::ZhCn),
+        "已找到主机，正在建立联机…"
+    );
+    assert_eq!(
+        Toast::LinkSyncing.text(Language::ZhCn),
+        "正在同步游戏进度，请稍候…"
+    );
+    assert_eq!(
+        Toast::LinkReady.text(Language::ZhCn),
+        "联机已就绪，开始游戏"
+    );
+    assert_eq!(
+        Toast::LinkHandshakeHost.text(Language::EnUs),
+        "Peer connected, setting up link…"
+    );
+}
+
+#[test]
+fn link_waiting_rows_hold_until_the_next_stage_or_a_clear() {
+    let mut h = Hud::new();
+    h.toast(Toast::LinkHandshakeHost, 1_000);
+    assert_eq!(h.said(10_999), Some(Toast::LinkHandshakeHost));
+    assert_eq!(
+        h.said(11_000),
+        None,
+        "a lost handshake row needs a finite safety timeout"
+    );
+
+    h.toast(Toast::LinkSyncing, 0);
+    assert_eq!(
+        h.said(30_000),
+        Some(Toast::LinkSyncing),
+        "a slow save-state hand-over must keep its explanation on screen"
+    );
+    assert_eq!(h.said(35_000), None);
+
+    h.toast(Toast::LinkSyncing, 100);
+    h.dismiss_toast(Toast::StateSaved);
+    assert_eq!(
+        h.said(200),
+        Some(Toast::LinkSyncing),
+        "clearing another toast dismissed the waiting row"
+    );
+    h.dismiss_toast(Toast::LinkSyncing);
+    assert_eq!(h.said(200), None, "the finished wait stayed on screen");
 }
 
 #[test]

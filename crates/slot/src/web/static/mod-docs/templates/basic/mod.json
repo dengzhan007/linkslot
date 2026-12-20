@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "name": "My Mod",
+  "name": "My Plugin",
   "version": "1.0.0",
   "author": "you",
   "enabled": false,

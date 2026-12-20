@@ -1213,6 +1213,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "linkplay"
+version = "1.4.1"
+dependencies = [
+ "libc",
+ "serde",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
+name = "linkplay-bridge"
+version = "1.4.1"
+dependencies = [
+ "linkplay",
+ "serde_json",
+]
+
+[[package]]
 name = "linksave-ext"
 version = "0.1.0"
 dependencies = [
@@ -1228,6 +1246,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "slot-mods",
+ "slot-state-lock",
  "webpki-roots",
 ]
 
@@ -2461,7 +2480,7 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "slot"
-version = "1.3.7"
+version = "1.4.1"
 dependencies = [
  "base64",
  "cpal",
@@ -2472,6 +2491,7 @@ dependencies = [
  "jpeg-decoder",
  "libc",
  "libloading",
+ "linkplay",
  "lz4_flex",
  "mp4",
  "openh264",
@@ -2484,12 +2504,14 @@ dependencies = [
  "slot-cheevos",
  "slot-device",
  "slot-gfx",
+ "slot-host",
  "slot-i18n",
  "slot-input",
  "slot-model",
  "slot-mods",
  "slot-power",
  "slot-retro",
+ "slot-state-lock",
  "slot-store",
  "slot-ui",
  "symphonia",
@@ -2502,18 +2524,18 @@ dependencies = [
 
 [[package]]
 name = "slot-cheevos"
-version = "1.3.7"
+version = "1.4.1"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "slot-device"
-version = "1.3.7"
+version = "1.4.1"
 
 [[package]]
 name = "slot-gfx"
-version = "1.3.7"
+version = "1.4.1"
 dependencies = [
  "gl",
  "glutin",
@@ -2524,26 +2546,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "slot-host"
+version = "1.4.1"
+dependencies = [
+ "fontdue",
+ "jpeg-decoder",
+ "libc",
+ "libloading",
+ "png 0.17.16",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "slot-store",
+]
+
+[[package]]
 name = "slot-i18n"
-version = "1.3.7"
+version = "1.4.1"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "slot-input"
-version = "1.3.7"
+version = "1.4.1"
 
 [[package]]
 name = "slot-model"
-version = "1.3.7"
+version = "1.4.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "slot-mods"
-version = "1.3.7"
+version = "1.4.1"
 dependencies = [
  "base64",
  "ring",
@@ -2555,7 +2592,7 @@ dependencies = [
 
 [[package]]
 name = "slot-power"
-version = "1.3.7"
+version = "1.4.1"
 dependencies = [
  "slot-model",
  "tempfile",
@@ -2563,19 +2600,24 @@ dependencies = [
 
 [[package]]
 name = "slot-retro"
-version = "1.3.7"
+version = "1.4.1"
 dependencies = [
  "libloading",
+ "linkplay",
  "zip",
 ]
 
 [[package]]
 name = "slot-sfxcut"
-version = "1.3.7"
+version = "1.4.1"
+
+[[package]]
+name = "slot-state-lock"
+version = "1.4.1"
 
 [[package]]
 name = "slot-store"
-version = "1.3.7"
+version = "1.4.1"
 dependencies = [
  "libc",
  "rusqlite",
@@ -2589,7 +2631,7 @@ dependencies = [
 
 [[package]]
 name = "slot-ui"
-version = "1.3.7"
+version = "1.4.1"
 dependencies = [
  "fontdue",
  "png 0.17.16",

@@ -1136,6 +1136,31 @@ pre.log:empty::before { content: "—"; color: var(--text-muted); }
 .toast.ok { color: var(--on-accent); background: var(--accent-fill); }
 .toast.leaving { animation: toast-out 0.3s var(--ease) forwards; }
 
+/* An already-open manager tab notices a newer embedded UI through /api/status. */
+.web-update-banner {
+  position: fixed;
+  left: 50%;
+  bottom: 22px;
+  transform: translateX(-50%);
+  z-index: 300;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  max-width: calc(100vw - 32px);
+  padding: 12px 14px 12px 18px;
+  border: 1px solid var(--accent-line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
+  font-size: 14px;
+}
+.web-update-banner .btn {
+  min-height: 34px;
+  padding: 6px 14px;
+  white-space: nowrap;
+}
+
 @keyframes toast-in {
   from { opacity: 0; transform: translate(12px, -10px); }
   to { opacity: 1; transform: translate(0, 0); }
@@ -3370,5 +3395,72 @@ body.shot-open { overflow: hidden; }
 @media (max-width: 540px) {
   .sfx-row {
     grid-template-columns: 78px minmax(0, 1fr) auto auto;
+  }
+}
+
+/* Background-music settings card */
+.bgm-library {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(127, 127, 127, 0.18);
+}
+.bgm-library h3 {
+  margin: 0 0 6px;
+  font-size: 15px;
+  font-weight: 650;
+}
+.bgm-tracks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 380px;
+  overflow-y: auto;
+  margin-top: 8px;
+  padding-right: 2px;
+}
+.bgm-track {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 6px;
+  align-items: center;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: rgba(127, 127, 127, 0.06);
+}
+.bgm-track-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.bgm-track-name {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bgm-track-meta {
+  font-size: 12px;
+  opacity: 0.78;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bgm-track .btn {
+  padding: 4px 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.bgm-empty {
+  margin-top: 8px;
+}
+.bgm-player {
+  width: 100%;
+  margin-top: 10px;
+}
+@media (max-width: 540px) {
+  .bgm-track {
+    grid-template-columns: minmax(0, 1fr) auto auto;
   }
 }

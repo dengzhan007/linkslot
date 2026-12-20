@@ -458,3 +458,17 @@ fn the_fc_picker_lists_nestopia_only_when_the_file_exists() {
         vec![Core::Nes, Core::Nestopia]
     );
 }
+
+#[test]
+fn genesis_plus_gx_is_excluded_from_whole_state_signatures() {
+    assert!(
+        !Core::Gpgx.supports_state_sig(),
+        "MD savestates contain non-deterministic bytes; they must not feed the state signature check"
+    );
+    for core in Core::EVERY.into_iter().filter(|core| *core != Core::Gpgx) {
+        assert!(
+            core.supports_state_sig(),
+            "{core:?} should keep its state signature check"
+        );
+    }
+}

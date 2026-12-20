@@ -1,0 +1,19 @@
+[package]
+name = "slot-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Host-mode (TV / docked) hardware switching and native multi-platform home UI for linkSlot"
+publish = false
+
+[dependencies]
+fontdue.workspace = true
+libc.workspace = true
+libloading.workspace = true
+png.workspace = true
+jpeg-decoder = "0.3"
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+slot-store = { path = "../slot-store" }

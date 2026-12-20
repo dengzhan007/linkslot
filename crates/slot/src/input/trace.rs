@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use super::evdev::{
-    code_to_btn, device_name, pick_devices, Ev, ABS_HAT0X, ABS_HAT0Y, EV_ABS, EV_KEY, EV_SW, SW_LID,
+    abs_axis_name, code_to_btn, device_name, pick_devices, Ev, EV_ABS, EV_KEY, EV_SW, SW_LID,
 };
 
 pub const TRACE_VAR: &str = "SLOT_TRACE_INPUT";
@@ -44,10 +44,11 @@ pub fn survey(dev: &Path, sys: &Path) -> Vec<String> {
                     .unwrap_or_else(|_| "-".to_string())
             };
             format!(
-                "{file} {state} name={:?} key=[{}] sw=[{}]",
+                "{file} {state} name={:?} key=[{}] sw=[{}] abs=[{}]",
                 device_name(sys, node),
                 cap("key"),
-                cap("sw")
+                cap("sw"),
+                cap("abs")
             )
         })
         .collect()
@@ -57,8 +58,9 @@ pub fn event_line(node: &str, ms: u128, ev: Ev) -> String {
     let btn = match ev.kind {
         EV_KEY => code_to_btn(ev.code).map_or_else(|| "unmapped".to_string(), |b| format!("{b:?}")),
         EV_SW if ev.code == SW_LID => "Lid".to_string(),
-        EV_ABS if ev.code == ABS_HAT0X => "hat0x".to_string(),
-        EV_ABS if ev.code == ABS_HAT0Y => "hat0y".to_string(),
+        EV_ABS => abs_axis_name(ev.code)
+            .map(|name| name.to_string())
+            .unwrap_or_else(|| format!("abs_{:#x}", ev.code)),
         _ => "ignored".to_string(),
     };
     format!(

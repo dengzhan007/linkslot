@@ -167,6 +167,11 @@ pub const ROUTES: &[Route] = &[
     route!(Post, "/api/sfx/mode", super::sfx::switch_mode),
     route!(Put, "/api/sfx/upload", super::sfx::upload),
     route!(Get, "/api/sfx/preview", super::sfx::preview),
+    route!(Get, "/api/bgm", super::bgm::info),
+    route!(Post, "/api/bgm/settings", super::bgm::save_settings),
+    route!(Put, "/api/bgm/upload", super::bgm::upload),
+    route!(Get, "/api/bgm/file", super::bgm::file),
+    route!(Post, "/api/bgm/delete", super::bgm::delete),
     route!(Get, "/api/boot-intro", super::boot_intro::info),
     route!(Post, "/api/boot-intro", super::boot_intro::save),
     route!(Put, "/api/boot-intro/bios", super::boot_intro::upload_bios),
@@ -347,6 +352,9 @@ fn status(shared: &Shared) -> Response {
         .link_version
         .get_or_init(|| read_link_version(&shared.root))
         .clone();
+    let baseos_version = slot_device::DeviceInfo::current()
+        .baseos_version()
+        .map(str::to_string);
     let engine = crate::sync_engine::caps(&shared.root).map(|caps| {
         json!({
             "version": caps.version,
@@ -361,6 +369,7 @@ fn status(shared: &Shared) -> Response {
         json!({
             "slot": slot_ui::PROJECT_VERSION,
             "linkslot": linkslot,
+            "baseos_version": baseos_version,
             "engine": engine,
             "device": crate::linkcfg::read_device_name(&shared.root),
             "theme": slot_store::Theme::read(&shared.root).preset.as_str(),
@@ -368,11 +377,13 @@ fn status(shared: &Shared) -> Response {
             "web": {
                 "port": shared.port,
                 "url": &shared.url,
+                "asset_version": super::assets::asset_version(),
             },
             "network": wifi,
             "storage": storage,
             "disk": disk_space(&shared.root),
             "writable": shared.writable(),
+            "developer_mode": shared.developer_mode(),
         }),
     )
 }
@@ -604,6 +615,7 @@ fn file_put(shared: &Shared, request: &Request) -> Response {
 // ------------------------------------------------------------------ 云同步
 
 fn settings_info(shared: &Shared) -> Response {
+    let clock = crate::linkcfg::read_clock_settings(&shared.root);
     Response::json(
         200,
         json!({
@@ -613,9 +625,11 @@ fn settings_info(shared: &Shared) -> Response {
             "max_limit_mb": super::settings::MAX_UPLOAD_MB,
             // 单次请求（整包一次 POST）还有一道内存硬顶：分块上传不受它限制。
             "max_body_mb": super::http::MAX_BODY_BYTES / (1024 * 1024),
+            "upgrade_max_mb": crate::upgrade::MAX_ZIP_BYTES / (1024 * 1024),
             "upload_limit_bytes": shared.upload_limit(),
-            "force_network_time": crate::linkcfg::read_clock_settings(&shared.root).force_network_time,
-            "timezone_explicit": crate::linkcfg::read_clock_settings(&shared.root).timezone_explicit,
+            "auto_sync_time": clock.auto_sync_time,
+            "force_network_time": clock.force_network_time,
+            "timezone_explicit": clock.timezone_explicit,
             "utc_offset_min": slot_store::read_slot_state(&shared.root).utc_offset_min,
             // FC 的 fceumm「无精灵限制」：Web 页写入卡上的 core-options.txt，
             // 掌机在进入游戏时读取（运行中的 FC 也会在约一秒内切换）。
@@ -692,6 +706,12 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
                 localized_error(shared, 400, "web_api.error.invalid_force_time")
             })?),
         };
+        let auto_time = match value.get("auto_sync_time") {
+            None => None,
+            Some(field) => Some(field.as_bool().ok_or_else(|| {
+                localized_error(shared, 400, "web_api.error.invalid_auto_time")
+            })?),
+        };
         let fc_no_sprite_limit = match value.get("fc_no_sprite_limit") {
             None => None,
             Some(field) => Some(
@@ -739,6 +759,7 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
         };
         if language.is_none()
             && upload.is_none()
+            && auto_time.is_none()
             && force_time.is_none()
             && fc_no_sprite_limit.is_none()
             && picture_aspect.is_none()
@@ -763,9 +784,24 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
                 .map_err(|error| Response::error(400, error))?;
             shared.set_upload_limit(mb as usize * 1024 * 1024);
         }
-        if let Some(force) = force_time {
+        if auto_time.is_some() || force_time.is_some() {
             let mut settings = crate::linkcfg::read_clock_settings(&shared.root);
-            settings.force_network_time = force;
+            if let Some(auto) = auto_time {
+                settings.auto_sync_time = auto;
+                if !auto {
+                    settings.force_network_time = false;
+                }
+            }
+            if let Some(force) = force_time {
+                // An older client may send only force_network_time=true.
+                // Forced sync is a mode of automatic sync, so asking for it
+                // also turns the master switch on. An explicit auto=false in
+                // the same request wins and ignores the contradictory force.
+                if force && auto_time != Some(false) {
+                    settings.auto_sync_time = true;
+                }
+                settings.force_network_time = force && settings.auto_sync_time;
+            }
             crate::linkcfg::write_clock_settings(&shared.root, &settings)
                 .map_err(|error| Response::error(400, error))?;
         }
@@ -794,6 +830,7 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
             shared.set_wallpaper_effects(effects);
         }
         let effects = super::settings::wallpaper_effects(&shared.root);
+        let clock = crate::linkcfg::read_clock_settings(&shared.root);
         Ok(Response::json(
             200,
             json!({
@@ -802,10 +839,12 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
                 "wallpaper_parallax": effects.parallax,
                 "wallpaper_vignette": effects.vignette,
                 "max_body_mb": super::http::MAX_BODY_BYTES / (1024 * 1024),
+                "upgrade_max_mb": crate::upgrade::MAX_ZIP_BYTES / (1024 * 1024),
                 "upload_limit_bytes": shared.upload_limit(),
                 "language": slot_store::read_language(&shared.root).code(),
-                "force_network_time": crate::linkcfg::read_clock_settings(&shared.root).force_network_time,
-                "timezone_explicit": crate::linkcfg::read_clock_settings(&shared.root).timezone_explicit,
+                "auto_sync_time": clock.auto_sync_time,
+                "force_network_time": clock.force_network_time,
+                "timezone_explicit": clock.timezone_explicit,
                 "utc_offset_min": slot_store::read_slot_state(&shared.root).utc_offset_min,
                 "fc_no_sprite_limit": slot_store::fc_no_sprite_limit(&shared.root),
                 "auto_connect_on_boot": crate::linkcfg::read(&shared.root).wifi.auto_connect_on_boot,
@@ -830,6 +869,7 @@ fn clock_info(shared: &Shared, _request: &Request) -> Response {
         json!({
             "utc": utc,
             "offset_min": offset_min,
+            "auto_sync_time": settings.auto_sync_time,
             "timezone_explicit": settings.timezone_explicit,
             "force_network_time": settings.force_network_time,
         }),

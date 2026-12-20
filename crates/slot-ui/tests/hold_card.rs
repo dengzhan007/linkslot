@@ -1,14 +1,15 @@
-//! The hold-to-leave prompt: a see-through screen with one card, and a bar the
-//! caller fills in.
+//! The in-game exit status: the ordinary notification plate carrying only one
+//! centered line and a slim track the caller fills in.
 //!
-//! What matters here is that the card never covers the menu it floats over
-//! (everything outside it stays transparent) and that the bar the frontend
-//! paints sits inside the card it was built for — the two are drawn by
-//! different pieces of code, so the geometry has to be pinned somewhere.
+//! The face and the fill geometry are drawn by different pieces of code, so
+//! their bounds, colours, wording and top-stack position are pinned here.
 
-use slot_ui::navigation::{hold_card, hold_fill, HOLD_BAR};
 use slot_ui::switch_style::{surface, surface_border};
-use slot_ui::{Language, UndoFace};
+use slot_ui::toast_rect;
+use slot_ui::{
+    exit_status_face, exit_status_fill, exit_status_rect, Language, Toast, UndoFace,
+    EXIT_STATUS_BAR, EXIT_STATUS_H, EXIT_STATUS_W, OUT_W, TOAST_TOP,
+};
 
 fn alpha(face: &UndoFace, x: u32, y: u32) -> u8 {
     face.rgba[((y * face.w + x) * 4 + 3) as usize]
@@ -25,44 +26,61 @@ fn pixel(face: &UndoFace, x: u32, y: u32) -> [u8; 4] {
 }
 
 #[test]
-fn the_prompt_is_a_card_on_a_see_through_screen() {
-    let face = hold_card(Language::ZhCn);
-    assert_eq!((face.w, face.h), (720, 480));
+fn the_status_uses_the_small_notification_plate_with_transparent_corners() {
+    let face = exit_status_face(Language::ZhCn);
+    assert_eq!((face.w, face.h), (EXIT_STATUS_W, EXIT_STATUS_H));
+    let (x, y, w, h) = exit_status_rect();
+    assert_eq!((w, h), (EXIT_STATUS_W as f32, EXIT_STATUS_H as f32));
+    assert_eq!(y, TOAST_TOP);
+    assert_eq!(x, (OUT_W as f32 - EXIT_STATUS_W as f32) / 2.0);
 
-    for (x, y) in [(0, 0), (719, 0), (0, 479), (719, 479), (360, 40)] {
-        assert_eq!(
-            alpha(&face, x, y),
-            0,
-            "the prompt is opaque at ({x}, {y}), so the menu behind it is hidden"
-        );
+    for (px, py) in [(0, 0), (face.w - 1, 0), (0, face.h - 1), (face.w - 1, face.h - 1)] {
+        assert_eq!(alpha(&face, px, py), 0, "rounded corner ({px},{py}) is opaque");
     }
+    assert_eq!(alpha(&face, face.w / 2, face.h / 2), 255);
+    // Same notification shell as the fixed-size HUD toasts.
+    let (_, _, toast_w, toast_h) = toast_rect(Toast::StateSaved);
     assert_eq!(
-        alpha(&face, 360, 420),
-        255,
-        "the card itself is not opaque"
+        (EXIT_STATUS_W, EXIT_STATUS_H),
+        (toast_w as u32, toast_h as u32)
     );
 }
 
 #[test]
-fn the_bar_is_inside_the_card_and_its_track_is_drawn() {
-    let face = hold_card(Language::ZhCn);
-    let [x, y, w, h] = HOLD_BAR;
-    // The card is at 140..580 by 392..468; the fill must stay well inside it,
-    // or the frontend would paint a bar over the game instead of the card.
-    assert!(x > 140.0 && x + w < 580.0, "the bar leaves the card sideways");
-    assert!(y > 392.0 && y + h < 468.0, "the bar leaves the card vertically");
-
-    let mid = pixel(&face, (x + w / 2.0) as u32, (y + h / 2.0) as u32);
-    assert_ne!(mid, surface(), "the bar's track was not drawn");
-    assert_eq!(mid, surface_border(), "the bar's track is the wrong colour");
+fn the_status_has_one_localized_line() {
+    assert_eq!(
+        slot_i18n::t(Language::ZhCn, "device.quick.nav.exit_status"),
+        "退出游戏中"
+    );
+    assert_eq!(
+        slot_i18n::t(Language::EnUs, "device.quick.nav.exit_status"),
+        "Exiting game…"
+    );
+    for lang in [Language::ZhCn, Language::EnUs] {
+        let face = exit_status_face(lang);
+        assert!(face.rgba.chunks(4).any(|p| p[3] > 0), "the status is blank");
+    }
 }
 
 #[test]
-fn the_fill_is_the_accent_colour_and_covers_the_track() {
-    let [r, g, b, a] = hold_fill();
+fn the_slim_track_is_inside_the_plate_and_has_no_icon_rule_or_thick_bar() {
+    let face = exit_status_face(Language::ZhCn);
+    let [x, y, w, h] = EXIT_STATUS_BAR;
+    assert_eq!((x, y, w, h), (18.0, 31.0, 342.0, 4.0));
+    assert!(x >= 18.0 && x + w <= face.w as f32 - 18.0);
+    assert!(y + h < face.h as f32);
+
+    let mid = pixel(&face, (x + w / 2.0) as u32, (y + h / 2.0) as u32);
+    assert_eq!(mid, surface_border(), "the track is not the shared border colour");
+    // The old card had an accent spine at the left; the notification plate has
+    // no coloured icon or rule, only the neutral interior around its text.
+    assert_eq!(pixel(&face, 8, 12), surface());
+}
+
+#[test]
+fn the_fill_is_the_existing_hold_accent_without_pulsing_or_gradients() {
+    let [r, g, b, a] = exit_status_fill();
     assert!(r > g && r > b, "the fill is not the red accent");
     assert_eq!(a, 1.0);
-    // A full bar must be exactly the bar's area, which is why it is a plain
-    // rectangle over a rounded track rather than a second face.
-    assert_eq!(HOLD_BAR[3], 10.0);
+    assert_eq!(EXIT_STATUS_BAR[3], 4.0, "the exit line is not the slim 4px bar");
 }

@@ -5,7 +5,7 @@ ctx.unit                -- state / sav / boot；after_sync 为 nil；manual 为 
 ctx.unit_path           -- state=目录；sav=现有 .sav/.srm；after_sync / after_boot=nil
 ctx.game                -- {name, platform, core, rom_sha256, state_dir, sav_path, srm_path}；after_sync / after_boot 为 nil
 ctx.mod.id / ctx.mod.dir
-ctx.mod.config          -- 当前 mod config.json 解析结果（不存在为 nil）
+ctx.mod.config          -- 当前插件 config.json 解析结果（不存在为 nil）
 ctx.mod.config_error    -- config.json 读取/解析错误（无错误为 nil）
 ctx.action.id / ctx.action.name / ctx.action.dir
 ctx.choices             -- { key = option }，已确定的 mods.choose 答案
@@ -37,7 +37,7 @@ webdav.list([profile,] path)        -- { name, is_dir, size, modified } 或 nil
 webdav.stat([profile,] path)        -- 条目或 nil
 webdav.mkdir([profile,] path)
 
--- 受控 HTTP：只能访问本 mod config.json 的 base_url 来源
+-- 受控 HTTP：只能访问本插件 config.json 的 base_url 来源
 http.get(segments [, query])                    -- { status, body }
 http.post(segments, body, content_type [, query])
 http.request(method, segments, opts)            -- GET/POST/PUT；opts: body/content_type/query/headers

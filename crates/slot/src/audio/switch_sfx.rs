@@ -26,6 +26,18 @@ const CUSTOM_DIR_REL: &str = "linkSlot/Config/switch_sfx";
 pub const PROFILE_MECHANICAL: &str = "mechanical";
 pub const PROFILE_PLATFORM: &str = "platform";
 
+/// Cartridge-switch sounds selectable on the handheld, in cycle order.
+///
+/// One shared sound is used for every platform when the shelf selection moves
+/// to another cartridge; `off` silences it.  `(key, 中文名, English name)`.
+pub const CART_SFX_CHOICES: &[(&str, &str, &str)] = &[
+    ("cart_tick", "轻咔", "Light Tick"),
+    ("cart_slide", "轻扫", "Soft Slide"),
+    ("cart_blip", "复古轻点", "Retro Blip"),
+    ("off", "关闭", "Off"),
+];
+pub const CART_SFX_DEFAULT: &str = "cart_tick";
+
 /// Ordered list of switchable shelf targets shown in the Web UI.
 pub const TARGET_KEYS: &[(&str, &str)] = &[
     ("default", "通用兜底"),
@@ -54,6 +66,9 @@ pub const BUILTIN_SOUNDS: &[(&str, &str)] = &[
     ("builtin:neogeo", "Neo Geo · 鼓点重击+铜管和弦"),
     ("builtin:recents", "最近游玩 · 轻质翻卡双点"),
     ("builtin:favorites", "收藏 · 八音盒清脆星铃"),
+    ("builtin:cart_tick", "卡带切换 · 轻咔（卡带触点 50 ms）"),
+    ("builtin:cart_slide", "卡带切换 · 轻扫（滑入下一槽 102 ms）"),
+    ("builtin:cart_blip", "卡带切换 · 复古轻点（C6→G6 70 ms）"),
     ("none", "静音（关闭此项音效）"),
 ];
 
@@ -102,6 +117,10 @@ pub struct SwitchSfxConfig {
     pub active_profile_id: String,
     pub volume: u8,
     pub profiles: Vec<SwitchSfxProfile>,
+    /// Sound played when the shelf moves to another cartridge on the same
+    /// rack.  Independent of `enabled`/`active_profile_id` (which belong to
+    /// the platform-switch scheme); it shares `volume` with those effects.
+    pub cart_sfx: String,
 }
 
 impl Default for SwitchSfxConfig {
@@ -111,6 +130,7 @@ impl Default for SwitchSfxConfig {
             active_profile_id: PROFILE_PLATFORM.to_string(),
             volume: 75,
             profiles: builtin_profiles(),
+            cart_sfx: CART_SFX_DEFAULT.to_string(),
         }
     }
 }
@@ -157,6 +177,7 @@ pub fn custom_dir(root: &Path) -> PathBuf {
 
 pub fn sanitize_config(mut cfg: SwitchSfxConfig) -> SwitchSfxConfig {
     cfg.volume = cfg.volume.clamp(1, 100);
+    cfg.cart_sfx = sanitize_cart_sfx(&cfg.cart_sfx);
 
     // Ensure the two built-in profiles always exist with canonical definitions.
     let builtins = builtin_profiles();
@@ -218,6 +239,38 @@ fn sanitize_id(raw: &str) -> String {
     out
 }
 
+/// Canonical cartridge-switch key; unknown values fall back to the default.
+pub fn sanitize_cart_sfx(raw: &str) -> String {
+    let key = raw.trim().to_ascii_lowercase();
+    if CART_SFX_CHOICES.iter().any(|(k, _, _)| *k == key) {
+        key
+    } else {
+        CART_SFX_DEFAULT.to_string()
+    }
+}
+
+/// Built-in render spec for a cartridge-switch key (`None` = off / unknown).
+pub fn cart_sfx_spec(key: &str) -> Option<&'static str> {
+    match key.trim().to_ascii_lowercase().as_str() {
+        "cart_tick" => Some("builtin:cart_tick"),
+        "cart_slide" => Some("builtin:cart_slide"),
+        "cart_blip" => Some("builtin:cart_blip"),
+        _ => None,
+    }
+}
+
+/// Short label for the handheld QuickMenu value column (`轻咔` / `关闭` …).
+pub fn cart_switch_display_name(root: Option<&Path>, is_en: bool) -> String {
+    let cfg = root.map(read_config).unwrap_or_default();
+    let key = sanitize_cart_sfx(&cfg.cart_sfx);
+    CART_SFX_CHOICES
+        .iter()
+        .find(|(k, _, _)| *k == key)
+        .map(|(_, zh, en)| if is_en { *en } else { *zh })
+        .unwrap_or(if is_en { "Light Tick" } else { "轻咔" })
+        .to_string()
+}
+
 pub fn is_valid_spec(spec: &str) -> bool {
     if spec == "none" {
         return true;
@@ -236,6 +289,9 @@ pub fn is_valid_spec(spec: &str) -> bool {
                 | "neogeo"
                 | "recents"
                 | "favorites"
+                | "cart_tick"
+                | "cart_slide"
+                | "cart_blip"
         );
     }
     if let Some(fname) = spec.strip_prefix("file:") {
@@ -324,6 +380,26 @@ pub fn cycle_profile(root: &Path, right: bool) -> Result<SwitchSfxConfig, String
         cfg.enabled = true;
         cfg.active_profile_id = cfg.profiles[next - 1].id.clone();
     }
+    write_config(root, &cfg)
+}
+
+/// Cycles the shared cartridge-switch sound on the handheld
+/// (`轻咔 → 轻扫 → 复古轻点 → 关闭 → 轻咔`) and persists `switch_sfx.json`.
+/// Neither the platform-switch master switch nor its active profile changes.
+pub fn cycle_cart_sfx(root: &Path, right: bool) -> Result<SwitchSfxConfig, String> {
+    let mut cfg = read_config(root);
+    let key = sanitize_cart_sfx(&cfg.cart_sfx);
+    let cur = CART_SFX_CHOICES
+        .iter()
+        .position(|(k, _, _)| *k == key)
+        .unwrap_or(0);
+    let total = CART_SFX_CHOICES.len();
+    let next = if right {
+        (cur + 1) % total
+    } else {
+        (cur + total - 1) % total
+    };
+    cfg.cart_sfx = CART_SFX_CHOICES[next].0.to_string();
     write_config(root, &cfg)
 }
 
@@ -637,6 +713,14 @@ pub fn decode_custom_audio(bytes: &[u8], hint_ext: Option<&str>) -> Result<Vec<i
 // ---------------------------------------------------------------------------
 
 fn synthesize_builtin(name: &str) -> Vec<i16> {
+    // The shared shelf cartridge-switch sounds sit a little below the
+    // platform signatures (0.56) so browsing cartridges never shouts.
+    match name {
+        "cart_tick" => return normalize_to_i16(synth_cart_tick(), 0.42),
+        "cart_slide" => return normalize_to_i16(synth_cart_slide(), 0.44),
+        "cart_blip" => return normalize_to_i16(synth_cart_blip(), 0.26),
+        _ => {}
+    }
     let samples = match name {
         "mechanical" => synth_mechanical(),
         "fc" => synth_fc(),
@@ -736,6 +820,18 @@ fn normalize_to_i16(mut buf: Vec<f32>, target_peak: f32) -> Vec<i16> {
     buf.into_iter()
         .map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16)
         .collect()
+}
+
+/// Remove the tiny DC bias of asymmetric noise/pulse transients before the
+/// peak normalisation (a DC step would otherwise read as a faint thump).
+fn remove_dc(buf: &mut [f32]) {
+    if buf.is_empty() {
+        return;
+    }
+    let mean = buf.iter().sum::<f32>() / buf.len() as f32;
+    for s in buf {
+        *s -= mean;
+    }
 }
 
 /// Scheme 1: Crisp physical ABS/cartridge-rail mechanical "ka-da" double detent (~65 ms).
@@ -1092,6 +1188,142 @@ fn synth_favorites() -> Vec<f32> {
     out
 }
 
+// ---------------------------------------------------------------------------
+// Shared cartridge-switch sounds (same tick on every rack: GBA A → GBA B …)
+// ---------------------------------------------------------------------------
+
+/// A · 轻咔（卡带触点）— single soft ABS/wooden detent tick (~50 ms).
+///
+/// A warm damped shell body (520/1180/2480/4200 Hz) under a band-limited
+/// contact snap, with a whisper of 1568 Hz overtone.  Short enough to repeat
+/// on every shelf step without turning into a rattle.
+fn synth_cart_tick() -> Vec<f32> {
+    let sr = SWITCH_SFX_HZ as f32;
+    let n = (sr * 0.050) as usize;
+    let mut rng = Noise::new(0x51A7_0001);
+    let mut click = vec![0.0f32; n];
+    for s in &mut click {
+        *s = rng.next();
+    }
+    lowpass(&mut click, 5600.0);
+    highpass(&mut click, 1900.0);
+    let mut out = vec![0.0f32; n];
+    for (i, s) in out.iter_mut().enumerate() {
+        let t = i as f32 / sr;
+        click[i] *= (-t / 0.0019).exp() * (1.0 - (-t / 0.00024).exp());
+        let mut body = 0.0f32;
+        for &(freq, tau, amp) in &[
+            (520.0f32, 0.0062f32, 0.26f32),
+            (1180.0, 0.0044, 0.50),
+            (2480.0, 0.0023, 0.34),
+            (4200.0, 0.0012, 0.18),
+        ] {
+            body += amp * (TAU * freq * t).sin() * (-t / tau).exp();
+        }
+        body += 0.10 * (TAU * 1568.0 * t).sin() * (-t / 0.0075).exp();
+        *s = 1.15 * click[i] + 0.85 * body;
+    }
+    remove_dc(&mut out);
+    out
+}
+
+/// B · 轻扫（滑入下一槽）— soft rising slide of air, then a small seating
+/// tick with a low thump (~102 ms).
+fn synth_cart_slide() -> Vec<f32> {
+    let sr = SWITCH_SFX_HZ as f32;
+    let n = (sr * 0.102) as usize;
+    let slide_end = 0.046f32;
+
+    // Chamberlin state-variable band-pass with the centre sweeping up.
+    let mut rng = Noise::new(0x51A7_0002);
+    let mut src = vec![0.0f32; n];
+    for s in &mut src {
+        *s = rng.next();
+    }
+    let mut slide = vec![0.0f32; n];
+    let (mut low, mut band) = (0.0f32, 0.0f32);
+    let damp = 1.0f32 / 1.55f32;
+    for i in 0..n {
+        let t = i as f32 / sr;
+        let u = (t / slide_end).clamp(0.0, 1.0);
+        let fc = 850.0 * (3600.0f32 / 850.0).powf(u);
+        let f = 2.0 * (std::f32::consts::PI * fc / sr).sin();
+        low += f * band;
+        let high = src[i] - low - damp * band;
+        band += f * high;
+        slide[i] = band;
+    }
+
+    // Air shimmer riding on top of the slide (kept subtle: repeating the
+    // sound at browsing speed must never turn hissy).
+    let mut rng_air = Noise::new(0x51A7_0003);
+    let mut air = vec![0.0f32; n];
+    for s in &mut air {
+        *s = rng_air.next();
+    }
+    highpass(&mut air, 5200.0);
+
+    let mut rng_tick = Noise::new(0x51A7_0004);
+    let mut raw_tick = vec![0.0f32; n];
+    for s in &mut raw_tick {
+        *s = rng_tick.next();
+    }
+    lowpass(&mut raw_tick, 6900.0);
+    highpass(&mut raw_tick, 2500.0);
+
+    let mut out = vec![0.0f32; n];
+    for (i, s) in out.iter_mut().enumerate() {
+        let t = i as f32 / sr;
+        let u = (t / slide_end).clamp(0.0, 1.0);
+        let env = if t < slide_end {
+            u.powf(1.45) * (1.0 - u).powf(0.22) * 1.15
+        } else {
+            0.0
+        };
+        let slide_sig = (slide[i] + air[i] * 0.12) * env * 1.50;
+        let mut tick_sig = 0.0f32;
+        let mut body = 0.0f32;
+        let tk = t - 0.045;
+        if tk >= 0.0 {
+            tick_sig = raw_tick[i] * (-tk / 0.00135).exp() * (1.0 - (-tk / 0.00022).exp());
+            for &(freq, tau, amp) in &[
+                (175.0f32, 0.011f32, 0.30f32),
+                (1500.0, 0.0032, 0.46),
+                (3050.0, 0.0018, 0.30),
+            ] {
+                body += amp * (TAU * freq * tk).sin() * (-tk / tau).exp();
+            }
+        }
+        *s = slide_sig + tick_sig * 1.15 + body * 0.75;
+    }
+    lowpass(&mut out, 7200.0);
+    remove_dc(&mut out);
+    out
+}
+
+/// C · 复古轻点 — neutral retro chip C6→G6 two-note cursor blip (~70 ms).
+/// Not tied to any console's signature: one shared, quiet triangle/pulse pair.
+fn synth_cart_blip() -> Vec<f32> {
+    let sr = SWITCH_SFX_HZ as f32;
+    let n = (sr * 0.070) as usize;
+    let (f1, f2) = (1046.50f32, 1567.98f32);
+    let mut out = vec![0.0f32; n];
+    for (i, s) in out.iter_mut().enumerate() {
+        let t = i as f32 / sr;
+        let e1 = (1.0 - (-t / 0.0008).exp()) * (-t / 0.017).exp();
+        let mut v = (0.85 * triangle_wave(f1 * t) + 0.10 * pulse_wave(f1 * t, 0.50)) * e1 * 0.70;
+        let t2 = t - 0.022;
+        if t2 >= 0.0 {
+            let e2 = (1.0 - (-t2 / 0.0009).exp()) * (-t2 / 0.023).exp();
+            v += (0.72 * triangle_wave(f2 * t2) + 0.22 * pulse_wave(f2 * t2, 0.25)) * e2 * 0.78;
+        }
+        *s = v;
+    }
+    lowpass(&mut out, 5200.0);
+    remove_dc(&mut out);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1106,6 +1338,82 @@ mod tests {
         assert_eq!(resolve_spec(&cfg, Some(PROFILE_MECHANICAL), "gba"), "builtin:mechanical");
         assert_eq!(resolve_spec(&cfg, None, "md"), "builtin:md");
         assert_eq!(resolve_spec(&cfg, None, "fc"), "builtin:fc");
+        assert_eq!(cfg.cart_sfx, "cart_tick");
+    }
+
+    #[test]
+    fn cart_switch_sounds_are_builtin_and_distinct() {
+        let expected = [
+            ("cart_tick", 2400usize),
+            ("cart_slide", 4896),
+            ("cart_blip", 3360),
+        ];
+        let mut rendered = Vec::new();
+        for &(key, len) in &expected {
+            let spec = cart_sfx_spec(key).expect("cart spec");
+            assert!(is_valid_spec(spec), "{spec}");
+            let mono = render_spec_mono_48k(None, spec);
+            assert_eq!(mono.len(), len, "{key}");
+            assert!(mono.iter().any(|&v| v != 0), "{key} is silent");
+            assert_eq!(
+                mono,
+                render_spec_mono_48k(None, spec),
+                "{key} is not deterministic"
+            );
+            rendered.push(mono);
+        }
+        assert_ne!(rendered[0], rendered[1]);
+        assert_ne!(rendered[1], rendered[2]);
+        assert_ne!(rendered[0], rendered[2]);
+        assert_eq!(cart_sfx_spec("off"), None);
+        assert_eq!(sanitize_cart_sfx("bogus"), "cart_tick");
+        assert_eq!(sanitize_cart_sfx(" cart_slide "), "cart_slide");
+    }
+
+    #[test]
+    fn cycle_cart_sfx_wraps_and_keeps_platform_settings() {
+        let dir =
+            std::env::temp_dir().join(format!("slot_switch_sfx_cart_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut base = SwitchSfxConfig::default();
+        base.enabled = false;
+        base.active_profile_id = PROFILE_MECHANICAL.to_string();
+        base.volume = 60;
+        write_config(&dir, &base).unwrap();
+        assert_eq!(cart_switch_display_name(Some(&dir), false), "轻咔");
+        assert_eq!(cart_switch_display_name(Some(&dir), true), "Light Tick");
+        let expect = |right: bool, key: &str, zh: &str| {
+            let cfg = cycle_cart_sfx(&dir, right).unwrap();
+            assert_eq!(cfg.cart_sfx, key);
+            assert_eq!(cart_switch_display_name(Some(&dir), false), zh);
+            assert!(!cfg.enabled, "platform master switch changed");
+            assert_eq!(cfg.active_profile_id, PROFILE_MECHANICAL);
+            assert_eq!(cfg.volume, 60);
+        };
+        expect(true, "cart_slide", "轻扫");
+        expect(true, "cart_blip", "复古轻点");
+        expect(true, "off", "关闭");
+        expect(true, "cart_tick", "轻咔");
+        expect(false, "off", "关闭");
+        expect(false, "cart_blip", "复古轻点");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_sfx_config_without_cart_sfx_gets_the_default_tick() {
+        let dir =
+            std::env::temp_dir().join(format!("slot_switch_sfx_legacy_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let legacy = r#"{"enabled":true,"active_profile_id":"platform","volume":75,"profiles":[]}"#;
+        let path = config_path(&dir);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, legacy).unwrap();
+        let cfg = read_config(&dir);
+        assert_eq!(cfg.cart_sfx, "cart_tick");
+        assert_eq!(cfg.profiles.len(), 2, "builtin platform profiles are restored");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

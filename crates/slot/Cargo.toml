@@ -8,9 +8,10 @@ license.workspace = true
 [features]
 default = ["host"]
 host = ["dep:winit", "dep:cpal", "dep:gilrs", "slot-gfx/host"]
-device = ["slot-gfx/device"]
+device = ["slot-gfx/device", "linkplay/device"]
 
 [dependencies]
+linkplay = { path = "../linkplay" }
 slot-gfx = { path = "../slot-gfx", default-features = false }
 slot-device = { path = "../slot-device" }
 slot-i18n = { path = "../slot-i18n" }
@@ -19,9 +20,11 @@ slot-power = { path = "../slot-power" }
 slot-retro = { path = "../slot-retro" }
 slot-cheevos = { path = "../slot-cheevos" }
 slot-store = { path = "../slot-store" }
+slot-state-lock = { path = "../slot-state-lock" }
 slot-ui = { path = "../slot-ui" }
 slot-mods = { path = "../slot-mods" }
 slot-model = { path = "../slot-model" }
+slot-host = { path = "../slot-host" }
 winit = { workspace = true, optional = true }
 cpal = { workspace = true, optional = true }
 gilrs = { workspace = true, optional = true }

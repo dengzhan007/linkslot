@@ -57,6 +57,22 @@ pub fn dylib_name(core: Core) -> String {
     )
 }
 
+/// Sibling locations next to the running executable.  Cargo puts unit and
+    /// integration test binaries under `target/<profile>/deps/`; that directory
+    /// can also contain real core DLLs left over from earlier builds, which
+    /// must never be picked up as a fallback by a mock test.  A real slot
+    /// binary lives one level above `deps`, so skipping only the `deps`
+    /// directory keeps deployed layouts working.
+fn exe_core_paths(exe: &Path, name: &str) -> Vec<PathBuf> {
+    let Some(dir) = exe.parent() else {
+        return Vec::new();
+    };
+    if dir.file_name() == Some(std::ffi::OsStr::new("deps")) {
+        return Vec::new();
+    }
+    vec![dir.join(name), dir.join("vendor").join(name)]
+}
+
 pub(crate) fn candidates(root: &Path, core: Core) -> Vec<PathBuf> {
     if let Some(named) = std::env::var_os(CORE_ENV) {
         return vec![PathBuf::from(named)];
@@ -66,12 +82,8 @@ pub(crate) fn candidates(root: &Path, core: Core) -> Vec<PathBuf> {
         .join(crate::root::SYSTEM_CORES)
         .join(core.as_str())
         .join(&name)];
-    if let Some(dir) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(Path::to_path_buf))
-    {
-        paths.push(dir.join(&name));
-        paths.push(dir.join("vendor").join(&name));
+    if let Ok(exe) = std::env::current_exe() {
+        paths.extend(exe_core_paths(&exe, &name));
     }
     paths.push(Path::new("vendor").join(&name));
     paths
@@ -520,6 +532,23 @@ mod tests {
             root.join(crate::root::SYSTEM_CORES)
                 .join("gpsp")
                 .join(dylib_name(Core::Gpsp)),
+        );
+    }
+
+    #[test]
+    fn cargo_deps_binaries_never_inherit_real_cores_as_fallbacks() {
+        let test_exe = Path::new("/repo/target/debug/deps/link_ui-0123456789abcdef");
+        assert!(
+            exe_core_paths(test_exe, "gpsp_libretro.dll").is_empty(),
+            "a test binary in deps must not see a stale real core as a fallback"
+        );
+        let real_exe = Path::new("/repo/target/release/slot");
+        assert_eq!(
+            exe_core_paths(real_exe, "gpsp_libretro.dll"),
+            vec![
+                PathBuf::from("/repo/target/release/gpsp_libretro.dll"),
+                PathBuf::from("/repo/target/release/vendor/gpsp_libretro.dll"),
+            ]
         );
     }
 

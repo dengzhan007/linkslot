@@ -104,8 +104,8 @@ pub fn generate() {
         }
     }
 
-    let zh_toc = build_toc(&toc, "zh", "mod 文档目录");
-    let en_toc = build_toc(&toc, "en", "Mod docs contents");
+    let zh_toc = build_toc(&toc, "zh", "插件文档目录");
+    let en_toc = build_toc(&toc, "en", "Plugin docs contents");
     let shell = fs::read_to_string(&shell_path)
         .unwrap_or_else(|error| panic!("cannot read {}: {error}", shell_path.display()));
     let page = shell

@@ -4,7 +4,7 @@
 -- actions/sync/main.lua (manual)
 local base = ctx.mod.config and ctx.mod.config.base_url
 if not base then
-  mods.report{ status="error", error="config", detail="Set the server URL on the mod page first" }
+  mods.report{ status="error", error="config", detail="Set the server URL on the plugin page first" }
   return
 end
 
@@ -30,4 +30,4 @@ mods.report{ status="ok", direction="download",
              detail="Synced (" .. choice .. ")" }
 ```
 
-This only shows how the APIs combine. A real mod should validate length, hashes, backups and error classes. The full GBAStation and SaveDeck examples live under `workdoc/examples/` in the repository.
+This only shows how the APIs combine. A real plugin should validate length, hashes, backups and error classes. The full GBAStation and SaveDeck examples live under `workdoc/examples/` in the repository.

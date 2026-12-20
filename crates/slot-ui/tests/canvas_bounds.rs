@@ -35,7 +35,7 @@ fn rect_of(item: &Draw) -> Option<(f32, f32, f32, f32)> {
         Draw::Rect { x, y, w, h, .. } => Some((x, y, w, h)),
         Draw::Tex { x, y, w, h, .. } => Some((x, y, w, h)),
         Draw::Turned { x, y, w, h, .. } => Some((x, y, w, h)),
-        Draw::Game | Draw::Shot { .. } => None,
+        Draw::Game | Draw::Glow | Draw::Shot { .. } => None,
     }
 }
 
