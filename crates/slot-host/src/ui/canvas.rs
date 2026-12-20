@@ -22,6 +22,12 @@ pub struct Canvas {
     alpha_layer: bool,
     pixel_width: u32,
     pixel_height: u32,
+    /// Physical offset of this backing buffer inside the full logical frame,
+    /// and its own dimensions (equal to the full frame for normal canvases).
+    origin_x: u32,
+    origin_y: u32,
+    backing_width: u32,
+    backing_height: u32,
     scale: f32,
 }
 
@@ -51,6 +57,10 @@ impl Canvas {
             alpha_layer: false,
             pixel_width,
             pixel_height,
+            origin_x: 0,
+            origin_y: 0,
+            backing_width: pixel_width,
+            backing_height: pixel_height,
             scale,
         }
     }
@@ -72,6 +82,10 @@ impl Canvas {
             alpha_layer: false,
             pixel_width,
             pixel_height,
+            origin_x: 0,
+            origin_y: 0,
+            backing_width: pixel_width,
+            backing_height: pixel_height,
             scale,
         }
     }
@@ -90,8 +104,51 @@ impl Canvas {
             alpha_layer: true,
             pixel_width,
             pixel_height,
+            origin_x: 0,
+            origin_y: 0,
+            backing_width: pixel_width,
+            backing_height: pixel_height,
             scale,
         }
+    }
+
+    /// Transparent layer backed only by a physical sub-rectangle of the full
+    /// logical frame. Drawing still uses full-frame logical coordinates; pixels
+    /// outside the rectangle are discarded, avoiding a full-screen allocation
+    /// and clear when only one card needs CPU rasterisation.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_layer_region_scaled(
+        width: u32,
+        height: u32,
+        scale: f32,
+        x: u32,
+        y: u32,
+        region_w: u32,
+        region_h: u32,
+    ) -> Self {
+        let (pixel_width, pixel_height) = scaled_size(width, height, scale);
+        let origin_x = x.min(pixel_width);
+        let origin_y = y.min(pixel_height);
+        let backing_width = region_w.min(pixel_width - origin_x).max(1);
+        let backing_height = region_h.min(pixel_height - origin_y).max(1);
+        Canvas {
+            width,
+            height,
+            rgba: vec![0u8; backing_width as usize * backing_height as usize * 4],
+            alpha_layer: true,
+            pixel_width,
+            pixel_height,
+            origin_x,
+            origin_y,
+            backing_width,
+            backing_height,
+            scale,
+        }
+    }
+
+    /// Dimensions of the actual `rgba` backing buffer.
+    pub fn backing_size(&self) -> (u32, u32) {
+        (self.backing_width, self.backing_height)
     }
 
     #[inline]
@@ -118,15 +175,17 @@ impl Canvas {
     /// gradient builders call this directly.
     #[inline]
     pub fn blend_pixel(&mut self, x: i32, y: i32, r: u8, g: u8, b: u8, a: u8) {
-        if x < 0
-            || y < 0
-            || x >= self.pixel_width as i32
-            || y >= self.pixel_height as i32
+        let rx = x - self.origin_x as i32;
+        let ry = y - self.origin_y as i32;
+        if rx < 0
+            || ry < 0
+            || rx >= self.backing_width as i32
+            || ry >= self.backing_height as i32
             || a == 0
         {
             return;
         }
-        let idx = ((y as u32 * self.pixel_width + x as u32) * 4) as usize;
+        let idx = ((ry as u32 * self.backing_width + rx as u32) * 4) as usize;
         let dst = &mut self.rgba[idx..idx + 4];
         if a == 255 {
             dst[0] = r;
@@ -659,6 +718,23 @@ mod tests {
         c.blend_pixel(0, 0, 200, 100, 50, 128);
         assert_eq!(c.rgba[3], 255);
         assert!(c.rgba[0] > 90 && c.rgba[0] < 120);
+    }
+
+    #[test]
+    fn region_layer_only_stores_and_draws_its_sub_rectangle() {
+        let mut c = Canvas::new_layer_region_scaled(16, 16, 2.0, 8, 10, 6, 4);
+        assert_eq!(c.pixel_size(), (32, 32));
+        assert_eq!(c.backing_size(), (6, 4));
+        assert_eq!(c.rgba.len(), 6 * 4 * 4);
+        // Logical (4..6, 5..7) maps to physical (8..12, 10..14): top-left 4x4
+        // of the backing rectangle is filled; the rest stays transparent.
+        c.fill_rect(4.0, 5.0, 2.0, 2.0, [255, 100, 0, 255]);
+        // Outside the region is clipped, not wrapped or panicking.
+        c.fill_rect(0.0, 0.0, 2.0, 2.0, [0, 255, 0, 255]);
+        assert_eq!(&c.rgba[0..4], &[255, 100, 0, 255]);
+        assert_eq!(&c.rgba[(3 * 6 + 3) * 4..(3 * 6 + 3) * 4 + 4], &[255, 100, 0, 255]);
+        assert_eq!(&c.rgba[(0 * 6 + 4) * 4..(0 * 6 + 4) * 4 + 4], &[0, 0, 0, 0]);
+        assert_eq!(&c.rgba[(3 * 6 + 4) * 4..(3 * 6 + 4) * 4 + 4], &[0, 0, 0, 0]);
     }
 
     #[test]

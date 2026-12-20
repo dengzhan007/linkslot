@@ -9,8 +9,9 @@
 //! * `HostPresenter` renders the 1280x720 TV desktop through the shared
 //!   EGL/Compositor path (GPU cross-fades instead of CPU page writes);
 //! * the first `A` press boots linkSlot's normal `Frontend` in this process and
-//!   runs the chosen GBA / FC / Arcade / NeoGeo game directly on the TV; leaving
-//!   the game returns to the TV desktop without exiting or restarting;
+//!   runs the chosen GBA / GB / GBC / FC / SFC / MD / Arcade / NeoGeo game
+//!   directly on the TV; leaving the game returns to the TV desktop without
+//!   exiting or restarting;
 //! * exiting host mode drops EGL/fbdev first, then restores the handheld panel.
 
 #![cfg(unix)]
@@ -23,7 +24,7 @@ use std::sync::mpsc::{sync_channel, Receiver, TryRecvError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use slot::frontend::Frontend;
-use slot::intro_video::{self, VideoEvent};
+use slot::intro_video;
 use slot::input::DeviceInput;
 use slot_gfx::{canvas_size, Canvas, Class, Compositor, Draw, FbdevSurface, Surface, TexId};
 use slot_host::audio::CartSfxPlayer;
@@ -806,6 +807,51 @@ impl MenuFx {
         }
         let id = presenter.upload_rgba(layer.pixel_w, layer.pixel_h, &layer.rgba);
         self.panel = Some((id, layer.pixel_w, layer.pixel_h));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// GPU-composed detail page (cached base + small video-card layer)
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct DetailFx {
+    base: Option<(TexId, String)>,
+    card: Option<(TexId, u32, u32)>,
+}
+
+impl DetailFx {
+    fn clear(&mut self, presenter: &mut HostPresenter) {
+        if let Some((tex, _)) = self.base.take() {
+            presenter.delete_rgba(tex);
+        }
+        if let Some((tex, _, _)) = self.card.take() {
+            presenter.delete_rgba(tex);
+        }
+    }
+
+    fn upload_base(&mut self, presenter: &mut HostPresenter, rgba: &[u8], key: String) {
+        let id = presenter.upload_rgba(presenter.physical_w, presenter.physical_h, rgba);
+        if let Some((old, _)) = self.base.replace((id, key)) {
+            presenter.delete_rgba(old);
+        }
+    }
+
+    fn upload_card(
+        &mut self,
+        presenter: &mut HostPresenter,
+        layer: &slot_host::ui::detail::DetailVideoLayer,
+    ) {
+        if let Some((id, w, h)) = self.card {
+            if w == layer.pixel_w && h == layer.pixel_h {
+                presenter.update_rgba(id, layer.pixel_w, layer.pixel_h, &layer.rgba);
+                return;
+            }
+            presenter.delete_rgba(id);
+            self.card = None;
+        }
+        let id = presenter.upload_rgba(layer.pixel_w, layer.pixel_h, &layer.rgba);
+        self.card = Some((id, layer.pixel_w, layer.pixel_h));
     }
 }
 
@@ -2688,15 +2734,27 @@ fn accept_host_action(
 
 /// Streaming playback worker for the TV game-detail page's demo clip.
 ///
-/// Decoding runs on a helper thread (`intro_video::decode_stream_sized`) and
-/// feeds a two-frame channel so memory stays flat even with the 180-frame cap.
+/// Decoding runs on a helper thread (`intro_video::decode_stream_timed`) and
+/// feeds a two-frame channel so memory stays flat regardless of clip length.
 /// The UI thread pulls the first frame as the poster while idle, then advances
-/// one frame every `duration_ms` while X playback is active.
+/// at the source's 30 fps cadence using its timestamps.
+enum HostVideoEvent {
+    Frame {
+        rgba: Vec<u8>,
+        width: u32,
+        height: u32,
+        pts_ms: u64,
+        duration_ms: u32,
+    },
+    Done,
+}
+
 struct HostDetailVideo {
     path: PathBuf,
-    rx: Receiver<VideoEvent>,
+    rx: Receiver<HostVideoEvent>,
     total_ms: u64,
     elapsed_ms: u64,
+    origin_pts_ms: Option<u64>,
     delivered: bool,
     done: bool,
     failed: bool,
@@ -2705,33 +2763,35 @@ struct HostDetailVideo {
 
 impl HostDetailVideo {
     fn start(path: PathBuf) -> Self {
-        let (tx, rx) = sync_channel::<VideoEvent>(2);
+        let (tx, rx) = sync_channel::<HostVideoEvent>(2);
         let thread_path = path.clone();
         let total_ms = intro_video::duration_ms(&path).unwrap_or(0);
         let _ = std::thread::Builder::new()
             .name("host-detail-video".into())
             .spawn(move || {
-                intro_video::decode_stream_sized(
+                intro_video::decode_stream_timed(
                     &thread_path,
                     slot_host::ui::detail::VIDEO_MAX_W,
                     slot_host::ui::detail::VIDEO_MAX_H,
-                    |rgba, width, height, duration_ms| {
-                        tx.send(VideoEvent::Frame {
+                    |rgba, width, height, pts_ms, duration_ms| {
+                        tx.send(HostVideoEvent::Frame {
                             rgba,
                             width,
                             height,
-                            duration_ms,
+                            pts_ms,
+                            duration_ms: duration_ms.min(u64::from(u32::MAX)) as u32,
                         })
                         .is_ok()
                     },
                 );
-                let _ = tx.send(VideoEvent::Done);
+                let _ = tx.send(HostVideoEvent::Done);
             });
         Self {
             path,
             rx,
             total_ms,
             elapsed_ms: 0,
+            origin_pts_ms: None,
             delivered: false,
             done: false,
             failed: false,
@@ -2745,18 +2805,27 @@ impl HostDetailVideo {
             return false;
         }
         match self.rx.try_recv() {
-            Ok(VideoEvent::Frame {
+            Ok(HostVideoEvent::Frame {
                 rgba,
                 width,
                 height,
-                ..
+                pts_ms,
+                duration_ms,
             }) => {
                 self.delivered = true;
+                self.origin_pts_ms = Some(pts_ms);
+                self.elapsed_ms = 0;
                 ui.set_detail_video_frame(rgba, width, height);
                 ui.set_detail_video_progress(0, self.total_ms);
+                // When this start is a replay (playing is already true), keep
+                // the poster on screen for its own display duration before the
+                // next frame replaces it.
+                self.due = Some(
+                    Instant::now() + Duration::from_millis(u64::from(duration_ms.max(16))),
+                );
                 true
             }
-            Ok(VideoEvent::Done) => {
+            Ok(HostVideoEvent::Done) => {
                 self.done = true;
                 self.failed = true;
                 ui.fail_detail_video();
@@ -2784,20 +2853,31 @@ impl HostDetailVideo {
             return false;
         }
         match self.rx.try_recv() {
-            Ok(VideoEvent::Frame {
+            Ok(HostVideoEvent::Frame {
                 rgba,
                 width,
                 height,
+                pts_ms,
                 duration_ms,
             }) => {
                 self.delivered = true;
-                self.elapsed_ms = self.elapsed_ms.saturating_add(u64::from(duration_ms));
+                let origin = *self.origin_pts_ms.get_or_insert(pts_ms);
+                self.elapsed_ms = pts_ms.saturating_sub(origin);
                 ui.set_detail_video_frame(rgba, width, height);
                 ui.set_detail_video_progress(self.elapsed_ms, self.total_ms);
-                self.due = Some(now + Duration::from_millis(u64::from(duration_ms).max(20)));
+                let frame_ms = u64::from(duration_ms).max(16);
+                let frame_due = due + Duration::from_millis(frame_ms);
+                // Keep the source cadence when only the 8 ms poll loop jitters;
+                // if the UI fell further behind than one frame, re-anchor so
+                // rendering does not burst frames to catch up.
+                self.due = Some(if frame_due < now {
+                    now + Duration::from_millis(frame_ms)
+                } else {
+                    frame_due
+                });
                 true
             }
-            Ok(VideoEvent::Done) => {
+            Ok(HostVideoEvent::Done) => {
                 self.done = true;
                 self.due = None;
                 let total = self.total_ms.max(self.elapsed_ms);
@@ -2932,6 +3012,7 @@ let mut mode = if opts.ui == "testcard" {
     let mut shelf_fx = ShelfFx::default();
     let mut menu_fx = MenuFx::default();
     let mut grid_fx = GridFx::default();
+    let mut detail_fx = DetailFx::default();
     // True while the front buffer shows a GPU-composited shelf frame, so the
     // presenter's 1280x720 desktop texture does not yet match the screen.
     let mut desktop_from_gpu = false;
@@ -3099,6 +3180,7 @@ let mut mode = if opts.ui == "testcard" {
                 if let Some(request) = launch_request {
                     detail_video = None;
                     grid_fx.clear(&mut presenter);
+                    detail_fx.clear(&mut presenter);
                     // A GPU-composited shelf frame leaves the presenter's full
                     // desktop texture stale; sync it to the settled selection
                     // before the launch transition captures it as its backdrop.
@@ -3190,6 +3272,7 @@ let mut mode = if opts.ui == "testcard" {
                 }
                 if let Some(page) = settings_request {
                     grid_fx.clear(&mut presenter);
+                    detail_fx.clear(&mut presenter);
                     // Bluetooth / Controllers reuse linkSlot's existing full
                     // screen pages; boot the Frontend on demand the same way a
                     // launch does (and release the standalone cart-sfx PCM first).
@@ -3295,6 +3378,14 @@ let mut mode = if opts.ui == "testcard" {
                         && !gba.options_open()
                         && !gba.search_open()
                         && gba.shelf_game_count() > 0;
+                    let detail_view = gba.detail_open()
+                        && !gba.menu_open()
+                        && !gba.dialog_open()
+                        && !gba.options_open()
+                        && !gba.search_open();
+                    if !gba.detail_open() {
+                        detail_fx.clear(&mut presenter);
+                    }
                     if !want_render && grid_view && grid_fx.is_transitioning() {
                         // Keep the page-transition progress card animating and
                         // building the next page's tiles a few at a time.
@@ -3412,6 +3503,78 @@ let mut mode = if opts.ui == "testcard" {
                                             alpha: 1.0,
                                         },
                                     ];
+                                    presenter.cancel_fade();
+                                    presenter.draw_scene(surface, &draws);
+                                    if let Err(err) = surface.swap() {
+                                        eprintln!("slot: host: swap failed: {err}");
+                                        outcome = "swap_failed".into();
+                                        break 'outer;
+                                    }
+                                    if let Some(left) =
+                                        Duration::from_millis(16).checked_sub(began.elapsed())
+                                    {
+                                        std::thread::sleep(left);
+                                    }
+                                    desktop_from_gpu = true;
+                                    presented = true;
+                                }
+                            }
+                        }
+                        if !presented && detail_view {
+                            // Detail-page playback: cache the static page
+                            // (everything except the video card) once, render
+                            // only the ~515x304 logical video card per frame,
+                            // and let the GPU composite the two textures. This
+                            // avoids a full 1080p CPU redraw + whole-screen
+                            // upload on every 30 fps video frame.
+                            let began = Instant::now();
+                            let ctx = RenderContext {
+                                now_secs,
+                                target: host.target,
+                                external_power,
+                                output_height: host.host_output.1,
+                                input_connected: true,
+                            };
+                            let base_key = gba
+                                .detail_base_key(
+                                    now_secs,
+                                    external_power,
+                                    host.host_output.1,
+                                    host.target,
+                                )
+                                .unwrap_or_default();
+                            let base_changed = match detail_fx.base.as_ref() {
+                                Some((_, key)) => key != &base_key,
+                                None => true,
+                            };
+                            if base_changed {
+                                let base = gba.render_detail_base(&ctx);
+                                detail_fx.upload_base(&mut presenter, &base, base_key);
+                            }
+                            if let Some(layer) = gba.render_detail_video_layer() {
+                                detail_fx.upload_card(&mut presenter, &layer);
+                                if let (Some((base, _)), Some((card, _, _))) =
+                                    (detail_fx.base.as_ref(), detail_fx.card.as_ref())
+                                {
+                                    let draws = [
+                                        Draw::Tex {
+                                            x: 0.0,
+                                            y: 0.0,
+                                            w: HOST_W as f32,
+                                            h: HOST_H as f32,
+                                            tex: *base,
+                                            alpha: 1.0,
+                                        },
+                                        Draw::Tex {
+                                            x: layer.x,
+                                            y: layer.y,
+                                            w: layer.w,
+                                            h: layer.h,
+                                            tex: *card,
+                                            alpha: 1.0,
+                                        },
+                                    ];
+                                    menu_fx.clear(&mut presenter);
                                     presenter.cancel_fade();
                                     presenter.draw_scene(surface, &draws);
                                     if let Err(err) = surface.swap() {
