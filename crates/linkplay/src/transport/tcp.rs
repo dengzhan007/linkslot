@@ -466,15 +466,37 @@ impl RoomListener {
         self.free[1..].iter().filter(|free| **free).count()
     }
 
+    /// Send one framed rejection before closing a socket the listener cannot
+    /// seat.  The joiner reads it while waiting for `LINK_MODE`, so a full room
+    /// says "room is full" instead of looking like an old protocol.
+    fn reject_unseated(mut stream: TcpStream, reason: u8) {
+        let packet = crate::proto::v1::room_reject_packet(reason);
+        let len = (packet.len() as u16).to_be_bytes();
+        if let Err(error) = stream.set_nonblocking(false) {
+            crate::diag::debug(format!("room reject set_nonblocking failed: {error}"));
+        }
+        if let Err(error) = stream
+            .write_all(&len)
+            .and_then(|_| stream.write_all(&packet))
+            .and_then(|_| stream.flush())
+        {
+            crate::diag::debug(format!(
+                "room reject reason={reason} could not be written: {error}"
+            ));
+        }
+        let _ = stream.shutdown(Shutdown::Write);
+    }
+
     /// Accept one joiner.  `Ok(None)` means nobody was waiting; a full room
-    /// accepts the socket only to close it, so a late client is not left
-    /// hanging in the backlog.
+    /// accepts the socket only to send `ROOM_REJECT_FULL` and close it, so a
+    /// late client is not left hanging in the backlog.
     pub fn accept(&mut self) -> std::io::Result<Option<(u8, TcpLink)>> {
         let seat = (1..ROOM_SEATS).find(|seat| self.free[*seat]);
         match self.listener.accept() {
             Ok((stream, peer)) => {
                 let Some(seat) = seat else {
                     crate::diag::warn(format!("room is full; closing late joiner peer={peer}"));
+                    Self::reject_unseated(stream, crate::proto::v1::ROOM_REJECT_FULL);
                     return Ok(None);
                 };
                 stream.set_nonblocking(false)?;
@@ -589,12 +611,25 @@ mod tests {
         assert_eq!(seats, vec![1, 2, 3]);
         assert_eq!(listener.free_seats(), 0);
 
-        // A fourth connection is accepted only to be closed, so it cannot
-        // occupy the accept queue forever.
-        let _late = TcpStream::connect(("127.0.0.1", port)).expect("late client");
+        // A fourth connection is accepted only to be told the room is full
+        // and closed, so it cannot occupy the accept queue forever and the
+        // joiner sees a real rejection instead of an old-protocol timeout.
+        let mut late = TcpStream::connect(("127.0.0.1", port)).expect("late client");
+        late.set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("read timeout");
         std::thread::sleep(Duration::from_millis(20));
         assert!(listener.accept().expect("accept late").is_none());
         assert_eq!(listener.free_seats(), 0, "a full room handed out a seat");
+        let mut header = [0u8; 2];
+        late.read_exact(&mut header).expect("reject header");
+        assert_eq!(u16::from_be_bytes(header), 2);
+        let mut body = [0u8; 2];
+        late.read_exact(&mut body).expect("reject body");
+        assert_eq!(
+            crate::proto::v1::decode_room_reject(&body),
+            Some(crate::proto::v1::ROOM_REJECT_FULL),
+            "the full room did not tell the late joiner why it was refused"
+        );
     }
 
     #[test]

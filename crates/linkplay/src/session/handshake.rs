@@ -80,6 +80,39 @@ impl PendingJoin {
 /// How many frames one poll reads before yielding to the rest of the session.
 pub const HANDSHAKE_SCAN_BUDGET: usize = 8;
 
+/// First meaningful frame on a joiner's fresh socket: either the host's mode
+/// announcement or an explicit rejection sent before any `LINK_MODE`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkOpening {
+    Mode((u8, LinkMode, u8, Option<GameStart>)),
+    Rejected(u8),
+}
+
+/// Read up to `*budget` frames from `wire` looking for the host's `LINK_MODE`
+/// or an early `ROOM_REJECT`. Frames before it are appended to `first`.
+pub fn scan_link_opening(
+    wire: &mut dyn Channel,
+    first: &mut Vec<Vec<u8>>,
+    budget: &mut usize,
+) -> Option<LinkOpening> {
+    while *budget > 0 {
+        match wire.try_recv() {
+            Some(frame) => {
+                *budget -= 1;
+                if let Some(reason) = decode_room_reject(&frame) {
+                    return Some(LinkOpening::Rejected(reason));
+                }
+                if let Some(decoded) = decode_link_mode_game(&frame) {
+                    return Some(LinkOpening::Mode(decoded));
+                }
+                first.push(frame);
+            }
+            None => break,
+        }
+    }
+    None
+}
+
 /// Read up to `*budget` frames from `wire` looking for the peer's `LINK_MODE`
 /// (with its optional `GAME_START` tail). Frames before the announcement are
 /// appended to `first`. Returns `(version, mode, capacity, peer_game)`.
@@ -88,19 +121,13 @@ pub fn scan_link_mode(
     first: &mut Vec<Vec<u8>>,
     budget: &mut usize,
 ) -> Option<(u8, LinkMode, u8, Option<GameStart>)> {
-    while *budget > 0 {
-        match wire.try_recv() {
-            Some(frame) => {
-                *budget -= 1;
-                if let Some(decoded) = decode_link_mode_game(&frame) {
-                    return Some(decoded);
-                }
-                first.push(frame);
-            }
-            None => break,
+    match scan_link_opening(wire, first, budget)? {
+        LinkOpening::Mode(decoded) => Some(decoded),
+        LinkOpening::Rejected(reason) => {
+            first.push(room_reject_packet(reason).to_vec());
+            None
         }
     }
-    None
 }
 
 /// Read up to `*budget` frames from `wire` looking for the joiner's `LINK_JOIN`
@@ -132,6 +159,8 @@ pub enum ModeDecision {
     VersionMismatch,
     /// Pair-mode offer from a cable link, but the games disagree.
     GameMismatch,
+    /// Same cart, different emulation core on a cable link.
+    CoreMismatch,
     /// Host offers a pair cable.
     Pair,
     /// Host offers a four-pad room with `capacity` seats.
@@ -161,7 +190,11 @@ pub fn decide_mode(
             if cable_link {
                 if let (Some(own), Some(peer)) = (own, peer_game.as_ref()) {
                     if !own.agrees(peer) {
-                        return ModeDecision::GameMismatch;
+                        return if super::follow::same_cart_other_core(own, peer) {
+                            ModeDecision::CoreMismatch
+                        } else {
+                            ModeDecision::GameMismatch
+                        };
                     }
                 }
             }
@@ -184,6 +217,8 @@ pub enum JoinDecision {
     VersionMismatch,
     /// Pair-mode joiner running a different game on a cable link.
     GameMismatch,
+    /// Pair-mode joiner on the same cart but a different core.
+    CoreMismatch,
     /// The joining seat did not announce four-pad capability.
     NotFourPad { seat: u8 },
     /// Verified room seat.
@@ -207,7 +242,11 @@ pub fn decide_join(
     if seat.is_none() && cable_link {
         if let (Some(own), Some(peer)) = (own, peer_game.as_ref()) {
             if !own.agrees(peer) {
-                return JoinDecision::GameMismatch;
+                return if super::follow::same_cart_other_core(own, peer) {
+                    JoinDecision::CoreMismatch
+                } else {
+                    JoinDecision::GameMismatch
+                };
             }
         }
     }
@@ -527,5 +566,83 @@ mod tests {
             ),
             JoinDecision::Seat { seat: 3 }
         );
+    }
+
+    #[test]
+    fn same_cart_on_another_core_is_a_core_mismatch_not_a_game_mismatch() {
+        let own = contra();
+        let other_core = GameStart {
+            core: own.core + 1,
+            ..contra()
+        };
+        assert_eq!(
+            decide_mode(
+                (
+                    LINK_PROTOCOL_VERSION,
+                    LinkMode::Pair,
+                    2,
+                    Some(other_core.clone())
+                ),
+                true,
+                Some(&own),
+                true
+            ),
+            ModeDecision::CoreMismatch
+        );
+        assert_eq!(
+            decide_join(
+                (LINK_PROTOCOL_VERSION, 0, Some(other_core.clone())),
+                None,
+                true,
+                Some(&own)
+            ),
+            JoinDecision::CoreMismatch
+        );
+        // A different ROM is still a game mismatch, not a core mismatch.
+        assert_eq!(
+            decide_mode(
+                (
+                    LINK_PROTOCOL_VERSION,
+                    LinkMode::Pair,
+                    2,
+                    Some(other_game())
+                ),
+                true,
+                Some(&own),
+                true
+            ),
+            ModeDecision::GameMismatch
+        );
+        assert_eq!(
+            decide_join(
+                (LINK_PROTOCOL_VERSION, 0, Some(other_game())),
+                None,
+                true,
+                Some(&own)
+            ),
+            JoinDecision::GameMismatch
+        );
+    }
+
+    #[test]
+    fn an_early_room_reject_is_read_before_a_mode_announcement() {
+        use crate::proto::v1::ROOM_REJECT_FULL;
+        let mut wire = LoopbackLink::default();
+        wire.send(0, &room_reject_packet(ROOM_REJECT_FULL));
+        let mut first = Vec::new();
+        let mut budget = 8;
+        assert_eq!(
+            scan_link_opening(&mut wire, &mut first, &mut budget),
+            Some(LinkOpening::Rejected(ROOM_REJECT_FULL))
+        );
+        assert!(first.is_empty());
+
+        // The old scanner keeps rejecting frames in `first` for replay.
+        let mut wire = LoopbackLink::default();
+        wire.send(0, &room_reject_packet(ROOM_REJECT_FULL));
+        let mut first = Vec::new();
+        let mut budget = 8;
+        assert_eq!(scan_link_mode(&mut wire, &mut first, &mut budget), None);
+        assert_eq!(first, vec![room_reject_packet(ROOM_REJECT_FULL).to_vec()]);
     }
 }

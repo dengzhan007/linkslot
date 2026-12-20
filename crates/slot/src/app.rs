@@ -40986,6 +40986,36 @@ mod arcade_restart_tests {
         assert!(app.notice_view().is_some(), "the joiner got no reason");
     }
 
+    /// 满房拒绝要直说“房间已满”，不能落成“主机拒绝”或旧协议提示。
+    #[test]
+    fn a_full_room_rejection_tells_the_joiner_the_room_is_full() {
+        let mut app = app_with_cart(Platform::Gba, "emerald");
+        app.begin_link(1);
+        app.room_join_rejected(crate::cable::ROOM_REJECT_FULL);
+        let (_, detail, _) = app.notice_view().expect("the joiner got no reason");
+        assert_eq!(detail, "房间已满。");
+    }
+
+    /// 同卡不同核使用专门的 CoreMismatch 失败页，并同时列出双方核心名。
+    #[test]
+    fn a_core_mismatch_names_both_cores_and_uses_core_mismatch_failure() {
+        let mut app = app_with_cart(Platform::Gba, "emerald");
+        app.begin_link(1);
+        app.core_mismatch(Core::Nes, Core::Nestopia);
+        let (_, detail, _) = app.notice_view().expect("the mismatch got no notice");
+        assert!(
+            detail.contains(Core::Nes.text()) && detail.contains(Core::Nestopia.text()),
+            "the core mismatch notice did not name both cores: {detail}"
+        );
+        assert!(matches!(
+            app.game_menu(),
+            Some(GameMenu::Failed {
+                fail: crate::link_start::LinkFail::CoreMismatch,
+                ..
+            })
+        ));
+    }
+
     /// 4P 已开局房间最后一席离开后，主机继续 solo，房间 listener 保留。
     #[test]
     fn a_finished_room_returns_the_host_to_solo() {

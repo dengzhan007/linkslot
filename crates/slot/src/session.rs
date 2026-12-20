@@ -1191,12 +1191,31 @@ impl Session {
             return false;
         };
         let mut budget = linkplay::session::handshake::HANDSHAKE_SCAN_BUDGET;
-        let mode = linkplay::session::handshake::scan_link_mode(
+        let opening = linkplay::session::handshake::scan_link_opening(
             pending.transport.as_mut(),
             &mut pending.first,
             &mut budget,
         );
-        if let Some(decoded) = mode {
+        let decoded = match opening {
+            Some(linkplay::session::handshake::LinkOpening::Rejected(reason)) => {
+                crate::link_log::warn(format!(
+                    "link: host rejected the join before LINK_MODE reason={reason}"
+                ));
+                self.app.room_join_rejected(reason);
+                return true;
+            }
+            Some(linkplay::session::handshake::LinkOpening::Mode(decoded)) => decoded,
+            None => {
+                if pending.since.elapsed() >= LINK_MODE_WAIT {
+                    crate::link_log::warn("link: no LINK_MODE from the host; refusing an old protocol");
+                    self.app.link_incompatible(true);
+                    return true;
+                }
+                self.link_session.restore_pending_mode(pending);
+                return false;
+            }
+        };
+        {
             use linkplay::session::handshake::ModeDecision;
             let (version, _, _, peer_game) = decoded.clone();
             let own = self.current_game();
@@ -1226,6 +1245,25 @@ impl Session {
                     }
                     self.app.game_mismatch();
                 }
+                ModeDecision::CoreMismatch => {
+                    if let (Some(own), Some(peer)) = (own.as_ref(), peer_game.as_ref()) {
+                        crate::link_log::warn(format!(
+                            "link: the host is playing {:?} ({}) on another core (own={}, peer={}); refusing the pair before any state moves",
+                            peer.name,
+                            crate::rom_id::digest_hex(&peer.rom),
+                            own.core,
+                            peer.core
+                        ));
+                        match (core_from_index(own.core), core_from_index(peer.core)) {
+                            (Some(own_core), Some(peer_core)) => {
+                                self.app.core_mismatch(own_core, peer_core);
+                            }
+                            _ => self.app.game_mismatch(),
+                        }
+                    } else {
+                        self.app.game_mismatch();
+                    }
+                }
                 ModeDecision::Pair => {
                     // A joiner may still hold Four from an earlier room; the
                     // host has explicitly said this socket is a pair cable.
@@ -1253,14 +1291,8 @@ impl Session {
                     self.app.link_incompatible(false);
                 }
             }
-            return true;
-        }        if pending.since.elapsed() >= LINK_MODE_WAIT {
-            crate::link_log::warn("link: no LINK_MODE from the host; refusing an old protocol");
-            self.app.link_incompatible(true);
-            return true;
         }
-        self.link_session.restore_pending_mode(pending);
-        false
+        true
     }
 
     /// Hand a late room wire to the emulator, which snapshots the core at its
@@ -1379,6 +1411,28 @@ impl Session {
                                 ));
                             }
                             self.app.game_mismatch();
+                        }
+                        JoinDecision::CoreMismatch => {
+                            if let (Some(own), Some(peer)) = (own.as_ref(), peer_game.as_ref()) {
+                                crate::link_log::warn(format!(
+                                    "link: the joiner is playing {:?} ({}) on another core (own={}, peer={}); refusing the pair before any state moves",
+                                    peer.name,
+                                    crate::rom_id::digest_hex(&peer.rom),
+                                    own.core,
+                                    peer.core
+                                ));
+                                match (core_from_index(own.core), core_from_index(peer.core)) {
+                                    (Some(own_core), Some(peer_core)) => {
+                                        self.app.core_mismatch(own_core, peer_core);
+                                    }
+                                    _ => self.app.game_mismatch(),
+                                }
+                            } else {
+                                self.app.game_mismatch();
+                            }
+                            if let Some(seat) = seat {
+                                self.app.release_room_seat(seat);
+                            }
                         }
                         JoinDecision::NotFourPad { seat } => {
                             crate::link_log::warn(format!(

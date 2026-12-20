@@ -517,7 +517,18 @@ impl EmuHandle {
         // received room state can hold it for a second. 500 ms used to drop the
         // socket here while the worker still held it, leaving a half-dead
         // session whose keepalive then quietly stopped.
-        rx.recv_timeout(Duration::from_millis(2000)).ok().flatten()
+        let wire = rx.recv_timeout(Duration::from_millis(2000)).ok().flatten();
+        self.clear_link_outcome();
+        wire
+    }
+
+    /// Forget the previous cable's terminal flags when the session lets go of
+    /// it. Without this a stale `link_lost` from the peer that was just killed
+    /// can be observed by the session right after it attaches the next joiner,
+    /// before the worker has processed the queued `BeginCable`, and tear the
+    /// fresh link down again.
+    fn clear_link_outcome(&self) {
+        clear_link_outcome(&self.shared);
     }
 
     /// Session frames the worker saw while a cable was open.
@@ -568,6 +579,7 @@ impl EmuHandle {
     }
 
     pub fn begin_link(&self, client_id: u16, transport: Box<dyn LinkChannel>) {
+        self.clear_link_outcome();
         request(
             &self.cmds,
             &self.shared,
@@ -576,6 +588,7 @@ impl EmuHandle {
     }
 
     pub fn begin_cable(&self, player: u8, transport: Box<dyn LinkChannel>, pairing: cable::Pairing) {
+        self.clear_link_outcome();
         request(
             &self.cmds,
             &self.shared,
@@ -588,6 +601,7 @@ impl EmuHandle {
         joiners: Vec<(u8, Box<dyn LinkChannel>)>,
         pairing: cable::Pairing,
     ) {
+        self.clear_link_outcome();
         request(
             &self.cmds,
             &self.shared,
@@ -602,6 +616,7 @@ impl EmuHandle {
         pairing: cable::Pairing,
         transport: Box<dyn LinkChannel>,
     ) {
+        self.clear_link_outcome();
         self.begin_room_client_at(seat, capacity, pairing, transport, 0);
     }
 
@@ -990,6 +1005,13 @@ fn answer<T>(rx: Receiver<T>, what: &str) -> Option<T> {
         }
         Err(RecvTimeoutError::Disconnected) => None,
     }
+}
+
+fn clear_link_outcome(shared: &Shared) {
+    shared.link_lost.store(false, Ordering::Relaxed);
+    shared.peer_ended.store(false, Ordering::Relaxed);
+    shared.bios_mismatch.store(false, Ordering::Relaxed);
+    shared.link_resync.store(false, Ordering::Relaxed);
 }
 
 fn request(cmds: &Sender<Cmd>, shared: &Shared, cmd: Cmd) -> bool {
@@ -2458,6 +2480,7 @@ impl Worker {
                 if taken.is_some() {
                     eprintln!("slot: link: the session took the socket back");
                 }
+                clear_link_outcome(&self.shared);
                 let _ = reply.send(taken);
             }
         }
@@ -2701,6 +2724,20 @@ mod tests {
         let x_and_y = ButtonMask(ButtonMask::X | ButtonMask::Y);
         assert_eq!(frame_input(x_and_y, false, true, 0), x_and_y);
         assert_eq!(frame_input(x_and_y, true, true, 0), x_and_y);
+    }
+
+    #[test]
+    fn releasing_a_link_clears_terminal_flags_before_the_next_attach() {
+        let shared = Shared::new();
+        shared.link_lost.store(true, Ordering::Relaxed);
+        shared.peer_ended.store(true, Ordering::Relaxed);
+        shared.bios_mismatch.store(true, Ordering::Relaxed);
+        shared.link_resync.store(true, Ordering::Relaxed);
+        clear_link_outcome(&shared);
+        assert!(!shared.link_lost.load(Ordering::Relaxed));
+        assert!(!shared.peer_ended.load(Ordering::Relaxed));
+        assert!(!shared.bios_mismatch.load(Ordering::Relaxed));
+        assert!(!shared.link_resync.load(Ordering::Relaxed));
     }
 
     /// 街机 / NeoGeo 的四键：X/Y 就是核心的第三、四键（C/D），连发不能把它们吃掉。
