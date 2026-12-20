@@ -27335,7 +27335,7 @@ impl App {
         if matches!(platform, Platform::Arcade | Platform::Neogeo) {
             return self.apply_host_arcade_action(action, platform);
         }
-        if !matches!(platform, Platform::Gba | Platform::Fc) {
+        if !Platform::BUILTIN.contains(&platform) {
             eprintln!(
                 "slot: linkdock action ignored: unsupported platform {:?}",
                 platform
@@ -35420,6 +35420,63 @@ mod hostmode_tests {
             clean: false,
         }));
         assert!(matches!(mismatch.phase, Phase::Shelf));
+    }
+
+    #[test]
+    fn host_action_selects_remaining_builtin_platforms() {
+        for (platform, stem, title, rom) in [
+            (Platform::Gb, "tetris", "TETRIS", "Games/GB/Tetris.gb"),
+            (
+                Platform::Gbc,
+                "crystal",
+                "CRYSTAL",
+                "Games/GBC/Crystal.gbc",
+            ),
+            (Platform::Sfc, "smw", "SMW", "Games/SFC/SMW.sfc"),
+            (Platform::Md, "sonic", "SONIC", "Games/MD/Sonic.md"),
+        ] {
+            let cart = Cart {
+                platform,
+                stem: stem.into(),
+                rom: PathBuf::from(rom),
+                label: None,
+                title: title.into(),
+                code: String::new(),
+                shell: None,
+                model: Default::default(),
+                front: None,
+            };
+            let dir_guard = tempfile::tempdir().unwrap();
+            let mut app = App::new(vec![cart]);
+            app.root = Some(dir_guard.path().to_path_buf());
+            assert!(app.apply_host_action(HostAction {
+                kind: HostActionKind::Launch,
+                platform,
+                stem: stem.into(),
+                rom: rom.into(),
+                clean: false,
+            }));
+            assert!(
+                matches!(app.phase, Phase::Inserting { .. }),
+                "{platform:?} host launch must enter Inserting"
+            );
+            assert_eq!(app.shelf().carts[app.shelf().index].platform, platform);
+            assert_eq!(app.shelf().carts[app.shelf().index].stem, stem);
+            assert!(app.cancel_host_launch());
+            assert!(matches!(app.phase, Phase::Shelf));
+
+            assert!(app.apply_host_action(HostAction {
+                kind: HostActionKind::Options,
+                platform,
+                stem: stem.into(),
+                rom: String::new(),
+                clean: false,
+            }));
+            assert!(
+                app.core_picker.is_some(),
+                "{platform:?} host options must open the core picker"
+            );
+        }
     }
 
     #[test]

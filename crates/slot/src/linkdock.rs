@@ -47,7 +47,11 @@ pub struct HostAction {
 pub fn parse_action_platform(value: &str) -> Option<Platform> {
     match value.trim().to_ascii_lowercase().as_str() {
         "gba" => Some(Platform::Gba),
+        "gb" | "dmg" | "gameboy" => Some(Platform::Gb),
+        "gbc" | "cgb" | "gameboycolor" => Some(Platform::Gbc),
         "fc" | "nes" | "famicom" => Some(Platform::Fc),
+        "sfc" | "snes" | "superfamicom" | "super-famicom" => Some(Platform::Sfc),
+        "md" | "genesis" | "megadrive" | "mega-drive" => Some(Platform::Md),
         "arcade" => Some(Platform::Arcade),
         "neogeo" | "neo-geo" | "neo" => Some(Platform::Neogeo),
         _ => None,
@@ -563,8 +567,24 @@ mod tests {
                 Platform::Gba,
             ),
             (
+                r#"{"schema":1,"action":"launch","platform":"GB","stem":"tetris","rom":"Roms/GB/Tetris.gb"}"#,
+                Platform::Gb,
+            ),
+            (
+                r#"{"schema":1,"action":"launch","platform":"GBC","stem":"crystal","rom":"Roms/GBC/Crystal.gbc"}"#,
+                Platform::Gbc,
+            ),
+            (
                 r#"{"schema":1,"action":"launch","platform":"FC","stem":"mario","rom":"Roms/FC/Mario.nes"}"#,
                 Platform::Fc,
+            ),
+            (
+                r#"{"schema":1,"action":"launch","platform":"SFC","stem":"smw","rom":"Roms/SFC/SMW.sfc"}"#,
+                Platform::Sfc,
+            ),
+            (
+                r#"{"schema":1,"action":"launch","platform":"MD","stem":"sonic","rom":"Roms/MD/Sonic.md"}"#,
+                Platform::Md,
             ),
             (
                 r#"{"schema":1,"action":"launch","platform":"Arcade","stem":"sf2","rom":"Roms/Arcade/sf2.zip"}"#,
@@ -579,9 +599,17 @@ mod tests {
             assert_eq!(action.platform, expected, "{text}");
             assert!(!action.stem.is_empty(), "{text}");
         }
+        for (alias, expected) in [
+            ("snes", Platform::Sfc),
+            ("genesis", Platform::Md),
+            ("dmg", Platform::Gb),
+            ("cgb", Platform::Gbc),
+        ] {
+            assert_eq!(parse_action_platform(alias), Some(expected), "{alias}");
+        }
         for bad in [
             r#"{"schema":1,"action":"delete","platform":"GBA","stem":"ct"}"#,
-            r#"{"schema":1,"action":"launch","platform":"GB","stem":"ct"}"#,
+            r#"{"schema":1,"action":"launch","platform":"PSP","stem":"ct"}"#,
             r#"{"schema":1,"action":"launch","platform":"GBA","stem":"  "}"#,
             r#"{"schema":2,"action":"launch","platform":"GBA","stem":"ct"}"#,
             r#"{"schema":1,"action":"launch","platform":"GBA"}"#,

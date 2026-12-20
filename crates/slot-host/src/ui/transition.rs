@@ -96,7 +96,11 @@ fn platform_pill(platform: HostPlatform) -> String {
 fn platform_subtitle(platform: HostPlatform) -> &'static str {
     match platform {
         HostPlatform::Gba => "GAME BOY ADVANCE · TV OUTPUT",
+        HostPlatform::Gb => "GAME BOY · TV OUTPUT",
+        HostPlatform::Gbc => "GAME BOY COLOR · TV OUTPUT",
         HostPlatform::Fc => "FAMICOM · TV OUTPUT",
+        HostPlatform::Sfc => "SUPER FAMICOM · TV OUTPUT",
+        HostPlatform::Md => "MEGA DRIVE · TV OUTPUT",
         HostPlatform::Arcade => "ARCADE · TV OUTPUT",
         HostPlatform::Neogeo => "NEO GEO · TV OUTPUT",
     }
@@ -105,7 +109,11 @@ fn platform_subtitle(platform: HostPlatform) -> &'static str {
 fn platform_watermark(platform: HostPlatform) -> &'static str {
     match platform {
         HostPlatform::Gba => "GBA",
+        HostPlatform::Gb => "GB",
+        HostPlatform::Gbc => "GBC",
         HostPlatform::Fc => "FC",
+        HostPlatform::Sfc => "SFC",
+        HostPlatform::Md => "MD",
         HostPlatform::Arcade => "ARCADE",
         HostPlatform::Neogeo => "NEO",
     }
@@ -575,4 +583,34 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     }
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transition_copy_covers_every_host_platform() {
+        for platform in HostPlatform::ALL {
+            assert!(
+                platform_subtitle(platform).ends_with("TV OUTPUT"),
+                "{platform:?} needs a transition subtitle"
+            );
+            assert!(!platform_watermark(platform).is_empty());
+            assert!(platform_pill(platform).contains(platform.display_name()));
+        }
+        assert_eq!(platform_subtitle(HostPlatform::Gb), "GAME BOY · TV OUTPUT");
+        assert_eq!(
+            platform_subtitle(HostPlatform::Gbc),
+            "GAME BOY COLOR · TV OUTPUT"
+        );
+        assert_eq!(
+            platform_subtitle(HostPlatform::Sfc),
+            "SUPER FAMICOM · TV OUTPUT"
+        );
+        assert_eq!(platform_subtitle(HostPlatform::Md), "MEGA DRIVE · TV OUTPUT");
+        assert_eq!(platform_watermark(HostPlatform::Gbc), "GBC");
+        assert_eq!(platform_watermark(HostPlatform::Sfc), "SFC");
+        assert_eq!(platform_watermark(HostPlatform::Md), "MD");
+    }
 }

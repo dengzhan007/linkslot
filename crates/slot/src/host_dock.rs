@@ -9,8 +9,9 @@
 //! * `HostPresenter` renders the 1280x720 TV desktop through the shared
 //!   EGL/Compositor path (GPU cross-fades instead of CPU page writes);
 //! * the first `A` press boots linkSlot's normal `Frontend` in this process and
-//!   runs the chosen GBA / FC / Arcade / NeoGeo game directly on the TV; leaving
-//!   the game returns to the TV desktop without exiting or restarting;
+//!   runs the chosen GBA / GB / GBC / FC / SFC / MD / Arcade / NeoGeo game
+//!   directly on the TV; leaving the game returns to the TV desktop without
+//!   exiting or restarting;
 //! * exiting host mode drops EGL/fbdev first, then restores the handheld panel.
 
 #![cfg(unix)]

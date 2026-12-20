@@ -633,31 +633,54 @@ fn grid_view_renders_compact_cards_pages_and_partial_last_page() {
 }
 
 #[test]
-fn platform_tabs_render_fc_arcade_and_empty_neogeo_frames() {
+fn platform_tabs_render_all_handheld_platforms_and_empty_states() {
     let tmp = TempRoot::new("platform-frames");
     make_library(&tmp.0, false);
+    {
+        let db = library::database_path(&tmp.0);
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "INSERT INTO carts VALUES ('Roms/GB/tetris.gb','GB','tetris','俄罗斯方块',NULL);
+             INSERT INTO carts VALUES ('Roms/GBC/crystal.gbc','GBC','crystal','宝可梦 水晶',NULL);
+             INSERT INTO carts VALUES ('Roms/SFC/smw.sfc','SFC','smw','超级马里奥世界',NULL);
+             INSERT INTO carts VALUES ('Roms/MD/sonic.md','MD','sonic','索尼克',NULL);",
+        )
+        .unwrap();
+    }
     let mut s = HostSession::load(&tmp.0).unwrap();
+    let mut frames = Vec::new();
     let gba = s.render(&ctx(1_700_000_000));
+    frames.push(gba);
 
-    assert_eq!(s.handle_button(Button::NextPlatform), UiEffect::Redraw);
-    assert_eq!(s.platform(), HostPlatform::Fc);
-    let fc = s.render(&ctx(1_700_000_000));
-    assert_eq!(fc.len(), (WIDTH * HEIGHT * 4) as usize);
-    assert_ne!(fc, gba, "FC tab replaces the GBA shelf");
-
-    assert_eq!(s.handle_button(Button::NextPlatform), UiEffect::Redraw);
-    assert_eq!(s.platform(), HostPlatform::Arcade);
-    let arcade = s.render(&ctx(1_700_000_000));
-    assert_ne!(arcade, fc, "Arcade tab replaces the FC shelf");
+    for (platform, stem) in [
+        (HostPlatform::Gb, "tetris"),
+        (HostPlatform::Gbc, "crystal"),
+        (HostPlatform::Fc, "mario"),
+        (HostPlatform::Sfc, "smw"),
+        (HostPlatform::Md, "sonic"),
+        (HostPlatform::Arcade, "sf2"),
+    ] {
+        assert_eq!(s.handle_button(Button::NextPlatform), UiEffect::Redraw);
+        assert_eq!(s.platform(), platform);
+        assert_eq!(s.current_stem(), Some(stem));
+        let frame = s.render(&ctx(1_700_000_000));
+        assert_eq!(frame.len(), (WIDTH * HEIGHT * 4) as usize);
+        assert_ne!(
+            frame,
+            *frames.last().unwrap(),
+            "{platform:?} tab must replace the previous shelf"
+        );
+        frames.push(frame);
+    }
 
     assert_eq!(s.handle_button(Button::NextPlatform), UiEffect::Redraw);
     assert_eq!(s.platform(), HostPlatform::Neogeo);
     assert!(s.library.is_empty());
     let empty = s.render(&ctx(1_700_000_000));
     assert_eq!(empty.len(), (WIDTH * HEIGHT * 4) as usize);
-    assert_ne!(empty, arcade, "NeoGeo empty state is its own frame");
+    assert_ne!(empty, *frames.last().unwrap(), "NeoGeo empty state is its own frame");
 
-    let literals = "GBAFC街机NEO切换机种还没有游戏平台包请先在掌机模式通过启用并导入再重新进入主机模式";
+    let literals = "GBAGBGBCFCSFCMD街机NEO切换机种还没有游戏平台包请先在掌机模式通过启用并导入再重新进入主机模式";
     for ch in literals.chars().filter(|ch| !ch.is_whitespace()) {
         assert!(s.text.has_glyph(ch), "embedded UI font lacks glyph {ch:?}");
     }

@@ -1,5 +1,5 @@
-//! Host-mode TV home UI: read-only linkSlot library view (GBA / FC / Arcade /
-//! NeoGeo), native 1280x720 renderer, controller input and the small
+//! Host-mode TV home UI: read-only linkSlot library view (GBA / GB / GBC / FC /
+//! SFC / MD / Arcade / NeoGeo), native 1280x720 renderer, controller input and the small
 //! navigation/action state machine.
 
 pub mod canvas;
@@ -283,7 +283,7 @@ pub struct HostSession {
     pub(crate) library: HostLibrary,
     pub(crate) selected: usize,
     /// Per-platform cursor remembered while cycling platforms with L1/R1.
-    pub(crate) platform_memory: [usize; 4],
+    pub(crate) platform_memory: [usize; HostPlatform::COUNT],
     pub(crate) sort: SortMode,
     pub(crate) view: ViewMode,
     pub(crate) dialog: bool,
@@ -338,7 +338,7 @@ impl HostSession {
             }
         }
         let selected = library.initial_selection();
-        let mut platform_memory = [0usize; 4];
+        let mut platform_memory = [0usize; HostPlatform::COUNT];
         platform_memory[library.platform().index()] = selected;
         let text = TextRenderer::new().map_err(|err| err.to_string())?;
         let background = match resolution {
@@ -1424,6 +1424,24 @@ mod tests {
         .unwrap();
     }
 
+    fn make_all_platforms_library(root: &Path) {
+        let db = library::database_path(root);
+        fs::create_dir_all(db.parent().unwrap()).unwrap();
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE carts (rom TEXT, platform TEXT, stem TEXT, title TEXT, cover TEXT);
+             INSERT INTO carts VALUES ('Roms/GBA/ct.gba','GBA','ct','CT特种部队',NULL);
+             INSERT INTO carts VALUES ('Roms/GB/tetris.gb','GB','tetris','俄罗斯方块',NULL);
+             INSERT INTO carts VALUES ('Roms/GBC/crystal.gbc','GBC','crystal','宝可梦 水晶',NULL);
+             INSERT INTO carts VALUES ('Roms/FC/mario.nes','FC','mario','超级马里奥',NULL);
+             INSERT INTO carts VALUES ('Roms/SFC/smw.sfc','SFC','smw','超级马里奥世界',NULL);
+             INSERT INTO carts VALUES ('Roms/MD/sonic.md','MD','sonic','索尼克',NULL);
+             INSERT INTO carts VALUES ('Roms/Arcade/sf2.zip','Arcade','sf2','街头霸王 II',NULL);
+             INSERT INTO carts VALUES ('Roms/NeoGeo/mslug.zip','NeoGeo','mslug','合金弹头',NULL);",
+        )
+        .unwrap();
+    }
+
     fn write_resume_state(
         root: &Path,
         platform: slot_store::Platform,
@@ -1698,6 +1716,14 @@ mod tests {
         assert_eq!(s.handle_button(Button::Right), UiEffect::Redraw);
         assert_eq!(s.current_stem(), Some("b"));
         assert!(s.take_cart_sfx());
+        // Tab order matches the handheld: GBA → GB → GBC → FC → SFC → MD → 街机 → NEO.
+        assert_eq!(s.handle_button(Button::NextPlatform), UiEffect::Redraw);
+        assert_eq!(s.platform(), HostPlatform::Gb);
+        assert!(s.library.is_empty());
+        assert!(!s.take_cart_sfx());
+        assert_eq!(s.handle_button(Button::NextPlatform), UiEffect::Redraw);
+        assert_eq!(s.platform(), HostPlatform::Gbc);
+        assert!(s.library.is_empty());
         assert_eq!(s.handle_button(Button::NextPlatform), UiEffect::Redraw);
         assert_eq!(s.platform(), HostPlatform::Fc);
         assert_eq!(s.current_stem(), Some("m"));
@@ -1709,9 +1735,16 @@ mod tests {
         assert_eq!(action.stem, "m");
         assert!(action.clean, "no resume.state for the FC game -> clean start");
 
-        // Arcade has a game; NeoGeo is empty but still selectable.
-        assert_eq!(s.handle_button(Button::NextPlatform), UiEffect::Redraw);
-        assert_eq!(s.platform(), HostPlatform::Arcade);
+        // SFC / MD are empty in this fixture but still selectable; Arcade has a
+        // game and NeoGeo is empty.
+        for expected in [
+            HostPlatform::Sfc,
+            HostPlatform::Md,
+            HostPlatform::Arcade,
+        ] {
+            assert_eq!(s.handle_button(Button::NextPlatform), UiEffect::Redraw);
+            assert_eq!(s.platform(), expected);
+        }
         assert_eq!(s.current_stem(), Some("sf2"));
         assert!(s.take_cart_sfx());
         assert_eq!(s.handle_button(Button::NextPlatform), UiEffect::Redraw);
@@ -1744,6 +1777,64 @@ mod tests {
         assert!(s.menu_open());
         assert_eq!(s.handle_button(Button::Back), UiEffect::Redraw);
         assert!(!s.menu_open());
+    }
+
+    #[test]
+    fn all_eight_platforms_queue_matching_launch_actions() {
+        let tmp = TempRoot::new("all-platform-launch");
+        make_all_platforms_library(&tmp.0);
+        let mut s = HostSession::load(&tmp.0).unwrap();
+        let expected = [
+            (HostPlatform::Gba, "ct", "GBA"),
+            (HostPlatform::Gb, "tetris", "GB"),
+            (HostPlatform::Gbc, "crystal", "GBC"),
+            (HostPlatform::Fc, "mario", "FC"),
+            (HostPlatform::Sfc, "smw", "SFC"),
+            (HostPlatform::Md, "sonic", "MD"),
+            (HostPlatform::Arcade, "sf2", "ARCADE"),
+            (HostPlatform::Neogeo, "mslug", "NEOGEO"),
+        ];
+        assert_eq!(s.platform(), HostPlatform::Gba);
+        for (i, (platform, stem, action_name)) in expected.iter().enumerate() {
+            if i > 0 {
+                assert_eq!(s.handle_button(Button::NextPlatform), UiEffect::Redraw);
+            }
+            assert_eq!(s.platform(), *platform);
+            assert_eq!(s.current_stem(), Some(*stem));
+            let _ = s.take_cart_sfx();
+            assert_eq!(s.handle_button(Button::Confirm), UiEffect::Redraw);
+            assert!(s.detail_open(), "{platform:?} A must open the detail page");
+            assert_eq!(s.handle_button(Button::Confirm), UiEffect::Leave("launch"));
+            let action = s.take_action().expect("queued host action");
+            assert_eq!(action.platform, *action_name);
+            assert_eq!(action.stem, *stem);
+            assert!(!action.rom.is_empty());
+            assert!(action.clean, "no resume.state -> clean start");
+        }
+    }
+
+    #[test]
+    fn sfc_core_switch_offers_installed_pack_and_persists_choice() {
+        let tmp = TempRoot::new("sfc-cores");
+        make_all_platforms_library(&tmp.0);
+        install_core(&tmp.0, "snes9x");
+        install_core(&tmp.0, "supafaust");
+        let mut s = HostSession::load(&tmp.0).unwrap();
+        while s.platform() != HostPlatform::Sfc {
+            assert_eq!(s.handle_button(Button::NextPlatform), UiEffect::Redraw);
+        }
+        assert_eq!(s.handle_button(Button::SwitchCore), UiEffect::Redraw);
+        let page = s.options_page.as_ref().expect("core chooser");
+        let ids: Vec<_> = page.choices.iter().map(|c| c.info.id).collect();
+        assert_eq!(ids, vec!["snes9x", "supafaust"]);
+        assert_eq!(page.saved_core, "snes9x");
+        assert_eq!(s.handle_button(Button::Down), UiEffect::Redraw);
+        assert_eq!(s.handle_button(Button::Confirm), UiEffect::Redraw);
+        assert!(!s.options_open());
+        assert_eq!(s.library.current_core_id("smw"), "supafaust");
+        let written =
+            fs::read_to_string(tmp.0.join("linkSlot/Config/selected_core.txt")).unwrap();
+        assert!(written.contains("smw = supafaust"));
     }
 
     #[test]
@@ -2002,6 +2093,8 @@ fn x_search_matches_pinyin_across_platforms_and_start_opens_core_switch() {
         assert!(!s.options_open());
 
         // Even on an empty platform tab, X can search all other platforms.
+        assert_eq!(s.handle_button(Button::NextPlatform), UiEffect::Redraw); // SFC
+        assert_eq!(s.handle_button(Button::NextPlatform), UiEffect::Redraw); // MD
         assert_eq!(s.handle_button(Button::NextPlatform), UiEffect::Redraw); // Arcade
         assert_eq!(s.handle_button(Button::NextPlatform), UiEffect::Redraw); // NeoGeo (empty)
         assert_eq!(s.platform(), HostPlatform::Neogeo);

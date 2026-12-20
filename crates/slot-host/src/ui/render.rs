@@ -1,5 +1,5 @@
 //! Native 1280x720 renderer for the Switch-style host home screen
-//! (platform tabs for GBA / FC / 街机 / NEO).
+//! (platform tabs matching the handheld: GBA / GB / GBC / FC / SFC / MD / 街机 / NEO).
 //! The layout, colours and type sizes follow `mydoc/linkdock-home.html` and
 //! `mydoc/linkdock-home-design.md`.
 
@@ -615,7 +615,7 @@ pub(super) fn draw_page_head(
     draw_platform_tabs(c, text, library.platform(), tabs_right);
 }
 
-/// Platform switcher in the page head: GBA / FC / 街机 / NEO.
+/// Platform switcher in the page head: GBA / GB / GBC / FC / SFC / MD / 街机 / NEO.
 fn draw_platform_tabs(
     c: &mut Canvas,
     text: &mut TextRenderer,
@@ -2220,8 +2220,11 @@ fn draw_core_chip(
         "armgba" => "A",
         "fceumm" => "F",
         "nestopia" => "N",
+        "snes9x" => "S",
+        "supafaust" => "s",
+        "genesis_plus_gx" => "G",
         "fbneo" => "B",
-        _ => "G",
+        _ => "?",
     };
     text.draw_centered(c, short, cx, cy, 26.0, color, true);
 }
