@@ -208,7 +208,7 @@ pub const CORE_IDS: &[(u8, &str)] = &[
     (4, "genesis_plus_gx"),
     (5, "snes9x"),
     (6, "nestopia"),
-    (7, "armgba"),
+    (7, "arqgba"),
     (8, "fbneo"),
 ];
 

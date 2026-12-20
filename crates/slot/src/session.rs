@@ -2175,21 +2175,21 @@ impl Session {
         launch("resume state read");
         crate::boot_time::mark("load resume.state");
         let player = self.app.link_player();
-        // mGBA's cable needs the player before load; armGBA's netpacket link
+        // mGBA's cable needs the player before load; arqGBA's netpacket link
         // needs Link Mode Separate and the port before load. gpSP needs
         // neither (its serial option is applied by `apply_core_options`).
         let link = match core {
             Core::Mgba => player.map(|player| LinkSetup::Mgba { player }),
             Core::Nes if self.app.link_four_player() => Some(LinkSetup::FcFourPlayer),
-            Core::Armgba => self.app.armgba_link().map(|kind| LinkSetup::Armgba {
+            Core::Arqgba => self.app.arqgba_link().map(|kind| LinkSetup::Arqgba {
                 wireless: kind == LinkKind::Wireless,
             }),
             _ => None,
         };
         // What the app compares a later pick against: the cart's serial for
-        // gpSP, the netpacket port for armGBA, and the plain serial otherwise.
+        // gpSP, the netpacket port for arqGBA, and the plain serial otherwise.
         let loaded = match link {
-            Some(LinkSetup::Armgba { wireless }) => {
+            Some(LinkSetup::Arqgba { wireless }) => {
                 if wireless {
                     "wireless"
                 } else {
@@ -3649,8 +3649,8 @@ impl Session {
     }
     fn reload_for_link(&mut self, stem: &str, serial: &'static str) {
         eprintln!(
-            "slot: link: loading {stem} again with serial={serial} armgba={:?}",
-            self.app.armgba_link()
+            "slot: link: loading {stem} again with serial={serial} arqgba={:?}",
+            self.app.arqgba_link()
         );
         if self.emu.is_some() {
             self.app.flush_resume();

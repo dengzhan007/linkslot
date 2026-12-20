@@ -892,9 +892,12 @@ pub fn core_build_token(root: &Path, emulator: &str) -> Option<String> {
     {
         return None;
     }
-    let dir = root.join("System/linkSlot/cores").join(emulator);
+    let parsed = slot_store::Core::parse(emulator);
+    let dir_name = parsed.map(|core| core.as_str()).unwrap_or(emulator);
+    let dylib = parsed.map(|core| core.spec().dylib).unwrap_or(emulator);
+    let dir = root.join("System/linkSlot/cores").join(dir_name);
     for ext in ["so", "dll", "dylib"] {
-        let path = dir.join(format!("{emulator}_libretro.{ext}"));
+        let path = dir.join(format!("{dylib}_libretro.{ext}"));
         if let Ok(hash) = crate::rom_id::sha256_file(&path) {
             return Some(hash.chars().take(12).collect());
         }
@@ -2071,6 +2074,11 @@ mod tests {
         );
         std::fs::write(core.join("mgba_libretro.so"), b"core-build-b").expect("core");
         assert_ne!(core_build_token(root.path(), "mgba"), Some(token));
+        // 核心 id 与库文件名不同：arqgba 需要读取 cores/arqgba/arq_gba_libretro.*。
+        let arq = root.path().join("System/linkSlot/cores/arqgba");
+        std::fs::create_dir_all(&arq).expect("arqgba dir");
+        std::fs::write(arq.join("arq_gba_libretro.so"), b"arqgba-build").expect("arqgba");
+        assert!(core_build_token(root.path(), "arqgba").is_some());
         // Unsafe emulator ids are never turned into a path.
         assert!(core_build_token(root.path(), "../mgba").is_none());
     }

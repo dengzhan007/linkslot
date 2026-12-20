@@ -10385,7 +10385,7 @@ impl App {
         // looking at another platform (or the shelf) when the invite arrives.
         let platform = self.cart_platform(stem).ok_or(FollowRefusal::MissingRom)?;
         // The host's game runs on the host's core on every machine, not only
-        // on the Advance: mGBA/gpSP/armGBA carry the GBA link, and the
+        // on the Advance: mGBA/gpSP/arqGBA carry the GBA link, and the
         // Famicom's fceumm/Nestopia (like the SFC and MD cores) write
         // core-specific save states.  Adopt exactly the peer's core for this
         // cart before the core opens.
@@ -10461,11 +10461,11 @@ impl App {
             Core::Gpsp => self
                 .auto_link(stem)
                 .is_some_and(|(cart, _)| crate::link_kind::link_carried(&cart.code, &cart.title)),
-            // armGBA's netpacket link starts with gpSP's carried whitelist:
+            // arqGBA's netpacket link starts with gpSP's carried whitelist:
             // an unproven cart runs solo instead of announcing a game the
             // host would wait for forever.
-            Core::Armgba => self.auto_link(stem).is_some_and(|(cart, _)| {
-                crate::link_kind::armgba_link_carried(&cart.code, &cart.title)
+            Core::Arqgba => self.auto_link(stem).is_some_and(|(cart, _)| {
+                crate::link_kind::arqgba_link_carried(&cart.code, &cart.title)
             }),
             _ => false,
         }
@@ -12883,10 +12883,10 @@ impl App {
         }
     }
 
-    /// The armGBA link this core open is for: a reload in flight names the
+    /// The arqGBA link this core open is for: a reload in flight names the
     /// port; otherwise a live session keeps the hardware it opened with.
-    pub fn armgba_link(&self) -> Option<LinkKind> {
-        if self.core != Core::Armgba {
+    pub fn arqgba_link(&self) -> Option<LinkKind> {
+        if self.core != Core::Arqgba {
             return None;
         }
         if let Some(reload) = &self.reload {
@@ -14100,8 +14100,8 @@ impl App {
                 kinds.push(LinkAdminRow::Status);
                 rows.push(slot_i18n::t(lang, "device.app.link.gpsp_hint").to_string());
                 kinds.push(LinkAdminRow::Status);
-                if self.core == Core::Armgba {
-                    rows.push(slot_i18n::t(lang, "device.app.link.armgba_build").to_string());
+                if self.core == Core::Arqgba {
+                    rows.push(slot_i18n::t(lang, "device.app.link.arqgba_build").to_string());
                     kinds.push(LinkAdminRow::Status);
                 }
             }
@@ -23862,7 +23862,7 @@ impl App {
         let lock = self.swap_lock_at(picker, now);
         let swap_bay = exchange.map(|ex| self.swap_destination_bay(Platform::Gba, picker, ex));
         let swap_geom = Self::swap_geometry_at(Platform::Gba, dx, dy);
-        // Bright photo: armGBA keeps the upper bay, gpSP the lower bay, and the outgoing
+        // Bright photo: arqGBA keeps the upper bay, gpSP the lower bay, and the outgoing
         // mGBA fills the bay vacated by the active core. Never infer the bay from the
         // logical standby index alone: options order and physical placement differ.
         let bays = gp::bright_bays(picker.active(), standby);
@@ -24385,7 +24385,7 @@ impl App {
     /// GBC reference: mGBA upper-left and LS-SYNC cloud-save lower-right. The full-size GBC
     /// selection bracket/caret wraps the active core, the real game title is already stamped in
     /// the dark-green capsule by the face builder, and the independent sage-olive companion board
-    /// on the right is restored with its armGBA / gpSP photographic standby modules.
+    /// on the right is restored with its arqGBA / gpSP photographic standby modules.
     fn draw_gb_core_picker(&self, picker: &CorePicker, out: &mut Vec<Draw>) {
         use slot_ui::gb_picker as gp;
         let now = self.now();
@@ -24473,7 +24473,7 @@ impl App {
                     });
                 }
             }
-            // Active core label: photographed mGBA or the shared neutral gpSP / armGBA restamp.
+            // Active core label: photographed mGBA or the shared neutral gpSP / arqGBA restamp.
             if exchange.is_none() {
             if let Some(row) = self.core_chip_faces.get(Platform::Gb.index()) {
                 if let Some(tex) = row.get(picker.active().index()).copied() {
@@ -24494,7 +24494,7 @@ impl App {
                 }
             }
             }
-            // armGBA prefers the upper bay; gpSP and promoted fallbacks prefer the lower bay.
+            // arqGBA prefers the upper bay; gpSP and promoted fallbacks prefer the lower bay.
             // Same stable rule as GBA: untouched modules stay, outgoing mGBA fills the vacated bay.
             let layout = slot_ui::gbc_picker::standby_bays(picker.active(), standby);
             let placement: Vec<Option<usize>> = standby
@@ -24754,7 +24754,7 @@ impl App {
     /// GBC-only rendering (photographic multicore edition): the opened portrait cartridge shows a
     /// photographed clear-shell GBC over an emerald PCB with mGBA / LS-SYNC markings and the real
     /// cart stem engraved at runtime in warm silkscreen ink. The active-core patch is drawn over
-    /// the left QFP: photographed mGBA by default, neutral stamped gpSP / armGBA when promoted.
+    /// the left QFP: photographed mGBA by default, neutral stamped gpSP / arqGBA when promoted.
     /// Installed GBA-family cores wait on the independent sage-olive companion board to the right;
     /// empty bays keep its clean photographic footprints. Arrow keys move focus, A promotes the
     /// focused standby. Stage, label patch, selection chrome and extension share the canvas offset
@@ -24838,7 +24838,7 @@ impl App {
                 }
             }
             // Active core label patch over the photographed left QFP: mGBA keeps the original
-            // photo lettering, promoted gpSP / armGBA relabel the cleaned epoxy body.
+            // photo lettering, promoted gpSP / arqGBA relabel the cleaned epoxy body.
             if exchange.is_none() {
             if let Some(row) = self.core_chip_faces.get(Platform::Gbc.index()) {
                 if let Some(tex) = row.get(picker.active().index()).copied() {
@@ -24859,7 +24859,7 @@ impl App {
                 }
             }
             }
-            // Assign each installed standby core to its physical bay (armGBA upper, the rest
+            // Assign each installed standby core to its physical bay (arqGBA upper, the rest
             // lower) and draw the photo module sprite, lifting the focused one slightly.
             let layout = slot_ui::gbc_picker::standby_bays(picker.active(), standby);
             let placement: Vec<Option<usize>> = standby
@@ -28062,8 +28062,8 @@ impl App {
             self.game_menu = Some(GameMenu::Pick(self.last_role));
             return;
         }
-        if self.core == Core::Armgba {
-            // armGBA carries a two-player session over libretro's netpacket
+        if self.core == Core::Arqgba {
+            // arqGBA carries a two-player session over libretro's netpacket
             // interface (Link Mode Separate): the cable, or the Wireless
             // Adapter. Its netpacket implementation starts from gpSP's
             // carried whitelist, so an unproven cart is refused before a
@@ -28076,7 +28076,7 @@ impl App {
                 .seated()
                 .and_then(|stem| self.auto_link(stem))
                 .is_some_and(|(cart, _)| {
-                    crate::link_kind::armgba_link_carried(&cart.code, &cart.title)
+                    crate::link_kind::arqgba_link_carried(&cart.code, &cart.title)
                 });
             if !carried {
                 self.hud.toast(Toast::NoLink, self.now());
@@ -33489,16 +33489,16 @@ impl App {
             });
             return;
         }
-        if self.core == Core::Armgba {
-            // armGBA reads Link Mode and the port at load (changing either
+        if self.core == Core::Arqgba {
+            // arqGBA reads Link Mode and the port at load (changing either
             // restarts the console), so the cart comes up again with the
             // netpacket link already on. The link itself starts after the
             // reload, and `attach_link` hands the socket to the core.
             self.link_hardware = kind;
             crate::link_log::debug(
-                "armGBA: both ends must run the same build (armGBA link 3)",
+                "arqGBA: both ends must run the same build (arqGBA link 3)",
             );
-            let port = crate::link_kind::armgba_port(kind);
+            let port = crate::link_kind::arqgba_port(kind);
             if loaded == port {
                 // This core is already open on the same netpacket port: no
                 // second restart, just start the cable.

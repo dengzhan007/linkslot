@@ -136,7 +136,7 @@ impl HostPlatform {
 
     /// Cores linkSlot lets the user pick for this platform, in display order.
     pub fn core_ids(self) -> &'static [&'static str] {
-        const GBA: [&str; 3] = ["mgba", "gpsp", "armgba"];
+        const GBA: [&str; 3] = ["mgba", "gpsp", "arqgba"];
         const MGBA: [&str; 1] = ["mgba"];
         const FC: [&str; 2] = ["fceumm", "nestopia"];
         const SFC: [&str; 2] = ["snes9x", "supafaust"];
@@ -172,6 +172,8 @@ pub struct HostCoreInfo {
     pub id: &'static str,
     pub name: &'static str,
     pub note: &'static str,
+    /// Library filename stem inside `cores/<id>/` (`<dylib>_libretro.so`).
+    pub dylib: &'static str,
 }
 
 pub const HOST_CORES: [HostCoreInfo; 9] = [
@@ -179,46 +181,55 @@ pub const HOST_CORES: [HostCoreInfo; 9] = [
         id: "mgba",
         name: "mGBA",
         note: "默认核心",
+        dylib: "mgba",
     },
     HostCoreInfo {
         id: "gpsp",
         name: "gpSP",
         note: "高速核心",
+        dylib: "gpsp",
     },
     HostCoreInfo {
-        id: "armgba",
-        name: "armGBA",
+        id: "arqgba",
+        name: "arqGBA",
         note: "备用核心",
+        dylib: "arq_gba",
     },
     HostCoreInfo {
         id: "fceumm",
         name: "FCEUmm",
         note: "默认核心",
+        dylib: "fceumm",
     },
     HostCoreInfo {
         id: "nestopia",
         name: "Nestopia",
         note: "高兼容核心",
+        dylib: "nestopia",
     },
     HostCoreInfo {
         id: "snes9x",
         name: "Snes9x",
         note: "默认核心",
+        dylib: "snes9x",
     },
     HostCoreInfo {
         id: "supafaust",
         name: "supafaust",
         note: "备用核心",
+        dylib: "supafaust",
     },
     HostCoreInfo {
         id: "genesis_plus_gx",
         name: "Genesis Plus GX",
         note: "默认核心",
+        dylib: "genesis_plus_gx",
     },
     HostCoreInfo {
         id: "fbneo",
         name: "FBNeo",
         note: "街机核心",
+        dylib: "fbneo",
     },
 ];
 
@@ -231,14 +242,34 @@ pub struct CoreChoice {
 pub fn core_info(id: &str) -> Option<HostCoreInfo> {
     let wanted = id.trim().to_ascii_lowercase();
     let wanted = wanted.strip_suffix("_libretro").unwrap_or(&wanted);
+    // Accept the upstream library stem and the pre-rename legacy id so an old
+    // `selected_core.txt` entry keeps working after upgrading the core pack.
+    let wanted = match wanted {
+        "arq_gba" | "armgba" => "arqgba",
+        other => other,
+    };
     HOST_CORES.iter().copied().find(|core| core.id == wanted)
 }
 
 fn core_installed(root: &Path, id: &str) -> bool {
+    let Some(info) = core_info(id) else {
+        return false;
+    };
     root.join(CORES_DIR_REL)
-        .join(id)
-        .join(format!("{id}_libretro.so"))
+        .join(info.id)
+        .join(format!("{}_libretro.so", info.dylib))
         .is_file()
+}
+
+#[cfg(test)]
+pub(crate) fn install_core_artifact(root: &Path, id: &str) {
+    let info = core_info(id).unwrap_or(HOST_CORES[0]);
+    let path = root
+        .join(CORES_DIR_REL)
+        .join(info.id)
+        .join(format!("{}_libretro.so", info.dylib));
+    let _ = fs::create_dir_all(path.parent().unwrap());
+    let _ = fs::write(path, b"fake");
 }
 
 /// Same policy as linkSlot's `available_options(root, Platform)`:
@@ -1566,12 +1597,7 @@ mod tests {
     }
 
     fn install_core(root: &Path, id: &str) {
-        let path = root
-            .join(CORES_DIR_REL)
-            .join(id)
-            .join(format!("{id}_libretro.so"));
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, b"fake").unwrap();
+        install_core_artifact(root, id);
     }
 
     #[test]
@@ -1588,7 +1614,7 @@ mod tests {
             ],
         );
         install_core(&tmp.0, "mgba");
-        install_core(&tmp.0, "armgba");
+        install_core(&tmp.0, "arqgba");
         install_core(&tmp.0, "fceumm");
         install_core(&tmp.0, "snes9x");
         install_core(&tmp.0, "supafaust");
@@ -1602,11 +1628,11 @@ mod tests {
         .unwrap();
         let mut lib = HostLibrary::load(&tmp.0);
         let ids: Vec<_> = lib.core_options().iter().map(|c| c.info.id).collect();
-        assert_eq!(ids, vec!["mgba", "armgba"], "uninstalled gpSP is hidden");
-        assert_eq!(lib.current_core_id("a"), "armgba");
+        assert_eq!(ids, vec!["mgba", "arqgba"], "uninstalled gpSP is hidden");
+        assert_eq!(lib.current_core_id("a"), "arqgba");
         // Recorded gpSP is no longer installed on this card -> default mGBA.
         assert_eq!(lib.current_core_id("b"), "mgba");
-        assert_eq!(lib.current_core("a").name, "armGBA");
+        assert_eq!(lib.current_core("a").name, "arqGBA");
 
         lib.set_platform(HostPlatform::Fc);
         let fc_ids: Vec<_> = lib.core_options().iter().map(|c| c.info.id).collect();
@@ -1674,13 +1700,13 @@ mod tests {
         let path = config.join("selected_core.txt");
         fs::write(
             &path,
-            "# comment\nalpha = mgba\nbeta = armgba\nalpha = gpsp\n",
+            "# comment\nalpha = mgba\nbeta = arqgba\nalpha = gpsp\n",
         )
         .unwrap();
         write_selected_core(&tmp.0, "alpha", "gpsp").unwrap();
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
-            "# comment\nalpha = gpsp\nbeta = armgba\n"
+            "# comment\nalpha = gpsp\nbeta = arqgba\n"
         );
         write_selected_core(&tmp.0, "beta", "mgba").unwrap();
         assert_eq!(
@@ -1690,7 +1716,7 @@ mod tests {
         write_selected_core(&tmp.0, "gamma", "armgba").unwrap();
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
-            "# comment\nalpha = gpsp\nbeta = mgba\ngamma = armgba\n"
+            "# comment\nalpha = gpsp\nbeta = mgba\ngamma = arqgba\n"
         );
         write_selected_core(&tmp.0, "mario", "nestopia").unwrap();
         assert!(fs::read_to_string(&path).unwrap().contains("mario = nestopia\n"));

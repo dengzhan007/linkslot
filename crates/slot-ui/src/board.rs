@@ -363,7 +363,7 @@ pub fn chip_along(platform: Platform, across: f32) -> Option<(f32, f32)> {
     ))
 }
 
-/// GBA 第三核心（armGBA）的备用位：主板右侧的一条竖排托架。
+/// GBA 第三核心（arqGBA）的备用位：主板右侧的一条竖排托架。
 ///
 /// 托架不在主板上，所以 u 超过板自身的 240 单位宽；`on_board_for` 的线性映射
 /// 正好把它摆到板的右边，一颗竖着排下来的备用芯片连同它的座都在托架里。

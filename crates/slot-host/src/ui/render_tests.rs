@@ -92,12 +92,7 @@ fn make_library(root: &std::path::Path, empty: bool) {
 }
 
 fn install_core(root: &std::path::Path, id: &str) {
-    let path = root
-        .join(library::CORES_DIR_REL)
-        .join(id)
-        .join(format!("{id}_libretro.so"));
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, b"fake").unwrap();
+    library::install_core_artifact(root, id);
 }
 
 fn ctx(now: u64) -> RenderContext<'static> {
@@ -455,7 +450,7 @@ fn placeholder_cover_and_navigation_render_without_panicking() {
 fn options_page_renders_all_literals_and_moved_selection() {
     let tmp = TempRoot::new("options-frame");
     make_library(&tmp.0, false);
-    for id in ["mgba", "gpsp", "armgba"] {
+    for id in ["mgba", "gpsp", "arqgba"] {
         install_core(&tmp.0, id);
     }
     let config = tmp.0.join("linkSlot/Config");

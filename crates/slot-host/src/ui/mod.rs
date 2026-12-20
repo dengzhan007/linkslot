@@ -1454,12 +1454,7 @@ mod tests {
     }
 
     fn install_core(root: &Path, id: &str) {
-        let path = root
-            .join(library::CORES_DIR_REL)
-            .join(id)
-            .join(format!("{id}_libretro.so"));
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, b"fake").unwrap();
+        library::install_core_artifact(root, id);
     }
 
     #[test]

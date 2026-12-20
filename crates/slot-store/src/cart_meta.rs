@@ -789,7 +789,7 @@ pub fn cheat_path(root: &Path, cart: &Cart, core: &str) -> Option<PathBuf> {
     {
         return Some(path);
     }
-    // A third core (armGBA) has no cheat folder of its own yet: the code
+    // A third core (arqGBA) has no cheat folder of its own yet: the code
     // format is the same CodeBreaker `.cht`, so fall back to the platform's
     // default core's folder instead of losing every cheat.
     let fallback = Core::default_for(cart.platform).as_str();

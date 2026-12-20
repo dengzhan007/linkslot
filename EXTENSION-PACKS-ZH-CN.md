@@ -8,12 +8,12 @@
 |---|---|---|
 | `linkslot-pack-supafaust-v1.0.0.lsp` | SFC | 第二个 SFC 核心，兼容性选项 |
 | `linkslot-pack-nestopia-v1.0.0.lsp` | FC | 高兼容 FC 核心，适合汉化/特殊 mapper 游戏 |
-| `linkslot-pack-armgba-v1.0.0.lsp` | GBA | 第三个 GBA 核心（AArch64 重编译器）；netpacket 联机（Link Mode Separate，电缆/无线） |
+| `linkslot-pack-arqgba-v2.5.0.lsp` | GBA | 第三个 GBA 核心 arqGBA v2.5（AArch64 重编译器，GPL-2.0-or-later）；netpacket 联机（Link Mode Separate，电缆/无线） |
 | `linkslot-pack-contra-1447-v1.0.0.lsp` | FC | 《魂斗罗》RA 中文化成就 + 徽章 |
 | `linkslot-pack-arcade-neogeo-v1.1.0.lsp` | Arcade + NeoGeo | 平台包：一次激活两台机种，带一个 FBNeo，并携带 `neogeo.zip` / `pgm.zip` 等街机依赖 |
 
-> `armGBA` 的 libretro 核心通过 netpacket 提供联机（`Link Mode = Separate`，
-> 电缆或无线适配器）；linkSlot 的 2 人会话走这条接口（Together 不接，两端需同一构建）。
+> `arqGBA` 的 libretro 核心通过 netpacket 提供联机（`Link Mode = Separate`，
+> 电缆或无线适配器）；linkSlot 的 2 人会话走这条接口（Together 不接，两端需同一构建）。旧的 `armGBA` 扩展包请先卸载，再安装 `linkslot-pack-arqgba-v2.5.0.lsp`；旧 `selected_core.txt` 会自动迁移为 `arqgba`。
 
 ## 使用
 
@@ -74,7 +74,7 @@ System/linkSlot/cores/supafaust/supafaust_libretro.so
 |---|---|
 | `schema` | 固定 `1`；平台包固定 `2` |
 | `kind` | `core`、`achievements` 或 `platform` |
-| `id` | 核心 id，必须是 linkSlot 已知核心（`mgba`/`gpsp`/`fceumm`/`snes9x`/`supafaust`/`genesis_plus_gx`/`nestopia`/`armgba`） |
+| `id` | 核心 id，必须是 linkSlot 已知核心（`mgba`/`gpsp`/`fceumm`/`snes9x`/`supafaust`/`genesis_plus_gx`/`nestopia`/`arqgba`，旧 `armgba` 记录仅保留卸载兼容） |
 | `version` | 扩展包版本（字符串，≤ 32 字符） |
 | `min_app` | 可选；要求的最低 linkSlot 版本，格式 `x.y.z` |
 | `license` / `source` | 可选，便于合规与溯源 |
@@ -82,7 +82,7 @@ System/linkSlot/cores/supafaust/supafaust_libretro.so
 
 安装限制（v1）：
 
-- `core`：只允许写 `System/linkSlot/cores/<id>/<id>_libretro.so`；
+- `core`：只允许写 `System/linkSlot/cores/<id>/<dylib>_libretro.so`，其中 `dylib` 通常与 id 相同；`arqGBA` 为 `System/linkSlot/cores/arqgba/arq_gba_libretro.so`（旧 `armgba/armgba_libretro.so` 仅用于兼容卸载）；
 - `achievements`：只允许写
   `linkSlot/Achievements/defs/<平台>/<名称>.json` 和
   `linkSlot/Achievements/badges/<平台>/<sha256>/<成就ID>.png`；
@@ -114,11 +114,11 @@ python3 build/pack_lsp.py \
   --payload System/linkSlot/cores/supafaust/supafaust_libretro.so=vendor/supafaust_libretro.so \
   --out dist/packs/linkslot-pack-supafaust-v1.0.0.lsp
 
-# armGBA：用 cores/armgba/build.sh 在 bullseye arm64 容器里编出 .so 后再打包
+# arqGBA：使用上游 v2.5 官方预编译的 aarch64 核心（也可用 cores/arqgba/build.sh 源码构建）
 python3 build/pack_lsp.py \
-  --meta packs/armgba/pack.json \
-  --payload System/linkSlot/cores/armgba/armgba_libretro.so=target/cores/armgba_libretro.so \
-  --out dist/packs/linkslot-pack-armgba-v1.0.0.lsp
+  --meta packs/arqgba/pack.json \
+  --payload System/linkSlot/cores/arqgba/arq_gba_libretro.so=target/cores/arqgba-release/unpacked/arq_gba_libretro.so \
+  --out dist/packs/linkslot-pack-arqgba-v2.5.0.lsp
 ```
 
 - `pack.json` 模板里的 `files` 留空，脚本按实际文件填 `size`/`sha256`；
@@ -144,8 +144,8 @@ python3 build/pack_lsp.py \
   例如只带两个 BIOS 集合：`neogeo.zip`、`pgm.zip`；
 - 固定 `SOURCE_DATE_EPOCH` 时，同样的输入产生同样的 `.lsp`；
 - 发布时把 `.lsp` 作为独立附件，不放进卡包；
-- `armGBA` 是 GPL-2.0：发布它的 `.lsp` 时，同时附上
-  `cores/armgba/build.sh` 生成的 `armGBA-<commit>.tar.gz` 与 `licenses/armgba-*`
+- `arqGBA` 是 GPL-2.0-or-later：发布它的 `.lsp` 时，同时附上
+  对应源码或上游标签 commit 的源码包与 `licenses/arqgba-*`
   （对应源码与许可证）。
 
 ## 平台包（`kind = "platform"`）

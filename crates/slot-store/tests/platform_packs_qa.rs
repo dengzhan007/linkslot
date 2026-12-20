@@ -32,9 +32,10 @@ fn so_name(core: &str) -> String {
 }
 
 fn core_file(root: &Path, core: &str) -> PathBuf {
+    let dylib = if core == "arqgba" { "arq_gba" } else { core };
     root.join("System/linkSlot/cores")
         .join(core)
-        .join(so_name(core))
+        .join(so_name(dylib))
 }
 
 fn write_file(path: &Path, bytes: &[u8]) {
@@ -664,7 +665,7 @@ fn qa10_builtin_core_options_are_unchanged_and_never_offer_fbneo() {
     install_pack(card.path(), &["arcade", "neogeo"]);
 
     let cases: [(Platform, Vec<Core>); 6] = [
-        (Platform::Gba, vec![Core::Mgba, Core::Gpsp, Core::Armgba]),
+        (Platform::Gba, vec![Core::Mgba, Core::Gpsp, Core::Arqgba]),
         (Platform::Gb, vec![Core::Mgba]),
         (Platform::Gbc, vec![Core::Mgba]),
         (Platform::Fc, vec![Core::Nes, Core::Nestopia]),

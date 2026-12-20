@@ -421,7 +421,7 @@ impl CpuPerformanceMode {
 }
 
 /// 未显式锁定性能模式时，按平台 + 当前核心推导默认档位。
-/// GBA 特意按核心区分：mGBA 用 Performance，gpSP/armGBA 等轻量核心用 Balanced。
+/// GBA 特意按核心区分：mGBA 用 Performance，gpSP/arqGBA 等轻量核心用 Balanced。
 pub fn default_performance_for(platform: Platform, core_id: &str) -> CpuPerformanceMode {
     match platform {
         Platform::Gb | Platform::Gbc | Platform::Fc => CpuPerformanceMode::Eco,
@@ -452,7 +452,7 @@ mod tests {
             CpuPerformanceMode::Balanced
         );
         assert_eq!(
-            default_performance_for(Platform::Gba, "armgba"),
+            default_performance_for(Platform::Gba, "arqgba"),
             CpuPerformanceMode::Balanced
         );
         assert_eq!(

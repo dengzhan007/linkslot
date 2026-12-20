@@ -52,7 +52,7 @@ pub fn apply_card_options(core: &mut LibretroCore, which: Core, root: &Path) {
 pub fn dylib_name(core: Core) -> String {
     format!(
         "{}_libretro.{}",
-        core.as_str(),
+        core.spec().dylib,
         std::env::consts::DLL_EXTENSION
     )
 }
@@ -111,9 +111,9 @@ pub struct Opened {
 pub enum LinkSetup {
     /// mGBA's cable: the core needs the player this device drives.
     Mgba { player: u8 },
-    /// armGBA's netpacket link: Link Mode Separate and the port in use.
+    /// arqGBA's netpacket link: Link Mode Separate and the port in use.
     /// (The core reads both at load; changing either restarts the console.)
-    Armgba { wireless: bool },
+    Arqgba { wireless: bool },
     /// Famicom four-player room: fceumm's Four Score adapter on ports 2/3.
     ///
     /// A Famicom 4-player adapter cart uses port 4 instead; that path is a
@@ -318,14 +318,14 @@ pub fn colour_option(which: Core, on: bool) -> Option<(&'static str, &'static st
         .map(|c| (c.key, if on { c.on } else { c.off }))
 }
 
-/// armGBA 的 netpacket 联机选项：必须在 `load` 前设好。核心的 Link Mode /
+/// arqGBA 的 netpacket 联机选项：必须在 `load` 前设好。核心的 Link Mode /
 /// GBA Link Port 都是“重启生效”，改了会内部重启主机。
-pub fn armgba_link_options(wireless: bool) -> [(&'static str, &'static str); 3] {
+pub fn arqgba_link_options(wireless: bool) -> [(&'static str, &'static str); 3] {
     [
-        ("armgba_link_mode", "separate"),
-        ("armgba_link_players", "2"),
+        ("arq_gba_link_mode", "separate"),
+        ("arq_gba_link_players", "2"),
         (
-            "armgba_link_port",
+            "arq_gba_link_port",
             if wireless { "wireless" } else { "cable" },
         ),
     ]
@@ -342,15 +342,15 @@ pub fn apply_link_options(core: &mut LibretroCore, which: Core, link: LinkSetup)
             core.set_option("mgba_link_player", &player.to_string());
             eprintln!("slot: core: link mode on, player {player}");
         }
-        LinkSetup::Armgba { wireless } => {
-            if which != Core::Armgba {
+        LinkSetup::Arqgba { wireless } => {
+            if which != Core::Arqgba {
                 return;
             }
-            for (key, value) in armgba_link_options(wireless) {
+            for (key, value) in arqgba_link_options(wireless) {
                 core.set_option(key, value);
             }
             eprintln!(
-                "slot: core: armGBA link separate, {} port",
+                "slot: core: arqGBA link separate, {} port",
                 if wireless { "wireless" } else { "cable" }
             );
         }
@@ -414,8 +414,8 @@ pub fn apply_core_options(
                 core.set_option(key, value);
             }
         }
-        Core::Armgba => {
-            // armGBA 默认从 system 目录找 gba_bios.bin（linkslot 的 BIOS 目录
+        Core::Arqgba => {
+            // arqGBA 默认从 system 目录找 gba_bios.bin（linkslot 的 BIOS 目录
             // 正好是它要的位置）；找不到时它回退到内置 BIOS。
             if let Some((key, value)) = colour_option(which, colour) {
                 core.set_option(key, value);
@@ -468,31 +468,31 @@ mod tests {
             Some(("gpsp_color_correction", "disabled"))
         );
         assert_eq!(
-            colour_option(Core::Armgba, true),
-            Some(("armgba_color_correction", "enabled"))
+            colour_option(Core::Arqgba, true),
+            Some(("arq_gba_color_correction", "enabled"))
         );
         assert_eq!(
-            colour_option(Core::Armgba, false),
-            Some(("armgba_color_correction", "disabled"))
+            colour_option(Core::Arqgba, false),
+            Some(("arq_gba_color_correction", "disabled"))
         );
     }
 
     #[test]
-    fn armgba_opens_a_two_player_separate_link_on_the_chosen_port() {
+    fn arqgba_opens_a_two_player_separate_link_on_the_chosen_port() {
         assert_eq!(
-            armgba_link_options(false),
+            arqgba_link_options(false),
             [
-                ("armgba_link_mode", "separate"),
-                ("armgba_link_players", "2"),
-                ("armgba_link_port", "cable"),
+                ("arq_gba_link_mode", "separate"),
+                ("arq_gba_link_players", "2"),
+                ("arq_gba_link_port", "cable"),
             ]
         );
         assert_eq!(
-            armgba_link_options(true),
+            arqgba_link_options(true),
             [
-                ("armgba_link_mode", "separate"),
-                ("armgba_link_players", "2"),
-                ("armgba_link_port", "wireless"),
+                ("arq_gba_link_mode", "separate"),
+                ("arq_gba_link_players", "2"),
+                ("arq_gba_link_port", "wireless"),
             ]
         );
     }

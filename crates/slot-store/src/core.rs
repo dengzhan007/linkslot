@@ -31,8 +31,8 @@ pub enum Core {
     Snes9x,
     /// Famicom/NES 的高兼容可选核心（LSP 扩展包安装）。
     Nestopia,
-    /// GBA 的第三个核心（LSP 扩展包安装）；单人游玩，联机仍走 mGBA/gpSP。
-    Armgba,
+    /// GBA 的第三个核心（LSP 扩展包安装）；支持 netpacket 联机。
+    Arqgba,
     /// FBNeo：街机 + NeoGeo 的唯一核心，由平台扩展包提供。追加在最后，
     /// 因为 `index()` 就是判别值，中间插入会让旧记录错位。
     Fbneo,
@@ -55,7 +55,7 @@ impl Core {
         Core::Gpgx,
         Core::Snes9x,
         Core::Nestopia,
-        Core::Armgba,
+        Core::Arqgba,
         Core::Fbneo,
     ];
 
@@ -69,7 +69,7 @@ impl Core {
             Core::Gpgx => "genesis_plus_gx",
             Core::Snes9x => "snes9x",
             Core::Nestopia => "nestopia",
-            Core::Armgba => "armgba",
+            Core::Arqgba => "arqgba",
             Core::Fbneo => "fbneo",
         }
     }
@@ -85,7 +85,7 @@ impl Core {
     /// SFC/FC 各有两个旧式插槽），不是核心能力；能力见
     /// [`Core::spec().machines`](slot_model::CoreSpec::machines)。
     pub fn options_for(platform: Platform) -> &'static [Core] {
-        const GBA: [Core; 3] = [Core::Mgba, Core::Gpsp, Core::Armgba];
+        const GBA: [Core; 3] = [Core::Mgba, Core::Gpsp, Core::Arqgba];
         const MGBA: [Core; 1] = [Core::Mgba];
         /// FC 默认 fceumm；Nestopia 为可选核心（LSP 扩展包安装）。
         const FC: [Core; 2] = [Core::Nes, Core::Nestopia];
@@ -114,15 +114,17 @@ impl Core {
             .join(self.as_str())
             .join(format!(
                 "{}_libretro.{}",
-                self.as_str(),
+                self.spec().dylib,
                 std::env::consts::DLL_EXTENSION
             ))
             .is_file()
     }
 
-    /// 动态库文件名前缀（`System/<as_str>_libretro.so`）。
+    /// 规范核心 id：配置、状态目录与 `System/linkSlot/cores/<id>/` 都使用它。
+    /// 动态库文件名前缀另见 [`Core::spec`] 的 `dylib`（两者不一定相同，
+    /// 例如 arqGBA 的 id 是 `arqgba`，库文件是 `arq_gba_libretro.so`）。
     pub fn as_str(self) -> &'static str {
-        self.spec().dylib
+        self.id()
     }
 
     /// 整机 `serialize()` 字节是否足够确定，可直接哈希成联机状态签名。
@@ -157,7 +159,8 @@ impl Core {
             "snes9x" | "snes9x_libretro" => Some(Core::Snes9x),
             "nestopia" | "nestopia_libretro" => Some(Core::Nestopia),
             "genesis_plus_gx" | "genesisplusgx" | "gpgx" | "genplusgx" => Some(Core::Gpgx),
-            "armgba" | "armgba_libretro" => Some(Core::Armgba),
+            "arqgba" | "arqgba_libretro" | "arq_gba" | "arq_gba_libretro"
+            | "armgba" | "armgba_libretro" => Some(Core::Arqgba),
             "fbneo" | "fbneo_libretro" => Some(Core::Fbneo),
             _ => None,
         }
@@ -195,12 +198,12 @@ pub fn core_for_platform(root: &Path, stem: &str, platform: Platform) -> Core {
         .as_deref()
         .and_then(Core::parse)
         // The GB / GBC boards' companion slots reuse the installed GBA-family core packs
-        // (gpSP / armGBA) in the approved shared expansion-board artwork, so a recorded
+        // (gpSP / arqGBA) in the approved shared expansion-board artwork, so a recorded
         // board choice is valid there too.
         .filter(|core| {
             core.runs(platform)
                 || (matches!(platform, Platform::Gb | Platform::Gbc)
-                    && matches!(core, Core::Gpsp | Core::Armgba))
+                    && matches!(core, Core::Gpsp | Core::Arqgba))
         });
     // 记录的核心可能已不在卡上（例如老游戏记录着 supafaust，而包只带 snes9x）：
     // 这时回退到机种默认核心，避免"一启动就报缺核心"。
@@ -242,11 +245,11 @@ pub fn available_options(root: &Path, platform: Platform) -> Vec<Core> {
 /// Cores offered by the physical picker board for `platform`.
 ///
 /// For GB and GBC this is the installed mGBA core plus any installed GBA-family standby cores
-/// (gpSP / armGBA) shown on the shared companion board. Other platforms are unchanged.
+/// (gpSP / arqGBA) shown on the shared companion board. Other platforms are unchanged.
 pub fn board_options(root: &Path, platform: Platform) -> Vec<Core> {
     let mut out = available_options(root, platform);
     if matches!(platform, Platform::Gb | Platform::Gbc) {
-        for core in [Core::Gpsp, Core::Armgba] {
+        for core in [Core::Gpsp, Core::Arqgba] {
             if core.is_available(root) && !out.contains(&core) {
                 out.push(core);
             }

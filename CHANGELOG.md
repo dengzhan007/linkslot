@@ -1,6 +1,7 @@
 # Changelog
 
 ## v1.4.1（2026-12-20 构建）
+- **arqGBA 升级**：GBA 第三核心由 armGBA 升级为 arqGBA v2.5（核心 id `arqgba`，库文件 `arq_gba_libretro.so`，核心选项前缀 `arq_gba_*`，netpacket 协议 `arqGBA link 3`）；扩展包 `linkslot-pack-arqgba-v2.5.0.lsp` 使用上游官方 aarch64 预编译核心；核心选择器丝印与切换素材更新为 `arqGBA`；旧 `selected_core.txt` 中的 `armgba` 自动迁移为 `arqgba`，旧 armGBA 扩展包需卸载后安装新包，`.sav` 存档兼容、旧即时存档不保证兼容。
 - **TV 主机模式（linkDock 并入 linkslot）**：linkDock 的 TV 主机模式合并进单一 `linkslot` 二进制（`linkslot --host`），可在主机桌面直接启动游戏并保持桌面；手柄 Start 切换到核心选择、X 打开游戏搜索；货架封面优先使用 `BoxFronts` 盒绘；新增 M 菜单与 GPU 焦点滑动货架切换、原生 720p 游戏内快捷菜单、TV 风格进出游戏过渡与网格换页进度过渡；支持 FC / Arcade / NeoGeo 并跟随配置的 CPU 档位（桌面 Performance、游戏内 Max）；HDMI 交换锁定 vblank 减少撕裂，新增可选原生 1080p 输出（带 fb0 内存限制保护），顶栏显示实际 720p 渲染分辨率；新增 TV 游戏详情页；主机音频路由到 HDMI；退出主机模式可直接回到掌机 linkSlot。
 - **主机桌面细节**：首个进入主页后自动开启一次蓝牙；保留真实手柄名称；手柄映射设置保持打开不被关闭；桌面可直接选择启动模式；游戏内菜单改用手持端同款菜单的原生风格渲染。
 - **联机（LinkPlay）**：新增 `linkplay` / `linkplay-bridge` crate（V1 协议、锁步引擎、CoreHost、JSON-lines 桥），把房间/4P/2P 联机会话状态机与传输迁移到独立库；修复核心不匹配分类与满房拒绝、等待握手期间保持主机监听、握手提示、PC 联机测试中的 MD 失步误报 / gpSP 切换 / netpacket 可观测性等问题；新增 Windows 4P 自动化测试脚本与 PC 联机综合测试报告。

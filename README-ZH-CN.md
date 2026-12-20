@@ -46,7 +46,7 @@ linkSlot 是面向 Anbernic H700 系列掌机的 Game Boy 系前端，基于上�
   `linkSlot/Config/language.txt`，切换后立即生效。
 - **云同步**：WebDAV 或自建 `linksave-server`（可保存多个同步方式、单选生效）；按 ROM
   的 SHA-256 识别游戏，差量上传/下载、冲突保护、自动备份，游戏时长与成就也会合并到云端。
-- **双人 / FC 4 人联机**：GBA 支持 mGBA 电缆、gpSP / armGBA netpacket；FC 支持
+- **双人 / FC 4 人联机**：GBA 支持 mGBA 电缆、gpSP / arqGBA netpacket；FC 支持
   「一台主机两台手柄」式的单机双人，以及最多 4 人的 Four Score 房间；SFC / MD
   仍为单机双人。
 - **卡带传输**：两台掌机之间传卡带，可选「仅卡带 / 仅存档 / 卡带＋存档」。
@@ -68,7 +68,7 @@ linkSlot 是面向 Anbernic H700 系列掌机的 Game Boy 系前端，基于上�
 
 | 机种 | ROM 目录 | 扩展名 | 随包核心 | 可选核心 | 联机 |
 |---|---|---|---|---|---|
-| GBA | `Games/GBA/` | `.gba` | mGBA、gpSP | armGBA（LSP 扩展包） | 2 人：mGBA 电缆；gpSP 无线；armGBA 电缆/无线 |
+| GBA | `Games/GBA/` | `.gba` | mGBA、gpSP | arqGBA（LSP 扩展包） | 2 人：mGBA 电缆；gpSP 无线；arqGBA 电缆/无线 |
 | GB | `Games/GB/` | `.gb` `.gbc` | mGBA | — | mGBA 电缆（以游戏支持为准） |
 | GBC | `Games/GBC/` | `.gb` `.gbc` | mGBA | — | mGBA 电缆（以游戏支持为准） |
 | FC | `Games/FC/` | `.nes` | fceumm | Nestopia（LSP 扩展包） | 2–4 人：单机双人 / 4 人房间（Four Score；热点 / 同一 Wi-Fi） |
@@ -84,8 +84,8 @@ linkSlot 是面向 Anbernic H700 系列掌机的 Game Boy 系前端，基于上�
 - **SFC 的 X / Y 是正式按键**，不再作为连发键；FC / GB / GBC / GBA 的 X / Y
   仍可作连发 A / B（需在设置里开启连发）。
 - **随包核心固定为 5 个**：mGBA、gpSP、fceumm、snes9x、genesis_plus_gx。
-  Nestopia、supafaust、armGBA 不随版本包分发，需要扩展包或手动放入。
-- 核心文件放在 `System/linkSlot/cores/<核心 id>/<核心 id>_libretro.so`。
+  Nestopia、supafaust、arqGBA 不随版本包分发，需要扩展包或手动放入。
+- 核心文件放在 `System/linkSlot/cores/<核心 id>/<dylib>_libretro.so`；`dylib` 通常等于 id，`arqGBA` 为 `cores/arqgba/arq_gba_libretro.so`。
 
 ### 2.2 画面与缩放
 
@@ -130,7 +130,7 @@ H700 系列有三种**画幅**，前端按面板的宽高比**自动选画幅**�
 - GBA 装有三颗核心时：第 1 槽固定 mGBA，第 2 槽是可热插拔的插座，板下托盘
   放备用芯片；在托盘上按 A 会与第 2 槽对调；
 - GBC 是透明壳实拍风主卡 + 右侧橄榄绿独立副板：左侧主 QFP 是当前核心，右侧
-  两个 QFP 焊位显示已安装的可选待机核心。mGBA 为主时 armGBA 偏好上槽、gpSP
+  两个 QFP 焊位显示已安装的可选待机核心。mGBA 为主时 arqGBA 偏好上槽、gpSP
   偏好下槽；把任一待机芯片升为主核心后，原主核心（包括 mGBA）也可作为待机
   模块落在空闲焊位。←/→ 把白色圆角选框移到待机芯片，A 将其升为主核心；
   未安装的焊位保留干净的空焊盘；
@@ -144,12 +144,13 @@ H700 系列有三种**画幅**，前端按面板的宽高比**自动选画幅**�
 
 | 核心 | 机种 | 获取方式 | 说明 |
 |---|---|---|---|
-| armGBA | GBA | `linkslot-pack-armgba-*.lsp` | 第三颗 GBA 核心；netpacket 联机（电缆/无线） |
+| arqGBA | GBA | `linkslot-pack-arqgba-v2.5.0.lsp` | 第三颗 GBA 核心（v2.5，官方预编译核心）；netpacket 联机（电缆/无线） |
 | Nestopia | FC | `linkslot-pack-nestopia-*.lsp` | 高兼容 FC 核心，适合汉化/特殊 mapper 游戏 |
 | supafaust | SFC | 自行放入 `System/linkSlot/cores/supafaust/`，或安装 `linkslot-pack-supafaust-*.lsp` | 因许可证与 GLIBC 兼容性原因不随包分发 |
 
-- armGBA 的联机沿用 gpSP 的 carried 白名单；未验证游戏（例如马里奥赛车）会被拒绝，
-  请改用 mGBA 电缆联机。armGBA 的 netpacket 协议按构建匹配，**两端需同一构建**。
+- 旧 `armGBA` 扩展包请先卸载，再安装 `linkslot-pack-arqgba-v2.5.0.lsp`；旧 `selected_core.txt` 中的 `armgba` 会自动迁移为 `arqgba`，`.sav` 存档兼容，旧即时存档不保证兼容。
+- arqGBA 的联机沿用 gpSP 的 carried 白名单；未验证游戏（例如马里奥赛车）会被拒绝，
+  请改用 mGBA 电缆联机。arqGBA 的 netpacket 协议按构建匹配，**两端需同一构建**。
 - 只安装可信来源的核心：核心是原生代码，会以设备权限运行。
 
 ---
@@ -715,7 +716,7 @@ H700 系列有三种**画幅**，前端按面板的宽高比**自动选画幅**�
 |---|---|---|
 | GBA + mGBA | 电缆 | 只支持电缆，不会提供「无线」切换；遇到无线卡带（如《火红》《绿宝石》）按 **SELECT + M** 会先提示再按一次，确认后自动切到 gpSP 并从电池存档重启、重新打开联机菜单；未安装 gpSP 时提示先安装扩展包 |
 | GBA + gpSP | netpacket 无线 | 只接受白名单内已验证的卡带；不传主机进度；可选的跨版本联机见下 |
-| GBA + armGBA | netpacket 电缆/无线 | 沿用 gpSP 白名单；两端需同一构建；不传主机进度 |
+| GBA + arqGBA | netpacket 电缆/无线 | 沿用 gpSP 白名单；两端需同一构建；不传主机进度 |
 | GB / GBC + mGBA | 电缆 | 以核心与游戏支持为准 |
 | FC | 单机双人 / 4 人房间 | 2 人：一台主机两台手柄；4 人：主机 + 最多 3 台副机，Four Score 路径，主机 = 1P，副机 = 2–4P |
 | SFC / MD | 单机双人 | 一台主机两台手柄；主机 = 1P，副机 = 2P；可传主机进度与存档 |
@@ -733,8 +734,8 @@ H700 系列有三种**画幅**，前端按面板的宽高比**自动选画幅**�
   Four Score 路径；Famicom 4-player adapter 尚未接入。4 台设备开始前必须在
   同一张卡上；主机开局后换卡会保留联机监听，副机自动重连回房间，再按
   「A 跟随主机」进入新卡并重新开始。
-- gpSP / armGBA 的白名单来自 gpSP 的 carried 列表。马里奥赛车（`AMKE`）等电缆
-  游戏请用 mGBA 并在两端保持在 Cable；armGBA 的协议按构建匹配，两端需同一构建。
+- gpSP / arqGBA 的白名单来自 gpSP 的 carried 列表。马里奥赛车（`AMKE`）等电缆
+  游戏请用 mGBA 并在两端保持在 Cable；arqGBA 的协议按构建匹配，两端需同一构建。
 - **跨版本联机（实验性）**：GBA + gpSP 线缆下，两端可以是**不同 ROM**（例如红宝石
   ↔ 蓝宝石）。默认在第一次遇到新组合时由掌机弹窗询问（10 秒无操作 = 取消）；也可在
   Web 设置 → 网络 → 「跨版本联机」把策略设为「关闭 / 询问 / 自动」，并查看/修改每次
@@ -748,7 +749,7 @@ H700 系列有三种**画幅**，前端按面板的宽高比**自动选画幅**�
 2. 一台在游戏中按 **SELECT + M**（或菜单「联机」）选「创建联机」；
 3. 另一台选「加入联机」；
 4. 主机先等待，副机加入后建立连接；
-5. 主机可以把当前游戏与存档状态交给副机（gpSP / armGBA 不传进度，两端各自
+5. 主机可以把当前游戏与存档状态交给副机（gpSP / arqGBA 不传进度，两端各自
    进入游戏）。
 
 **FC 4 人房间**：
@@ -788,7 +789,7 @@ H700 系列有三种**画幅**，前端按面板的宽高比**自动选画幅**�
 - FC 4 人使用 Four Score 路径；Famicom 4-player adapter 尚未接入；
 - 不支持光枪等外设；SFC / MD 仍只有单机双人；
 - 不支持 `.fds`；
-- mGBA 不提供无线模式；gpSP / armGBA 不支持未验证卡带；
+- mGBA 不提供无线模式；gpSP / arqGBA 不支持未验证卡带；
 - 两端版本差异过大可能无法互通；建议双方使用同一版本。
 
 ---
@@ -1138,7 +1139,7 @@ lane 需要 LinkSave ≥ 0.0.6（`state-format`），旧引擎会退回私有 la
   一张新卡——配置读不到、缓存与设备号重新生成，云同步会直接报配置错误；
 - `--platform`：`GBA` / `GB` / `GBC` / `FC` / `SFC` / `MD` / `Arcade` / `NeoGeo`（大小写敏感）；
 - `--emulator`：核心 id（`mgba`、`gpsp`、`fceumm`、`snes9x`、`genesis_plus_gx`、
-  `nestopia`、`supafaust`、`armgba`、`fbneo`），必须与平台配对；
+  `nestopia`、`supafaust`、`arqgba`、`fbneo`），必须与平台配对；
 - `--game`：本地 `States/<平台>/<核心>/<游戏名>` 目录名；
 - `--rom`：显式指定 ROM；省略时在 `Games/<平台>/` 下递归查找唯一同名 ROM；
 - `--only`：`state` 或 `sav`，只处理指定单元；
@@ -1355,13 +1356,13 @@ Metroid Fusion = auto 6a3fa0 solid
 
 路径规则：
 
-- GBA：`Cheats/GBA/mgba/`、`Cheats/GBA/gpsp/`、`Cheats/GBA/armgba/`；
+- GBA：`Cheats/GBA/mgba/`、`Cheats/GBA/gpsp/`、`Cheats/GBA/arqgba/`；
 - GB / GBC：`Cheats/GB/mgba/`、`Cheats/GBC/mgba/`；
 - FC：`Cheats/FC/fceumm/`、`Cheats/FC/nestopia/`；
 - SFC：`Cheats/SFC/snes9x/`、`Cheats/SFC/supafaust/`；
 - MD：`Cheats/MD/genesis_plus_gx/`。
 
-核心没有自己的金手指目录时（例如 armGBA），会回退默认核心的目录。
+核心没有自己的金手指目录时（例如 arqGBA），会回退默认核心的目录。
 Web 里留空路径会恢复默认 `Cheats/<平台>/<核心>/<游戏名>.cht`；拒绝绝对路径、
 `..`、反斜杠、非 `.cht` 文件。
 
@@ -1700,9 +1701,9 @@ sh build/dist.sh host
 - **不支持 `.fds`**；FC 只接受 `.nes`。
 - **浏览器游玩只支持 GBA / GB / GBC / FC**；SFC / MD 只能上传/管理或在掌机上玩。
 - **SFC 的 supafaust 不随包**；默认核心是 snes9x。
-- **GBA 的 mGBA 只支持电缆联机**；gpSP / armGBA 使用 netpacket 且受白名单限制；
+- **GBA 的 mGBA 只支持电缆联机**；gpSP / arqGBA 使用 netpacket 且受白名单限制；
   马里奥赛车等电缆游戏请用 mGBA。
-- **gpSP / armGBA 不传主机进度**；两端需同一构建。
+- **gpSP / arqGBA 不传主机进度**；两端需同一构建。
 - **GB / GBC 联机**取决于核心与游戏支持。
 - **Web 无登录**，只适合家庭局域网；不要暴露到公网。
 - **同一时间只有一个 WebDAV 生效**。
@@ -1741,8 +1742,8 @@ sh build/dist.sh host
 **联机失败**
 
 - 确认双方机种、核心、ROM 内容一致；
-- GBA mGBA 只能电缆；gpSP/armGBA 只接受白名单游戏；
-- armGBA 两端需同一构建；
+- GBA mGBA 只能电缆；gpSP/arqGBA 只接受白名单游戏；
+- arqGBA 两端需同一构建；
 - FC/SFC/MD 未连 WiFi 时先连接；同一 Wi-Fi 模式需要同一路由器；
 - 热点频段两端必须相同；
 - 联机中不能开金手指、不能同步。
@@ -1923,7 +1924,7 @@ python3 build/pack_lsp.py \
 - 作者：`@bilibili 泡面loading`；代码贡献：`@Bilibili仲冬临沧的十一月`、
   `@bilibili CrazySix`。
 - 第三方核心与资源（mGBA、gpSP、fceumm、snes9x、Genesis Plus GX、rcheevos、
-  armGBA、字体、遮罩、脚本等）的许可证与 GPL 对应源码放在
+  arqGBA、字体、遮罩、脚本等）的许可证与 GPL 对应源码放在
   `System/linkSlot/licenses/`。
 - 本项目与 Anbernic 无关；ROM 与 BIOS 需自备并确保合法持有。
 - 作者声明本软件免费使用、禁止倒卖；如为付费购买请立即退款。

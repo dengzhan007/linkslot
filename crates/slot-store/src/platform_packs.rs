@@ -189,13 +189,18 @@ fn core_present(root: &Path, core: &str) -> bool {
     {
         return false;
     }
-    let dir = root.join(slot_model::layout::SYSTEM_CORES).join(core);
+    let parsed = crate::Core::parse(core);
+    let dir_name = parsed.map(|parsed| parsed.as_str()).unwrap_or(core);
+    let dylib = parsed.map(|parsed| parsed.spec().dylib).unwrap_or(core);
+    let dir = root
+        .join(slot_model::layout::SYSTEM_CORES)
+        .join(dir_name);
     [
         dir.join(format!(
-            "{core}_libretro.{}",
+            "{dylib}_libretro.{}",
             std::env::consts::DLL_EXTENSION
         )),
-        dir.join(format!("{core}_libretro.so")),
+        dir.join(format!("{dylib}_libretro.so")),
     ]
     .iter()
     .any(|file| {

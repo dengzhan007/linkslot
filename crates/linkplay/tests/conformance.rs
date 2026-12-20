@@ -93,7 +93,7 @@ fn core_ids_are_the_frozen_append_only_table() {
             (4, "genesis_plus_gx"),
             (5, "snes9x"),
             (6, "nestopia"),
-            (7, "armgba"),
+            (7, "arqgba"),
             (8, "fbneo"),
         ]
     );

@@ -10,7 +10,8 @@
 //!
 //! 支持三种 `kind`：
 //!
-//! - `core`：只允许写入 `System/linkSlot/cores/<id>/<id>_libretro.so`；
+//! - `core`：只允许写入 `System/linkSlot/cores/<id>/<dylib>_libretro.so`；
+//!   `<dylib>` 由核心表决定（多数与 id 相同，arqGBA 为 `arq_gba`）；
 //! - `achievements`：只允许写入 `linkSlot/Achievements/defs|badges/`；
 //! - `platform`（schema 2）：平台扩展包，写一个核心 `.so` + 该包的 DAT/资产，
 //!   以及街机运行所需的 BIOS/依赖文件（`BIOS/fbneo/...`），并把"已激活哪些
@@ -361,7 +362,12 @@ fn validate_platform_pack(meta: &PackMeta) -> Result<(), String> {
     if core_id.is_empty() || slot_model::core(core_id).is_none() {
         return Err(format!("未知的核心 id：{core_id}"));
     }
-    let expected_dylib = format!("{core_id}_libretro.so");
+    let expected_dylib = format!(
+        "{}_libretro.so",
+        slot_model::core(core_id)
+            .expect("core_id was validated above")
+            .dylib
+    );
     if core.dylib.trim() != expected_dylib {
         return Err(format!(
             "核心 {core_id} 的 dylib 必须是 {expected_dylib}：{}",
@@ -519,7 +525,10 @@ fn platform_file<'a>(
         let Some(id) = cores.iter().find(|declared| declared.eq_ignore_ascii_case(core)) else {
             return Err(format!("平台包不能写入未声明的核心目录：{path}"));
         };
-        let expected = format!("{id}_libretro.so");
+        let expected = match slot_model::core(id.trim()) {
+            Some(spec) => format!("{}_libretro.so", spec.dylib),
+            None => format!("{id}_libretro.so"),
+        };
         if segments[4] != expected {
             return Err(format!("核心文件名必须是 {expected}：{path}"));
         }
@@ -958,9 +967,24 @@ fn normalize_segments(raw: &str) -> Result<Vec<String>, String> {
     Ok(segments)
 }
 
-/// 核心扩展包只允许 `<id>_libretro.so` 落在 `System/linkSlot/cores/<id>/`。
+/// 核心扩展包的文件名前缀。
+///
+/// 已知核心用核心表里的 `dylib`；旧版已安装记录的 `armgba` 保留原名，
+/// 这样升级扩展包功能后旧记录仍然可以正常校验路径并卸载。
+fn core_pack_dylib(id: &str) -> Option<&'static str> {
+    if id == "armgba" {
+        return Some("armgba");
+    }
+    slot_model::core(id).map(|spec| spec.dylib)
+}
+
+/// 核心扩展包只允许 `<dylib>_libretro.so` 落在 `System/linkSlot/cores/<id>/`。
 fn core_target(id: &str, path: &str) -> Result<(), String> {
     let segments = normalize_segments(path)?;
+    let Some(dylib) = core_pack_dylib(id) else {
+        return Err(format!("未知的核心 id：{id}"));
+    };
+    let expected = format!("{dylib}_libretro.so");
     if segments.len() != 5
         || segments[0] != CORE_PREFIX[0]
         || segments[1] != CORE_PREFIX[1]
@@ -968,10 +992,9 @@ fn core_target(id: &str, path: &str) -> Result<(), String> {
         || segments[3] != id
     {
         return Err(format!(
-            "核心包只允许 System/linkSlot/cores/{id}/{id}_libretro.so：{path}"
+            "核心包只允许 System/linkSlot/cores/{id}/{expected}：{path}"
         ));
     }
-    let expected = format!("{id}_libretro.so");
     if segments[4] != expected {
         return Err(format!("文件名必须是 {expected}：{path}"));
     }
@@ -1191,6 +1214,7 @@ pub(crate) mod tests {
     }
 
     fn core_meta(id: &str, version: &str, data: &[u8]) -> serde_json::Value {
+        let dylib = if id == "arqgba" { "arq_gba" } else { id };
         json!({
             "schema": 1,
             "kind": "core",
@@ -1198,7 +1222,7 @@ pub(crate) mod tests {
             "name": "测试核心",
             "version": version,
             "files": [{
-                "path": format!("System/linkSlot/cores/{id}/{id}_libretro.so"),
+                "path": format!("System/linkSlot/cores/{id}/{dylib}_libretro.so"),
                 "size": data.len(),
                 "sha256": sha_hex(data),
             }],
@@ -1233,6 +1257,51 @@ pub(crate) mod tests {
         let listed = installed_packs(root.path());
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, "supafaust");
+    }
+
+    #[test]
+    fn installs_an_arqgba_core_pack_with_the_upstream_library_name() {
+        let root = tempfile::tempdir().unwrap();
+        let data = b"fake arqgba".as_slice();
+        let path = "System/linkSlot/cores/arqgba/arq_gba_libretro.so";
+        let meta = core_meta("arqgba", "2.5.0", data);
+        let zip = pack(&meta, &[(path, data)]);
+        let installed = install(root.path(), &zip).unwrap();
+        assert_eq!(installed.id, "arqgba");
+        assert_eq!(installed.version, "2.5.0");
+        assert!(root.path().join(path).is_file());
+        let removed = uninstall(root.path(), "arqgba").unwrap();
+        assert_eq!(removed.id, "arqgba");
+        assert!(!root.path().join(path).exists());
+
+        // 目录用核心 id、文件用 dylib：把旧名字当文件名会被拒装。
+        let bad = pack(
+            &core_meta("arqgba", "2.5.0", data),
+            &[(
+                "System/linkSlot/cores/arqgba/arqgba_libretro.so",
+                data,
+            )],
+        );
+        assert!(install(root.path(), &bad).is_err());
+    }
+
+    #[test]
+    fn legacy_armgba_core_record_still_validates_for_uninstall() {
+        assert!(core_target(
+            "armgba",
+            "System/linkSlot/cores/armgba/armgba_libretro.so"
+        )
+        .is_ok());
+        assert!(core_target(
+            "arqgba",
+            "System/linkSlot/cores/arqgba/arq_gba_libretro.so"
+        )
+        .is_ok());
+        assert!(core_target(
+            "arqgba",
+            "System/linkSlot/cores/arqgba/arqgba_libretro.so"
+        )
+        .is_err());
     }
 
     fn installed_packs(root: &Path) -> Vec<InstalledPack> {
@@ -2342,10 +2411,10 @@ pub(crate) mod tests {
     fn a_generated_lsp_pack_installs() {
         let root = tempfile::tempdir().unwrap();
         let mut checked = 0;
-        for (id, file) in [
-            ("supafaust", "linkslot-pack-supafaust-v1.0.0.lsp"),
-            ("nestopia", "linkslot-pack-nestopia-v1.0.0.lsp"),
-            ("armgba", "linkslot-pack-armgba-v1.0.0.lsp"),
+        for (id, file, version) in [
+            ("supafaust", "linkslot-pack-supafaust-v1.0.0.lsp", "1.0.0"),
+            ("nestopia", "linkslot-pack-nestopia-v1.0.0.lsp", "1.0.0"),
+            ("arqgba", "linkslot-pack-arqgba-v2.5.0.lsp", "2.5.0"),
         ] {
             let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../dist/packs")
@@ -2355,10 +2424,11 @@ pub(crate) mod tests {
             };
             let installed = install(root.path(), &bytes).unwrap();
             assert_eq!(installed.id, id);
-            assert_eq!(installed.version, "1.0.0");
+            assert_eq!(installed.version, version);
+            let dylib = if id == "arqgba" { "arq_gba" } else { id };
             assert!(root
                 .path()
-                .join(format!("System/linkSlot/cores/{id}/{id}_libretro.so"))
+                .join(format!("System/linkSlot/cores/{id}/{dylib}_libretro.so"))
                 .is_file());
             checked += 1;
         }
