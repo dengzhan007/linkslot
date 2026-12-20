@@ -5325,8 +5325,11 @@ impl App {
         }
     }
 
-    /// 进入柜子对应的主界面（A 键）。
-    fn enter_arcade(&mut self, platform: Platform) {
+    /// 把机台状态重置为一台全新的柜子（不读取目录、不重算板列表）。
+    ///
+    /// 掌机进柜（[`Self::enter_arcade`]）与主机启动（[`Self::enter_arcade_for_host`]）
+    /// 共用：上一局留下的快照、筛选弹窗、投币状态都不该带进来。
+    fn reset_arcade_screen(&mut self, platform: Platform) {
         let mut screen = crate::arcade::ArcadeScreen::new(platform);
         // FREE PLAY 存在 `Config/arcade.ini`；读不到就用默认（开）。
         if let Some(root) = self.root.clone() {
@@ -5342,8 +5345,42 @@ impl App {
         self.arcade_coins = 0;
         self.arcade_coin_down = false;
         self.phase = Phase::Arcade { screen };
+    }
+
+    fn enter_arcade(&mut self, platform: Platform) {
+        self.reset_arcade_screen(platform);
         self.reload_arcade_catalog(platform);
         self.refresh_arcade_boards();
+    }
+
+    /// 主机桌面直接启动街机/NeoGeo 时的进柜快路径。
+    ///
+    /// 主机启动只看「全部」机板、不需要筛选条，因此绝不能在启动请求里同步
+    /// 解析整张 DAT（那是几十毫秒起步的磁盘读 + JSON 解析，H700 上会拖成
+    /// 肉眼可见的卡顿，启动卡和进度条要等它做完才出得来）。已为同一平台
+    /// 进过柜且目录还在时直接复用它；否则只按库里的平台机板建列表，把
+    /// DAT 留给掌机界面按需加载。
+    fn enter_arcade_for_host(&mut self, platform: Platform) {
+        let reuse_catalog = matches!(
+            &self.phase,
+            Phase::Arcade { screen } if screen.platform == platform
+        ) && self
+            .arcade_catalog
+            .as_ref()
+            .is_some_and(|catalog| catalog.platform() == platform);
+        self.reset_arcade_screen(platform);
+        if reuse_catalog {
+            self.refresh_arcade_boards();
+        } else {
+            self.arcade_catalog = None;
+            self.arcade_systems.clear();
+            self.arcade_boards = self
+                .library
+                .iter()
+                .filter(|cart| cart.platform == platform)
+                .cloned()
+                .collect();
+        }
     }
 
     /// L1/R1：和书架一致——切到相邻机种，也就是先退出柜子、再按书架规则换架。
@@ -27439,7 +27476,7 @@ impl App {
         self.slot_letter = None;
         self.shelf_named = None;
         self.name_pending = true;
-        self.enter_arcade(platform);
+        self.enter_arcade_for_host(platform);
         let index = self
             .arcade_boards
             .iter()
@@ -35555,6 +35592,88 @@ mod hostmode_tests {
             assert!(app.cancel_host_launch());
             assert!(matches!(app.phase, Phase::Arcade { .. }));
         }
+    }
+
+    #[test]
+    fn host_arcade_launch_skips_dat_load_and_reuses_cached_catalog() {
+        for (platform, stem) in [(Platform::Arcade, "sf2"), (Platform::Neogeo, "mslug")] {
+            let dir = tempfile::tempdir().unwrap();
+            let board = Cart {
+                platform,
+                stem: stem.into(),
+                rom: PathBuf::from(format!("Games/{}/{stem}.zip", platform.dir_name())),
+                label: None,
+                title: stem.to_uppercase(),
+                code: String::new(),
+                shell: None,
+                model: Default::default(),
+                front: None,
+            };
+            let mut app = App::new(vec![board]);
+            app.root = Some(dir.path().to_path_buf());
+            app.hosted = vec![Platform::Arcade, Platform::Neogeo];
+            app.shelves = shelves_of(app.library.clone(), &app.state, &app.hosted);
+
+            // First host launch: no DAT read, the unfiltered board list comes
+            // straight from the library.
+            assert!(app.apply_host_action(HostAction {
+                kind: HostActionKind::Launch,
+                platform,
+                stem: stem.into(),
+                rom: String::new(),
+                clean: false,
+            }));
+            assert!(matches!(app.phase, Phase::Inserting { .. }));
+            assert!(
+                app.arcade_catalog.is_none(),
+                "{platform:?} host launch must not synchronously load the DAT"
+            );
+            assert!(app.arcade_systems.is_empty());
+            assert_eq!(app.arcade_boards.len(), 1);
+            assert_eq!(app.arcade_boards[0].stem, stem);
+            assert_eq!(app.arcade_coins, 1);
+
+            // Cancel lands on the cabinet; a second launch with a cached catalog
+            // reuses it instead of clearing/reloading it.
+            assert!(app.cancel_host_launch());
+            assert!(matches!(app.phase, Phase::Arcade { .. }));
+            app.arcade_catalog = Some(slot_store::arcade_dat::Catalog::empty(platform));
+            app.arcade_systems = vec!["CACHED-SYSTEM".into()];
+            assert!(app.apply_host_action(HostAction {
+                kind: HostActionKind::Launch,
+                platform,
+                stem: stem.into(),
+                rom: String::new(),
+                clean: true,
+            }));
+            assert!(matches!(&app.phase, Phase::Inserting { clean: true, cart, .. } if cart == stem));
+            assert!(app.arcade_catalog.is_some(), "cached catalog must be reused");
+            assert_eq!(app.arcade_systems, vec!["CACHED-SYSTEM"]);
+            assert_eq!(app.arcade_boards.len(), 1);
+            assert_eq!(app.arcade_boards[0].stem, stem);
+        }
+    }
+
+    #[test]
+    fn handheld_enter_arcade_still_loads_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new(vec![Cart {
+            platform: Platform::Arcade,
+            stem: "sf2".into(),
+            rom: PathBuf::from("Games/Arcade/sf2.zip"),
+            label: None,
+            title: "SF2".into(),
+            code: String::new(),
+            shell: None,
+            model: Default::default(),
+            front: None,
+        }]);
+        app.root = Some(dir.path().to_path_buf());
+        app.enter_arcade(Platform::Arcade);
+        assert!(
+            app.arcade_catalog.is_some(),
+            "handheld cabinet entry keeps loading the platform catalog"
+        );
     }
 }
 

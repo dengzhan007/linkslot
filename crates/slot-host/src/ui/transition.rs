@@ -29,6 +29,33 @@ pub const VIGNETTE_H: u32 = 360;
 pub const PULSE_PAD: f32 = 56.0;
 pub const PULSE_SIZE: u32 = (COVER_SIZE as u32) + (PULSE_PAD as u32) * 2;
 
+/// 启动卡淡入/飞入前奏的时长（秒）。主机启动的**第一帧**直接展示已经
+/// 就位的启动卡与加载进度条，不等待这段前奏，避免核心打开阻塞首帧；
+/// 之后的加载进度与最短展示时间都从首帧开始按这个时间轴延续。
+pub const ENTER_CARD_S: f32 = 0.36;
+
+/// 把「首帧已经展示后经过的秒数」换算成启动过渡绘制使用的
+/// 时间轴：首帧（`elapsed == 0`）直接落在卡片完全就位、进度条可见的
+/// [`ENTER_CARD_S`] 位置，后续帧继续从这个位置往前走。
+pub fn enter_frame_time(elapsed_since_present: f32) -> f32 {
+    ENTER_CARD_S + elapsed_since_present.max(0.0)
+}
+
+/// 启动卡是否已经至少展示了一个完整前奏时长，可以揭示游戏画面。
+pub fn enter_reveal_ready(elapsed_since_present: f32) -> bool {
+    elapsed_since_present >= ENTER_CARD_S
+}
+
+/// 启动卡上的加载进度：核心就绪后立即到 100%，否则从首帧的 8% 开始
+/// 随时间逼近 92%。
+pub fn enter_progress(t: f32, ready: bool) -> f32 {
+    if ready {
+        return 1.0;
+    }
+    let load_t = (t - ENTER_CARD_S).max(0.0);
+    (0.08 + 0.84 * (1.0 - (-load_t / 0.85).exp())).min(0.92)
+}
+
 const CARD_X: f32 = 644.0;
 const CARD_W: f32 = 540.0;
 const CARD_ACCENT_X: f32 = 644.0;
@@ -612,5 +639,29 @@ mod tests {
         assert_eq!(platform_watermark(HostPlatform::Gbc), "GBC");
         assert_eq!(platform_watermark(HostPlatform::Sfc), "SFC");
         assert_eq!(platform_watermark(HostPlatform::Md), "MD");
+    }
+
+    #[test]
+    fn first_enter_frame_already_shows_the_launch_card_and_progress() {
+        let first = enter_frame_time(0.0);
+        assert_eq!(first, ENTER_CARD_S);
+        // 首帧卡片已经淡入完成（card = smooth01((t - 0.10) / 0.26) = 1.0），
+        // 进度条不是 0，而是已经可见的起步值。
+        let card_x = (first - 0.10) / (ENTER_CARD_S - 0.10);
+        assert!((card_x - 1.0).abs() < 1e-6);
+        let p = enter_progress(first, false);
+        assert!((0.08..0.12).contains(&p), "first-frame progress was {p}");
+        assert!(enter_progress(first, true) == 1.0);
+    }
+
+    #[test]
+    fn enter_hold_and_progress_follow_the_first_presented_frame() {
+        assert!(!enter_reveal_ready(0.0));
+        assert!(!enter_reveal_ready(ENTER_CARD_S - 0.01));
+        assert!(enter_reveal_ready(ENTER_CARD_S));
+        assert!(enter_frame_time(0.25) > ENTER_CARD_S);
+        let early = enter_progress(enter_frame_time(0.0), false);
+        let later = enter_progress(enter_frame_time(0.5), false);
+        assert!(later > early, "loading progress must advance while loading");
     }
 }

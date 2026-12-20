@@ -36,8 +36,9 @@ use slot_host::state::{self, Paths};
 use slot_host::ui::render::{GridTileLayer, RenderContext};
 use slot_host::ui::shelf_anim;
 use slot_host::ui::transition::{
-    HostTransitionAssets, Layer, BAND_H, COVER_PAD, COVER_SIZE, LAUNCH_RECT, PROGRESS_W,
-    PULSE_PAD, PULSE_SIZE, SHEEN_H, SHEEN_W, SPINNER_SIZE,
+    enter_frame_time, enter_progress, enter_reveal_ready, HostTransitionAssets, Layer, BAND_H,
+    COVER_PAD, COVER_SIZE, ENTER_CARD_S, LAUNCH_RECT, PROGRESS_W, PULSE_PAD, PULSE_SIZE,
+    SHEEN_H, SHEEN_W, SPINNER_SIZE,
 };
 use slot_host::ui::library::{HostPlatform, ViewMode};
 use slot_host::ui::{Button, HostResolution, HostSession, SettingsPage};
@@ -58,7 +59,6 @@ const MARGIN: Duration = Duration::from_micros(1500);
 
 // Host-style game enter/exit animation beats (seconds).
 const ENTER_LIFT_S: f32 = 0.12;
-const ENTER_CARD_S: f32 = 0.36;
 const REVEAL_S: f32 = 0.22;
 const EXIT_RETURN_S: f32 = 0.52;
 const EXIT_CANCEL_S: f32 = 0.26;
@@ -1904,7 +1904,9 @@ struct GameState {
 
 #[derive(Debug, Clone, Copy)]
 enum GameAnim {
-    Entering { started: Instant },
+    /// 主机启动过渡。`primed` 为假表示还没画出第一帧：这一帧只画已经
+    /// 就位的启动卡/进度条，不推进核心，避免打开核心阻塞首帧。
+    Entering { started: Instant, primed: bool },
     Revealing { started: Instant },
     Playing,
     Exiting { started: Instant, cancel: bool },
@@ -2259,14 +2261,6 @@ fn push_cover_flight(
             1.0,
         );
     }
-}
-
-fn enter_progress(t: f32, ready: bool) -> f32 {
-    if ready {
-        return 1.0;
-    }
-    let load_t = (t - ENTER_CARD_S).max(0.0);
-    (0.08 + 0.84 * (1.0 - (-load_t / 0.85).exp())).min(0.92)
 }
 
 fn build_enter_draws(
@@ -3233,11 +3227,8 @@ let mut mode = if opts.ui == "testcard" {
                             .map(|ui| ui.selected_cover_rect())
                             .unwrap_or([64.0, 199.0, 304.0, 304.0]);
                         let shelf_tex = presenter.current_tex();
-                        let now = Instant::now();
                         g.started = false;
-                        g.began = now;
-                        g.pacer.reset();
-                        g.anim = GameAnim::Entering { started: now };
+                        g.anim = GameAnim::Playing;
                         g.last_clean_frame = None;
                         g.shelf_rect = shelf_rect;
                         g.shelf_tex = Some(shelf_tex);
@@ -3253,8 +3244,17 @@ let mut mode = if opts.ui == "testcard" {
                                     assets,
                                     game_size,
                                 ));
-                            } else {
-                                g.anim = GameAnim::Playing;
+                                // The launch transition clock starts only after all
+                                // blocking preparation (arcade cabinet setup, DAT/
+                                // action work, texture upload) has finished, so the
+                                // first presented frame is always t = 0 of the card.
+                                let now = Instant::now();
+                                g.began = now;
+                                g.pacer.reset();
+                                g.anim = GameAnim::Entering {
+                                    started: now,
+                                    primed: false,
+                                };
                             }
                             mode = Mode::Game;
                             sync_game_cpu(&mut g.frontend, &mut game_cpu_mode);
@@ -3711,83 +3711,109 @@ let mut mode = if opts.ui == "testcard" {
                     continue;
                 };
                 match g.anim {
-                    GameAnim::Entering { started } => {
+                    GameAnim::Entering { started, primed } => {
                         if g.tex.is_none() {
                             g.anim = GameAnim::Playing;
                             continue 'outer;
                         }
+                        // First presented frame: draw the already-settled launch
+                        // card + loading bar immediately, and defer advance() (which
+                        // synchronously opens the core) to the next frame so a slow
+                        // dlopen/resume read can never block the first paint.
+                        let first_frame = !primed;
+                        let started = if first_frame {
+                            let now = Instant::now();
+                            g.anim = GameAnim::Entering {
+                                started: now,
+                                primed: true,
+                            };
+                            now
+                        } else {
+                            started
+                        };
                         g.pacer.wait();
                         let began = Instant::now();
-                        let inserting_now = matches!(
-                            g.frontend.app().phase(),
-                            slot::app::Phase::Inserting { .. }
-                        );
-                        let mut cancel_pressed = false;
-                        if inserting_now {
-                            let mut wrap = HostInput {
-                                inner: &mut input,
-                                cancel_b: false,
-                            };
-                            g.frontend.advance(&mut wrap);
-                            cancel_pressed = wrap.cancel_b;
-                        } else {
-                            g.frontend.advance(&mut EmptyInput);
-                        }
-                        sync_game_cpu(&mut g.frontend, &mut game_cpu_mode);
-
                         enum EnterStep {
                             Draw { elapsed: f32, ready: bool },
                             BeginExit,
                             Reveal,
                         }
-                        let step = match g.frontend.app().phase() {
-                            slot::app::Phase::Inserting { .. } => {
-                                if cancel_pressed && g.frontend.cancel_host_launch() {
-                                    eprintln!("slot: host game: launch cancelled by B");
-                                    EnterStep::BeginExit
-                                } else {
-                                    let _ = g.frontend.step_emulator(g.pacer.period, STEP_TIMEOUT);
-                                    EnterStep::Draw {
-                                        elapsed: started.elapsed().as_secs_f32(),
-                                        ready: false,
-                                    }
-                                }
+                        let step = if first_frame {
+                            EnterStep::Draw {
+                                elapsed: enter_frame_time(0.0),
+                                ready: false,
                             }
-                            slot::app::Phase::Playing { .. } => {
-                                if !g.started {
-                                    g.started = true;
-                                    eprintln!("slot: host game: started on HDMI display");
-                                }
-                                let need_frame =
-                                    g.tex.as_ref().is_some_and(|tex| tex.game.is_none());
-                                if need_frame {
-                                    // Compose one playable frame off-screen and keep it as
-                                    // the reveal snapshot; do not blit to the TV yet.
-                                    g.compositor.fit(window);
-                                    g.frontend.compose(&mut g.compositor);
-                                    let frame = g.compositor.read_frame();
-                                    let size = canvas_size(Canvas::WIDE, window);
-                                    if let Some(tex) = g.tex.as_mut() {
-                                        if frame.len() >= (size.0 * size.1 * 4) as usize {
-                                            tex.game_size = size;
-                                            tex.game = Some(presenter.upload_rgba(
-                                                size.0, size.1, &frame,
-                                            ));
+                        } else {
+                            let inserting_now = matches!(
+                                g.frontend.app().phase(),
+                                slot::app::Phase::Inserting { .. }
+                            );
+                            let mut cancel_pressed = false;
+                            if inserting_now {
+                                let mut wrap = HostInput {
+                                    inner: &mut input,
+                                    cancel_b: false,
+                                };
+                                g.frontend.advance(&mut wrap);
+                                cancel_pressed = wrap.cancel_b;
+                            } else {
+                                g.frontend.advance(&mut EmptyInput);
+                            }
+                            sync_game_cpu(&mut g.frontend, &mut game_cpu_mode);
+
+                            match g.frontend.app().phase() {
+                                slot::app::Phase::Inserting { .. } => {
+                                    if cancel_pressed && g.frontend.cancel_host_launch() {
+                                        eprintln!("slot: host game: launch cancelled by B");
+                                        EnterStep::BeginExit
+                                    } else {
+                                        let _ =
+                                            g.frontend.step_emulator(g.pacer.period, STEP_TIMEOUT);
+                                        EnterStep::Draw {
+                                            elapsed: enter_frame_time(
+                                                started.elapsed().as_secs_f32(),
+                                            ),
+                                            ready: false,
                                         }
                                     }
                                 }
-                                let elapsed = started.elapsed().as_secs_f32();
-                                if elapsed >= ENTER_CARD_S {
-                                    EnterStep::Reveal
-                                } else {
-                                    let _ = g.frontend.step_emulator(g.pacer.period, STEP_TIMEOUT);
-                                    EnterStep::Draw {
-                                        elapsed,
-                                        ready: true,
+                                slot::app::Phase::Playing { .. } => {
+                                    if !g.started {
+                                        g.started = true;
+                                        eprintln!("slot: host game: started on HDMI display");
+                                    }
+                                    let need_frame =
+                                        g.tex.as_ref().is_some_and(|tex| tex.game.is_none());
+                                    if need_frame {
+                                        // Compose one playable frame off-screen and keep it as
+                                        // the reveal snapshot; do not blit to the TV yet.
+                                        g.compositor.fit(window);
+                                        g.frontend.compose(&mut g.compositor);
+                                        let frame = g.compositor.read_frame();
+                                        let size = canvas_size(Canvas::WIDE, window);
+                                        if let Some(tex) = g.tex.as_mut() {
+                                            if frame.len() >= (size.0 * size.1 * 4) as usize {
+                                                tex.game_size = size;
+                                                tex.game = Some(presenter.upload_rgba(
+                                                    size.0, size.1, &frame,
+                                                ));
+                                            }
+                                        }
+                                    }
+                                    let elapsed = started.elapsed().as_secs_f32();
+                                    if enter_reveal_ready(elapsed) {
+                                        EnterStep::Reveal
+                                    } else {
+                                        let _ =
+                                            g.frontend.step_emulator(g.pacer.period, STEP_TIMEOUT);
+                                        EnterStep::Draw {
+                                            elapsed: enter_frame_time(elapsed),
+                                            ready: true,
+                                        }
                                     }
                                 }
+                                _ => EnterStep::BeginExit,
                             }
-                            _ => EnterStep::BeginExit,
                         };
                         match step {
                             EnterStep::Reveal => {
