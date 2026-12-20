@@ -80,10 +80,7 @@ fn open_at(a: &mut App, row: QuickRow) {
     assert_eq!(a.quick_menu(), Some(row), "the bar never reached {row:?}");
 }
 
-/// 设置 → 按键与手柄 → 手柄管理 → 内置手柄 → 按键映射.
-///
-/// The mapping rows no longer hang directly off `按键与手柄`; they are one
-/// controller selection deeper now.
+/// 设置 → 按键与手柄 → 内置手柄按键映射 (directly opens the platform list).
 fn open_builtin_mapping(a: &mut App, row: QuickRow) {
     while a.quick_menu().is_some() {
         a.apply(Action::GbaDown(Btn::B));
@@ -93,8 +90,7 @@ fn open_builtin_mapping(a: &mut App, row: QuickRow) {
         press(a, Btn::Down);
     }
     press(a, Btn::A); // enter 按键与手柄
-    press(a, Btn::A); // open 手柄管理
-    press(a, Btn::A); // built-in controller -> platform list
+    press(a, Btn::A); // 内置手柄按键映射 -> platform list
     if QuickRow::CONTROL_PLATFORMS.contains(&row) {
         for _ in 0..row.position() {
             press(a, Btn::Down);
@@ -110,24 +106,18 @@ fn open_builtin_mapping(a: &mut App, row: QuickRow) {
 }
 
 #[test]
-fn the_theme_row_opens_a_list_and_applies_the_chosen_preset() {
+fn the_screen_page_no_longer_shows_a_theme_row() {
     let (_d, mut a, _) = on_carousel();
-    open_at(&mut a, QuickRow::Theme);
-    assert_eq!(a.quick_menu(), Some(QuickRow::Theme));
-
+    open_at(&mut a, QuickRow::Screen);
     press(&mut a, Btn::A);
-    assert_eq!(a.quick_menu(), Some(QuickRow::ThemeWarm));
-    assert_eq!(
-        a.quick_value(QuickRow::ThemeWarm),
-        Some(QuickValue::ThemeCurrent)
-    );
-    press(&mut a, Btn::B);
-    assert_eq!(a.quick_menu(), Some(QuickRow::Theme));
-    // 主题 now lives under 画面, so backing out lands on that page.
-    press(&mut a, Btn::B);
-    assert_eq!(a.quick_menu(), Some(QuickRow::Screen));
-    press(&mut a, Btn::B);
-    assert_eq!(a.quick_menu(), None);
+    assert_eq!(a.quick_menu(), Some(QuickRow::DisplayPanel));
+    // 画面 now holds 屏幕与亮度 / 画面效果 / 遮罩 (+ 竖屏方向 only with an
+    // arcade pack).  The old 主题 row must not come back.
+    for _ in 0..6 {
+        assert_ne!(a.quick_menu(), Some(QuickRow::Theme));
+        press(&mut a, Btn::Down);
+    }
+    assert_eq!(a.quick_menu(), Some(QuickRow::DisplayPanel));
 }
 
 #[test]
@@ -234,9 +224,13 @@ fn the_hotspot_band_page_writes_the_compatible_choice() {
     let (d, mut a, _) = on_carousel();
     open_at(&mut a, QuickRow::Network);
     press(&mut a, Btn::A);
-    for _ in 0..6 {
+    for _ in 0..5 {
         press(&mut a, Btn::Down);
     }
+    assert_eq!(a.quick_menu(), Some(QuickRow::LinkTransfer));
+    press(&mut a, Btn::A);
+    assert_eq!(a.quick_menu(), Some(QuickRow::CartTransfer));
+    press(&mut a, Btn::Down);
     assert_eq!(a.quick_menu(), Some(QuickRow::HotspotBand));
     press(&mut a, Btn::A);
     let (title, _, _) = a.utility_text().expect("band panel did not open");
@@ -489,6 +483,10 @@ fn the_save_page_returns_to_the_game_page() {
     open_at(&mut a, QuickRow::SaveGbc);
     // A fresh card has no switch of its own: it follows the default.
     assert_eq!(a.quick_value(QuickRow::SaveGbc), Some(QuickValue::Follow));
+    press(&mut a, Btn::B);
+    assert_eq!(a.quick_menu(), Some(QuickRow::SavePlatformGbc));
+    press(&mut a, Btn::B);
+    assert_eq!(a.quick_menu(), Some(QuickRow::SavePlatforms));
     press(&mut a, Btn::B);
     assert_eq!(a.quick_menu(), Some(QuickRow::SaveSettings));
     press(&mut a, Btn::B);
@@ -941,10 +939,41 @@ fn cancelling_the_confirm_panel_keeps_the_old_binding() {
     }
 }
 
+/// 竖屏方向 only shows on 画面 once an arcade pack is installed.
+fn install_arcade_pack(root: &std::path::Path) {
+    let write = |rel: &str, bytes: &[u8]| {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    };
+    write("System/linkSlot/cores/fbneo/fbneo_libretro.so", b"\x7fELF fake fbneo");
+    write(
+        "linkSlot/Config/packs/installed.json",
+        br#"[{"id":"arcade-neogeo","kind":"platform","name":"Arcade","version":"1.0.0",
+             "installed_at":1700000000,"platforms":["arcade"],"cores":["fbneo"],"files":[]}]"#,
+    );
+}
+
 /// 竖屏方向: Left/Right (and A) toggle the TATE turn and it is saved.
 #[test]
 fn the_portrait_turn_row_toggles_and_persists() {
-    let (d, mut a, _) = on_carousel();
+    let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
+    install_arcade_pack(d.path());
+    write_slot_state(
+        d.path(),
+        &SlotState {
+            clock_set: true,
+            shelf: Some("gba".into()),
+            ..SlotState::default()
+        },
+    )
+    .unwrap();
+    let (mut a, _) = app_booting_at(d.path(), CLOCK_IS_SET);
+    assert!(
+        matches!(a.phase(), Phase::Shelf),
+        "pinned GBA shelf did not open: {:?}",
+        a.phase()
+    );
     open_at(&mut a, QuickRow::TateFlip);
     assert_eq!(a.quick_value(QuickRow::TateFlip), Some(QuickValue::TateCw));
     press(&mut a, Btn::Right);
@@ -959,6 +988,31 @@ fn the_portrait_turn_row_toggles_and_persists() {
     press(&mut a, Btn::A);
     assert_eq!(a.quick_value(QuickRow::TateFlip), Some(QuickValue::TateCw));
     assert!(!a.tate_flip());
+}
+
+/// Without an arcade pack the row is hidden and skipped by both arrows.
+#[test]
+fn the_portrait_turn_row_hides_without_an_arcade_pack() {
+    let (_d, mut a, _) = on_carousel();
+    open_at(&mut a, QuickRow::Screen);
+    press(&mut a, Btn::A);
+    assert_eq!(a.quick_menu(), Some(QuickRow::DisplayPanel));
+    press(&mut a, Btn::Down);
+    assert_eq!(a.quick_menu(), Some(QuickRow::DisplayEffects));
+    press(&mut a, Btn::Down);
+    assert_eq!(a.quick_menu(), Some(QuickRow::Masks));
+    press(&mut a, Btn::Down);
+    assert_eq!(
+        a.quick_menu(),
+        Some(QuickRow::DisplayPanel),
+        "竖屏方向 must be skipped without an arcade pack"
+    );
+    press(&mut a, Btn::Up);
+    assert_eq!(
+        a.quick_menu(),
+        Some(QuickRow::Masks),
+        "Up must skip 竖屏方向 too"
+    );
 }
 
 #[test]
@@ -995,7 +1049,7 @@ fn recents_visibility_and_favorite_toggle_are_persisted() {
 
     press(&mut a, Btn::B);
     press(&mut a, Btn::B);
-    press(&mut a, Btn::B);
+    assert!(matches!(a.phase(), Phase::Shelf), "{:?}", a.phase());
     assert!(!read_slot_state(d.path()).favorites.iter().any(|f| f.stem == a.selected_stem().unwrap()));
     a.apply(Action::FfStart);
     let starred = read_slot_state(d.path());
@@ -1340,6 +1394,17 @@ fn fake_faces(a: &mut App) {
             (id(817), 160, 40),
             (id(818), 160, 40),
             (id(819), 160, 40),
+            (id(840), 160, 40),
+            (id(841), 160, 40),
+            (id(842), 160, 40),
+            (id(843), 160, 40),
+            (id(844), 160, 40),
+            (id(845), 160, 40),
+            (id(846), 160, 40),
+            (id(847), 160, 40),
+            (id(848), 160, 40),
+            (id(849), 160, 40),
+            (id(850), 160, 40),
         ],
         page_metas: std::array::from_fn(|i| (id(820 + i), 90, 20)),
         numbers: (0..7).map(|i| (id(830 + i), 18, 20)).collect(),
@@ -1457,6 +1522,8 @@ fn mod_settings_lists_and_toggles_installed_mods() {
     press(&mut a, Btn::B);
     assert!(a.mods_ui.is_none());
     assert_eq!(a.quick_menu(), Some(QuickRow::Mods));
+    press(&mut a, Btn::B);
+    assert_eq!(a.quick_menu(), Some(QuickRow::Maintenance));
     press(&mut a, Btn::B);
     assert_eq!(a.quick_menu(), Some(QuickRow::SystemSettings));
     press(&mut a, Btn::B);
@@ -1682,8 +1749,7 @@ fn the_network_page_has_sync_content_as_its_fifth_row() {
         QuickRow::Web,
         QuickRow::SyncStorage,
         QuickRow::SyncContent,
-        QuickRow::CartTransfer,
-        QuickRow::HotspotBand,
+        QuickRow::LinkTransfer,
     ] {
         press(&mut a, Btn::Down);
         assert_eq!(a.quick_menu(), Some(expected));
@@ -1692,9 +1758,17 @@ fn the_network_page_has_sync_content_as_its_fifth_row() {
     assert_eq!(
         a.quick_menu(),
         Some(QuickRow::Wifi),
-        "the seven network rows should wrap"
+        "the six network rows should wrap"
     );
-    // The main menu has seven rows; 手柄 was appended after 系统.
+    // 联机与传输 sits one level below 网络 and holds 卡带传输模式 + 热点频段.
+    press(&mut a, Btn::Up);
+    assert_eq!(a.quick_menu(), Some(QuickRow::LinkTransfer));
+    press(&mut a, Btn::A);
+    assert_eq!(a.quick_menu(), Some(QuickRow::CartTransfer));
+    press(&mut a, Btn::Down);
+    assert_eq!(a.quick_menu(), Some(QuickRow::HotspotBand));
+    press(&mut a, Btn::B);
+    assert_eq!(a.quick_menu(), Some(QuickRow::LinkTransfer));
     press(&mut a, Btn::B);
     assert_eq!(a.quick_menu(), Some(QuickRow::Network));
     press(&mut a, Btn::B);
@@ -2225,7 +2299,8 @@ fn cpu_perf_x_resets_current_platform_and_y_resets_all() {
         a.apply(Action::GbaDown(Btn::Down));
     }
     a.apply(Action::GbaDown(Btn::A)); // open SystemSettings
-    for _ in 0..3 {
+    // DateTime, Language, HostMode, PowerManage, then CpuPerfAuto.
+    for _ in 0..4 {
         a.apply(Action::GbaDown(Btn::Down));
     }
     a.apply(Action::GbaDown(Btn::A)); // open CpuPerfGba

@@ -320,16 +320,10 @@ pub fn about_face(f: &AboutFields, lang: Language) -> UndoFace {
         170.0,
         426.0,
         340.0,
-        &[
-            (
-                crate::plate::HintCap::Key("A"),
-                slot_i18n::t(lang, "device.quick.about.key_short"),
-            ),
-            (
-                crate::plate::HintCap::Key("长按 A"),
-                slot_i18n::t(lang, "device.quick.about.key_long"),
-            ),
-        ],
+        &[(
+            crate::plate::HintCap::Key("A"),
+            slot_i18n::t(lang, "device.quick.about.key_short"),
+        )],
     );
 
     centred_page(face)

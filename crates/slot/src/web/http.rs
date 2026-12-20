@@ -5,8 +5,11 @@
 //! `Content-Length` bodies, and a hard cap on header/body sizes.
 
 use std::collections::HashMap;
+use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::web::util;
 
@@ -17,6 +20,12 @@ pub const MAX_HEADER_BYTES: usize = 16 * 1024;
 pub const DEFAULT_BODY_BYTES: usize = 32 * 1024 * 1024;
 /// Absolute in-memory request-body ceiling, regardless of the user setting.
 pub const MAX_BODY_BYTES: usize = 256 * 1024 * 1024;
+/// Largest upgrade package accepted by the dedicated spool-to-disk route.
+///
+/// Only `POST /api/upgrade` uses this ceiling. Its body is streamed to a
+/// temporary card file instead of being held in RAM; every other whole-body
+/// request still stops at [`MAX_BODY_BYTES`].
+pub const MAX_SPOOL_BYTES: usize = 512 * 1024 * 1024;
 /// 扩展包安装所需的最小请求体上限。
 ///
 /// FBNeo 的 aarch64 `.so` 是 79.6 MiB，加上 DAT/资产后 `.lsp` 也有 80 MB 级，
@@ -58,6 +67,17 @@ pub struct Request {
     /// Header names are stored lower-case.
     pub headers: HashMap<String, String>,
     pub body: Vec<u8>,
+    /// Large upgrade uploads are already on disk; normal requests keep their
+    /// body in memory and leave this `None`.
+    pub(crate) body_file: Option<PathBuf>,
+}
+
+impl Drop for Request {
+    fn drop(&mut self) {
+        if let Some(path) = self.body_file.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 impl Request {
@@ -126,14 +146,50 @@ pub fn read_request<R: Read>(reader: &mut R) -> Result<Request, HttpError> {
     read_request_with_limit(reader, DEFAULT_BODY_BYTES)
 }
 
-/// Parse one request from `reader` (a `TcpStream` in production, a cursor in
-/// unit tests).  `limit` is the configurable upload cap; it is clamped to the
-/// process safety ceiling.  The caller is responsible for socket timeouts.
+/// Parse one complete in-memory request. Kept for unit tests and small-body
+/// callers; production uses [`read_request_with_spool`].
+#[cfg(test)]
 pub fn read_request_with_limit<R: Read>(
     reader: &mut R,
     limit: usize,
 ) -> Result<Request, HttpError> {
-    let limit = limit.clamp(1024 * 1024, MAX_BODY_BYTES);
+    read_request_inner(reader, limit, None)
+}
+
+struct SpoolPlan<'a> {
+    route: &'a str,
+    limit: usize,
+    dir: &'a Path,
+}
+
+/// Parse a request, streaming `POST spool_route` bodies (up to
+/// `spool_limit`, capped at [`MAX_SPOOL_BYTES`]) into a temporary file below
+/// `spool_dir`. The file is owned by the returned [`Request`] and removed on
+/// drop. All other routes keep the in-memory [`MAX_BODY_BYTES`] ceiling.
+pub fn read_request_with_spool<R: Read>(
+    reader: &mut R,
+    memory_limit: usize,
+    spool_limit: usize,
+    spool_route: &str,
+    spool_dir: &Path,
+) -> Result<Request, HttpError> {
+    read_request_inner(
+        reader,
+        memory_limit,
+        Some(SpoolPlan {
+            route: spool_route,
+            limit: spool_limit,
+            dir: spool_dir,
+        }),
+    )
+}
+
+fn read_request_inner<R: Read>(
+    reader: &mut R,
+    memory_limit: usize,
+    spool: Option<SpoolPlan<'_>>,
+) -> Result<Request, HttpError> {
+    let memory_limit = memory_limit.clamp(1024 * 1024, MAX_BODY_BYTES);
     let mut buffer: Vec<u8> = Vec::with_capacity(2048);
     let header_end = loop {
         if let Some(position) = find_header_end(&buffer) {
@@ -211,6 +267,12 @@ pub fn read_request_with_limit<R: Read>(
     };
     let path = crate::web::paths::percent_decode(raw_path)
         .map_err(|_| HttpError::new(400, "请求路径编码不合法"))?;
+    let method = Method::parse(method);
+    let spool = spool.filter(|plan| method == Method::Post && path == plan.route);
+    let limit = match &spool {
+        Some(plan) => plan.limit.clamp(1024 * 1024, MAX_SPOOL_BYTES),
+        None => memory_limit,
+    };
 
     let content_length = match headers.get("content-length") {
         Some(value) => value
@@ -227,11 +289,53 @@ pub fn read_request_with_limit<R: Read>(
         return Err(HttpError::new(400, "不支持 Transfer-Encoding"));
     }
 
-    let mut body = Vec::with_capacity(content_length.min(1024 * 1024));
     let take = trailing.len().min(content_length);
-    body.extend_from_slice(&trailing[..take]);
     let mut remaining = content_length - take;
     let mut chunk = [0u8; 8192];
+    if let Some(plan) = spool {
+        std::fs::create_dir_all(plan.dir)
+            .map_err(|error| HttpError::new(500, format!("创建升级包临时目录失败：{error}")))?;
+        let spool_path = unique_spool_path(plan.dir);
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&spool_path)
+            .map_err(|error| HttpError::new(500, format!("创建升级包临时文件失败：{error}")))?;
+        let write_result = (|| -> Result<(), HttpError> {
+            file.write_all(&trailing[..take])
+                .map_err(|error| HttpError::new(500, format!("写入升级包临时文件失败：{error}")))?;
+            while remaining > 0 {
+                let want = remaining.min(chunk.len());
+                let read = reader
+                    .read(&mut chunk[..want])
+                    .map_err(|_| HttpError::new(400, "读取升级包上传失败"))?;
+                if read == 0 {
+                    return Err(HttpError::new(400, "升级包上传不完整"));
+                }
+                file.write_all(&chunk[..read]).map_err(|error| {
+                    HttpError::new(500, format!("写入升级包临时文件失败：{error}"))
+                })?;
+                remaining -= read;
+            }
+            file.flush()
+                .map_err(|error| HttpError::new(500, format!("写入升级包临时文件失败：{error}")))
+        })();
+        drop(file);
+        if let Err(error) = write_result {
+            let _ = std::fs::remove_file(&spool_path);
+            return Err(error);
+        }
+        return Ok(Request {
+            method,
+            path,
+            query: query.to_string(),
+            headers,
+            body: Vec::new(),
+            body_file: Some(spool_path),
+        });
+    }
+    let mut body = Vec::with_capacity(content_length.min(1024 * 1024));
+    body.extend_from_slice(&trailing[..take]);
     while remaining > 0 {
         let want = remaining.min(chunk.len());
         let read = reader
@@ -245,12 +349,27 @@ pub fn read_request_with_limit<R: Read>(
     }
 
     Ok(Request {
-        method: Method::parse(method),
+        method,
         path,
         query: query.to_string(),
         headers,
         body,
+        body_file: None,
     })
+}
+
+static SPOOL_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn unique_spool_path(dir: &Path) -> PathBuf {
+    let seq = SPOOL_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+    dir.join(format!(
+        ".upgrade-upload-{}-{nanos}-{seq}.part",
+        std::process::id()
+    ))
 }
 
 fn request_too_long() -> &'static str {
@@ -415,6 +534,104 @@ mod tests {
         let raw = format!("PUT /api/file HTTP/1.1\r\nContent-Length: {}\r\n\r\n", MAX_BODY_BYTES + 1);
         let err = parse(&raw).unwrap_err();
         assert_eq!(err.status, 413);
+    }
+
+    #[test]
+    fn only_the_upgrade_route_accepts_a_spooled_body_above_the_memory_ceiling() {
+        let dir = tempfile::tempdir().unwrap();
+        let over = format!(
+            "POST /api/upgrade HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
+            MAX_SPOOL_BYTES + 1
+        );
+        let err = read_request_with_spool(
+            &mut Cursor::new(over.into_bytes()),
+            MAX_BODY_BYTES,
+            MAX_SPOOL_BYTES,
+            "/api/upgrade",
+            dir.path(),
+        )
+        .unwrap_err();
+        assert_eq!(err.status, 413);
+        assert!(err.message.contains("512MB"), "{}", err.message);
+
+        // Exactly 512 MiB passes the size gate; this empty reader then fails
+        // as an incomplete body (400), not as oversized (413).
+        let at_cap =
+            format!("POST /api/upgrade HTTP/1.1\r\nContent-Length: {MAX_SPOOL_BYTES}\r\n\r\n");
+        let err = read_request_with_spool(
+            &mut Cursor::new(at_cap.into_bytes()),
+            MAX_BODY_BYTES,
+            MAX_SPOOL_BYTES,
+            "/api/upgrade",
+            dir.path(),
+        )
+        .unwrap_err();
+        assert_eq!(err.status, 400, "{}", err.message);
+
+        // The very same Content-Length on another route still hits the
+        // ordinary 256 MiB in-memory limit.
+        let other = format!("PUT /api/file HTTP/1.1\r\nContent-Length: {MAX_SPOOL_BYTES}\r\n\r\n");
+        let err = read_request_with_spool(
+            &mut Cursor::new(other.into_bytes()),
+            MAX_BODY_BYTES,
+            MAX_SPOOL_BYTES,
+            "/api/upgrade",
+            dir.path(),
+        )
+        .unwrap_err();
+        assert_eq!(err.status, 413, "{}", err.message);
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            0,
+            "rejected/incomplete requests must not leave spool files"
+        );
+    }
+
+    #[test]
+    fn an_upgrade_body_is_streamed_to_disk_and_owned_by_the_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let payload: Vec<u8> = (0..(2 * 1024 * 1024 + 37))
+            .map(|index| (index % 251) as u8)
+            .collect();
+        let mut raw = format!(
+            "POST /api/upgrade HTTP/1.1\r\nX-Slot-Web: 1\r\nContent-Length: {}\r\n\r\n",
+            payload.len()
+        )
+        .into_bytes();
+        raw.extend_from_slice(&payload);
+        let request = read_request_with_spool(
+            &mut Cursor::new(raw),
+            32 * 1024 * 1024,
+            MAX_SPOOL_BYTES,
+            "/api/upgrade",
+            dir.path(),
+        )
+        .unwrap();
+        assert!(
+            request.body.is_empty(),
+            "the 2 MiB body must not be copied into RAM"
+        );
+        let spool = request.body_file.clone().expect("spooled request path");
+        assert_eq!(spool.parent(), Some(dir.path()));
+        assert_eq!(std::fs::read(&spool).unwrap(), payload);
+        assert_eq!(request.path, "/api/upgrade");
+        drop(request);
+        assert!(
+            !spool.exists(),
+            "dropping Request removes the temporary upload"
+        );
+
+        let truncated = "POST /api/upgrade HTTP/1.1\r\nContent-Length: 100\r\n\r\nshort";
+        let err = read_request_with_spool(
+            &mut Cursor::new(truncated.as_bytes().to_vec()),
+            MAX_BODY_BYTES,
+            MAX_SPOOL_BYTES,
+            "/api/upgrade",
+            dir.path(),
+        )
+        .unwrap_err();
+        assert_eq!(err.status, 400);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     #[test]

@@ -11,8 +11,11 @@ mod stub;
 pub mod switch_sfx;
 pub mod volume;
 
-pub use alsa::AlsaSink;
-pub use bgm::{unpack_rhythm_sample, scan_bgm_dir, scan_bgm_tracks_for_platform, BgmDesired, BgmPlayer};
+pub use alsa::{AlsaSink, HDMI_ENV};
+pub use bgm::{
+    is_supported_audio, probe_bgm_file, scan_bgm_dir, scan_bgm_tracks_for_platform,
+    unpack_rhythm_sample, BgmDesired, BgmPlayer,
+};
 #[cfg(feature = "host")]
 pub use host::HostAudio;
 pub use pacer::Pacer;

@@ -274,6 +274,9 @@ fi
 run cp "$BUILD/release/slot" "$OUT/System/linkSlot/bin/linkslot"
 run cp "$SYNC_BIN" "$OUT/System/linkSlot/bin/linksave"
 run cp "$BUILD/linkslot/linksave-ext" "$OUT/System/linkSlot/bin/linksave_ext"
+# Host mode is built into linkslot (`linkslot --host`); drop any stale binary
+# left in an old output directory.
+run rm -f "$OUT/System/linkSlot/bin/linkdock"
 run cp -R "$ROOT/card/System/." "$OUT/System/"
 # 完整字体只在首帧之后由前端从卡上按需解析，开机只解析内嵌的 2.1 MB 子集。
 run mkdir -p "$OUT/System/linkSlot/assets/fonts"

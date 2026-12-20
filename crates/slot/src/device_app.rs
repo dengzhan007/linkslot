@@ -282,6 +282,46 @@ pub fn run() {
             first_advance = false;
             slot::boot_time::mark("first advance");
         }
+        if frontend.take_hostmode_request() {
+            let root = frontend.app().root().map(|p| p.to_path_buf());
+            let ready = match root.as_deref() {
+                Some(root) => match slot::linkdock::probe(root) {
+                    slot::linkdock::HostModeProbe::Ready => true,
+                    slot::linkdock::HostModeProbe::NotReady { code }
+                    | slot::linkdock::HostModeProbe::Unavailable { code } => {
+                        frontend.refuse_hostmode(&code);
+                        false
+                    }
+                },
+                None => {
+                    frontend.refuse_hostmode("unavailable");
+                    false
+                }
+            };
+            if ready {
+                match slot::linkdock::write_request_tmp("auto") {
+                    Ok(draft) => {
+                        frontend.prepare_hostmode_handoff();
+                        match draft.commit() {
+                            Ok(()) => {
+                                eprintln!("slot: linkdock handoff requested, exiting 75");
+                                use std::io::Write;
+                                let _ = std::io::stderr().flush();
+                                std::process::exit(slot::linkdock::EXIT_HOSTMODE_REQUEST);
+                            }
+                            Err(err) => {
+                                eprintln!("slot: linkdock request commit failed: {err}");
+                                frontend.refuse_hostmode("failed");
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!("slot: linkdock request write failed: {err}");
+                        frontend.refuse_hostmode("failed");
+                    }
+                }
+            }
+        }
         // Fast-Resume 纯游戏画面期间不阻塞主线程做 UI 贴图上传 / 字体重建；
         // 一旦打开游戏菜单、电源菜单、联机弹窗或退回书架，在当帧渲染前立刻补齐。
         // HUD 也算：toast（存/读档、着色器…）和音量/亮度条在游戏里就要画，

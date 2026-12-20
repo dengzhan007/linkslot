@@ -96,10 +96,24 @@ pub enum Toast {
     ShotSaved,
     /// 截图没写成（卡满、读回失败）。
     ShotFailed,
+    /// 主机已接到对端，正在等它的联机握手。
+    LinkHandshakeHost,
+    /// 副机已找到主机，正在等主机的联机握手回应。
+    LinkHandshakeJoin,
+    /// 电缆已挂上，正在把存档与进度同步给对端或从主机恢复。
+    LinkSyncing,
+    /// 握手与存档同步都完成了，可以从同一帧开始玩。
+    LinkReady,
+    /// mGBA 上遇到无线卡：提醒再按一次 SELECT+M 切换到 gpSP。
+    NeedsGpspConfirm,
+    /// 已确认切换 gpSP，正在保存并重启游戏。
+    SwitchingGpsp,
+    /// mGBA 上遇到无线卡，但本机没有安装 gpSP 扩展核心。
+    GpspMissing,
 }
 
 impl Toast {
-    const FIXED: [Toast; 57] = [
+    const FIXED: [Toast; 64] = [
         Toast::StateSaved,
         Toast::StateLoaded,
         Toast::NeedsGpsp,
@@ -157,6 +171,13 @@ impl Toast {
         Toast::ShotSaved,
         Toast::ShotFailed,
         Toast::ShaderReflective,
+        Toast::LinkHandshakeHost,
+        Toast::LinkHandshakeJoin,
+        Toast::LinkSyncing,
+        Toast::LinkReady,
+        Toast::NeedsGpspConfirm,
+        Toast::SwitchingGpsp,
+        Toast::GpspMissing,
     ];
 
     pub fn all() -> Vec<Toast> {
@@ -186,9 +207,12 @@ impl Toast {
             | Toast::NetworkTimeSynced
             | Toast::ThemeSaved
             | Toast::PacksChanged
-            | Toast::ShotSaved => ToastTone::Success,
+            | Toast::ShotSaved
+            | Toast::LinkReady => ToastTone::Success,
             // Something is wrong or cannot be done right now.
             Toast::NeedsGpsp
+            | Toast::NeedsGpspConfirm
+            | Toast::GpspMissing
             | Toast::NoLink
             | Toast::CoreNoLink
             | Toast::CoreMissing
@@ -215,6 +239,17 @@ impl Toast {
     /// How long the row stays up.  A save or a sync result answers something
     /// the player just did, so it holds longer than a settings echo.
     pub fn hold_ms(self) -> u64 {
+        // These three are a persistent activity status rather than an echo:
+        // the app clears them on the next stage / failure, and the hold is
+        // only a safety net longer than the protocol's own timeout.
+        match self {
+            Toast::LinkHandshakeHost | Toast::LinkHandshakeJoin => 10_000,
+            Toast::LinkSyncing => 35_000,
+            _ => self.ordinary_hold_ms(),
+        }
+    }
+
+    fn ordinary_hold_ms(self) -> u64 {
         match self.tone() {
             ToastTone::Success => 2400,
             ToastTone::Warning => 3000,
@@ -240,6 +275,11 @@ impl Toast {
             Toast::ShotSaved => slot_i18n::t(lang, "device.toast.shot_saved"),
             Toast::ShotFailed => slot_i18n::t(lang, "device.toast.shot_failed"),
             Toast::NeedsGpsp => slot_i18n::t(lang, "device.toast.needs_gpsp"),
+            Toast::NeedsGpspConfirm => {
+                slot_i18n::t(lang, "device.toast.needs_gpsp_confirm")
+            }
+            Toast::SwitchingGpsp => slot_i18n::t(lang, "device.toast.switching_gpsp"),
+            Toast::GpspMissing => slot_i18n::t(lang, "device.toast.gpsp_missing"),
             Toast::NoLink => slot_i18n::t(lang, "device.toast.no_link"),
             Toast::CoreNoLink => slot_i18n::t(lang, "device.toast.core_no_link"),
             Toast::TransferUnsupported => {
@@ -301,6 +341,10 @@ impl Toast {
             Toast::FolderMissing => slot_i18n::t(lang, "device.toast.folder_missing"),
             Toast::NoIntro => slot_i18n::t(lang, "device.toast.no_intro"),
             Toast::CheatsNoAchievements => slot_i18n::t(lang, "device.toast.cheats_no_ach"),
+            Toast::LinkHandshakeHost => slot_i18n::t(lang, "device.toast.link_handshake_host"),
+            Toast::LinkHandshakeJoin => slot_i18n::t(lang, "device.toast.link_handshake_join"),
+            Toast::LinkSyncing => slot_i18n::t(lang, "device.toast.link_syncing"),
+            Toast::LinkReady => slot_i18n::t(lang, "device.toast.link_ready"),
         }
     }
 }
@@ -492,6 +536,67 @@ pub fn toast_face(toast: Toast, lang: Language) -> CartFace {
         w: face_w,
         h: face_h,
     }
+}
+
+/// Top-stack notification shown while MENU is held in a running game. It uses
+/// the ordinary notification plate, but carries only one centered status line:
+/// no rule, badge, title or hint. The slim progress track is baked in; the
+/// caller paints its accent-coloured fill at frame rate.
+pub const EXIT_STATUS_W: u32 = TOAST_W + 2 * TOAST_PAD;
+pub const EXIT_STATUS_H: u32 = TOAST_H + 2 * TOAST_PAD;
+/// Fill area relative to the notification face: `[x, y, w, h]`.
+pub const EXIT_STATUS_BAR: [f32; 4] = [18.0, 31.0, 342.0, 4.0];
+
+pub fn exit_status_rect() -> (f32, f32, f32, f32) {
+    (
+        (out_w() as f32 - EXIT_STATUS_W as f32) / 2.0,
+        TOAST_TOP,
+        EXIT_STATUS_W as f32,
+        EXIT_STATUS_H as f32,
+    )
+}
+
+pub fn exit_status_fill() -> [f32; 4] {
+    let accent = sw::accent();
+    [
+        accent[0] as f32 / 255.0,
+        accent[1] as f32 / 255.0,
+        accent[2] as f32 / 255.0,
+        1.0,
+    ]
+}
+
+pub fn exit_status_face(lang: Language) -> UndoFace {
+    let mut face = tone_plate(EXIT_STATUS_W, EXIT_STATUS_H, ToastTone::Info);
+    if let Some(font) = text::label_font() {
+        let text_w = EXIT_STATUS_W - 36;
+        let layout = text::fit(
+            font,
+            slot_i18n::t(lang, "device.quick.nav.exit_status"),
+            text_w as f32,
+            1,
+            TOAST_PX,
+            TOAST_MIN_PX,
+        );
+        let mut title = UndoFace {
+            rgba: vec![0u8; (text_w * 26 * 4) as usize],
+            w: text_w,
+            h: 26,
+        };
+        text::draw_centred(&mut title.rgba, text_w, 26, &layout, HUD_INK);
+        blit_face(&mut face, &title, 18, 3);
+    }
+    let [bx, by, bw, bh] = EXIT_STATUS_BAR;
+    sw::fill_round(
+        &mut face,
+        bx,
+        by,
+        bw,
+        bh,
+        bh / 2.0,
+        sw::surface_border(),
+    );
+    face
 }
 
 /// A sync result on the small 378x40 notification shell: the same card as the

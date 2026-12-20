@@ -7,7 +7,7 @@ use slot_gfx::{Compositor, Draw, ScreenEffect, TexId};
 
 const PAPER: &[u8] = include_bytes!("../assets/paper.png");
 use slot_i18n::Language;
-use slot_input::{InputSource, Millis};
+use slot_input::{InputSource, Millis, SourceEvent, SourceId};
 use slot_power::{Platform, Power};
 use slot_store::{format_stamp, Platform as CartPlatform};
 use slot_ui::{
@@ -196,8 +196,10 @@ pub struct Frontend {
     guide_tex: Option<TexId>,
     /// Title, block index, first visible line and scroll range of the face.
     guide_shown: Option<(String, usize, usize, usize)>,
-    /// The hold-to-leave card, built once: only the bar over it moves.
-    hold_tex: Option<TexId>,
+    /// The top-stack exit status plate, cached per language; only its slim
+    /// accent fill is painted per frame.
+    exit_status_tex: Option<TexId>,
+    exit_status_lang: Option<slot_i18n::Language>,
     nav_title: Option<TexId>,
     nav_title_shown: String,
     shelf_title_tex: Option<TexId>,
@@ -503,7 +505,8 @@ impl Frontend {
             freeze_signature: 0, freeze_frames: 0, freeze_logged: false, source_hash: 0, utility_shown: None,
             notice_tex: None, notice_shown: None,
             guide_tex: None, guide_shown: None,
-            hold_tex: None,
+            exit_status_tex: None,
+            exit_status_lang: None,
             nav_title: None, nav_title_shown: String::new(),
             shelf_title_tex: None, shelf_title_shown: None,
             quick_special_open: false, quick_special_key: None,
@@ -1133,7 +1136,8 @@ impl Frontend {
         self.notice_shown = None;
         drop_tex(compositor, &mut self.guide_tex);
         self.guide_shown = None;
-        drop_tex(compositor, &mut self.hold_tex);
+        drop_tex(compositor, &mut self.exit_status_tex);
+        self.exit_status_lang = None;
         drop_tex(compositor, &mut self.nav_title);
         self.nav_title_shown.clear();
         drop_tex(compositor, &mut self.shelf_title_tex);
@@ -1944,6 +1948,7 @@ impl Frontend {
         let link_confirm = up(faces.link_confirm);
         let library_rescan = up(faces.library_rescan);
         let cart_delete = up(faces.cart_delete);
+        let hostmode_confirm = up(faces.hostmode_confirm);
         let link_legend = faces
             .link_legend
             .into_iter()
@@ -2007,6 +2012,7 @@ impl Frontend {
         app.set_link_dialog_faces(link_confirm);
         app.set_library_rescan_face(library_rescan);
         app.set_cart_delete_face(cart_delete);
+        app.set_hostmode_confirm_face(hostmode_confirm);
         app.set_link_legend_faces(link_legend);
         app.set_link_step_faces(steps);
         app.set_link_fail_faces(fails);
@@ -3481,7 +3487,7 @@ impl Frontend {
                 .session
                 .app()
                 .quick_menu()
-                .is_some_and(|r| slot_ui::QuickRow::SHELF_BGM.contains(&r));
+                .is_some_and(|r| slot_ui::QuickRow::SHELF_SOUND.contains(&r));
             let label = self
                 .session
                 .app()
@@ -3524,7 +3530,7 @@ impl Frontend {
             }
             if matches!(
                 self.session.app().phase(),
-                crate::app::Phase::QuickMenu { row } if row.page() == &slot_ui::QuickRow::SHELF
+                crate::app::Phase::QuickMenu { row } if row.page() == &slot_ui::QuickRow::SHELF_SOUND
             ) {
                 let sfx_label = self.session.app().switch_sfx_display_label();
                 if self.switch_sfx_value_shown.as_deref() != Some(sfx_label.as_str()) {
@@ -4231,35 +4237,42 @@ impl Frontend {
             }
         }
         self.draw_guide(compositor);
-        // The exit prompt sits over the menu it was opened from. Only the bar
-        // is per-frame: the card behind it is one texture for the whole session.
-        if let Some(progress) = self.session.app().hold_exit() {
-            if self.hold_tex.is_none() {
-                upload(
-                    compositor,
-                    &mut self.hold_tex,
-                    slot_ui::navigation::hold_card(lang),
-                );
-            }
-            if let Some(tex) = self.hold_tex {
-                self.draws.push(Draw::Tex {
-                    x: 0.0,
-                    y: 0.0,
-                    w: slot_ui::out_w() as f32,
-                    h: slot_ui::out_h() as f32,
-                    tex,
-                    alpha: 1.0,
-                });
-                let [bx, by, bw, bh] = slot_ui::navigation::HOLD_BAR;
-                let filled = bw * progress.clamp(0.0, 1.0);
-                if filled > 0.0 {
-                    self.draws.push(Draw::Rect {
-                        x: bx,
-                        y: by,
-                        w: filled,
-                        h: bh,
-                        colour: slot_ui::navigation::hold_fill(),
+        // The long-MENU status lives in the top notification stack, directly
+        // over the game; the chip never opens a menu underneath. Only the
+        // slim fill is per-frame, while its plate and track are cached.
+        if let Some(status) = self.session.app().exit_status_view() {
+            if let Some(top) = self.session.app().exit_status_top() {
+                if self.exit_status_lang != Some(lang) || self.exit_status_tex.is_none() {
+                    upload(
+                        compositor,
+                        &mut self.exit_status_tex,
+                        slot_ui::exit_status_face(lang),
+                    );
+                    self.exit_status_lang = Some(lang);
+                }
+                if let Some(tex) = self.exit_status_tex {
+                    let (x, _, w, h) = slot_ui::exit_status_rect();
+                    self.draws.push(Draw::Tex {
+                        x,
+                        y: top,
+                        w,
+                        h,
+                        tex,
+                        alpha: status.alpha,
                     });
+                    let [bx, by, bw, bh] = slot_ui::EXIT_STATUS_BAR;
+                    let filled = bw * status.progress.clamp(0.0, 1.0);
+                    if filled > 0.0 {
+                        let mut colour = slot_ui::exit_status_fill();
+                        colour[3] *= status.alpha;
+                        self.draws.push(Draw::Rect {
+                            x: x + bx,
+                            y: top + by,
+                            w: filled,
+                            h: bh,
+                            colour,
+                        });
+                    }
                 }
             }
         }
@@ -4597,6 +4610,53 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                     row.addr, row.name, row.kind, row.paired, row.connected
                 ));
             }
+            let disconnect_prompt = ui.disconnect_prompt.as_ref().map(|prompt| {
+                let question = slot_i18n::t_args(
+                    lang,
+                    "device.quick.bluetooth.disconnect_confirm_title",
+                    &[("name", prompt.name.as_str())],
+                );
+                let choices = vec![
+                    slot_i18n::t(
+                        lang,
+                        "device.quick.bluetooth.disconnect_confirm_yes",
+                    )
+                    .to_string(),
+                    slot_i18n::t(
+                        lang,
+                        "device.quick.bluetooth.disconnect_confirm_cancel",
+                    )
+                    .to_string(),
+                ];
+                (question, choices, prompt.selected)
+            });
+            let forget_prompt = ui.forget_prompt.as_ref().map(|prompt| {
+                let question = slot_i18n::t_args(
+                    lang,
+                    "device.quick.bluetooth.forget_confirm_title",
+                    &[("name", prompt.name.as_str())],
+                );
+                let yes = if prompt.clears_controller {
+                    slot_i18n::t(lang, "device.quick.bluetooth.forget_confirm_clear_yes")
+                } else {
+                    slot_i18n::t(lang, "device.quick.bluetooth.forget_confirm_yes")
+                };
+                let choices = vec![
+                    yes.to_string(),
+                    slot_i18n::t(
+                        lang,
+                        "device.quick.bluetooth.disconnect_confirm_cancel",
+                    )
+                    .to_string(),
+                ];
+                (question, choices, prompt.selected)
+            });
+            if let Some((question, choices, selected)) = &disconnect_prompt {
+                key.push_str(&format!("|disconnect:{selected}:{question}:{choices:?}"));
+            }
+            if let Some((question, choices, selected)) = &forget_prompt {
+                key.push_str(&format!("|forget:{selected}:{question}:{choices:?}"));
+            }
             let entries: Vec<slot_ui::bluetooth::BtEntry> = ui
                 .rows
                 .iter()
@@ -4630,6 +4690,14 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 selected: ui.selected,
                 busy: ui.busy.as_deref(),
                 scanning: ui.scanning,
+                prompt: forget_prompt
+                    .as_ref()
+                    .or(disconnect_prompt.as_ref())
+                    .map(|(question, choices, selected)| slot_ui::bluetooth::BtPromptView {
+                        question: question.as_str(),
+                        choices: choices.as_slice(),
+                        selected: *selected,
+                    }),
             };
             (key, slot_ui::bluetooth::bt_panel(&view, lang))
         });
@@ -5023,6 +5091,7 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
     /// Called once before the process leaves the main loop.
     pub fn shutdown(&mut self) {
         self.session.app_mut().flush_playtime_now();
+        self.session.app_mut().flush_state();
         self.session.app_mut().stop_web();
     }
 
@@ -5231,10 +5300,56 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
         if self.rebuild.is_some() {
             return;
         }
-        self.session.feed_source_events(events, now);
+        let events = self.resolved_input_events(input, events);
+        self.session.feed_source_events_resolved(events, now, |source| {
+            input.source_info(source)
+        });
         let dt = self.last.elapsed().as_secs_f32().min(0.05);
         self.last = Instant::now();
         self.session.update(dt);
+    }
+
+    /// Restore connection metadata that a previous raw consumer consumed.
+    ///
+    /// A source-aware backend such as `DeviceInput` keeps its live catalog.
+    /// Announce every catalogued source this session has not seen yet, then
+    /// let the resolver in `feed_source_events_resolved` handle any raw edge
+    /// whose one-shot `Connected` was already drained (host desktop → game).
+    fn resolved_input_events(
+        &self,
+        input: &dyn InputSource,
+        events: Vec<SourceEvent>,
+    ) -> Vec<SourceEvent> {
+        let connected: HashSet<SourceId> = events
+            .iter()
+            .filter_map(|event| match event {
+                SourceEvent::Connected(info) => Some(info.id.clone()),
+                _ => None,
+            })
+            .collect();
+        let mut resolved = Vec::new();
+        for info in input.known_sources() {
+            if !self.session.source_known(&info.id) && !connected.contains(&info.id) {
+                resolved.push(SourceEvent::Connected(info));
+            }
+        }
+        resolved.extend(events);
+        resolved
+    }
+
+    /// Register the input backend's already-connected sources before opening a
+    /// page that reads controller names, without waiting for a button press.
+    /// Host mode uses this before opening the Controllers page so a profile
+    /// tainted by the old fallback-id bug is repaired before it is reloaded.
+    pub fn discover_known_sources(&mut self, input: &dyn InputSource) {
+        let events = self.resolved_input_events(input, Vec::new());
+        if events.is_empty() {
+            return;
+        }
+        let now = self.now();
+        self.session.feed_source_events_resolved(events, now, |source| {
+            input.source_info(source)
+        });
     }
 
     /// The host room just started; the Windows host uses this edge to force a
@@ -5279,7 +5394,10 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
 
     pub fn advance_at(&mut self, input: &mut dyn InputSource, now: Millis, dt: f32) {
         let events = input.poll_events(now);
-        self.session.feed_source_events(events, now);
+        let events = self.resolved_input_events(input, events);
+        self.session.feed_source_events_resolved(events, now, |source| {
+            input.source_info(source)
+        });
         self.session.update(dt.clamp(0.0, 0.05));
     }
 
@@ -5311,9 +5429,62 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
         self.session.app_mut().poweroff();
     }
 
+    pub fn hostmode_requested(&self) -> bool {
+        self.session.app().hostmode_requested()
+    }
+
+    pub fn take_hostmode_request(&mut self) -> bool {
+        self.session.app_mut().take_hostmode_request()
+    }
+
+    pub fn refuse_hostmode(&mut self, code: &str) {
+        self.session.app_mut().refuse_hostmode(code);
+    }
+
+    pub fn prepare_hostmode_handoff(&mut self) {
+        self.session.app_mut().prepare_hostmode_handoff();
+    }
+
+    /// Apply a host-mode action (launch/options) to the already booted app.
+    pub fn apply_host_action(&mut self, action: crate::linkdock::HostAction) -> bool {
+        self.session.app_mut().apply_host_action(action)
+    }
+
+    /// Cancel a host-mode launch still in `Inserting`, skipping the handheld
+    /// eject animation and returning directly to shelf/cabinet state.
+    pub fn cancel_host_launch(&mut self) -> bool {
+        self.session.app_mut().cancel_host_launch()
+    }
+
+    /// Play the cartridge-switch tick through linkSlot's own audio sink (the
+    /// HDMI route set by the host-mode process).  Used by the TV desktop once
+    /// the Frontend has booted.
+    pub fn play_host_cart_sfx(&mut self) {
+        self.session.play_cart_switch_sfx(None);
+    }
+
     /// 热生效 CPU 性能档位。
     pub fn set_cpu_performance(&mut self, mode: slot_store::CpuPerformanceMode) {
         self.session.app_mut().set_cpu_performance(mode);
+    }
+
+    /// Open one of linkSlot's existing full-screen settings pages from the host
+    /// M menu.
+    pub fn open_host_settings(&mut self, page: slot_host::ui::SettingsPage) {
+        match page {
+            slot_host::ui::SettingsPage::Bluetooth => {
+                self.session.app_mut().open_host_bluetooth_page()
+            }
+            slot_host::ui::SettingsPage::Controllers => {
+                self.session.app_mut().open_host_controllers_page()
+            }
+        }
+    }
+
+    /// True while the Bluetooth, Controllers, or controller-mapping settings
+    /// stack is open.
+    pub fn host_settings_open(&self) -> bool {
+        self.session.app().host_settings_open()
     }
 }
 
@@ -5980,6 +6151,7 @@ struct UiFaces {
     link_confirm: UndoFace,
     library_rescan: UndoFace,
     cart_delete: UndoFace,
+    hostmode_confirm: UndoFace,
     link_legend: Vec<UndoFace>,
     link_steps: Vec<UndoFace>,
     link_fails: Vec<UndoFace>,
@@ -6253,6 +6425,7 @@ impl UiFaces {
             link_confirm: slot_ui::link_dialog::end_link(lang),
             library_rescan: slot_ui::link_dialog::library_rescan(lang),
             cart_delete: slot_ui::link_dialog::cart_delete(lang),
+            hostmode_confirm: slot_ui::link_dialog::hostmode(lang),
             link_legend: vec![
                 hint_face("B", slot_i18n::t(lang, "device.app.core.cancel")),
                 hint_face("SELECT", slot_i18n::t(lang, "device.app.link.mode")),

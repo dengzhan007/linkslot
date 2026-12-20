@@ -1,0 +1,35 @@
+linkDock v0.0.1
+Copyright (C) 2026 luguiyi691
+
+Project home: https://github.com/luguiyi/linkslot (companion project)
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version.  See LICENSE for the full text.
+
+Portions of the hardware switching sequence, the fbdev / sunxi disp2 ioctl
+structures, the H700 profile constants and the driver-reported panel restore
+logic are ported from:
+
+  slotPlus-main (crates/slot-gfx/src/hdmi.rs)
+  licensed GPL-3.0-or-later.
+
+The original implementation was validated on an Anbernic RG SP (H700) running
+BaseOS.  The port keeps the same display-engine switching sequence
+(fb blank -> clear -> dispdbg switch -> wait output -> FBIOPUT_VSCREENINFO ->
+DISP_LAYER_GET_CONFIG/SET_CONFIG -> unblank -> commit again) and tightens the
+layer commit into a hard failure instead of a warning.
+
+Earlier reference for the dispdbg/ioctl structure:
+
+  slot-bphenriques-improvements (crates/slot/src/hdmi.rs)
+  licensed GPL-3.0-or-later.
+
+The embedded UI font subset `assets/SlotSimplifiedChinese-ui.ttf` is copied
+from the companion linkSlot project (`crates/slot-ui/assets/`), which is
+distributed under the same GPL-3.0-or-later terms; the UI wordmark, layout
+and GBA library data contract also follow that project's design.
+
+Design baseline: doc/linkdock-design.md in the linkSlot repository
+(docs/design.md in this repository).

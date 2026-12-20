@@ -4,7 +4,17 @@ SYS="$SD/System/linkSlot"
 RUN="${AGS_RUN:-/run}"
 LOGS="$SD/linkSlot/Logs"
 SESSION_MAX=65536
+SLOT_BIN="$SYS/bin/linkslot"
+LINKDOCK_RUN_DIR="${LINKDOCK_RUN_DIR:-$RUN/linkdock}"
+LINKDOCK_ACTIVE="${LINKDOCK_ACTIVE:-$(dirname "$LINKDOCK_RUN_DIR")/linkdock.active}"
+LOADER="${LINKS_LOADER:-/lib/ld-linux-aarch64.so.1}"
+REQUEST="$RUN/linkdock.request"
+LINK_STATE="$LINKDOCK_RUN_DIR/state.json"
+HOSTMODE_EXIT=75
 export SLOT_ROOT="$SD"
+export LINKDOCK_RUN_DIR LINKDOCK_ACTIVE
+export HOME="$SD/linkSlot"
+mkdir -p "$HOME" 2>/dev/null || true
 read -r BOOT_START_UP _ < /proc/uptime 2>/dev/null || BOOT_START_UP=0
 
 
@@ -30,6 +40,30 @@ boot_trace "log rotation done"
 log() {
 	echo "$(date '+%F %T') $*" >> "$LOGS/slot-session.log" 2>/dev/null
 }
+
+run_slot() {
+    [ -f "$SLOT_BIN" ] || return 127
+    "$LOADER" "$SLOT_BIN" "$@" >> "$LOGS/slot.log" 2>&1
+}
+
+req_val() {
+    sed -n "s/^$1=//p" "$REQUEST" 2>/dev/null | tail -n 1
+}
+
+# Relaunch the handheld frontend inside this launcher after host mode exits.
+# Exiting and waiting for BaseOS to respawn the frontend can leave the restored
+# LCD blank for up to ~2 minutes; keeping the launcher alive returns to the
+# shelf immediately.
+while :; do
+rm -f "$REQUEST.tmp"
+if [ -f "$REQUEST" ] || [ -f "$LINK_STATE" ] || [ -f "$LINKDOCK_ACTIVE" ]; then
+    log "stale host session/request found; restoring before launch"
+    rm -f "$REQUEST"
+    if [ -f "$SLOT_BIN" ]; then
+        run_slot --host-restore --json
+        log "host-restore pre-launch exit=$?"
+    fi
+fi
 
 pid="$(cat "$RUN/slot-led.pid" 2>/dev/null)"
 if [ -z "$pid" ] || [ ! -d "/proc/$pid" ]; then
@@ -57,7 +91,7 @@ if [ -f "$RUN/slotlink.session" ]; then
 fi
 
 [ -f "$LOGS/slot.log" ] && mv -f "$LOGS/slot.log" "$LOGS/slot.log.1"
-log "exec $SYS/bin/linkslot"
+log "exec $SLOT_BIN"
 boot_trace "log files prepared"
 
 # r2: keep a shell-side record even if the new executable never reaches main.
@@ -68,7 +102,7 @@ export SLOT_BOOT_MARKER="$MARKER"
     date
     echo "root=$SD"
     uname -a
-    ls -l "$SYS/bin/linkslot" /lib/ld-linux-aarch64.so.1
+    ls -l "$SLOT_BIN" "$LOADER"
     free
     # Threading on the H700 is only useful if the kernel actually exposes more
     # than one core; record it with the boot trace so the log answers that.
@@ -80,13 +114,11 @@ boot_trace "pre-read binary start"
 # Sequentially warm the 24 MB binary into the page cache before ld-linux runs
 # so cold boot avoids random 4 KB page faults on exFAT/TF cards; skip sync &
 # here so dirty-page writeback does not contend with the read.
-dd if="$SYS/bin/linkslot" of=/dev/null bs=1M 2>/dev/null
+dd if="$SLOT_BIN" of=/dev/null bs=1M 2>/dev/null
 boot_trace "pre-read binary done"
 # ALSA reads $HOME/.asoundrc; keep the Bluetooth route on the card instead of
 # the read-only system partition, and let slot-bt.sh write the same file.
-export HOME="$SD/linkSlot"
-mkdir -p "$HOME" 2>/dev/null || true
-/lib/ld-linux-aarch64.so.1 "$SYS/bin/linkslot" >> "$LOGS/slot.log" 2>&1 &
+"$LOADER" "$SLOT_BIN" >> "$LOGS/slot.log" 2>&1 &
 child=$!
 boot_trace "app launched pid=$child"
 echo "modified pid=$child" >> "$DIAG"
@@ -106,6 +138,58 @@ if [ -f "$MARKER" ]; then
     status=$?
     rm -f "$MARKER"
     echo "modified exit=$status (after successful boot)" >> "$DIAG"
+    if [ "$status" -eq "$HOSTMODE_EXIT" ] && [ -f "$REQUEST" ]; then
+        ui="$(req_val ui)"
+        case "$ui" in auto | gba | testcard) ;; *) ui="auto" ;; esac
+        hold="$(req_val hold_seconds)"
+        case "$hold" in '' | *[!0-9]*) hold="" ;; esac
+        root="$(req_val root)"
+        [ -n "$root" ] || root="$SD"
+        log "hostmode handoff ui=$ui root=$root"
+        rm -f "$REQUEST"
+        if [ -f "$SLOT_BIN" ]; then
+            # The host desktop and its games run inside the same linkslot
+            # binary on the HDMI output.  No linkdock binary or action-file
+            # handoff loop is needed anymore.
+            unset SLOT_BOOT_MARKER
+            if [ "$ui" = "testcard" ]; then
+                [ -n "$hold" ] || hold=15
+                run_slot --host --ui testcard --hold "$hold" --root "$root" --json
+            else
+                # Interactive GBA host UI: never pass --hold, never auto-timeout.
+                run_slot --host --ui "$ui" --root "$root" --json
+            fi
+            hc=$?
+            log "host exit=$hc"
+            # Safety net: if the host process died before restoring the panel,
+            # run the same binary's restore path to clean stale state.
+            if [ -f "$LINK_STATE" ] || [ -f "$LINKDOCK_ACTIVE" ]; then
+                log "host left stale state; running restore"
+                run_slot --host-restore --root "$root" --json
+                log "host-restore exit=$?"
+            fi
+        else
+            log "linkslot binary missing; skip host mode"
+            rm -f "$REQUEST"
+            # Let BaseOS respawn/recover when there is no binary to relaunch.
+            exit 0
+        fi
+        rm -f "$REQUEST"
+        if [ -f "$LINK_STATE" ] || [ -f "$LINKDOCK_ACTIVE" ]; then
+            log "host restore incomplete; exiting for recovery"
+            exit 1
+        fi
+        # Relaunch the handheld linkSlot directly instead of exiting 0 and
+        # waiting for BaseOS's respawn loop (which may take ~2 minutes).
+        log "hostmode finished; relaunching handheld linkSlot"
+        continue
+    fi
+    if [ "$status" -eq "$HOSTMODE_EXIT" ]; then
+        log "hostmode exit without request; restarting linkSlot"
+        rm -f "$REQUEST"
+        continue
+    fi
+    rm -f "$REQUEST"
     exit "$status"
 fi
 boot_trace "first frame marker timeout"
@@ -120,5 +204,7 @@ status=$?
 boot_trace "modified exit=$status (before first frame)"
 echo "modified exit=$status (before first frame)" >> "$DIAG"
 rm -f "$MARKER"
+rm -f "$REQUEST"
 unset SLOT_BOOT_MARKER
 exit 1
+done

@@ -142,7 +142,8 @@ pub use quick_menu::{
     quick_icon_face, quick_icon_face_at, quick_label_face, quick_label_face_state,
     quick_legend_faces, quick_number_face, quick_page_meta_face, quick_title_face,
     quick_title_text_face,
-    quick_value_face, row_top, QuickMenu, QuickMenuFaces, QuickRow, QuickValue, QUICK_CARD_H,
+    quick_value_face, row_top, MenuIcon, QuickMenu, QuickMenuFaces, QuickRow, QuickValue,
+    QUICK_CARD_H,
     quick_card_h, quick_card_w, quick_pitch, QUICK_EDGE, QUICK_PITCH, QUICK_SPLIT, QUICK_TOP,
 };
 pub use rebuild::{rebuild_count_face, rebuild_title_face, RebuildScreen};
@@ -188,6 +189,7 @@ pub use sync_stage::{
 };
 pub use theme::{current as theme, set_theme};
 pub use toast::{
-    alarm_rect, small_result_face, small_status_face, toast_box, toast_face, toast_rect, Toast,
-    TOAST_TOP,
+    alarm_rect, exit_status_face, exit_status_fill, exit_status_rect, small_result_face,
+    small_status_face, toast_box, toast_face, toast_rect, Toast, EXIT_STATUS_BAR, EXIT_STATUS_H,
+    EXIT_STATUS_W, TOAST_TOP,
 };

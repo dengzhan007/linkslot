@@ -33,3 +33,4 @@ rustls = { workspace = true, optional = true }
 rustls-pemfile = { workspace = true, optional = true }
 webpki-roots = { version = "1", optional = true }
 slot-mods = { path = "../slot-mods" }
+slot-state-lock = { path = "../slot-state-lock" }

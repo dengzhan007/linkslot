@@ -125,6 +125,15 @@ impl Core {
         self.spec().dylib
     }
 
+    /// 整机 `serialize()` 字节是否足够确定，可直接哈希成联机状态签名。
+    ///
+    /// Genesis Plus GX（`Core::Gpgx`）的存档里含两端不一致、但不影响模拟的
+    /// 字段；拿整份状态做哈希会把正常的 MD 联机判成 desync 并触发重配。
+    /// MD 继续走锁步、输入同步和画面签名，但不参与整机状态签名比对。
+    pub fn supports_state_sig(self) -> bool {
+        !matches!(self, Core::Gpgx)
+    }
+
     pub fn index(self) -> usize {
         self as usize
     }

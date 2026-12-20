@@ -5,7 +5,9 @@
 //! browsable so achievements/logs can be inspected, but `linkSlot/Config/` is
 //! hidden and read-protected because it contains WebDAV credentials; `System/`
 //! is readable but write-protected so a file-manager mistake cannot remove the
-//! launch scripts.
+//! launch scripts.  Developer mode, enabled from the handheld's maintenance
+//! menu, deliberately lifts those Config/System and symlink/root protections;
+//! the request guard and transfer caps remain so the service stays responsive.
 
 use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
@@ -127,6 +129,7 @@ fn root(shared: &Shared) -> Result<PathBuf, Response> {
 
 fn resolve_existing(shared: &Shared, path: &BrowserPath) -> Result<PathBuf, Response> {
     let root = root(shared)?;
+    let unrestricted = shared.developer_mode();
     if path.is_root() {
         return Ok(root);
     }
@@ -134,22 +137,24 @@ fn resolve_existing(shared: &Shared, path: &BrowserPath) -> Result<PathBuf, Resp
         .segments
         .iter()
         .fold(root.clone(), |current, segment| current.join(segment));
-    if let Ok(metadata) = std::fs::symlink_metadata(&candidate) {
-        if metadata.file_type().is_symlink() {
-            return Err(Response::error(403, "不允许通过符号链接访问"));
+    if !unrestricted {
+        if let Ok(metadata) = std::fs::symlink_metadata(&candidate) {
+            if metadata.file_type().is_symlink() {
+                return Err(Response::error(403, "不允许通过符号链接访问"));
+            }
         }
     }
     let canonical = candidate
         .canonicalize()
         .map_err(|_| Response::error(404, "文件或目录不存在"))?;
-    if !canonical.starts_with(&root) {
+    if !unrestricted && !canonical.starts_with(&root) {
         return Err(Response::error(403, "路径越界"));
     }
     Ok(canonical)
 }
 
 fn resolve_dir(shared: &Shared, path: &BrowserPath) -> Result<PathBuf, Response> {
-    if path.read_protected() {
+    if !shared.developer_mode() && path.read_protected() {
         return Err(Response::error(403, "linkSlot/Config 目录包含凭据，禁止浏览"));
     }
     let target = resolve_existing(shared, path)?;
@@ -307,11 +312,20 @@ pub(crate) fn list(shared: &Shared, request: &Request) -> Response {
             let Ok(metadata) = std::fs::symlink_metadata(entry.path()) else {
                 continue;
             };
-            // Symlinks could point outside the card; the browser never follows
-            // them, so they are simply omitted.
-            if metadata.file_type().is_symlink() {
-                continue;
-            }
+            // Symlinks could point outside the card. The normal browser never
+            // follows them; developer mode shows them with their target's type
+            // and lets the list/read handlers follow them like a file manager.
+            let metadata = if metadata.file_type().is_symlink() {
+                if !shared.developer_mode() {
+                    continue;
+                }
+                let Ok(target) = std::fs::metadata(entry.path()) else {
+                    continue;
+                };
+                target
+            } else {
+                metadata
+            };
             if !metadata.is_dir() && !metadata.is_file() {
                 continue;
             }
@@ -371,7 +385,7 @@ pub(crate) fn download(shared: &Shared, request: &Request) -> Response {
     let handled = (|| -> Result<Response, Response> {
         let raw = query(request, "path")?.ok_or_else(|| Response::error(400, "缺少 path 参数"))?;
         let browser = BrowserPath::parse(&raw)?;
-        if browser.is_root() || browser.read_protected() {
+        if browser.is_root() || (!shared.developer_mode() && browser.read_protected()) {
             return Err(Response::error(403, "该路径不可下载"));
         }
         let target = resolve_existing(shared, &browser)?;
@@ -399,7 +413,7 @@ pub(crate) fn view(shared: &Shared, request: &Request) -> Response {
     let handled = (|| -> Result<Response, Response> {
         let raw = query(request, "path")?.ok_or_else(|| Response::error(400, "缺少 path 参数"))?;
         let browser = BrowserPath::parse(&raw)?;
-        if browser.is_root() || browser.read_protected() {
+        if browser.is_root() || (!shared.developer_mode() && browser.read_protected()) {
             return Err(Response::error(403, "该路径不可预览"));
         }
         let name = browser.segments.last().cloned().unwrap_or_default();
@@ -426,7 +440,7 @@ pub(crate) fn text(shared: &Shared, request: &Request) -> Response {
     let handled = (|| -> Result<Response, Response> {
         let raw = query(request, "path")?.ok_or_else(|| Response::error(400, "缺少 path 参数"))?;
         let browser = BrowserPath::parse(&raw)?;
-        if browser.is_root() || browser.read_protected() {
+        if browser.is_root() || (!shared.developer_mode() && browser.read_protected()) {
             return Err(Response::error(403, "该路径不可预览"));
         }
         let target = resolve_existing(shared, &browser)?;
@@ -461,7 +475,7 @@ pub(crate) fn upload(shared: &Shared, request: &Request) -> Response {
         guard_write(shared, request)?;
         let raw = query(request, "path")?.ok_or_else(|| Response::error(400, "缺少 path 参数"))?;
         let browser = BrowserPath::parse(&raw)?;
-        if browser.is_root() || browser.write_protected() {
+        if browser.is_root() || (!shared.developer_mode() && browser.write_protected()) {
             return Err(Response::error(403, "该目录禁止写入"));
         }
         let name = safe_name(browser.segments.last().map(String::as_str).unwrap_or(""))?;
@@ -495,7 +509,7 @@ pub(crate) fn mkdir(shared: &Shared, request: &Request) -> Response {
         let value = http::json_body(request)
             .map_err(|error| Response::error(error.status, error.message))?;
         let parent = BrowserPath::parse(&json_field(&value, "path")?)?;
-        if parent.write_protected() {
+        if !shared.developer_mode() && parent.write_protected() {
             return Err(Response::error(403, "该目录禁止写入"));
         }
         let name = safe_name(&json_field(&value, "name")?)?;
@@ -521,7 +535,10 @@ pub(crate) fn rename(shared: &Shared, request: &Request) -> Response {
         let value = http::json_body(request)
             .map_err(|error| Response::error(error.status, error.message))?;
         let browser = BrowserPath::parse(&json_field(&value, "path")?)?;
-        if browser.is_root() || browser.write_protected() || browser.write_ancestor_protected() {
+        if browser.is_root()
+            || (!shared.developer_mode()
+                && (browser.write_protected() || browser.write_ancestor_protected()))
+        {
             return Err(Response::error(403, "该路径禁止修改"));
         }
         let name = safe_name(&json_field(&value, "name")?)?;
@@ -548,11 +565,10 @@ pub(crate) fn move_entry(shared: &Shared, request: &Request) -> Response {
             .map_err(|error| Response::error(error.status, error.message))?;
         let source = BrowserPath::parse(&json_field(&value, "path")?)?;
         let destination = BrowserPath::parse(&json_field(&value, "dest")?)?;
-        if source.is_root()
-            || source.write_protected()
+        let protected = source.write_protected()
             || source.write_ancestor_protected()
-            || destination.write_protected()
-        {
+            || destination.write_protected();
+        if source.is_root() || (!shared.developer_mode() && protected) {
             return Err(Response::error(403, "该路径禁止移动"));
         }
         let source_path = resolve_existing(shared, &source)?;
@@ -583,7 +599,10 @@ pub(crate) fn delete(shared: &Shared, request: &Request) -> Response {
         let value = http::json_body(request)
             .map_err(|error| Response::error(error.status, error.message))?;
         let browser = BrowserPath::parse(&json_field(&value, "path")?)?;
-        if browser.is_root() || browser.write_protected() || browser.write_ancestor_protected() {
+        if browser.is_root()
+            || (!shared.developer_mode()
+                && (browser.write_protected() || browser.write_ancestor_protected()))
+        {
             return Err(Response::error(403, "该路径禁止删除"));
         }
         let target = resolve_existing(shared, &browser)?;
@@ -834,6 +853,158 @@ mod tests {
             json!({ "path": "linkSlot/Config", "name": "x" }),
         );
         assert_eq!(super::mkdir(&shared, &with_slot_header(mkdir)).status, 403);
+    }
+
+    #[test]
+    fn developer_mode_lifts_config_system_and_write_protections_until_disabled() {
+        let (dir, shared) = fixture();
+        std::fs::write(dir.path().join("linkSlot/Config/pixel.png"), b"png-bytes").unwrap();
+        shared.set_developer_mode(true);
+
+        let listed = list(&shared, "linkSlot/Config");
+        assert_eq!(listed.status, 200, "{:?}", body_json(&listed));
+        let listing = body_json(&listed);
+        let names: Vec<&str> = listing["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|entry| entry["name"].as_str())
+            .collect();
+        assert!(names.contains(&"config.toml"), "{names:?}");
+
+        let config_query = "path=linkSlot/Config/config.toml";
+        let downloaded = super::download(
+            &shared,
+            &request(Method::Get, "/api/files/download", config_query),
+        );
+        assert_eq!(downloaded.status, 200);
+        assert_eq!(downloaded.body, b"secret");
+        let preview = super::text(
+            &shared,
+            &request(Method::Get, "/api/files/text", config_query),
+        );
+        assert_eq!(preview.status, 200);
+        assert_eq!(body_json(&preview)["content"], "secret");
+        let image = super::view(
+            &shared,
+            &request(
+                Method::Get,
+                "/api/files/view",
+                "path=linkSlot/Config/pixel.png",
+            ),
+        );
+        assert_eq!(image.status, 200);
+        assert_eq!(image.body, b"png-bytes");
+
+        let mut upload = request(Method::Post, "/api/files/upload", "path=System/dev.txt");
+        upload.body = b"dev".to_vec();
+        assert_eq!(super::upload(&shared, &upload).status, 403, "write header still required");
+        assert_eq!(
+            super::upload(&shared, &with_slot_header(upload)).status,
+            200
+        );
+        assert_eq!(std::fs::read(dir.path().join("System/dev.txt")).unwrap(), b"dev");
+
+        let mkdir = json_request(
+            Method::Post,
+            "/api/files/mkdir",
+            json!({ "path": "linkSlot/Config", "name": "sub" }),
+        );
+        assert_eq!(super::mkdir(&shared, &with_slot_header(mkdir)).status, 200);
+        assert!(dir.path().join("linkSlot/Config/sub").is_dir());
+
+        let rename = json_request(
+            Method::Post,
+            "/api/files/rename",
+            json!({ "path": "System/dev.txt", "name": "renamed.txt" }),
+        );
+        assert_eq!(super::rename(&shared, &with_slot_header(rename)).status, 200);
+        assert!(dir.path().join("System/renamed.txt").is_file());
+
+        let moved = json_request(
+            Method::Post,
+            "/api/files/move",
+            json!({ "path": "System/renamed.txt", "dest": "linkSlot/Config" }),
+        );
+        assert_eq!(
+            super::move_entry(&shared, &with_slot_header(moved)).status,
+            200
+        );
+        let moved_file = dir.path().join("linkSlot/Config/renamed.txt");
+        assert!(moved_file.is_file());
+
+        let delete = json_request(
+            Method::Post,
+            "/api/files/delete",
+            json!({ "path": "linkSlot/Config/renamed.txt" }),
+        );
+        assert_eq!(super::delete(&shared, &with_slot_header(delete)).status, 200);
+        assert!(!moved_file.exists());
+
+        shared.set_developer_mode(false);
+        assert_eq!(list(&shared, "linkSlot/Config").status, 403);
+        let downloaded = super::download(
+            &shared,
+            &request(Method::Get, "/api/files/download", config_query),
+        );
+        assert_eq!(downloaded.status, 403);
+        let mut upload = request(Method::Post, "/api/files/upload", "path=System/again.txt");
+        upload.body = b"no".to_vec();
+        assert_eq!(
+            super::upload(&shared, &with_slot_header(upload)).status,
+            403
+        );
+        assert!(!dir.path().join("System/again.txt").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn developer_mode_follows_symlinks_while_normal_mode_keeps_them_hidden() {
+        use std::os::unix::fs::symlink;
+
+        let (dir, shared) = fixture();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("outside.txt"), b"outside-card").unwrap();
+        symlink(outside.path(), dir.path().join("escape")).unwrap();
+        let query = "path=escape/outside.txt";
+
+        let listed = list(&shared, "");
+        let names: Vec<&str> = body_json(&listed)["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|entry| entry["name"].as_str())
+            .collect();
+        assert!(!names.contains(&"escape"), "{names:?}");
+        assert_eq!(list(&shared, "escape").status, 403);
+        assert_eq!(
+            super::text(
+                &shared,
+                &request(Method::Get, "/api/files/text", query),
+            )
+            .status,
+            403
+        );
+
+        shared.set_developer_mode(true);
+        let listed = list(&shared, "");
+        let escape = body_json(&listed)["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["name"] == "escape")
+            .cloned()
+            .expect("developer mode lists the symlink");
+        assert_eq!(escape["is_dir"], true);
+        let listed = list(&shared, "escape");
+        assert_eq!(listed.status, 200, "{:?}", body_json(&listed));
+        assert_eq!(body_json(&listed)["entries"][0]["name"], "outside.txt");
+        let preview = super::text(
+            &shared,
+            &request(Method::Get, "/api/files/text", query),
+        );
+        assert_eq!(preview.status, 200);
+        assert_eq!(body_json(&preview)["content"], "outside-card");
     }
 
     #[test]

@@ -28,6 +28,9 @@ for f in \
 	"README-ZH-CN.md" "linkSlot/version.json" "linkSlot/mods/README.txt"; do
 	[ -e "$DIR/$f" ] && ok "$f" || bad "缺少 $f"
 done
+if [ -f "$DIR/System/linkSlot/bin/linkdock" ]; then
+	warn "产物仍包含旧的独立 linkdock 二进制（主机模式现在集成在 linkslot --host 中）"
+fi
 
 echo "==> 核心（按清单）"
 for core in $(python3 "$ROOT/build/manifest.py" list); do
@@ -109,6 +112,10 @@ if [ "$RELEASE" = 1 ]; then
 		ok "snes9x 对应源码" || bad "缺少 snes9x 对应源码"
 	[ -f "$DIR/System/linkSlot/licenses/rcheevos-MIT.txt" ] &&
 		ok "rcheevos 许可证" || bad "缺少 rcheevos 许可证"
+	[ -f "$DIR/System/linkSlot/licenses/linkdock-GPL-3.0.txt" ] &&
+		ok "linkdock 许可证" || bad "缺少 linkdock 许可证"
+	[ -f "$DIR/System/linkSlot/licenses/linkdock-NOTICE.txt" ] &&
+		ok "linkdock NOTICE" || bad "缺少 linkdock NOTICE"
 fi
 
 if [ "$fail" -gt 0 ]; then

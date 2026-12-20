@@ -304,7 +304,7 @@
           <button class="btn ghost small" type="button" id="fileUpload" data-file-write data-i18n="web.files.upload">上传文件</button>
         </span>
       </h2>
-      <p class="hint" data-i18n="web.files.hint">浏览存储卡上的游戏、存档、插件与说明文件。点击文件夹进入；点击文件名预览图片/文本或下载。Config 目录包含凭据，不显示；System 目录只读。</p>
+      <p class="hint" id="fileHint" data-i18n="web.files.hint">浏览存储卡上的游戏、存档、插件与说明文件。点击文件夹进入；点击文件名预览图片/文本或下载。Config 目录包含凭据，不显示；System 目录只读。</p>
       <div class="file-tools">
         <div class="search-field rom-search">
           <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-4.3-4.3"></path></svg>
@@ -569,6 +569,7 @@
   <section class="page" data-page="settings" hidden>
     <div class="page-switch" role="tablist" aria-label="设置分类" data-i18n-aria="web.settings.tabsAria">
       <button class="chip active" type="button" role="tab" aria-selected="true" data-settings-tab="general" aria-controls="settingsGeneral" data-i18n="web.settings.tabGeneral">通用</button>
+      <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="sound" aria-controls="settingsSound" data-i18n="web.settings.tabSound">声音设置</button>
       <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="backdrops" aria-controls="settingsBackdrops" data-i18n="web.settings.tabBackdrops">游戏平台设置</button>
       <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="network" aria-controls="settingsNetwork" data-i18n="web.nav.network">网络</button>
       <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="maintenance" aria-controls="settingsMaintenance" data-i18n="web.settings.tabMaintenance">维护</button>
@@ -602,11 +603,20 @@
         <form id="webClockForm">
           <div class="field">
             <label class="check">
+              <input id="webAutoTime" type="checkbox" checked>
+              <span data-i18n="web.settings.autoTimeLabel">每次联网自动同步时间</span>
+            </label>
+            <p class="hint" data-i18n="web.settings.autoTimeHint">
+              开启后，联网时会自动用网络时间校准设备时钟；默认开启。关闭后不再自动校时，仍可在上方用浏览器时间手动校准。
+            </p>
+          </div>
+          <div class="field" id="webForceTimeField">
+            <label class="check">
               <input id="webForceTime" type="checkbox">
               <span data-i18n="web.settings.forceTimeLabel">联网时强制同步时间和时区</span>
             </label>
             <p class="hint" data-i18n="web.settings.forceTimeHint">
-              开启后，每次联网都会用网络时间和 IP 定位到的时区覆盖当前设置；默认关闭。
+              开启后，联网校时会同时用网络时间和 IP 定位到的时区覆盖当前设置；默认关闭。关闭时只校准时间，未主动设置过时区的设备会自动使用时区。
             </p>
           </div>
           <div class="actions">
@@ -876,6 +886,64 @@
         </div>
         <p id="webLedStatus" class="hint" role="status"></p>
       </section>
+      </div>
+    </div>
+
+    <div id="settingsSound" data-settings-panel="sound" role="tabpanel" hidden>
+      <div class="grid cols-2">
+      <section class="card" id="webBgmCard">
+        <h2 data-i18n="web.bgm.title">背景音乐</h2>
+        <p class="hint" data-i18n="web.bgm.hint">在掌机货架或主界面播放，进入游戏后自动停止。上传曲目后，开启背景音乐并保存，掌机即时生效。</p>
+        <form id="webBgmSettingsForm">
+          <div class="field">
+            <label class="check">
+              <input id="webBgmEnabled" type="checkbox">
+              <span data-i18n="web.bgm.enabledLabel">开启背景音乐</span>
+            </label>
+          </div>
+          <div class="field">
+            <label for="webBgmMode" data-i18n="web.bgm.modeLabel">播放模式</label>
+            <select id="webBgmMode">
+              <option value="folder" data-i18n="web.bgm.modeFolder">文件夹循环</option>
+              <option value="single" data-i18n="web.bgm.modeSingle">单曲循环</option>
+              <option value="shuffle" data-i18n="web.bgm.modeShuffle">随机播放</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="webBgmVolume" data-i18n="web.bgm.volumeLabel">背景音量</label>
+            <select id="webBgmVolume">
+              <option value="default" data-i18n="web.bgm.volumeSystem">跟随系统音量（默认）</option>
+              <option value="1">10%</option>
+              <option value="2">20%</option>
+              <option value="3">30%</option>
+              <option value="4">40%</option>
+              <option value="5">50%</option>
+              <option value="6">60%</option>
+              <option value="7">70%</option>
+              <option value="8">80%</option>
+              <option value="9">90%</option>
+              <option value="10">100%</option>
+            </select>
+          </div>
+          <div class="actions">
+            <button class="btn primary" type="submit" id="webBgmSave" data-i18n="web.bgm.save">保存背景音乐设置</button>
+          </div>
+          <p id="webBgmSettingsStatus" class="hint" role="status"></p>
+        </form>
+        <div class="bgm-library">
+          <h3 data-i18n="web.bgm.libraryTitle">背景音乐曲库</h3>
+          <p class="hint" id="webBgmUploadHint">支持 WAV、OGG、MP3，可一次选择多首上传；同名文件会替换。</p>
+          <div class="field">
+            <label for="webBgmInput" data-i18n="web.bgm.uploadLabel">上传背景音乐文件</label>
+            <input id="webBgmInput" type="file" multiple accept=".wav,.ogg,.mp3,audio/wav,audio/ogg,audio/mpeg">
+          </div>
+          <p id="webBgmSummary" class="hint"></p>
+          <div id="webBgmTracks" class="bgm-tracks"></div>
+          <p id="webBgmEmpty" class="hint bgm-empty" data-i18n="web.bgm.empty">BGM 文件夹里还没有音乐，先上传一首吧。</p>
+          <audio id="webBgmPlayer" class="bgm-player" controls hidden></audio>
+          <p id="webBgmStatus" class="hint" role="status"></p>
+        </div>
+      </section>
       <section class="card" id="webSwitchSfxCard">
         <h2>平台切换音效</h2>
         <p class="hint">在货架切换主机平台时播放短促提示音（与 BGM 混音叠加、不打断背景音乐）。内置机械滑轨与机种复古两套方案，也支持创建自己的混搭或自定义 WAV/OGG/MP3 方案。</p>
@@ -1113,6 +1181,7 @@
       <div class="field">
         <label for="upgradeFile" data-i18n="web.about.upgradeFile">版本包（linkslot-v*.zip）</label>
         <input id="upgradeFile" type="file" accept=".zip,application/zip">
+        <p class="hint" data-i18n="web.about.upgradeLimitHint">升级包 ZIP 与解压总量上限均为 512 MiB（单文件 64 MiB），且不能超过 Web“上传限制”中设置的更低上限；大包需要约 1 GiB 临时存储空间。</p>
       </div>
       <div class="actions">
         <button id="upgradeUpload" class="btn primary" type="button" data-i18n="web.about.upgradeUpload">上传版本包</button>
@@ -1144,7 +1213,7 @@
             <label for="webUploadMb" data-i18n="web.settings.uploadLabel">单个上传文件上限（MB）</label>
             <input id="webUploadMb" type="number" min="1" max="4096" step="1" value="512">
             <p class="hint" data-i18n="web.settings.uploadHint">
-              默认 512 MB，可设置 1–4096 MB。游戏包 / 整合包是分块上传，不受单次请求的 256 MB 内存硬顶限制。
+              默认 512 MB，可设置 1–4096 MB。普通整包上传受 256 MB 内存硬顶限制；游戏包 / 整合包走分块上传；系统升级包走独立磁盘流式通道，最高 512 MB。
             </p>
           </div>
           <div class="actions">
@@ -1212,6 +1281,7 @@
         <h2 data-i18n="web.about.version">版本</h2>
         <div class="kv"><span>Slot</span><b id="aboutSlot">—</b></div>
         <div class="kv"><span>linkSlot CLI</span><b id="aboutLinkSlot">—</b></div>
+        <div class="kv"><span>BaseOS</span><b id="aboutBaseOS">—</b></div>
         <div class="kv"><span data-i18n="web.about.webService">Web 服务</span><b id="aboutWeb">—</b></div>
         <div class="kv"><span data-i18n="web.overview.address">访问地址</span><b class="mono small" id="aboutUrl">—</b></div>
       </section>

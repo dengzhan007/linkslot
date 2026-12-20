@@ -14,42 +14,8 @@ pub const GBA_H: u32 = 160;
 pub const MAX_FRAME_W: u32 = 1024;
 pub const MAX_FRAME_H: u32 = 576;
 
-#[derive(Copy, Clone, Default, PartialEq, Eq, Debug)]
-pub struct ButtonMask(pub u16);
-
-impl ButtonMask {
-    pub const B: u16 = 1 << 0;
-    pub const Y: u16 = 1 << 1;
-    pub const SELECT: u16 = 1 << 2;
-    pub const START: u16 = 1 << 3;
-    pub const UP: u16 = 1 << 4;
-    pub const DOWN: u16 = 1 << 5;
-    pub const LEFT: u16 = 1 << 6;
-    pub const RIGHT: u16 = 1 << 7;
-    pub const A: u16 = 1 << 8;
-    pub const X: u16 = 1 << 9;
-    pub const L: u16 = 1 << 10;
-    pub const R: u16 = 1 << 11;
-    pub const L2: u16 = 1 << 12;
-    pub const R2: u16 = 1 << 13;
-
-    pub fn without_turbo(self) -> ButtonMask {
-        ButtonMask(self.0 & !(Self::X | Self::Y))
-    }
-
-    pub fn turbo(self, frame: u32) -> ButtonMask {
-        let mut mask = self.0 & !(Self::X | Self::Y);
-        if (frame / 3).is_multiple_of(2) {
-            if self.0 & Self::X != 0 {
-                mask |= Self::A;
-            }
-            if self.0 & Self::Y != 0 {
-                mask |= Self::B;
-            }
-        }
-        ButtonMask(mask)
-    }
-}
+/// Joypad mask shared with LinkPlay; re-exported under its historical name.
+pub use linkplay::input::ButtonMask;
 
 /// One libretro analog stick, in the core's -32768..32767 range.
 #[derive(Copy, Clone, Default, PartialEq, Eq, Debug)]

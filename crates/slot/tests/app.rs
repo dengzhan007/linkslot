@@ -954,9 +954,10 @@ fn both_b_and_menu_take_the_about_screen_back_to_the_quick_menu() {
 }
 
 #[test]
-fn holding_a_on_about_enables_debug_logging() {
+fn holding_a_on_about_no_longer_enables_debug_logging() {
     let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
     let (mut s, _motor) = common::session_with_platform(d.path());
+    slot::linkcfg::write_log_level(d.path(), slot::linkcfg::LogLevel::Info).expect("set info");
     let a = s.app_mut();
     a.apply(slot_input::Action::QuickMenu);
     for _ in 0..slot_ui::QuickRow::SystemSettings.position() {
@@ -976,37 +977,11 @@ fn holding_a_on_about_enables_debug_logging() {
 
     assert_eq!(
         slot::linkcfg::read_log_level(d.path()),
-        slot::linkcfg::LogLevel::Debug,
-        "holding A on About did not enable debug logs"
-    );
-    assert_eq!(a.toast(), Some(slot_ui::Toast::LogDebug));
-}
-
-#[test]
-fn releasing_a_on_about_before_the_hold_keeps_the_log_level() {
-    let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
-    let (mut s, _motor) = common::session_with_platform(d.path());
-    slot::linkcfg::write_log_level(d.path(), slot::linkcfg::LogLevel::Info).expect("set info");
-    let a = s.app_mut();
-    a.apply(slot_input::Action::QuickMenu);
-    for _ in 0..slot_ui::QuickRow::SystemSettings.position() {
-        a.apply(slot_input::Action::GbaDown(slot_input::Btn::Down));
-    }
-    a.apply(slot_input::Action::GbaDown(slot_input::Btn::A));
-    for _ in 0..slot_ui::QuickRow::About.position() {
-        a.apply(slot_input::Action::GbaDown(slot_input::Btn::Down));
-    }
-    a.apply(slot_input::Action::GbaDown(slot_input::Btn::A));
-    a.apply(slot_input::Action::GbaUp(slot_input::Btn::A));
-    for _ in 0..70 {
-        a.update(1.0 / 60.0);
-    }
-    assert_eq!(
-        slot::linkcfg::read_log_level(d.path()),
         slot::linkcfg::LogLevel::Info,
-        "a short press on About turned the logs on"
+        "holding A on About still changed the log level"
     );
-    assert_eq!(a.toast(), None, "a short press on About showed a banner");
+    assert_eq!(a.about_page(), slot_ui::AboutPage::Thanks);
+    assert_eq!(a.toast(), None, "holding A on About showed a debug banner");
 }
 
 #[test]

@@ -636,6 +636,7 @@ mod tests {
         assert!(INDEX_HTML.contains("data-page=\"files\""));
         for id in [
             "fileBreadcrumb",
+            "fileHint",
             "fileList",
             "fileUpload",
             "fileUploadInput",
@@ -649,6 +650,7 @@ mod tests {
         }
         assert!(APP_JS.contains("/api/files"));
         assert!(APP_JS.contains("function bindFileBrowser"));
+        assert!(APP_JS.contains("web.files.hintDeveloper"));
         // Directory search/sort and the folder picker that replaced the old
         // "type the destination path" prompt.
         for id in [
@@ -733,6 +735,21 @@ mod tests {
             "webClockNow",
             "webClockZone",
             "syncWebClock",
+            "webAutoTime",
+            "webForceTimeField",
+            "webForceTime",
+            "settingsSound",
+            "webBgmCard",
+            "webBgmEnabled",
+            "webBgmMode",
+            "webBgmVolume",
+            "webBgmSave",
+            "webBgmInput",
+            "webBgmTracks",
+            "webBgmPlayer",
+            "aboutSlot",
+            "aboutLinkSlot",
+            "aboutBaseOS",
         ] {
             assert!(
                 INDEX_HTML.contains(&format!("id=\"{id}\"")),
@@ -743,6 +760,18 @@ mod tests {
         assert!(APP_JS.contains("/api/clock"));
         assert!(APP_JS.contains("function loadClock"));
         assert!(APP_JS.contains("function syncWebClock"));
+        assert!(APP_JS.contains("function updateClockControls"));
+        assert!(APP_JS.contains("auto_sync_time"));
+        assert!(APP_JS.contains("function loadBgm"));
+        assert!(APP_JS.contains("function uploadBgmFiles"));
+        assert!(APP_JS.contains("/api/bgm/upload"));
+        assert!(APP_JS.contains("'sound'"));
+        assert!(APP_JS.contains("status.baseos_version"));
+        assert!(APP_JS.contains("web.about.baseosUnknown"));
+        assert!(APP_JS.contains("function upgradeUploadCap"));
+        assert!(APP_JS.contains("upgradeUploadCap()"));
+        assert!(APP_JS.contains("upgrade_max_mb"));
+        assert!(INDEX_HTML.contains("web.about.upgradeLimitHint"));
         assert!(APP_JS.contains("function refreshClockIfVisible"));
         assert!(APP_JS.contains("loadWebSettings"));
         assert!(APP_JS.contains("bindSettings"));
