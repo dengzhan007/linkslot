@@ -30,7 +30,7 @@ const BRIGHT_EXTENSION_PNG: &[u8] = include_bytes!("../assets/gba/extension_brig
 const BRIGHT_ARM_MGBA_PNG: &[u8] = include_bytes!("../assets/gba/extension_bright_armgba_mgba.png");
 const BRIGHT_MGBA_GPSP_PNG: &[u8] = include_bytes!("../assets/gba/extension_bright_mgba_gpsp.png");
 const BRIGHT_ONLY_GPSP_PNG: &[u8] = include_bytes!("../assets/gba/extension_bright_only_gpsp.png");
-const BRIGHT_ONLY_ARMGBA_PNG: &[u8] = include_bytes!("../assets/gba/extension_bright_only_armgba.png");
+const BRIGHT_ONLY_ARQGBA_PNG: &[u8] = include_bytes!("../assets/gba/extension_bright_only_armgba.png");
 const BRIGHT_ONLY_MGBA_TOP_PNG: &[u8] =
     include_bytes!("../assets/gba/extension_bright_only_mgba_top.png");
 const BRIGHT_ONLY_MGBA_BOTTOM_PNG: &[u8] =
@@ -130,25 +130,25 @@ pub struct BrightBays {
 }
 
 /// The only non-empty companion-board layouts reachable with the GBA core set
-/// (mGBA, gpSP and the optional armGBA). `bright_tray_variant` maps picker state to this order.
+/// (mGBA, gpSP and the optional arqGBA). `bright_tray_variant` maps picker state to this order.
 pub const BRIGHT_TRAY_LAYOUTS: [BrightBays; 7] = [
-    BrightBays { top: Some(Core::Armgba), bottom: Some(Core::Gpsp) },
-    BrightBays { top: Some(Core::Armgba), bottom: Some(Core::Mgba) },
+    BrightBays { top: Some(Core::Arqgba), bottom: Some(Core::Gpsp) },
+    BrightBays { top: Some(Core::Arqgba), bottom: Some(Core::Mgba) },
     BrightBays { top: Some(Core::Mgba), bottom: Some(Core::Gpsp) },
     BrightBays { top: None, bottom: Some(Core::Gpsp) },
-    BrightBays { top: Some(Core::Armgba), bottom: None },
+    BrightBays { top: Some(Core::Arqgba), bottom: None },
     BrightBays { top: Some(Core::Mgba), bottom: None },
     BrightBays { top: None, bottom: Some(Core::Mgba) },
 ];
 
 fn preferred_bay(core: Core, active: Core) -> usize {
     match core {
-        Core::Armgba => 0,
+        Core::Arqgba => 0,
         Core::Gpsp => 1,
         // mGBA normally lives on the main board. If it becomes a standby after a
         // promotion, it takes the bay that the active core vacated.
         _ => {
-            if active == Core::Armgba {
+            if active == Core::Arqgba {
                 0
             } else {
                 1
@@ -159,14 +159,14 @@ fn preferred_bay(core: Core, active: Core) -> usize {
 
 /// Assign the picker's installed standby cores to the two physical bays.
 ///
-/// armGBA keeps its photographed upper bay and gpSP its lower bay. The outgoing mGBA
-/// fills the bay vacated by the active core, so after promoting armGBA the companion
+/// arqGBA keeps its photographed upper bay and gpSP its lower bay. The outgoing mGBA
+/// fills the bay vacated by the active core, so after promoting arqGBA the companion
 /// board reads "mGBA (top), gpSP (bottom)" and after promoting gpSP it reads
-/// "armGBA (top), mGBA (bottom)".
+/// "arqGBA (top), mGBA (bottom)".
 pub fn bright_bays(active: Core, standby: &[Core]) -> BrightBays {
     let mut bays: [Option<Core>; 2] = [None, None];
     // Place the two fixed-position modules first; mGBA is only a fallback standby.
-    for &core in standby.iter().filter(|core| matches!(core, Core::Armgba | Core::Gpsp)) {
+    for &core in standby.iter().filter(|core| matches!(core, Core::Arqgba | Core::Gpsp)) {
         let bay = preferred_bay(core, active);
         if bays[bay].is_none() {
             bays[bay] = Some(core);
@@ -174,7 +174,7 @@ pub fn bright_bays(active: Core, standby: &[Core]) -> BrightBays {
             bays[1 - bay] = Some(core);
         }
     }
-    for &core in standby.iter().filter(|core| !matches!(core, Core::Armgba | Core::Gpsp)) {
+    for &core in standby.iter().filter(|core| !matches!(core, Core::Arqgba | Core::Gpsp)) {
         let bay = preferred_bay(core, active);
         let bay = if bays[bay].is_none() {
             bay
@@ -406,11 +406,11 @@ fn tint_photographic_shell(face: &mut CartFace, colour: [u8; 3], mask_png: &[u8]
 /// shallow-green standby LED; an uninstalled bay keeps the bare solder-mask plate.
 pub fn bright_extension_face_for(bays: BrightBays) -> CartFace {
     let png = match (bays.top, bays.bottom) {
-        (Some(Core::Armgba), Some(Core::Gpsp)) => BRIGHT_EXTENSION_PNG,
-        (Some(Core::Armgba), Some(Core::Mgba)) => BRIGHT_ARM_MGBA_PNG,
+        (Some(Core::Arqgba), Some(Core::Gpsp)) => BRIGHT_EXTENSION_PNG,
+        (Some(Core::Arqgba), Some(Core::Mgba)) => BRIGHT_ARM_MGBA_PNG,
         (Some(Core::Mgba), Some(Core::Gpsp)) => BRIGHT_MGBA_GPSP_PNG,
         (None, Some(Core::Gpsp)) => BRIGHT_ONLY_GPSP_PNG,
-        (Some(Core::Armgba), None) => BRIGHT_ONLY_ARMGBA_PNG,
+        (Some(Core::Arqgba), None) => BRIGHT_ONLY_ARQGBA_PNG,
         (Some(Core::Mgba), None) => BRIGHT_ONLY_MGBA_TOP_PNG,
         (None, Some(Core::Mgba)) => BRIGHT_ONLY_MGBA_BOTTOM_PNG,
         _ => BRIGHT_EXTENSION_PNG,
@@ -451,10 +451,10 @@ pub fn bright_extension_face_variants() -> Vec<CartFace> {
 }
 
 /// Runtime GBA companion board: baked solder-mask/PCB detail plus shallow-green illuminated LEDs.
-/// This is the approved full three-core default (armGBA upper, gpSP lower).
+/// This is the approved full three-core default (arqGBA upper, gpSP lower).
 pub fn bright_extension_face() -> CartFace {
     bright_extension_face_for(BrightBays {
-        top: Some(Core::Armgba),
+        top: Some(Core::Arqgba),
         bottom: Some(Core::Gpsp),
     })
 }
@@ -767,7 +767,7 @@ pub(crate) fn overlay_sync_qfp(
 }
 
 /// Width-aware active-core label size for the photographed U1 QFP (119 texels of dark epoxy).
-/// mGBA and gpSP keep their approved 32 px restamp; the longer armGBA name shrinks just enough
+/// mGBA and gpSP keep their approved 32 px restamp; the longer arqGBA name shrinks just enough
 /// to stay inside the package instead of running under the new white selection brackets.
 fn fitted_active_core_px(label: &str) -> f32 {
     const START_PX: f32 = 32.0;

@@ -25,6 +25,11 @@ impl FullFace {
         let done = Arc::new(AtomicBool::new(false));
         let flag = done.clone();
         let path = root.join(CARD_FACE);
+        // A card without the optional full face is a supported configuration
+        // (the embedded subset covers the UI); only a real read failure of an
+        // existing file is worth an error-level stderr line.
+        let log_root = root.to_path_buf();
+        let debug = crate::diag::enabled(root, crate::linkcfg::LogLevel::Debug);
         let spawned = std::thread::Builder::new()
             .name("slot-full-font".into())
             .spawn(move || {
@@ -36,6 +41,16 @@ impl FullFace {
                     Ok(bytes) => {
                         if slot_ui::install_full_font(bytes) {
                             flag.store(true, Ordering::Release);
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        if debug {
+                            crate::diag::write(
+                                &log_root,
+                                crate::linkcfg::LogLevel::Debug,
+                                "font",
+                                format!("full face not present: {}", path.display()),
+                            );
                         }
                     }
                     Err(error) => {

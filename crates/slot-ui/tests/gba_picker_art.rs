@@ -75,30 +75,30 @@ fn baked_stage_and_expansion_assets_are_the_expected_high_density_rgba_faces() {
 fn bright_companion_board_variants_follow_the_active_and_standby_cores() {
     use gba_picker::{bright_bays, bright_extension_face_for, bright_tray_variant, BrightBays};
 
-    let all = [Core::Mgba, Core::Gpsp, Core::Armgba];
-    // Default mGBA active: armGBA stays upper, gpSP lower (the approved photograph).
+    let all = [Core::Mgba, Core::Gpsp, Core::Arqgba];
+    // Default mGBA active: arqGBA stays upper, gpSP lower (the approved photograph).
     assert_eq!(
-        bright_bays(Core::Mgba, &[Core::Gpsp, Core::Armgba]),
-        BrightBays { top: Some(Core::Armgba), bottom: Some(Core::Gpsp) }
+        bright_bays(Core::Mgba, &[Core::Gpsp, Core::Arqgba]),
+        BrightBays { top: Some(Core::Arqgba), bottom: Some(Core::Gpsp) }
     );
-    assert_eq!(bright_tray_variant(Core::Mgba, &[Core::Gpsp, Core::Armgba]), Some(0));
+    assert_eq!(bright_tray_variant(Core::Mgba, &[Core::Gpsp, Core::Arqgba]), Some(0));
 
-    // Promoting gpSP: mGBA returns to the lower bay gpSP vacated, armGBA stays upper.
+    // Promoting gpSP: mGBA returns to the lower bay gpSP vacated, arqGBA stays upper.
     assert_eq!(
-        bright_bays(Core::Gpsp, &[Core::Mgba, Core::Armgba]),
-        BrightBays { top: Some(Core::Armgba), bottom: Some(Core::Mgba) }
+        bright_bays(Core::Gpsp, &[Core::Mgba, Core::Arqgba]),
+        BrightBays { top: Some(Core::Arqgba), bottom: Some(Core::Mgba) }
     );
-    assert_eq!(bright_tray_variant(Core::Gpsp, &[Core::Mgba, Core::Armgba]), Some(1));
+    assert_eq!(bright_tray_variant(Core::Gpsp, &[Core::Mgba, Core::Arqgba]), Some(1));
 
-    // Promoting armGBA: mGBA returns to the upper bay armGBA vacated, gpSP stays lower.
+    // Promoting arqGBA: mGBA returns to the upper bay arqGBA vacated, gpSP stays lower.
     assert_eq!(
-        bright_bays(Core::Armgba, &[Core::Mgba, Core::Gpsp]),
+        bright_bays(Core::Arqgba, &[Core::Mgba, Core::Gpsp]),
         BrightBays { top: Some(Core::Mgba), bottom: Some(Core::Gpsp) }
     );
-    assert_eq!(bright_tray_variant(Core::Armgba, &[Core::Mgba, Core::Gpsp]), Some(2));
-    assert_eq!(bright_tray_variant(Core::Armgba, &all[..2]), Some(2));
+    assert_eq!(bright_tray_variant(Core::Arqgba, &[Core::Mgba, Core::Gpsp]), Some(2));
+    assert_eq!(bright_tray_variant(Core::Arqgba, &all[..2]), Some(2));
 
-    // Two-core installs never invent the optional armGBA for an absent module.
+    // Two-core installs never invent the optional arqGBA for an absent module.
     assert_eq!(
         bright_bays(Core::Mgba, &[Core::Gpsp]),
         BrightBays { top: None, bottom: Some(Core::Gpsp) }
@@ -109,17 +109,17 @@ fn bright_companion_board_variants_follow_the_active_and_standby_cores() {
         BrightBays { top: None, bottom: Some(Core::Mgba) }
     );
     assert_eq!(bright_tray_variant(Core::Gpsp, &[Core::Mgba]), Some(6));
-    // mGBA + optional armGBA, gpSP missing: only the installed module is drawn.
+    // mGBA + optional arqGBA, gpSP missing: only the installed module is drawn.
     assert_eq!(
-        bright_bays(Core::Mgba, &[Core::Armgba]),
-        BrightBays { top: Some(Core::Armgba), bottom: None }
+        bright_bays(Core::Mgba, &[Core::Arqgba]),
+        BrightBays { top: Some(Core::Arqgba), bottom: None }
     );
-    assert_eq!(bright_tray_variant(Core::Mgba, &[Core::Armgba]), Some(4));
+    assert_eq!(bright_tray_variant(Core::Mgba, &[Core::Arqgba]), Some(4));
     assert_eq!(
-        bright_bays(Core::Armgba, &[Core::Mgba]),
+        bright_bays(Core::Arqgba, &[Core::Mgba]),
         BrightBays { top: Some(Core::Mgba), bottom: None }
     );
-    assert_eq!(bright_tray_variant(Core::Armgba, &[Core::Mgba]), Some(5));
+    assert_eq!(bright_tray_variant(Core::Arqgba, &[Core::Mgba]), Some(5));
     // Only mGBA installed: no standby board at all.
     assert_eq!(
         bright_bays(Core::Mgba, &[]),
@@ -161,10 +161,10 @@ fn bright_companion_board_variants_follow_the_active_and_standby_cores() {
     let only_top = slot_ui::CartFace { rgba: variants[4].rgba.clone(), w: 300, h: 474 };
     let top = pixel(&only_top, 148, 170);
     let bottom = pixel(&only_top, 148, 334);
-    assert!(lit(top), "installed armGBA lights the upper bay: {top:?}");
+    assert!(lit(top), "installed arqGBA lights the upper bay: {top:?}");
     assert!(!lit(bottom) && bottom[3] == 255, "empty lower bay is bare PCB: {bottom:?}");
 
-    // The mGBA labels are visibly restamped where gpSP / armGBA used to be baked.
+    // The mGBA labels are visibly restamped where gpSP / arqGBA used to be baked.
     let label_diff = |a: &slot_ui::CartFace, b: &slot_ui::CartFace, x0: u32, y0: u32, x1: u32, y1: u32| {
         let mut changed = 0;
         for y in y0..y1 {
@@ -327,7 +327,7 @@ fn active_core_is_dynamic_while_the_pcb_art_and_link_save_wordmark_stay_static()
     let base = gba_picker::stage_face(&cart("MATCHA"));
     let mgba = gba_picker::stage_face_for(&cart("MATCHA"), Core::Mgba);
     let gpsp = gba_picker::stage_face_for(&cart("MATCHA"), Core::Gpsp);
-    let arm = gba_picker::stage_face_for(&cart("MATCHA"), Core::Armgba);
+    let arm = gba_picker::stage_face_for(&cart("MATCHA"), Core::Arqgba);
     assert_eq!(mgba.rgba, base.rgba);
     assert_ne!(mgba.rgba, gpsp.rgba);
     assert_ne!(gpsp.rgba, arm.rgba);
@@ -559,7 +559,7 @@ fn opened_gba_lid_still_uses_the_carts_assigned_colour() {
 
 #[test]
 fn every_core_chip_is_a_raw_upstream_sprite_with_neutral_f2_text() {
-    let faces: Vec<_> = [Core::Mgba, Core::Gpsp, Core::Armgba]
+    let faces: Vec<_> = [Core::Mgba, Core::Gpsp, Core::Arqgba]
         .into_iter()
         .map(gba_picker::core_chip_face)
         .collect();

@@ -42,7 +42,7 @@ pub fn board_size(platform: Platform) -> (u32, u32) {
         Platform::Md => (BOARD_W, 252),
         // TODO(phase 4): 街机 PCB 是竖装的大板（FBNeo 的 JAMMA 卡），柜子里
         // 的可视区也另算；现在沿用 MD 的横板尺寸。
-        Platform::Arcade | Platform::Neogeo => (BOARD_W, 252),
+        Platform::Arcade | Platform::Neogeo | Platform::Ons => (BOARD_W, 252),
     }
 }
 
@@ -55,7 +55,7 @@ pub fn board_units(platform: Platform) -> (f32, f32) {
         Platform::Sfc => (240.0, 200.0),
         Platform::Md => (240.0, 163.0),
         // 复用 MD 板（`board_md.svg`）时这两台机种的板坐标也沿用 MD 的。
-        Platform::Arcade | Platform::Neogeo => (240.0, 163.0),
+        Platform::Arcade | Platform::Neogeo | Platform::Ons => (240.0, 163.0),
     }
 }
 
@@ -75,7 +75,7 @@ fn rom_marking_at(platform: Platform) -> (u32, u32) {
         Platform::Md => (98, 68),
         Platform::Gbc => (114, 130),
         // 复用 MD 板，所以游戏名也刻在 MD 的位置上。
-        Platform::Arcade | Platform::Neogeo => (98, 68),
+        Platform::Arcade | Platform::Neogeo | Platform::Ons => (98, 68),
     }
 }
 
@@ -144,7 +144,7 @@ pub fn board_face(cart: &Cart) -> CartFace {
         Platform::Md => BOARD_MD_SVG,
         // TODO(phase 4): 街机要的是 JAMMA 大板、NeoGeo 是 MVS 卡座；两者
         // 现在都借 MD 的板画出来，保证 Phase 1 不出空贴图。
-        Platform::Arcade | Platform::Neogeo => BOARD_MD_SVG,
+        Platform::Arcade | Platform::Neogeo | Platform::Ons => BOARD_MD_SVG,
     };
     // GBA keeps the cart shell colour. The GB/GBC/FC boards are always the
     // deep service-board green, so a red/yellow FC shell cannot turn the PCB
@@ -158,7 +158,8 @@ pub fn board_face(cart: &Cart) -> CartFace {
         | Platform::Sfc
         | Platform::Md
         | Platform::Arcade
-        | Platform::Neogeo => [0x2f, 0x7f, 0x31],
+        | Platform::Neogeo
+        | Platform::Ons => [0x2f, 0x7f, 0x31],
     };
     let svg = board_svg
         .replace(DEEP, &hex(shade(pcb, 0.35)))
@@ -363,7 +364,7 @@ pub fn chip_along(platform: Platform, across: f32) -> Option<(f32, f32)> {
     ))
 }
 
-/// GBA 第三核心（armGBA）的备用位：主板右侧的一条竖排托架。
+/// GBA 第三核心（arqGBA）的备用位：主板右侧的一条竖排托架。
 ///
 /// 托架不在主板上，所以 u 超过板自身的 240 单位宽；`on_board_for` 的线性映射
 /// 正好把它摆到板的右边，一颗竖着排下来的备用芯片连同它的座都在托架里。
@@ -468,7 +469,7 @@ pub fn network_spot(platform: Platform) -> (f32, f32) {
         Platform::Sfc => (182.0, 108.0),
         Platform::Md => (182.0, 36.0),
         // 借 MD 板，同步模块也落在 MD 空出来的那块角上。
-        Platform::Arcade | Platform::Neogeo => (182.0, 36.0),
+        Platform::Arcade | Platform::Neogeo | Platform::Ons => (182.0, 36.0),
     }
 }
 
@@ -940,7 +941,7 @@ pub fn board_from_for(platform: Platform, shelf: Placed, progress: f32) -> Place
     let (x, y) = match platform {
         Platform::Gb | Platform::Gbc => (bx + 36.0, by - 60.0),
         Platform::Gba | Platform::Fc | Platform::Sfc => (bx, by),
-        Platform::Md | Platform::Arcade | Platform::Neogeo => (bx, by + 24.0),
+        Platform::Md | Platform::Arcade | Platform::Neogeo | Platform::Ons => (bx, by + 24.0),
     };
     let rest = Placed {
         x,
@@ -973,7 +974,7 @@ pub fn lid_from_for(platform: Platform, shelf: Placed, progress: f32) -> (Placed
         Platform::Sfc => FC_LID_REST,
         Platform::Md => MD_LID_REST,
         // TODO(phase 4): 街机的"开盖"其实是柜子的屏幕亮起，没有可取下的盖子。
-        Platform::Arcade | Platform::Neogeo => MD_LID_REST,
+        Platform::Arcade | Platform::Neogeo | Platform::Ons => MD_LID_REST,
     };
     let slid = Placed {
         y: shelf.y - slide_up_for(platform) * slide_of(progress),
@@ -1075,7 +1076,7 @@ pub fn chip_face_for(platform: Platform, core: Option<Core>) -> CartFace {
         Platform::Sfc => CHIP_FC_SVG,
         Platform::Md => CHIP_FC_SVG,
         // FBNeo 是裸芯片（卡上只有 .so，没有插槽板），先借 FC 的芯片贴图。
-        Platform::Arcade | Platform::Neogeo => CHIP_FC_SVG,
+        Platform::Arcade | Platform::Neogeo | Platform::Ons => CHIP_FC_SVG,
     };
     let rgba = art::render_svg(svg, CHIP_W, CHIP_H)
         .unwrap_or_else(|| vec![0; (CHIP_W * CHIP_H * 4) as usize]);

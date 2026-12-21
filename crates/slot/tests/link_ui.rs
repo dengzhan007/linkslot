@@ -1578,21 +1578,21 @@ fn a_cart_gpsp_cannot_link_is_refused_on_gpsp_and_carried_by_mgbas_cable() {
     assert_eq!(refused(Core::Gpsp, false), Some(Toast::NoLink));
     assert_eq!(refused(Core::Mgba, true), None);
     assert_eq!(
-        refused(Core::Armgba, false),
+        refused(Core::Arqgba, false),
         Some(Toast::NoLink),
-        "armGBA must use gpSP's carried whitelist"
+        "arqGBA must use gpSP's carried whitelist"
     );
 }
 
 #[test]
-fn armgba_refuses_mario_kart_until_it_is_in_the_carried_list() {
+fn arqgba_refuses_mario_kart_until_it_is_in_the_carried_list() {
     let d = common::tmp_root_with_carts(&["Mario Kart", "Zzz"]);
     common::write_retail_header(&d, "Mario Kart", "MARIO KART", "AMKE");
-    let mut app = seated_on(&d, Core::Armgba);
+    let mut app = seated_on(&d, Core::Arqgba);
     app.apply(Action::GameMenu);
     assert!(
         !app.game_menu_open(),
-        "armGBA offered a link for Mario Kart"
+        "arqGBA offered a link for Mario Kart"
     );
     assert_eq!(app.toast(), Some(Toast::NoLink));
     assert!(!app.game_can_link());
@@ -1673,21 +1673,21 @@ fn a_wireless_adapter_cart_on_mgba_without_gpsp_says_to_install_it() {
 }
 
 #[test]
-fn armgba_reloads_into_its_netpacket_link_before_pairing() {
+fn arqgba_reloads_into_its_netpacket_link_before_pairing() {
     let _link = common::link_port_lock();
-    let (mut app, _d) = playing_on(Core::Armgba);
+    let (mut app, _d) = playing_on(Core::Arqgba);
     app.apply(Action::GameMenu);
     assert_eq!(app.game_menu(), Some(GameMenu::Pick(LinkRow::Host)));
     app.apply(Action::GbaDown(Btn::A));
     assert_eq!(
         app.take_link_reload(),
         Some(("Emerald".to_string(), "cable")),
-        "armGBA started the link without reloading with its Link Mode/port options"
+        "arqGBA started the link without reloading with its Link Mode/port options"
     );
     assert_eq!(
-        app.armgba_link(),
+        app.arqgba_link(),
         Some(LinkKind::Cable),
-        "the reload did not carry the armGBA link port"
+        "the reload did not carry the arqGBA link port"
     );
     assert!(
         matches!(app.game_menu(), Some(GameMenu::Working { .. })),
@@ -1697,19 +1697,19 @@ fn armgba_reloads_into_its_netpacket_link_before_pairing() {
 }
 
 #[test]
-fn armgba_offers_its_netpacket_link() {
+fn arqgba_offers_its_netpacket_link() {
     let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
     common::write_retail_header(&d, "Emerald", "POKEMON EMER", "BPEE");
-    let mut app = seated_on(&d, Core::Armgba);
+    let mut app = seated_on(&d, Core::Arqgba);
     app.apply(Action::GameMenu);
     assert!(
         app.game_menu_open(),
-        "armGBA refused a link its netpacket interface can carry"
+        "arqGBA refused a link its netpacket interface can carry"
     );
     assert_eq!(
         app.toast(),
         None,
-        "armGBA opened the link screen but also raised a refusal"
+        "arqGBA opened the link screen but also raised a refusal"
     );
     assert!(
         matches!(app.phase(), Phase::Playing { .. }),
@@ -1718,14 +1718,14 @@ fn armgba_offers_its_netpacket_link() {
     );
     assert!(
         app.game_can_link(),
-        "the armGBA game is not announced as linkable"
+        "the arqGBA game is not announced as linkable"
     );
 }
 
 #[test]
-fn armgba_does_not_reload_when_the_port_is_already_loaded() {
+fn arqgba_does_not_reload_when_the_port_is_already_loaded() {
     let _link = common::link_port_lock();
-    let (mut app, _d) = playing_on(Core::Armgba);
+    let (mut app, _d) = playing_on(Core::Arqgba);
     app.set_link_loaded("cable");
     app.apply(Action::GameMenu);
     assert_eq!(app.game_menu(), Some(GameMenu::Pick(LinkRow::Host)));
@@ -1733,7 +1733,7 @@ fn armgba_does_not_reload_when_the_port_is_already_loaded() {
     assert_eq!(
         app.take_link_reload(),
         None,
-        "armGBA reloaded a core already open on the same netpacket port"
+        "arqGBA reloaded a core already open on the same netpacket port"
     );
     assert!(reaches_waiting(&mut app), "the link did not start");
     app.apply(Action::GbaDown(Btn::B));

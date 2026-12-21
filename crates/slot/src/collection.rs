@@ -112,6 +112,22 @@ pub fn export_platform_with_limit(
         return Err(format!("Games/{} 里没有 ROM", platform.dir_name()));
     }
 
+    if let Ok(mut status) = status.lock() {
+        status.stage = "计算 ROM SHA-256".to_string();
+    }
+    let mut hashes = HashMap::new();
+    for rom in &roms {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("已取消".to_string());
+        }
+        let Ok(relative) = rom.strip_prefix(&games_dir) else {
+            continue;
+        };
+        let rel = relative.to_string_lossy().replace('\\', "/");
+        let digest =
+            crate::rom_id::sha256_file(rom).map_err(|error| format!("计算 SHA-256 失败：{error}"))?;
+        hashes.insert(format!("Games/{}/{rel}", platform.dir_name()), digest);
+    }
 
     // ZIP entry name, source path.  The manifest goes first.  Each game's
     // artwork follows its ROM, so volumes split for a huge platform export
@@ -119,16 +135,15 @@ pub fn export_platform_with_limit(
     let mut files: Vec<(String, PathBuf)> = Vec::new();
     let mut games = Vec::new();
     let mut seen_assets = HashSet::new();
+    let achievements = AchievementIndex::scan(root, platform);
     for rom in &roms {
         let Ok(relative) = rom.strip_prefix(&games_dir) else {
             continue;
         };
         let rel = relative.to_string_lossy().replace('\\', "/");
+        let rom_name = format!("Games/{}/{rel}", platform.dir_name());
         games.push(rel.clone());
-        files.push((
-            format!("Games/{}/{rel}", platform.dir_name()),
-            rom.clone(),
-        ));
+        files.push((rom_name.clone(), rom.clone()));
         let Some(stem) = rom.file_stem().and_then(|s| s.to_str()) else {
             continue;
         };
@@ -179,24 +194,13 @@ pub fn export_platform_with_limit(
                 }
             }
         }
-    }
-
-    if let Ok(mut status) = status.lock() {
-        status.stage = "计算 ROM SHA-256".to_string();
-    }
-    let mut hashes = HashMap::new();
-    for rom in &roms {
-        if cancel.load(Ordering::Relaxed) {
-            return Err("已取消".to_string());
+        if let Some(digest) = hashes.get(&rom_name) {
+            achievements.take_for_game(stem, digest, &mut files, &mut seen_assets);
         }
-        let Ok(relative) = rom.strip_prefix(&games_dir) else {
-            continue;
-        };
-        let rel = relative.to_string_lossy().replace('\\', "/");
-        let digest =
-            crate::rom_id::sha256_file(rom).map_err(|error| format!("计算 SHA-256 失败：{error}"))?;
-        hashes.insert(format!("Games/{}/{rel}", platform.dir_name()), digest);
     }
+    // Definitions for games that are not on this card still belong to the
+    // platform's achievement data; keep them in the export as well.
+    achievements.take_remaining(&mut files, &mut seen_assets);
 
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -565,12 +569,21 @@ pub fn export_game(
         }
     }
 
+    // Achievements for this game ride along with it: matching definition
+    // JSON plus the badge folder keyed by the ROM's SHA-256.
+    let digest = crate::rom_id::sha256_file(&cart.rom)
+        .map_err(|error| format!("计算 ROM SHA-256 失败：{error}"))?;
+    AchievementIndex::scan(root, platform).take_for_game(
+        &cart.stem,
+        &digest,
+        &mut files,
+        &mut seen,
+    );
+
     files.sort_by(|left, right| left.0.cmp(&right.0));
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |duration| duration.as_secs());
-    let digest = crate::rom_id::sha256_file(&cart.rom)
-        .map_err(|error| format!("计算 ROM SHA-256 失败：{error}"))?;
     metadata.sha256 = Some(digest.clone());
     let mut hashes = HashMap::new();
     hashes.insert(rom_rel.clone(), digest);
@@ -670,6 +683,182 @@ fn walk_files(dir: &Path, out: &mut Vec<PathBuf>) {
             out.push(path);
         }
     }
+}
+
+/// Achievement definitions and badges for one platform, indexed so each game
+/// export carries only its own files while a platform export carries all.
+struct AchievementIndex {
+    defs: Vec<AchievementDefFile>,
+    badges: Vec<AchievementBadgeFile>,
+}
+
+struct AchievementDefFile {
+    archive: String,
+    path: PathBuf,
+    stem: String,
+    /// Lower-case ROM SHA-256 from the definition; `None` for old/malformed
+    /// entries without a usable hash.
+    sha: Option<String>,
+}
+
+struct AchievementBadgeFile {
+    archive: String,
+    path: PathBuf,
+    /// Lower-case SHA-256 taken from the badge folder name.
+    sha: String,
+}
+
+impl AchievementIndex {
+    fn scan(root: &Path, platform: Platform) -> Self {
+        let dir = platform.dir_name();
+        let base = root.join("linkSlot/Achievements");
+
+        let mut defs = Vec::new();
+        if let Ok(entries) = fs::read_dir(base.join("defs").join(dir)) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !plain_file(&path) {
+                    continue;
+                }
+                let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                    continue;
+                };
+                if !achievement_def_filename_ok(name) {
+                    continue;
+                }
+                let Some(stem) = path
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .map(str::to_string)
+                else {
+                    continue;
+                };
+                let sha = fs::read(&path)
+                    .ok()
+                    .and_then(|bytes| {
+                        serde_json::from_slice::<crate::cheevos::GameDefinition>(&bytes).ok()
+                    })
+                    .map(|definition| definition.game.sha256.trim().to_ascii_lowercase())
+                    .filter(|sha| crate::rom_id::is_sha256(sha));
+                defs.push(AchievementDefFile {
+                    archive: format!("linkSlot/Achievements/defs/{dir}/{name}"),
+                    path,
+                    stem,
+                    sha,
+                });
+            }
+        }
+        defs.sort_by(|left, right| left.archive.cmp(&right.archive));
+
+        let mut badges = Vec::new();
+        let mut folders = Vec::new();
+        if let Ok(entries) = fs::read_dir(base.join("badges").join(dir)) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !plain_dir(&path) {
+                    continue;
+                }
+                let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                    continue;
+                };
+                if name.len() == 64 && name.chars().all(|ch| ch.is_ascii_hexdigit()) {
+                    folders.push((name.to_string(), path));
+                }
+            }
+        }
+        folders.sort_by(|left, right| left.0.cmp(&right.0));
+        for (folder_name, folder_path) in folders {
+            let Ok(entries) = fs::read_dir(&folder_path) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !plain_file(&path) {
+                    continue;
+                }
+                let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                    continue;
+                };
+                if !achievement_badge_filename_ok(name) {
+                    continue;
+                }
+                badges.push(AchievementBadgeFile {
+                    archive: format!(
+                        "linkSlot/Achievements/badges/{dir}/{folder_name}/{name}"
+                    ),
+                    path,
+                    sha: folder_name.to_ascii_lowercase(),
+                });
+            }
+        }
+        badges.sort_by(|left, right| left.archive.cmp(&right.archive));
+        Self { defs, badges }
+    }
+
+    fn take_for_game(
+        &self,
+        stem: &str,
+        rom_sha: &str,
+        files: &mut Vec<(String, PathBuf)>,
+        seen: &mut HashSet<String>,
+    ) {
+        let sha = rom_sha.trim().to_ascii_lowercase();
+        let sha_ok = crate::rom_id::is_sha256(&sha);
+        let mut badge_shas = Vec::new();
+        if sha_ok {
+            badge_shas.push(sha.clone());
+        }
+        for def in &self.defs {
+            let by_sha = sha_ok && def.sha.as_deref() == Some(sha.as_str());
+            // Same rule as `load_for_game`: a stem-named definition with a
+            // different SHA belongs to a different dump of the same-named ROM.
+            let by_stem = def.stem == stem
+                && (def.sha.is_none() || def.sha.as_deref() == Some(sha.as_str()));
+            if !by_sha && !by_stem {
+                continue;
+            }
+            add_pack_file(files, seen, def.archive.clone(), def.path.clone());
+            if let Some(def_sha) = &def.sha {
+                if !badge_shas.iter().any(|known| known.eq_ignore_ascii_case(def_sha)) {
+                    badge_shas.push(def_sha.clone());
+                }
+            }
+        }
+        for badge in &self.badges {
+            if badge_shas.iter().any(|known| known.eq_ignore_ascii_case(&badge.sha)) {
+                add_pack_file(files, seen, badge.archive.clone(), badge.path.clone());
+            }
+        }
+    }
+
+    fn take_remaining(&self, files: &mut Vec<(String, PathBuf)>, seen: &mut HashSet<String>) {
+        for def in &self.defs {
+            add_pack_file(files, seen, def.archive.clone(), def.path.clone());
+        }
+        for badge in &self.badges {
+            add_pack_file(files, seen, badge.archive.clone(), badge.path.clone());
+        }
+    }
+}
+
+fn achievement_def_filename_ok(name: &str) -> bool {
+    name.ends_with(".json") && name.len() > 5
+}
+
+fn achievement_badge_filename_ok(name: &str) -> bool {
+    name.strip_suffix(".png").is_some_and(|id| {
+        !id.is_empty() && id.len() <= 10 && id.chars().all(|ch| ch.is_ascii_digit())
+    })
+}
+
+fn plain_file(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .is_ok_and(|metadata| metadata.file_type().is_file())
+}
+
+fn plain_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .is_ok_and(|metadata| metadata.file_type().is_dir())
 }
 
 /// A file name that keeps the game's own name, including Chinese, and only
@@ -772,6 +961,104 @@ fn mentions_stem(relative: &Path, stems: &HashSet<String>) -> bool {
     })
 }
 
+/// Normalize a destination sub-folder under `Games/<platform>/`.
+///
+/// Returns `Ok(None)` for an empty path. Rejects `.`/`..`, control characters,
+/// Windows-illegal characters, over-long segments and names with leading or
+/// trailing whitespace / trailing dots so the path stays portable on FAT32.
+pub fn normalize_import_base(raw: &str) -> Result<Option<String>, String> {
+    let text = raw.replace('\\', "/");
+    let text = text.trim().trim_matches('/').to_string();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    if text.len() > 1024 {
+        return Err("导入子目录过长".to_string());
+    }
+    for part in text.split('/') {
+        if part.is_empty() || part == "." || part == ".." {
+            return Err("导入子目录无效".to_string());
+        }
+        if part.len() > 255 {
+            return Err("导入子目录名称过长".to_string());
+        }
+        if part.trim() != part || part.ends_with('.') {
+            return Err("导入子目录名称不能以空格或点结尾".to_string());
+        }
+        if part.chars().any(|ch| ch.is_control() || "<>:\"|?*".contains(ch)) {
+            return Err("导入子目录名称包含非法字符".to_string());
+        }
+    }
+    Ok(Some(text))
+}
+
+/// Read and validate the collection manifest from an opened ZIP archive.
+fn read_collection_manifest(
+    archive: &mut zip::ZipArchive<fs::File>,
+) -> Result<Manifest, String> {
+    let mut entry = archive
+        .by_name(MANIFEST)
+        .map_err(|_| format!("合集缺少 {MANIFEST}"))?;
+    let mut bytes = Vec::new();
+    entry
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("读取合集清单失败：{error}"))?;
+    let manifest: Manifest =
+        serde_json::from_slice(&bytes).map_err(|error| format!("合集清单损坏：{error}"))?;
+    if manifest.format != "linkslot-collection" || !matches!(manifest.version, 1 | 2) {
+        return Err("不支持的合集格式".to_string());
+    }
+    Ok(manifest)
+}
+
+/// Inspect a collection ZIP and return its declared platform.
+pub fn inspect_zip_platform(zip_path: &Path) -> Result<Platform, String> {
+    let file = fs::File::open(zip_path).map_err(|error| format!("打开合集失败：{error}"))?;
+    let mut archive =
+        zip::ZipArchive::new(file).map_err(|error| format!("合集不是有效 ZIP：{error}"))?;
+    let manifest = read_collection_manifest(&mut archive)?;
+    platform(&manifest.platform).ok_or_else(|| "合集平台无效".to_string())
+}
+
+/// Derive a destination sub-folder from a browser relative path such as
+/// `整合包/GBA/动作游戏/龙珠大冒险.zip`.
+///
+/// The last directory segment matching the platform directory is treated as
+/// the platform root; everything after it becomes the base folder. If no such
+/// segment exists, all directory segments are used. Unsupported platforms
+/// always ignore folders and return `Ok(None)`.
+pub fn base_from_relative_path(
+    relative_path: &str,
+    platform: Platform,
+) -> Result<Option<String>, String> {
+    if !platform.supports_collection_folders() {
+        return Ok(None);
+    }
+    let normalized = relative_path.replace('\\', "/");
+    let raw = normalized.trim_matches('/');
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let parts: Vec<&str> = raw.split('/').collect();
+    if parts
+        .iter()
+        .any(|part| part.is_empty() || *part == "." || *part == "..")
+    {
+        return Err("导入子目录无效".to_string());
+    }
+    let dirs = if parts.len() <= 1 {
+        &[][..]
+    } else {
+        &parts[..parts.len() - 1]
+    };
+    let start = dirs
+        .iter()
+        .rposition(|part| part.eq_ignore_ascii_case(platform.dir_name()))
+        .map(|index| index + 1)
+        .unwrap_or(0);
+    normalize_import_base(&dirs[start..].join("/"))
+}
+
 pub fn import_zip(
     root: &Path,
     zip_path: &Path,
@@ -789,6 +1076,10 @@ pub fn import_zip(
 /// is not already inside that folder, so an exported package that carries its
 /// own sub-directory keeps its layout.  `expect` refuses a pack whose manifest
 /// names a different platform than the import folder.
+///
+/// Sub-folders are only accepted for the six cartridge platforms
+/// ([`Platform::supports_collection_folders`]); other platforms reject a
+/// non-empty base instead of silently flattening.
 pub fn import_zip_into(
     root: &Path,
     zip_path: &Path,
@@ -801,19 +1092,7 @@ pub fn import_zip_into(
     let file = fs::File::open(zip_path).map_err(|error| format!("打开合集失败：{error}"))?;
     let mut archive =
         zip::ZipArchive::new(file).map_err(|error| format!("合集不是有效 ZIP：{error}"))?;
-    let manifest: Manifest = {
-        let mut entry = archive
-            .by_name(MANIFEST)
-            .map_err(|_| format!("合集缺少 {MANIFEST}"))?;
-        let mut bytes = Vec::new();
-        entry
-            .read_to_end(&mut bytes)
-            .map_err(|error| format!("读取合集清单失败：{error}"))?;
-        serde_json::from_slice(&bytes).map_err(|error| format!("合集清单损坏：{error}"))?
-    };
-    if manifest.format != "linkslot-collection" || !matches!(manifest.version, 1 | 2) {
-        return Err("不支持的合集格式".to_string());
-    }
+    let manifest = read_collection_manifest(&mut archive)?;
     let platform = platform(&manifest.platform).ok_or_else(|| "合集平台无效".to_string())?;
     if let Some(expect) = expect {
         if expect != platform {
@@ -825,20 +1104,15 @@ pub fn import_zip_into(
         }
     }
     let base = match base {
-        Some(raw) => {
-            let text = raw.replace('\\', "/");
-            let text = text.trim_matches('/').to_string();
-            if !text.is_empty()
-                && text
-                    .split('/')
-                    .any(|part| part.is_empty() || part == "." || part == "..")
-            {
-                return Err("导入子目录无效".to_string());
-            }
-            (!text.is_empty()).then_some(text)
-        }
+        Some(raw) => normalize_import_base(raw)?,
         None => None,
     };
+    if base.is_some() && !platform.supports_collection_folders() {
+        return Err(format!(
+            "{} 机种不支持子文件夹导入（仅支持 GBA/GB/GBC/FC/SFC/MD）",
+            platform.dir_name()
+        ));
+    }
     let mut imported = 0usize;
     let mut skipped = 0usize;
     let mut conflicts: Vec<String> = Vec::new();
@@ -867,6 +1141,9 @@ pub fn import_zip_into(
     // actual bytes, not by the path or by trusting the package manifest.
     let mut duplicate_roms = HashSet::new();
     let mut duplicate_stems = HashSet::new();
+    // Existing ROMs whose file stem matches the package stem can receive the
+    // package's missing sidecar materials.  Keyed by package stem.
+    let mut merge_stems: HashMap<String, (CartMeta, String)> = HashMap::new();
     let mut written_hashes: HashMap<String, (String, u64)> = HashMap::new();
     let mut seen_hashes = HashSet::new();
     let mut verified = 0usize;
@@ -885,15 +1162,23 @@ pub fn import_zip_into(
             verified += 1;
         }
         let already_seen = !seen_hashes.insert(digest.clone());
-        let existing = if already_seen {
-            true
+        let existing_meta = if already_seen {
+            None
         } else {
-            duplicate_content(root, platform, &digest, size)?.is_some()
+            duplicate_content(root, platform, &digest, size)?
         };
-        if existing {
+        if already_seen || existing_meta.is_some() {
             duplicate_roms.insert(relative.clone());
             if let Some(stem) = entry_stem(relative) {
-                duplicate_stems.insert(stem);
+                duplicate_stems.insert(stem.clone());
+                if let Some(meta) = existing_meta {
+                    let existing_stem = entry_stem(Path::new(&meta.rom));
+                    if existing_stem.as_deref() == Some(stem.as_str()) {
+                        merge_stems
+                            .entry(stem)
+                            .or_insert((meta, digest.clone()));
+                    }
+                }
             }
         } else {
             written_hashes.insert(relative.to_string_lossy().replace('\\', "/"), (digest, size));
@@ -907,12 +1192,36 @@ pub fn import_zip_into(
         status.duplicates = duplicate_roms.len();
         status.verified = verified;
     }
+    let merge_stem_set: HashSet<String> = merge_stems.keys().cloned().collect();
+    let merge_digests: HashSet<String> = merge_stems
+        .values()
+        .map(|(_, digest)| digest.clone())
+        .collect();
+    let single_rom_merge = !merge_stems.is_empty()
+        && entries
+            .iter()
+            .filter(|(_, relative, _)| relative.starts_with("Games/"))
+            .count()
+            == 1;
     for (index, relative, name) in entries {
         if cancel.load(Ordering::Relaxed) {
             return Err("已取消".to_string());
         }
+        let is_merge_sidecar = !relative.starts_with("Games/")
+            && (single_rom_merge
+                || mentions_stem(&relative, &merge_stem_set)
+                || relative.components().any(|component| {
+                    merge_digests.contains(component.as_os_str().to_string_lossy().as_ref())
+                }));
+        // Achievement definitions/badges are not skipped with a duplicate
+        // ROM: importing a pack into a library that already has the game
+        // should still install its achievements.
+        let is_achievement = relative.starts_with("linkSlot/Achievements/");
         if duplicate_roms.contains(&relative)
-            || (!relative.starts_with("Games/") && mentions_stem(&relative, &duplicate_stems))
+            || (!is_merge_sidecar
+                && !is_achievement
+                && !relative.starts_with("Games/")
+                && mentions_stem(&relative, &duplicate_stems))
         {
             skipped += 1;
             bump(status, |status| {
@@ -928,7 +1237,19 @@ pub fn import_zip_into(
                 String::from_utf8_lossy(&response.body)
             )
         })?;
-        if target.exists() && !overwrite {
+        let target_exists = target.exists();
+        if is_merge_sidecar && target_exists {
+            // Same-SHA ROM already exists: keep existing materials untouched
+            // and only fill in files that are still missing.
+            written_hashes.remove(&relative.to_string_lossy().replace('\\', "/"));
+            skipped += 1;
+            bump(status, |status| {
+                status.done += 1;
+                status.skipped += 1;
+            });
+            continue;
+        }
+        if !is_merge_sidecar && target_exists && !overwrite {
             written_hashes.remove(&relative.to_string_lossy().replace('\\', "/"));
             conflicts.push(relative.to_string_lossy().replace('\\', "/"));
             skipped += 1;
@@ -976,6 +1297,7 @@ pub fn import_zip_into(
         }
     }
 
+    let mut merge_metadata: HashMap<String, CartMeta> = HashMap::new();
     if let Some(mut metadata) = manifest.metadata {
         metadata.rom = rebase_entry(
             PathBuf::from(&metadata.rom),
@@ -984,10 +1306,28 @@ pub fn import_zip_into(
         )
         .to_string_lossy()
         .replace('\\', "/");
-        let duplicate = entry_stem(Path::new(&metadata.rom))
-            .is_some_and(|stem| duplicate_stems.contains(&stem));
+        let metadata_stem = entry_stem(Path::new(&metadata.rom));
+        let duplicate = metadata_stem
+            .as_ref()
+            .is_some_and(|stem| duplicate_stems.contains(stem));
         let conflicted = conflicts.iter().any(|path| path == &metadata.rom);
-        if duplicate || conflicted {
+        if duplicate {
+            let merge_target = metadata_stem
+                .as_deref()
+                .filter(|stem| merge_stems.contains_key(*stem))
+                .map(str::to_string);
+            if let Some(stem) = merge_target {
+                let digest = &merge_stems[&stem].1;
+                if let Some(expected) = metadata.sha256.as_deref() {
+                    if !digest.eq_ignore_ascii_case(expected) {
+                        return Err("游戏元数据里的 ROM SHA-256 不匹配".to_string());
+                    }
+                }
+                merge_metadata.insert(stem, metadata);
+            } else {
+                bump(status, |status| status.skipped += 1);
+            }
+        } else if conflicted {
             bump(status, |status| status.skipped += 1);
         } else {
             let rom = Path::new(&metadata.rom);
@@ -1032,6 +1372,17 @@ pub fn import_zip_into(
                 .map_err(|error| format!("写入游戏元数据失败：{error}"))?;
         }
     }
+    for (stem, (existing, digest)) in &merge_stems {
+        let merged = merge_duplicate_metadata(
+            root,
+            platform,
+            existing,
+            digest,
+            merge_metadata.get(stem),
+        );
+        cart_meta::write(root, platform, &root.join(&merged.rom), &merged)
+            .map_err(|error| format!("写入游戏元数据失败：{error}"))?;
+    }
 
     // Ensure newly imported paths have their SHA in the database immediately,
     // even when the platform package had no metadata row.
@@ -1060,6 +1411,137 @@ pub fn import_zip_into(
     })
 }
 
+fn asset_exists(root: &Path, value: &str) -> bool {
+    let path = Path::new(value);
+    !path.is_absolute()
+        && !path
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir))
+        && root.join(path).is_file()
+}
+
+fn relative_asset_if_exists(root: &Path, path: &Path) -> Option<String> {
+    if !path.is_file() {
+        return None;
+    }
+    let relative = path.strip_prefix(root).ok()?;
+    let text = relative.to_string_lossy().replace('\\', "/");
+    (!text.is_empty()).then_some(text)
+}
+
+fn merge_asset_field(root: &Path, current: &mut Option<String>, incoming: Option<&String>) {
+    let current_ok = current
+        .as_deref()
+        .is_some_and(|value| asset_exists(root, value));
+    if current_ok {
+        return;
+    }
+    if let Some(candidate) = incoming {
+        if asset_exists(root, candidate) {
+            *current = Some(candidate.clone());
+        }
+    }
+}
+
+/// Fill metadata fields that were previously empty with conventional files
+/// discovered by the existing ROM's stem.  Existing valid references win.
+fn fill_conventional_assets(root: &Path, platform: Platform, stem: &str, meta: &mut CartMeta) {
+    let dir = platform.dir_name();
+    if !meta.cover.as_deref().is_some_and(|value| asset_exists(root, value)) {
+        if let Some(path) = relative_asset_if_exists(
+            root,
+            &root.join("Labels").join(dir).join(format!("{stem}.png")),
+        ) {
+            meta.cover = Some(path);
+        }
+    }
+    let info = root.join("Info").join(dir);
+    if !meta.intro.as_deref().is_some_and(|value| asset_exists(root, value)) {
+        if let Some(path) =
+            relative_asset_if_exists(root, &info.join(format!("{stem}.txt")))
+        {
+            meta.intro = Some(path);
+        }
+    }
+    if !meta.video.as_deref().is_some_and(|value| asset_exists(root, value)) {
+        if let Some(path) =
+            relative_asset_if_exists(root, &info.join(format!("{stem}.mp4")))
+        {
+            meta.video = Some(path);
+        }
+    }
+    if !meta.guide.as_deref().is_some_and(|value| asset_exists(root, value)) {
+        let guides = root.join("Guides").join(dir);
+        let found = relative_asset_if_exists(root, &guides.join(format!("{stem}.txt")))
+            .or_else(|| relative_asset_if_exists(root, &guides.join(format!("{stem}.epub"))));
+        if found.is_some() {
+            meta.guide = found;
+        }
+    }
+}
+
+fn merge_duplicate_metadata(
+    root: &Path,
+    platform: Platform,
+    existing: &CartMeta,
+    digest: &str,
+    incoming: Option<&CartMeta>,
+) -> CartMeta {
+    let rom_rel = existing.rom.replace('\\', "/");
+    let stem = entry_stem(Path::new(&rom_rel)).unwrap_or_default();
+    let mut merged = cart_meta::read(root, platform, &root.join(&rom_rel), &stem)
+        .unwrap_or_else(|| existing.clone());
+    if let Some(incoming) = incoming {
+        merge_asset_field(root, &mut merged.cover, incoming.cover.as_ref());
+        merge_asset_field(root, &mut merged.intro, incoming.intro.as_ref());
+        merge_asset_field(root, &mut merged.video, incoming.video.as_ref());
+        merge_asset_field(root, &mut merged.guide, incoming.guide.as_ref());
+        merge_asset_field(root, &mut merged.cheat, incoming.cheat.as_ref());
+        if merged
+            .title
+            .as_deref()
+            .map_or(true, |value| value.trim().is_empty())
+        {
+            merged.title = incoming.title.clone();
+        }
+        if merged
+            .code
+            .as_deref()
+            .map_or(true, |value| value.trim().is_empty())
+        {
+            merged.code = incoming.code.clone();
+        }
+        if merged.color.is_none() {
+            merged.color = incoming.color.clone();
+        }
+        if merged.shell.is_none() {
+            merged.shell = incoming.shell.clone();
+        }
+        if merged.core.is_none() {
+            merged.core = incoming.core.clone();
+        }
+        for (key, value) in &incoming.extra {
+            merged
+                .extra
+                .entry(key.clone())
+                .or_insert_with(|| value.clone());
+        }
+    }
+    fill_conventional_assets(root, platform, &stem, &mut merged);
+    merged.platform = platform.dir_name().to_string();
+    merged.rom = rom_rel.clone();
+    merged.sha256 = Some(digest.to_string());
+    if let Ok(info) = fs::metadata(root.join(&rom_rel)) {
+        merged.size = Some(info.len());
+        merged.mtime = info
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|elapsed| elapsed.as_nanos() as u64);
+    }
+    merged
+}
+
 /// Put a `Games/<platform>/...` entry into the import sub-folder unless it is
 /// already inside it.  Other libraries (Labels, Info, Saves…) keep the path the
 /// package names; assets are looked up by stem, not by folder.
@@ -1085,6 +1567,51 @@ fn rebase_entry(relative: PathBuf, platform: Platform, base: Option<&str>) -> Pa
     PathBuf::from(format!("Games/{}/{base}/{rest}", platform.dir_name()))
 }
 
+/// 成就包随整合包导入，只接受与清单机种一致的定义 JSON 和徽章 PNG。
+/// 目标路径按规范大小写重建，避免 Linux/大小写敏感的卡上落到错误目录。
+fn allowed_achievement_entry(parts: &[&str], platform: Platform) -> Option<PathBuf> {
+    if parts.iter().any(|part| {
+        part.is_empty()
+            || *part == "."
+            || *part == ".."
+            || part.contains(':')
+            || part.chars().any(char::is_control)
+    }) {
+        return None;
+    }
+    let dir = platform.dir_name();
+    if parts.len() >= 4 && !parts[3].eq_ignore_ascii_case(dir) {
+        return None;
+    }
+    let kind = parts[2];
+    if kind.eq_ignore_ascii_case("defs") {
+        if parts.len() != 5 || !achievement_def_filename_ok(parts[4]) {
+            return None;
+        }
+        return Some(PathBuf::from(format!(
+            "linkSlot/Achievements/defs/{dir}/{}",
+            parts[4]
+        )));
+    }
+    if kind.eq_ignore_ascii_case("badges") {
+        if parts.len() != 6 {
+            return None;
+        }
+        let sha = parts[4];
+        if sha.len() != 64 || !sha.chars().all(|ch| ch.is_ascii_hexdigit()) {
+            return None;
+        }
+        let name = parts[5];
+        if !achievement_badge_filename_ok(name) {
+            return None;
+        }
+        return Some(PathBuf::from(format!(
+            "linkSlot/Achievements/badges/{dir}/{sha}/{name}"
+        )));
+    }
+    None
+}
+
 fn allowed_entry(name: &str, platform: Platform) -> Option<PathBuf> {
     let name = name.replace('\\', "/");
     if name.contains('\0') || name.starts_with('/') {
@@ -1094,8 +1621,12 @@ fn allowed_entry(name: &str, platform: Platform) -> Option<PathBuf> {
     if parts.len() < 3 {
         return None;
     }
-    // 本前端私有区里的前盖工程：linkSlot/Fronts/<机种>/...
+    // 本前端私有区里的前盖工程 / 成就包：linkSlot/Fronts/<机种>/...、
+    // linkSlot/Achievements/defs|badges/<机种>/...
     if parts[0] == "linkSlot" {
+        if parts[1].eq_ignore_ascii_case("Achievements") {
+            return allowed_achievement_entry(&parts, platform);
+        }
         if parts.len() < 4 || !parts[1].eq_ignore_ascii_case("Fronts") {
             return None;
         }
@@ -1390,6 +1921,177 @@ mod tests {
             "a duplicate ROM brought a second copy of its box front"
         );
         assert_eq!(third.lock().unwrap().duplicates, 1);
+    }
+
+    #[test]
+    fn a_duplicate_rom_receives_missing_materials_and_preserves_existing_ones() {
+        let source = tempfile::tempdir().unwrap();
+        let src = source.path();
+        for dir in [
+            "Games/GBA",
+            "Labels/GBA",
+            "Info/GBA",
+            "Guides/GBA",
+            "Cheats/GBA/mgba",
+            "BoxFronts/GBA",
+            "linkSlot/Fronts/GBA/Test",
+        ] {
+            fs::create_dir_all(src.join(dir)).unwrap();
+        }
+        fs::write(src.join("Games/GBA/Test.gba"), b"rom bytes").unwrap();
+        fs::write(src.join("Labels/GBA/Test.png"), b"pack label").unwrap();
+        fs::write(src.join("BoxFronts/GBA/Test.png"), b"pack box").unwrap();
+        fs::write(src.join("Info/GBA/Test.txt"), b"pack intro").unwrap();
+        fs::write(src.join("Info/GBA/Test.mp4"), b"pack video").unwrap();
+        fs::write(src.join("Guides/GBA/Test.epub"), b"pack guide").unwrap();
+        fs::write(src.join("Cheats/GBA/mgba/Test.cht"), b"pack cheat").unwrap();
+        fs::write(src.join("linkSlot/Fronts/GBA/Test/index.json"), br#"{"schema":1,"faces":[]}"#).unwrap();
+        fs::write(src.join("linkSlot/Fronts/GBA/Test/face.png"), b"pack front png").unwrap();
+        fs::write(src.join("linkSlot/Fronts/GBA/Test/face.json"), b"pack front json").unwrap();
+        let carts = slot_store::scan_quiet(src).unwrap();
+        let cart = carts.iter().find(|cart| cart.stem == "Test").unwrap();
+        slot_store::cart_meta::ensure(src, cart).unwrap();
+        let mut source_meta =
+            slot_store::cart_meta::read(src, Platform::Gba, &cart.rom, "Test").unwrap();
+        source_meta.cover = Some("Labels/GBA/Test.png".into());
+        source_meta.intro = Some("Info/GBA/Test.txt".into());
+        source_meta.video = Some("Info/GBA/Test.mp4".into());
+        source_meta.guide = Some("Guides/GBA/Test.epub".into());
+        source_meta.cheat = Some("Cheats/GBA/mgba/Test.cht".into());
+        source_meta.title = Some("包内标题".into());
+        source_meta.extra.insert("shared".into(), "pack".into());
+        source_meta.extra.insert("front_face".into(), "cartridge".into());
+        slot_store::cart_meta::write(src, Platform::Gba, &cart.rom, &source_meta).unwrap();
+
+        let status = Arc::new(Mutex::new(Status::default()));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let zip = export_game(src, "Games/GBA/Test.gba", &status, &cancel).unwrap();
+
+        let target = tempfile::tempdir().unwrap();
+        let root = target.path();
+        for dir in [
+            "Games/GBA",
+            "Labels/GBA",
+            "Info/GBA",
+            "linkSlot/Fronts/GBA/Test",
+        ] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        fs::write(root.join("Games/GBA/Test.gba"), b"rom bytes").unwrap();
+        fs::write(root.join("Labels/GBA/Test.png"), b"local label").unwrap();
+        fs::write(root.join("Info/GBA/Test.txt"), b"local intro").unwrap();
+        fs::write(root.join("linkSlot/Fronts/GBA/Test/index.json"), b"local index").unwrap();
+        let target_carts = slot_store::scan_quiet(root).unwrap();
+        let target_cart = target_carts.iter().find(|cart| cart.stem == "Test").unwrap();
+        slot_store::cart_meta::ensure(root, target_cart).unwrap();
+        let mut target_meta =
+            slot_store::cart_meta::read(root, Platform::Gba, &target_cart.rom, "Test").unwrap();
+        target_meta.title = Some("本地标题".into());
+        target_meta.cover = Some("Labels/GBA/Test.png".into());
+        target_meta.intro = Some("Info/GBA/Test.txt".into());
+        target_meta.video = None;
+        target_meta.guide = None;
+        target_meta.cheat = None;
+        target_meta.extra.insert("shared".into(), "local".into());
+        slot_store::cart_meta::write(root, Platform::Gba, &target_cart.rom, &target_meta).unwrap();
+
+        let second = Arc::new(Mutex::new(Status::default()));
+        // The zip tool always sends overwrite=true; existing materials must
+        // still be skipped while missing ones are filled in.
+        let outcome = import_zip_into(root, &zip, true, &second, &cancel, None, None).unwrap();
+        assert_eq!(second.lock().unwrap().duplicates, 1);
+        assert_eq!(outcome.imported, 6, "{outcome:?}");
+        assert!(outcome.conflicts.is_empty(), "{outcome:?}");
+        assert_eq!(fs::read(root.join("Games/GBA/Test.gba")).unwrap(), b"rom bytes");
+        // Existing items are kept byte-for-byte, including custom favorites.
+        assert_eq!(fs::read(root.join("Labels/GBA/Test.png")).unwrap(), b"local label");
+        assert_eq!(fs::read(root.join("Info/GBA/Test.txt")).unwrap(), b"local intro");
+        assert_eq!(
+            fs::read(root.join("linkSlot/Fronts/GBA/Test/index.json")).unwrap(),
+            b"local index"
+        );
+        // Missing items from the pack are added.
+        assert_eq!(fs::read(root.join("BoxFronts/GBA/Test.png")).unwrap(), b"pack box");
+        assert_eq!(fs::read(root.join("Info/GBA/Test.mp4")).unwrap(), b"pack video");
+        assert_eq!(fs::read(root.join("Guides/GBA/Test.epub")).unwrap(), b"pack guide");
+        assert_eq!(fs::read(root.join("Cheats/GBA/mgba/Test.cht")).unwrap(), b"pack cheat");
+        assert_eq!(
+            fs::read(root.join("linkSlot/Fronts/GBA/Test/face.png")).unwrap(),
+            b"pack front png"
+        );
+        assert_eq!(
+            fs::read(root.join("linkSlot/Fronts/GBA/Test/face.json")).unwrap(),
+            b"pack front json"
+        );
+
+        let merged = slot_store::cart_meta::read(root, Platform::Gba, &target_cart.rom, "Test")
+            .expect("merged metadata");
+        assert_eq!(merged.title.as_deref(), Some("本地标题"));
+        assert_eq!(merged.cover.as_deref(), Some("Labels/GBA/Test.png"));
+        assert_eq!(merged.intro.as_deref(), Some("Info/GBA/Test.txt"));
+        assert_eq!(merged.video.as_deref(), Some("Info/GBA/Test.mp4"));
+        assert_eq!(merged.guide.as_deref(), Some("Guides/GBA/Test.epub"));
+        assert_eq!(merged.cheat.as_deref(), Some("Cheats/GBA/mgba/Test.cht"));
+        assert_eq!(
+            merged.extra.get("shared").and_then(|value| value.as_str()),
+            Some("local")
+        );
+        assert_eq!(
+            merged.extra.get("front_face").and_then(|value| value.as_str()),
+            Some("cartridge")
+        );
+        assert_eq!(
+            merged.sha256.as_deref(),
+            Some(crate::rom_id::sha256_hex(b"rom bytes").as_str())
+        );
+
+        // A second import is a complete no-op.
+        let third = Arc::new(Mutex::new(Status::default()));
+        let outcome = import_zip_into(root, &zip, true, &third, &cancel, None, None).unwrap();
+        assert_eq!(outcome.imported, 0, "{outcome:?}");
+        assert_eq!(third.lock().unwrap().duplicates, 1);
+        assert_eq!(fs::read(root.join("Labels/GBA/Test.png")).unwrap(), b"local label");
+        assert_eq!(fs::read(root.join("Info/GBA/Test.mp4")).unwrap(), b"pack video");
+    }
+
+    #[test]
+    fn a_duplicate_rom_in_another_folder_merges_sidecars_into_the_existing_cart() {
+        let source = tempfile::tempdir().unwrap();
+        let src = source.path();
+        fs::create_dir_all(src.join("Games/GBA/Sub")).unwrap();
+        fs::create_dir_all(src.join("Labels/GBA")).unwrap();
+        fs::create_dir_all(src.join("Info/GBA")).unwrap();
+        fs::write(src.join("Games/GBA/Sub/Test.gba"), b"rom bytes").unwrap();
+        fs::write(src.join("Labels/GBA/Test.png"), b"pack label").unwrap();
+        fs::write(src.join("Info/GBA/Test.txt"), b"pack intro").unwrap();
+        let status = Arc::new(Mutex::new(Status::default()));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let zip = export_game(src, "Games/GBA/Sub/Test.gba", &status, &cancel).unwrap();
+
+        let target = tempfile::tempdir().unwrap();
+        let root = target.path();
+        fs::create_dir_all(root.join("Games/GBA")).unwrap();
+        fs::write(root.join("Games/GBA/Test.gba"), b"rom bytes").unwrap();
+        let carts = slot_store::scan_quiet(root).unwrap();
+        let cart = carts.iter().find(|cart| cart.stem == "Test").unwrap();
+        slot_store::cart_meta::ensure(root, cart).unwrap();
+        let mut meta = slot_store::cart_meta::read(root, Platform::Gba, &cart.rom, "Test").unwrap();
+        meta.title = Some("已有标题".into());
+        slot_store::cart_meta::write(root, Platform::Gba, &cart.rom, &meta).unwrap();
+
+        let second = Arc::new(Mutex::new(Status::default()));
+        let outcome = import_zip_into(root, &zip, true, &second, &cancel, None, None).unwrap();
+        assert_eq!(second.lock().unwrap().duplicates, 1);
+        assert_eq!(outcome.imported, 2, "{outcome:?}");
+        assert!(!root.join("Games/GBA/Sub/Test.gba").exists());
+        assert_eq!(fs::read(root.join("Games/GBA/Test.gba")).unwrap(), b"rom bytes");
+        assert_eq!(fs::read(root.join("Labels/GBA/Test.png")).unwrap(), b"pack label");
+        assert_eq!(fs::read(root.join("Info/GBA/Test.txt")).unwrap(), b"pack intro");
+        let merged = slot_store::cart_meta::read(root, Platform::Gba, &cart.rom, "Test").unwrap();
+        assert_eq!(merged.title.as_deref(), Some("已有标题"));
+        assert_eq!(merged.cover.as_deref(), Some("Labels/GBA/Test.png"));
+        assert_eq!(merged.intro.as_deref(), Some("Info/GBA/Test.txt"));
+        assert!(merged.sha256.is_some());
     }
 
     #[test]
@@ -1717,5 +2419,339 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_game_pack_carries_its_achievements_and_imports_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("Games/GBA")).unwrap();
+        fs::write(root.join("Games/GBA/Test.gba"), b"rom bytes").unwrap();
+        let sha = crate::rom_id::sha256_hex(b"rom bytes");
+        let other_sha = crate::rom_id::sha256_hex(b"other rom");
+        let def_dir = root.join("linkSlot/Achievements/defs/GBA");
+        let badge_dir = root.join("linkSlot/Achievements/badges/GBA").join(&sha);
+        let other_badge_dir = root.join("linkSlot/Achievements/badges/GBA").join(&other_sha);
+        let unlock_dir = root.join("linkSlot/Achievements/games/GBA");
+        fs::create_dir_all(&def_dir).unwrap();
+        fs::create_dir_all(&badge_dir).unwrap();
+        fs::create_dir_all(&other_badge_dir).unwrap();
+        fs::create_dir_all(&unlock_dir).unwrap();
+        let definition = format!(
+            r#"{{"schema":1,"game":{{"platform":"GBA","sha256":"{sha}"}},"achievements":[]}}"#
+        );
+        fs::write(def_dir.join("Test.json"), definition.as_bytes()).unwrap();
+        fs::write(badge_dir.join("4266.png"), b"badge").unwrap();
+        fs::write(
+            def_dir.join("Other.json"),
+            format!(
+                r#"{{"schema":1,"game":{{"platform":"GBA","sha256":"{other_sha}"}},"achievements":[]}}"#
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        fs::write(other_badge_dir.join("1.png"), b"other badge").unwrap();
+        fs::write(unlock_dir.join(format!("{sha}.json")), b"unlocked").unwrap();
+
+        let status = Arc::new(Mutex::new(Status::default()));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let zip = export_game(root, "Games/GBA/Test.gba", &status, &cancel).unwrap();
+        let entries = zip_entries(&zip);
+        assert!(
+            entries.contains(&"linkSlot/Achievements/defs/GBA/Test.json".to_string()),
+            "{entries:?}"
+        );
+        assert!(
+            entries.contains(&format!(
+                "linkSlot/Achievements/badges/GBA/{sha}/4266.png"
+            )),
+            "{entries:?}"
+        );
+        assert!(
+            !entries.iter().any(|name| name.contains("Other.json")
+                || name.contains(&other_sha)
+                || name.starts_with("linkSlot/Achievements/games/")),
+            "unrelated achievements or unlock progress leaked into the pack: {entries:?}"
+        );
+
+        let imported = tempfile::tempdir().unwrap();
+        let target = imported.path();
+        import_zip(target, &zip, true, &status, &cancel).unwrap();
+        assert_eq!(
+            fs::read(target.join("linkSlot/Achievements/defs/GBA/Test.json")).unwrap(),
+            definition.as_bytes()
+        );
+        assert_eq!(
+            fs::read(target.join(format!(
+                "linkSlot/Achievements/badges/GBA/{sha}/4266.png"
+            )))
+            .unwrap(),
+            b"badge"
+        );
+        assert!(
+            !target
+                .join("linkSlot/Achievements/defs/GBA/Other.json")
+                .exists()
+        );
+
+        // Re-importing into a library that already has the ROM (even when its
+        // achievement files were removed) still restores the achievements.
+        fs::remove_dir_all(target.join("linkSlot/Achievements")).unwrap();
+        let second = Arc::new(Mutex::new(Status::default()));
+        let outcome = import_zip_into(
+            target,
+            &zip,
+            false,
+            &second,
+            &cancel,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(outcome.imported, 2, "{outcome:?}");
+        assert_eq!(second.lock().unwrap().duplicates, 1);
+        assert!(target.join("linkSlot/Achievements/defs/GBA/Test.json").is_file());
+        assert!(target
+            .join(format!("linkSlot/Achievements/badges/GBA/{sha}/4266.png"))
+            .is_file());
+    }
+
+    #[test]
+    fn a_platform_pack_carries_all_platform_achievements() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("Games/GBA")).unwrap();
+        fs::create_dir_all(root.join("Games/FC")).unwrap();
+        fs::write(root.join("Games/GBA/Test.gba"), b"rom bytes").unwrap();
+        fs::write(root.join("Games/FC/Test.nes"), b"fc bytes").unwrap();
+        let sha = crate::rom_id::sha256_hex(b"rom bytes");
+        let orphan = crate::rom_id::sha256_hex(b"orphan");
+        let fc_sha = crate::rom_id::sha256_hex(b"fc bytes");
+        let base = root.join("linkSlot/Achievements");
+        fs::create_dir_all(base.join("defs/GBA")).unwrap();
+        fs::create_dir_all(base.join("defs/FC")).unwrap();
+        fs::create_dir_all(base.join("badges/GBA").join(&sha)).unwrap();
+        fs::create_dir_all(base.join("badges/GBA").join(&orphan)).unwrap();
+        fs::create_dir_all(base.join("badges/FC").join(&fc_sha)).unwrap();
+        fs::write(
+            base.join("defs/GBA/Test.json"),
+            format!(r#"{{"schema":1,"game":{{"platform":"GBA","sha256":"{sha}"}},"achievements":[]}}"#),
+        )
+        .unwrap();
+        fs::write(
+            base.join("defs/GBA/Bonus.json"),
+            format!(r#"{{"schema":1,"game":{{"platform":"GBA","sha256":"{orphan}"}},"achievements":[]}}"#),
+        )
+        .unwrap();
+        fs::write(
+            base.join("defs/FC/Test.json"),
+            format!(r#"{{"schema":1,"game":{{"platform":"FC","sha256":"{fc_sha}"}},"achievements":[]}}"#),
+        )
+        .unwrap();
+        fs::write(base.join("badges/GBA").join(&sha).join("1.png"), b"gba badge").unwrap();
+        fs::write(base.join("badges/GBA").join(&orphan).join("2.png"), b"orphan badge").unwrap();
+        fs::write(base.join("badges/FC").join(&fc_sha).join("3.png"), b"fc badge").unwrap();
+
+        let status = Arc::new(Mutex::new(Status::default()));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let zip = export_platform(root, Platform::Gba, &status, &cancel).unwrap();
+        let entries = zip_entries(&zip);
+        for expected in [
+            "linkSlot/Achievements/defs/GBA/Test.json".to_string(),
+            "linkSlot/Achievements/defs/GBA/Bonus.json".to_string(),
+            format!("linkSlot/Achievements/badges/GBA/{sha}/1.png"),
+            format!("linkSlot/Achievements/badges/GBA/{orphan}/2.png"),
+        ] {
+            assert!(entries.contains(&expected), "missing {expected}: {entries:?}");
+        }
+        assert!(
+            !entries.iter().any(|name| name.contains("/FC/")),
+            "another platform's achievements leaked in: {entries:?}"
+        );
+
+        let imported = tempfile::tempdir().unwrap();
+        import_zip(imported.path(), &zip, true, &status, &cancel).unwrap();
+        assert!(imported
+            .path()
+            .join("linkSlot/Achievements/defs/GBA/Bonus.json")
+            .is_file());
+        assert!(imported
+            .path()
+            .join(format!("linkSlot/Achievements/badges/GBA/{orphan}/2.png"))
+            .is_file());
+        assert!(!imported.path().join("linkSlot/Achievements/defs/FC").exists());
+    }
+
+    #[test]
+    fn import_only_accepts_achievements_for_the_pack_platform() {
+        let sha = crate::rom_id::sha256_hex(b"rom");
+        assert!(allowed_entry(
+            "linkSlot/Achievements/defs/GBA/Test.json",
+            Platform::Gba
+        )
+        .is_some());
+        assert!(allowed_entry(
+            &format!("linkSlot/Achievements/badges/GBA/{sha}/4266.png"),
+            Platform::Gba
+        )
+        .is_some());
+        // Casing of shared directory names is normalized to the canonical path.
+        let normalized = allowed_entry(
+            "linkSlot/achievements/DEFS/gba/Test.json",
+            Platform::Gba,
+        )
+        .unwrap();
+        assert_eq!(
+            normalized,
+            PathBuf::from("linkSlot/Achievements/defs/GBA/Test.json")
+        );
+        // Wrong platform, unlock records, traversal and non-whitelisted files.
+        for name in [
+            "linkSlot/Achievements/defs/FC/Test.json".to_string(),
+            format!("linkSlot/Achievements/badges/FC/{sha}/4266.png"),
+            "linkSlot/Achievements/games/GBA/deadbeef.json".to_string(),
+            "linkSlot/Achievements/defs/GBA/../../escape.json".to_string(),
+            "linkSlot/Achievements/defs/GBA/Test.txt".to_string(),
+            format!("linkSlot/Achievements/badges/GBA/{sha}/badge.png"),
+            format!("linkSlot/Achievements/badges/GBA/{}/1.png", "z".repeat(64)),
+        ] {
+            assert!(
+                allowed_entry(&name, Platform::Gba).is_none(),
+                "unsafe achievement entry was accepted: {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn import_base_normalization_and_relative_path_derivation() {
+        assert_eq!(normalize_import_base("/").unwrap(), None);
+        assert_eq!(
+            normalize_import_base(" /动作游戏\\横版/ ").unwrap(),
+            Some("动作游戏/横版".to_string())
+        );
+        for bad in [
+            "../escape",
+            "动作/../游戏",
+            "动作//游戏",
+            "动作/./游戏",
+            "动作/游戏:1",
+            "动作/游戏*",
+            "动作/游戏?",
+            "动作/ 游戏",
+            "动作/游戏.",
+            "动作/游戏<",
+        ] {
+            assert!(
+                normalize_import_base(bad).is_err(),
+                "unsafe base was accepted: {bad}"
+            );
+        }
+        assert_eq!(
+            base_from_relative_path("整合包/GBA/动作游戏/横版/龙珠.zip", Platform::Gba).unwrap(),
+            Some("动作游戏/横版".to_string())
+        );
+        assert_eq!(
+            base_from_relative_path("GBA/龙珠.zip", Platform::Gba).unwrap(),
+            None
+        );
+        assert_eq!(
+            base_from_relative_path("动作游戏/龙珠.zip", Platform::Gba).unwrap(),
+            Some("动作游戏".to_string())
+        );
+        assert_eq!(
+            base_from_relative_path("龙珠.zip", Platform::Gba).unwrap(),
+            None
+        );
+        assert_eq!(
+            base_from_relative_path("整合包/FC/动作游戏/龙珠.zip", Platform::Fc).unwrap(),
+            Some("动作游戏".to_string())
+        );
+        // Unsupported platforms ignore folders so ONS/Arcade/NeoGeo stay flat.
+        assert_eq!(
+            base_from_relative_path("整合包/ONS/视觉小说/游戏.zip", Platform::Ons).unwrap(),
+            None
+        );
+        assert!(base_from_relative_path("GBA/../escape/龙珠.zip", Platform::Gba).is_err());
+    }
+
+    #[test]
+    fn nested_import_base_moves_rom_metadata_and_rejects_other_platforms() {
+        let source = tempfile::tempdir().unwrap();
+        fs::create_dir_all(source.path().join("Games/GBA")).unwrap();
+        fs::write(source.path().join("Games/GBA/Test.gba"), b"rom").unwrap();
+        let status = Arc::new(Mutex::new(Status::default()));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let zip = export_game(source.path(), "Games/GBA/Test.gba", &status, &cancel).unwrap();
+        assert_eq!(inspect_zip_platform(&zip).unwrap(), Platform::Gba);
+
+        let card = tempfile::tempdir().unwrap();
+        let outcome = import_zip_into(
+            card.path(),
+            &zip,
+            false,
+            &status,
+            &cancel,
+            Some("动作游戏/横版"),
+            Some(Platform::Gba),
+        )
+        .unwrap();
+        assert_eq!(outcome.imported, 1);
+        let rom = card.path().join("Games/GBA/动作游戏/横版/Test.gba");
+        assert!(rom.is_file());
+        let carts = slot_store::scan_quiet(card.path()).unwrap();
+        let cart = carts.iter().find(|cart| cart.rom == rom).unwrap();
+        let meta = cart_meta::read(card.path(), Platform::Gba, &cart.rom, &cart.stem).unwrap();
+        assert_eq!(meta.rom, "Games/GBA/动作游戏/横版/Test.gba");
+
+        // Unsupported platforms (ONS/Arcade/NeoGeo) refuse a non-empty base.
+        let ons_dir = tempfile::tempdir().unwrap();
+        let ons_zip = ons_dir.path().join("Demo.zip");
+        {
+            let mut output = fs::File::create(&ons_zip).unwrap();
+            let mut writer = zip::ZipWriter::new(&mut output);
+            let options = zip::write::SimpleFileOptions::default();
+            let manifest = serde_json::json!({
+                "format": "linkslot-collection",
+                "version": 2,
+                "platform": "ONS",
+                "created": 0,
+                "games": ["Games/ONS/Demo.zip"],
+                "hashes": {},
+            });
+            writer.start_file(MANIFEST, options).unwrap();
+            writer
+                .write_all(serde_json::to_string(&manifest).unwrap().as_bytes())
+                .unwrap();
+            writer.start_file("Games/ONS/Demo.zip", options).unwrap();
+            writer.write_all(b"ons-zip").unwrap();
+            writer.finish().unwrap();
+        }
+        assert_eq!(inspect_zip_platform(&ons_zip).unwrap(), Platform::Ons);
+        let ons_card = tempfile::tempdir().unwrap();
+        let error = import_zip_into(
+            ons_card.path(),
+            &ons_zip,
+            false,
+            &status,
+            &cancel,
+            Some("视觉小说"),
+            Some(Platform::Ons),
+        )
+        .unwrap_err();
+        assert!(error.contains("不支持子文件夹导入"), "{error}");
+        assert!(!ons_card.path().join("Games/ONS/视觉小说").exists());
+
+        // Without a base the ONS pack still imports flat at Games/ONS/.
+        import_zip_into(
+            ons_card.path(),
+            &ons_zip,
+            false,
+            &status,
+            &cancel,
+            None,
+            Some(Platform::Ons),
+        )
+        .unwrap();
+        assert!(ons_card.path().join("Games/ONS/Demo.zip").is_file());
     }
 }

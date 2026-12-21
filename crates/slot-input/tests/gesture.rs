@@ -646,3 +646,43 @@ fn releasing_select_stops_the_brightness_ramp() {
         "the ramp survived the SELECT release with the key still held"
     );
 }
+
+#[test]
+fn ons_select_passthrough_hands_select_and_buttons_straight_to_the_core() {
+    let mut g = Gestures::new();
+    g.set_select_passthrough(true);
+    assert_eq!(g.feed(Down(Select), 0), vec![GbaDown(Select)]);
+    assert_eq!(g.feed(Down(A), 50), vec![GbaDown(A)]);
+    assert_eq!(g.feed(Up(A), 170), vec![GbaUp(A)]);
+    assert_eq!(g.feed(Up(Select), 300), vec![GbaUp(Select)]);
+    assert!(g.tick(2_000).is_empty(), "passthrough left a timer running");
+}
+
+#[test]
+fn ons_passthrough_does_not_claim_select_chords() {
+    let mut g = Gestures::new();
+    g.set_select_passthrough(true);
+    assert_eq!(g.feed(Down(Select), 0), vec![GbaDown(Select)]);
+    assert_eq!(g.feed(Down(B), 30), vec![GbaDown(B)]);
+    assert_eq!(g.feed(Down(R1), 40), vec![GbaDown(R1)]);
+    assert_eq!(g.feed(Up(R1), 50), vec![GbaUp(R1)]);
+    assert_eq!(g.feed(Up(B), 60), vec![GbaUp(B)]);
+    assert_eq!(g.feed(Up(Select), 70), vec![GbaUp(Select)]);
+
+    // Leaving ONS restores the normal SELECT+button shortcut layer.
+    g.set_select_passthrough(false);
+    assert!(g.feed(Down(Select), 1_000).is_empty());
+    assert_eq!(g.feed(Down(R1), 1_050), vec![SaveState]);
+    assert!(g.feed(Up(R1), 1_060).is_empty());
+    assert!(g.feed(Up(Select), 1_070).is_empty());
+}
+
+#[test]
+fn leaving_passthrough_releases_a_select_the_core_still_thinks_is_down() {
+    let mut g = Gestures::new();
+    g.set_select_passthrough(true);
+    assert_eq!(g.feed(Down(Select), 0), vec![GbaDown(Select)]);
+    g.set_select_passthrough(false);
+    assert_eq!(g.tick(100), vec![GbaUp(Select)]);
+    assert!(g.tick(200).is_empty());
+}

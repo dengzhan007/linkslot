@@ -36,10 +36,12 @@ pub enum CollectionKind {
     Arcade,
     /// NeoGeo。
     Neogeo,
+    /// ONS 视觉小说，书形卡带书架。追加在最后以保持缓存下标稳定。
+    Ons,
 }
 
 impl CollectionKind {
-    pub const ALL: [CollectionKind; 10] = [
+    pub const ALL: [CollectionKind; 11] = [
         Self::Recents,
         Self::Favorites,
         Self::Gba,
@@ -50,6 +52,7 @@ impl CollectionKind {
         Self::Md,
         Self::Arcade,
         Self::Neogeo,
+        Self::Ons,
     ];
 
     /// Stable slot used by the app's cached overlay textures.
@@ -65,6 +68,7 @@ impl CollectionKind {
             Self::Md => 7,
             Self::Arcade => 8,
             Self::Neogeo => 9,
+            Self::Ons => 10,
         }
     }
 
@@ -80,7 +84,7 @@ impl CollectionKind {
             Self::Md => 0.070,
             // 街机 / NeoGeo 沿用 Md 的强度：Phase 1 没有柜子画面，先保证
             // 这两台机种被选中时地面不会突变。
-            Self::Arcade | Self::Neogeo => 0.070,
+            Self::Arcade | Self::Neogeo | Self::Ons => 0.070,
         }
     }
 
@@ -125,6 +129,7 @@ impl CollectionKind {
             // 中英两套文案随柜子一起定；现在两种语言先共用同一块英文牌。
             Self::Arcade => "ARCADE",
             Self::Neogeo => "NEOGEO",
+            Self::Ons => "ONS",
         }
     }
 
@@ -149,6 +154,7 @@ impl CollectionKind {
             Self::Md => "MD",
             Self::Arcade => "ARCADE",
             Self::Neogeo => "NEOGEO",
+            Self::Ons => "ONS",
         }
     }
 
@@ -169,6 +175,7 @@ impl CollectionKind {
             // TODO(phase 4): 画 slot_back_arcade.png / slot_back_neogeo.png。
             Self::Arcade => "slot_back_arcade.png",
             Self::Neogeo => "slot_back_neogeo.png",
+            Self::Ons => "slot_back_ons.png",
         }
     }
 }
@@ -409,6 +416,7 @@ pub fn collection_overlay_face(kind: CollectionKind) -> UndoFace {
         // 现在先各自用已登记的色相位画共享几何。
         CollectionKind::Arcade => collection_style::platform(slot_store::Platform::Arcade),
         CollectionKind::Neogeo => collection_style::platform(slot_store::Platform::Neogeo),
+        CollectionKind::Ons => collection_style::platform(slot_store::Platform::Ons),
     };
     let base = style.base;
     let ink = style.on_dark;
@@ -594,6 +602,18 @@ pub fn collection_overlay_face(kind: CollectionKind) -> UndoFace {
             }
             for (cx, cy) in [(126.0, 246.0), (594.0, 214.0)] {
                 circle(&mut face, cx, cy, 30.0, node(44));
+            }
+        }
+        CollectionKind::Ons => {
+            // 书形卡带：四角用书脊压线 / 纸页边角的安静几何，不进入中间卡带区。
+            for (x, y) in [(48.0f32, 88.0f32), (536.0, 320.0)] {
+                sw::fill_round(&mut face, x, y, 104.0, 10.0, 5.0, tint(52));
+                sw::fill_round(&mut face, x + 12.0, y + 24.0, 80.0, 6.0, 3.0, tint(34));
+                sw::fill_round(&mut face, x + 24.0, y + 42.0, 56.0, 6.0, 3.0, tint(24));
+            }
+            for (cx, cy) in [(120.0, 360.0), (606.0, 112.0)] {
+                ring(&mut face, cx, cy, 34.0, 3.0, tint(52));
+                circle(&mut face, cx, cy, 8.0, node(60));
             }
         }
     }

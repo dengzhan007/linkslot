@@ -1047,8 +1047,9 @@ impl HostSession {
         };
         match button {
             Button::Up | Button::Down => {
-                if !detail.has_quick_save() {
-                    // Only 重新开始 is available; keep the cursor pinned there.
+                if detail.is_ons() || !detail.has_quick_save() {
+                    // ONS has a single start option; without a quick save only
+                    // 重新开始 is available, so keep the cursor pinned.
                     return UiEffect::None;
                 }
                 let next = if matches!(button, Button::Up) { 0 } else { 1 };
@@ -1082,6 +1083,9 @@ impl HostSession {
                 }
             }
             Button::Confirm => {
+                if detail.ons_state == Some(detail::OnsState::Incomplete) {
+                    return UiEffect::None;
+                }
                 let clean = detail.selected_clean();
                 self.detail = None;
                 self.queue_action("launch", clean)
@@ -1104,6 +1108,9 @@ impl HostSession {
     fn open_options_page(&mut self) -> UiEffect {
         self.detail = None;
         self.reset_shelf_motion();
+        if !self.library.platform().has_core_picker() {
+            return UiEffect::None;
+        }
         let Some(game) = self.library.games().get(self.selected) else {
             return UiEffect::None;
         };
@@ -1454,12 +1461,7 @@ mod tests {
     }
 
     fn install_core(root: &Path, id: &str) {
-        let path = root
-            .join(library::CORES_DIR_REL)
-            .join(id)
-            .join(format!("{id}_libretro.so"));
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, b"fake").unwrap();
+        library::install_core_artifact(root, id);
     }
 
     #[test]
@@ -1753,11 +1755,18 @@ mod tests {
         assert_eq!(s.handle_button(Button::Confirm), UiEffect::None);
         assert_eq!(s.handle_button(Button::Right), UiEffect::None);
         assert_eq!(s.handle_button(Button::Back), UiEffect::None);
+        // ONS is the ninth tab and empty in this fixture.
+        assert_eq!(s.handle_button(Button::NextPlatform), UiEffect::Redraw);
+        assert_eq!(s.platform(), HostPlatform::Ons);
+        assert!(s.library.is_empty());
+        assert_eq!(s.handle_button(Button::Confirm), UiEffect::None);
         // Cycle wraps back to GBA and remembers its cursor.
         assert_eq!(s.handle_button(Button::NextPlatform), UiEffect::Redraw);
         assert_eq!(s.platform(), HostPlatform::Gba);
         assert_eq!(s.current_stem(), Some("b"));
         assert!(s.take_cart_sfx(), "returning to a non-empty platform ticks");
+        assert_eq!(s.handle_button(Button::PrevPlatform), UiEffect::Redraw);
+        assert_eq!(s.platform(), HostPlatform::Ons);
         assert_eq!(s.handle_button(Button::PrevPlatform), UiEffect::Redraw);
         assert_eq!(s.platform(), HostPlatform::Neogeo);
         assert_eq!(s.handle_button(Button::Exit), UiEffect::Redraw);

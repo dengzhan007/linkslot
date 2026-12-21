@@ -104,11 +104,12 @@ fn tmp_root() -> TempDir {
     }
     // 选择器按"卡上是否有核心"过滤，测试用空文件冒充已安装的核心。
     for core in ["mgba", "gpsp", "fceumm", "snes9x", "genesis_plus_gx"] {
+        let dylib = if core == "arqgba" { "arq_gba" } else { core };
         let dir = d.path().join(slot::root::SYSTEM_CORES).join(core);
         std::fs::create_dir_all(&dir).expect("create core dir");
         std::fs::write(
             dir.join(format!(
-                "{core}_libretro.{}",
+                "{dylib}_libretro.{}",
                 std::env::consts::DLL_EXTENSION
             )),
             b"",

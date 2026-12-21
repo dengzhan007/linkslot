@@ -156,7 +156,7 @@ pub fn machine_picture_rect(
     aspect: ConsoleAspect,
 ) -> (f32, f32, f32, f32) {
     // 街机 / NeoGeo 的画面就是柜子屏幕上那块 4:3 的 CRT，不吃 `frame()` 的补边。
-    if matches!(platform, Platform::Arcade | Platform::Neogeo) {
+    if matches!(platform, Platform::Arcade | Platform::Neogeo | Platform::Ons) {
         let r = arcade_game_rect_for(canvas.w() as f32, canvas.h() as f32);
         let top = canvas.h() as f32 - (r[1] + r[3]);
         return (r[0], top, r[2], r[3]);
@@ -165,7 +165,7 @@ pub fn machine_picture_rect(
     let legacy = canvas.is_legacy_wide();
     let stretch = mode == VideoMode::Stretch;
     let fit = match platform {
-        Platform::Arcade | Platform::Neogeo => true,
+        Platform::Arcade | Platform::Neogeo | Platform::Ons => true,
         Platform::Fc | Platform::Sfc | Platform::Md => stretch,
         // GBA 在 Wide 上维持整数倍；GB/GBC 的「全屏」在任何画幅都按画面
         // 铺满高度（Wide 上同样 533×480，不再把补边当画面拉成全屏）。
@@ -197,7 +197,7 @@ pub fn machine_picture_rect(
 /// [`App::picture_fit`] 的纯函数版本，便于按画幅组合测试。
 fn picture_fit_for(legacy: bool, platform: Platform, mode: VideoMode) -> bool {
     match platform {
-        Platform::Arcade | Platform::Neogeo => true,
+        Platform::Arcade | Platform::Neogeo | Platform::Ons => true,
         Platform::Fc | Platform::Sfc | Platform::Md => mode == VideoMode::Stretch,
         // GBA 在 Wide 上维持 v1.1.34 的整数倍；GB/GBC 的「全屏」是保持 10:9
         // 铺满高度——34XX（720×480）上不再把 160×144 拉成 3:2 全屏。
@@ -208,7 +208,12 @@ fn picture_fit_for(legacy: bool, platform: Platform, mode: VideoMode) -> bool {
 
 /// [`App::picture_from_picture`] 的纯函数版本。
 fn picture_from_picture_for(platform: Platform, mode: VideoMode) -> bool {
-    mode == VideoMode::Stretch && matches!(platform, Platform::Gb | Platform::Gbc)
+    // ONS's core reports its real picture size (e.g. 793x446 / 960x640) inside
+    // a padded 1024x768 frame; always size the target from the cropped picture
+    // so widescreen and 3:2 visual novels keep their aspect instead of being
+    // stretched into the 4:3 canvas.
+    platform == Platform::Ons
+        || (mode == VideoMode::Stretch && matches!(platform, Platform::Gb | Platform::Gbc))
 }
 
 fn picture_aspect_for(
@@ -225,7 +230,7 @@ fn picture_aspect_for(
         Platform::Fc | Platform::Sfc | Platform::Md => aspect.aspect(),
         // 这几个的画面本来就是方块像素、或者画布就是画面：不套 4:3。
         // 穷举写出来，多一个机种时编译器会问"它要不要跟 CRT 那一套"。
-        Platform::Gba | Platform::Gb | Platform::Gbc | Platform::Arcade | Platform::Neogeo => None,
+        Platform::Gba | Platform::Gb | Platform::Gbc | Platform::Arcade | Platform::Neogeo | Platform::Ons => None,
     }
 }
 
@@ -470,6 +475,7 @@ pub(crate) fn intro_back_label_box(platform: Platform) -> (f32, f32, f32, f32) {
         Platform::Md => (100.0, 120.0, 160.0, 72.0),
         // 街机 / NeoGeo 的卡面借 MD 的几何，背面标签框跟着走。
         Platform::Arcade | Platform::Neogeo => (100.0, 120.0, 160.0, 72.0),
+        Platform::Ons => (100.0, 150.0, 160.0, 92.0),
     }
 }
 
@@ -1481,9 +1487,22 @@ fn cloud_sync_choice(lang: Language) -> SyncModChoice {
 
 /// The game-intro overlay opened by holding X on the shelf. Description and
 /// cover are read lazily; the frontend rasterises the text faces.
+/// State of the ONS zip install modal.  A task is present while extraction
+/// runs; `error` keeps the modal open with a retry/back path after failures.
+struct OnsInstallUi {
+    stem: String,
+    task: Option<crate::ons::InstallTask>,
+    start_after: bool,
+    error: Option<String>,
+    cancelling: bool,
+    cancel_hold: Option<Millis>,
+    started: Millis,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GameIntro {
     pub platform: Platform,
+    pub stem: String,
     /// The cartridge's plastic colour, so the back matches the front face.
     pub shell: [u8; 3],
     pub title: String,
@@ -1509,6 +1528,9 @@ pub struct GameIntro {
     /// The back of the cartridge: paper label with title and a short summary.
     pub back: Option<(TexId, u32, u32)>,
     pub faces: Option<GameIntroFaces>,
+    /// Set when the text baked into `faces` changed (e.g. ONS script encoding)
+    /// so the frontend releases its textures and rebuilds the card once.
+    pub rebuild: bool,
     /// First visible description line.
     pub scroll: usize,
     /// Last useful scroll offset, filled in by the frontend after wrapping.
@@ -2528,6 +2550,7 @@ pub struct App {
     audio_control: Option<crate::audio::AudioControl>,
     pub sync_ui: Option<SyncUi>,
     upgrade_ui: Option<UpgradeUi>,
+    ons_install: Option<OnsInstallUi>,
     sync_refresh_at: Millis,
     pub mods_ui: Option<ModsUi>,
     pub keyboard: Option<KeyboardState>,
@@ -3302,6 +3325,7 @@ impl Rack {
                 // 兜底用途。
                 Platform::Arcade => slot_i18n::t(lang, "device.app.arcade.title"),
                 Platform::Neogeo => slot_i18n::t(lang, "device.app.arcade.neogeo"),
+                Platform::Ons => slot_i18n::t(lang, "device.app.platform.ons"),
             },
         }
     }
@@ -3331,6 +3355,7 @@ impl Rack {
             Rack::Of(Platform::Fc) => slot_ui::CollectionKind::Fc,
             Rack::Of(Platform::Sfc) => slot_ui::CollectionKind::Sfc,
             Rack::Of(Platform::Md) => slot_ui::CollectionKind::Md,
+            Rack::Of(Platform::Ons) => slot_ui::CollectionKind::Ons,
         }
     }
 
@@ -3382,7 +3407,13 @@ pub(crate) fn shelves_of(
     ];
     rows.extend(Platform::BUILTIN.iter().map(|p| (Rack::Of(*p), Vec::new())));
     // 柜子追加在**末尾**，顺序与 `hosted` 一致（Arcade 在前、NeoGeo 在后）。
-    rows.extend(hosted.iter().map(|p| (Rack::Cabinet(*p), Vec::new())));
+    rows.extend(hosted.iter().map(|p| {
+        if *p == Platform::Ons {
+            (Rack::Of(*p), Vec::new())
+        } else {
+            (Rack::Cabinet(*p), Vec::new())
+        }
+    }));
     let original: Vec<Cart> = carts.clone();
     for cart in carts {
         if let Some((_, row)) = rows
@@ -3776,6 +3807,7 @@ impl App {
             audio_control: None,
             sync_ui: None,
             upgrade_ui: None,
+            ons_install: None,
             sync_refresh_at: 0,
             mods_ui: None,
             keyboard: None,
@@ -4320,6 +4352,7 @@ impl App {
             );
         }
         crate::boot_time::mark("root and theme");
+        crate::ons::cleanup_interrupted(root);
         crate::boot_time::mark("scan start");
         let mut carts = Self::take_prefetched_scan(root)
             .unwrap_or_else(|| scan_cached(root).unwrap_or_default());
@@ -5325,8 +5358,11 @@ impl App {
         }
     }
 
-    /// 进入柜子对应的主界面（A 键）。
-    fn enter_arcade(&mut self, platform: Platform) {
+    /// 把机台状态重置为一台全新的柜子（不读取目录、不重算板列表）。
+    ///
+    /// 掌机进柜（[`Self::enter_arcade`]）与主机启动（[`Self::enter_arcade_for_host`]）
+    /// 共用：上一局留下的快照、筛选弹窗、投币状态都不该带进来。
+    fn reset_arcade_screen(&mut self, platform: Platform) {
         let mut screen = crate::arcade::ArcadeScreen::new(platform);
         // FREE PLAY 存在 `Config/arcade.ini`；读不到就用默认（开）。
         if let Some(root) = self.root.clone() {
@@ -5342,8 +5378,42 @@ impl App {
         self.arcade_coins = 0;
         self.arcade_coin_down = false;
         self.phase = Phase::Arcade { screen };
+    }
+
+    fn enter_arcade(&mut self, platform: Platform) {
+        self.reset_arcade_screen(platform);
         self.reload_arcade_catalog(platform);
         self.refresh_arcade_boards();
+    }
+
+    /// 主机桌面直接启动街机/NeoGeo 时的进柜快路径。
+    ///
+    /// 主机启动只看「全部」机板、不需要筛选条，因此绝不能在启动请求里同步
+    /// 解析整张 DAT（那是几十毫秒起步的磁盘读 + JSON 解析，H700 上会拖成
+    /// 肉眼可见的卡顿，启动卡和进度条要等它做完才出得来）。已为同一平台
+    /// 进过柜且目录还在时直接复用它；否则只按库里的平台机板建列表，把
+    /// DAT 留给掌机界面按需加载。
+    fn enter_arcade_for_host(&mut self, platform: Platform) {
+        let reuse_catalog = matches!(
+            &self.phase,
+            Phase::Arcade { screen } if screen.platform == platform
+        ) && self
+            .arcade_catalog
+            .as_ref()
+            .is_some_and(|catalog| catalog.platform() == platform);
+        self.reset_arcade_screen(platform);
+        if reuse_catalog {
+            self.refresh_arcade_boards();
+        } else {
+            self.arcade_catalog = None;
+            self.arcade_systems.clear();
+            self.arcade_boards = self
+                .library
+                .iter()
+                .filter(|cart| cart.platform == platform)
+                .cloned()
+                .collect();
+        }
     }
 
     /// L1/R1：和书架一致——切到相邻机种，也就是先退出柜子、再按书架规则换架。
@@ -6683,6 +6753,33 @@ impl App {
             "{}  {}",
             slot_i18n::t(lang, "device.app.arcade.loading"),
             play.title
+        ))
+    }
+
+    /// ONS 插卡载入时进度条上方那行文案（复用 `Loading` 文字纹理缓存）。
+    pub fn ons_loading_label(&self) -> Option<String> {
+        let Phase::Inserting {
+            cart,
+            resumed: false,
+            ..
+        } = &self.phase
+        else {
+            return None;
+        };
+        let (entry, _) = self.shelf().find(cart)?;
+        if entry.platform != Platform::Ons {
+            return None;
+        }
+        let title = entry.title.trim();
+        let shown = if title.is_empty() {
+            cart.as_str()
+        } else {
+            title
+        };
+        Some(format!(
+            "{}  {}",
+            slot_i18n::t(self.language, "device.app.insert.loading"),
+            shown
         ))
     }
 
@@ -8538,6 +8635,7 @@ impl App {
             // 只有装了街机平台包才可能有可选项，没装时扫描结果为空。
             Platform::Arcade => Some("ARCADE"),
             Platform::Neogeo => Some("NEOGEO"),
+            Platform::Ons => None,
         }
     }
 
@@ -8555,6 +8653,7 @@ impl App {
             Platform::Md => Some((&self.md_masks, self.md_mask_index)),
             Platform::Arcade => Some((&self.arcade_masks, self.arcade_mask_index)),
             Platform::Neogeo => Some((&self.neogeo_masks, self.neogeo_mask_index)),
+            Platform::Ons => None,
         }
     }
 
@@ -8636,6 +8735,7 @@ impl App {
                 self.neogeo_mask_index = next;
                 self.state.neogeo_mask = name;
             }
+            Platform::Ons => {}
         }
     }
 
@@ -8866,6 +8966,7 @@ impl App {
             // 街机与 NeoGeo 复用平台包里的显示名，避免再造一套 `platform.*` 键。
             Platform::Arcade => slot_i18n::t(self.language, "device.app.arcade.title"),
             Platform::Neogeo => slot_i18n::t(self.language, "device.app.arcade.neogeo"),
+            Platform::Ons => slot_i18n::t(self.language, "device.app.platform.ons"),
         };
         if self.shelf_playtime_compact.is_empty() {
             platform.to_string()
@@ -9313,7 +9414,7 @@ impl App {
     /// the switch on would swallow them (the reported "ABC 映射消失").
     pub fn button_layout_for(&self, platform: Platform) -> slot_store::ButtonLayout {
         let layout = self.state.button_layout;
-        let has_xy = matches!(platform, Platform::Sfc | Platform::Md | Platform::Arcade | Platform::Neogeo);
+        let has_xy = matches!(platform, Platform::Sfc | Platform::Md | Platform::Arcade | Platform::Neogeo | Platform::Ons);
         if !has_xy {
             return layout;
         }
@@ -9337,7 +9438,7 @@ impl App {
             }
             return [0.0, 0.0, 1.0, 1.0];
         }
-        if matches!(self.platform, Platform::Arcade | Platform::Neogeo) {
+        if matches!(self.platform, Platform::Arcade | Platform::Neogeo | Platform::Ons) {
             return self.arcade_source_rect();
         }
         video_mode::source_rect(self.platform, self.video_mode)
@@ -9417,6 +9518,9 @@ impl App {
     ///
     /// - GB / GBC：核心帧是 240×160，画面只有中间的 160×144；全屏（Stretch）
     ///   按画面尺寸铺满高度，左右留黑边（Wide 上同样如此，不再拉成 3:2）；
+    /// - ONS：核心帧是 1024×768 的补边画布，真实画面由 `core_picture` 上报
+    ///   （常见 640×480、800×600、793×446、960×640），必须按裁剪后的比例
+    ///   等比适配，否则宽屏/3:2 游戏会被拉成 4:3；
     /// - 竖屏街机：转过的纹理里有 wrapper 补的边，同理按裁出来的真实画面算，
     ///   否则补边会被当成画面的一部分，整块缩小（1941 在 1:1 屏上只占 44% 宽）。
     pub fn picture_from_picture(&self) -> bool {
@@ -10348,7 +10452,7 @@ impl App {
         // looking at another platform (or the shelf) when the invite arrives.
         let platform = self.cart_platform(stem).ok_or(FollowRefusal::MissingRom)?;
         // The host's game runs on the host's core on every machine, not only
-        // on the Advance: mGBA/gpSP/armGBA carry the GBA link, and the
+        // on the Advance: mGBA/gpSP/arqGBA carry the GBA link, and the
         // Famicom's fceumm/Nestopia (like the SFC and MD cores) write
         // core-specific save states.  Adopt exactly the peer's core for this
         // cart before the core opens.
@@ -10409,6 +10513,9 @@ impl App {
     /// Whether the cart in the slot can use a link at all on the core it is
     /// running on. Session bookkeeping asks this before announcing a game.
     pub fn game_can_link(&self) -> bool {
+        if self.platform == Platform::Ons {
+            return false;
+        }
         if self.single_machine_link() || self.arcade_link() {
             return true;
         }
@@ -10424,11 +10531,11 @@ impl App {
             Core::Gpsp => self
                 .auto_link(stem)
                 .is_some_and(|(cart, _)| crate::link_kind::link_carried(&cart.code, &cart.title)),
-            // armGBA's netpacket link starts with gpSP's carried whitelist:
+            // arqGBA's netpacket link starts with gpSP's carried whitelist:
             // an unproven cart runs solo instead of announcing a game the
             // host would wait for forever.
-            Core::Armgba => self.auto_link(stem).is_some_and(|(cart, _)| {
-                crate::link_kind::armgba_link_carried(&cart.code, &cart.title)
+            Core::Arqgba => self.auto_link(stem).is_some_and(|(cart, _)| {
+                crate::link_kind::arqgba_link_carried(&cart.code, &cart.title)
             }),
             _ => false,
         }
@@ -10631,7 +10738,7 @@ impl App {
     }
 
     pub fn may_rewind(&self) -> bool {
-        self.state.rewind && !self.link_paired()
+        self.state.rewind && self.core.uses_libretro_state() && !self.link_paired()
     }
 
     pub fn button_layout(&self) -> slot_store::ButtonLayout { self.state.button_layout }
@@ -10648,7 +10755,10 @@ impl App {
     }
 
     pub fn records_rewind(&self) -> bool {
-        self.state.rewind
+        // rewind records a core snapshot every couple of frames; ONS's
+        // serialize is unimplemented (size 0), so recording would call it
+        // uselessly and log a failure on every step.
+        self.state.rewind && self.core.uses_libretro_state()
     }
 
     /// The canvas this machine's core hands over: the Advance/Game Boy's
@@ -10784,7 +10894,7 @@ impl App {
         // Arcade / NeoGeo canvases are the game picture; `platform.picture()`
         // is the PCB sticker size for the cabinet art, so using it here would
         // shrink the CRT effect to a patch in the middle of the frame.
-        if matches!(self.platform, Platform::Arcade | Platform::Neogeo) {
+        if matches!(self.platform, Platform::Arcade | Platform::Neogeo | Platform::Ons) {
             return [0.0, 0.0, 1.0, 1.0];
         }
         let (fw, fh) = self.frame_size();
@@ -10795,7 +10905,7 @@ impl App {
     }
 
     pub fn may_load_state(&self) -> bool {
-        !self.link_paired()
+        self.core.uses_libretro_state() && !self.link_paired()
     }
 
     pub fn may_fast_forward(&self) -> bool {
@@ -11177,6 +11287,7 @@ impl App {
                 Platform::Md => "md",
                 Platform::Arcade => "arcade",
                 Platform::Neogeo => "neogeo",
+                Platform::Ons => "ons",
             },
         }
     }
@@ -11256,6 +11367,7 @@ impl App {
             // TODO(phase 5): 街机的扫描线要按柜子的 CRT 单独一套预设；本阶段
             // 让它跟其它 2x 非 Advance 画面共用 Game Boy 那一桶。
             Platform::Arcade | Platform::Neogeo => self.state.shader_gb,
+            Platform::Ons => self.state.shader_gb,
         }
     }
 
@@ -12846,10 +12958,10 @@ impl App {
         }
     }
 
-    /// The armGBA link this core open is for: a reload in flight names the
+    /// The arqGBA link this core open is for: a reload in flight names the
     /// port; otherwise a live session keeps the hardware it opened with.
-    pub fn armgba_link(&self) -> Option<LinkKind> {
-        if self.core != Core::Armgba {
+    pub fn arqgba_link(&self) -> Option<LinkKind> {
+        if self.core != Core::Arqgba {
             return None;
         }
         if let Some(reload) = &self.reload {
@@ -13202,6 +13314,14 @@ impl App {
     }
 
     fn game_menu_rows(&self) -> Vec<GameMenuRow> {
+        if self.platform == Platform::Ons {
+            return vec![
+                GameMenuRow::Guide,
+                GameMenuRow::Shortcuts,
+                GameMenuRow::CpuPerf,
+                GameMenuRow::Exit,
+            ];
+        }
         GameMenuRow::ALL.to_vec()
     }
 
@@ -14063,8 +14183,8 @@ impl App {
                 kinds.push(LinkAdminRow::Status);
                 rows.push(slot_i18n::t(lang, "device.app.link.gpsp_hint").to_string());
                 kinds.push(LinkAdminRow::Status);
-                if self.core == Core::Armgba {
-                    rows.push(slot_i18n::t(lang, "device.app.link.armgba_build").to_string());
+                if self.core == Core::Arqgba {
+                    rows.push(slot_i18n::t(lang, "device.app.link.arqgba_build").to_string());
                     kinds.push(LinkAdminRow::Status);
                 }
             }
@@ -14592,6 +14712,9 @@ impl App {
         if self.upgrade_ui.is_some() {
             return self.upgrade_input(action);
         }
+        if self.ons_install.is_some() {
+            return self.ons_install_input(action);
+        }
         if self.game_intro.is_some() {
             // The intro overlay otherwise swallows the system keys because its
             // input branch returns for every unmatched action.  Keep lid and
@@ -14654,13 +14777,35 @@ impl App {
             let intro = self.game_intro.as_mut().expect("intro checked");
             let closing = intro.closing.is_some();
             match action {
+                Action::GbaDown(Btn::A) if !closing && intro.platform == Platform::Ons => {
+                    let stem = intro.stem.clone();
+                    self.game_intro = None;
+                    self.ons_activate(&stem, true);
+                }
                 Action::GbaDown(Btn::Down) if !closing => {
                     intro.scroll = (intro.scroll + 1).min(intro.max_scroll);
                 }
                 Action::GbaDown(Btn::Up) if !closing => {
                     intro.scroll = intro.scroll.saturating_sub(1);
                 }
-                Action::GbaDown(Btn::Y) if !closing => {
+                Action::GbaDown(Btn::Y) if !closing && intro.platform == Platform::Ons => {
+                    if let Some(root) = self.root.clone() {
+                        let current = crate::ons::encoding_for(&root, &intro.stem);
+                        let next = crate::ons::next_encoding(&current, true);
+                        if let Err(error) = crate::ons::set_encoding(&root, &intro.stem, next) {
+                            eprintln!("slot: ons encoding: {error}");
+                        } else {
+                            intro.description = format!(
+                                "ONS 视觉小说 · 已安装\n脚本编码：{next}（详情页按 Y 切换）\n存档保存在游戏目录内，首次启动需初始化字体与资源，请耐心等待。\n按 A 开始游戏；按 X 删除卡带；按 B 返回书架。"
+                            );
+                            intro.stats = format!("脚本编码：{next}");
+                            intro.scroll = 0;
+                            intro.max_scroll = 0;
+                            intro.rebuild = true;
+                        }
+                    }
+                }
+                Action::GbaDown(Btn::Y) if !closing && intro.platform != Platform::Ons => {
                     // Y is the easier key to reach; achievements are the
                     // frequent read-only action.
                     self.open_game_achievements();
@@ -14668,7 +14813,8 @@ impl App {
                 Action::GbaDown(Btn::X) if !closing => {
                     // X keeps the destructive action off the main button, and
                     // the confirmation opens on Cancel so a double-press cannot
-                    // delete the cart.
+                    // delete the cart.  ONS also deletes its extracted
+                    // Games/ONS/<name>/ here (the original zip is kept).
                     self.utility = Some((10, DELETE_CONFIRM_CANCEL));
                 }
                 Action::GbaDown(Btn::B) | Action::QuickMenu => {
@@ -14894,10 +15040,10 @@ impl App {
                 Action::GbaDown(Btn::A) => self.play_held = Some(now),
                 Action::GbaUp(Btn::A) => {
                     if self.play_held.take().is_some() {
-                        self.insert(false);
+                        self.activate_current();
                     }
                 }
-                Action::Insert => self.insert(false),
+                Action::Insert => self.activate_current(),
                 Action::FfStart if !self.link_active() => self.toggle_favorite(),
 
                 Action::GbaDown(Btn::Y) => self.start_sync_hold(),
@@ -19896,6 +20042,7 @@ impl App {
             Platform::Arcade | Platform::Neogeo => {
                 (&mut self.state.shader_gb, &Shader::GB[..])
             }
+            Platform::Ons => (&mut self.state.shader_gb, &Shader::GB[..]),
         };
         *shader = shader.step(choices, right);
         let said = match *shader {
@@ -20111,6 +20258,7 @@ impl App {
     }
 
     pub fn update(&mut self, dt: f32) {
+        self.poll_ons_install();
         self.poll_hostmode_probe();
         // 街机主界面的动画（插板 / attract 闪烁 / token）只在这里推进。
         if let Phase::Arcade { screen } = &mut self.phase {
@@ -20903,6 +21051,13 @@ impl App {
             }
         }
         let after = crate::playtime::read(&dir);
+        // ONS has no achievements (pack README: no save states, save RAM,
+        // netplay, cheats or achievements).  Keep recording playtime, but do
+        // not unlock the built-in "first launch / playtime" achievements or
+        // count ONS carts in the shelf totals.
+        if self.state.cart_platform == Some(Platform::Ons) {
+            return;
+        }
         self.unlock_common_achievements(&after);
         self.achievement_init();
         if self.ach_ready {
@@ -21063,8 +21218,10 @@ impl App {
     /// These use the same per-game unlock file as RA achievements, so cloud
     /// union sync and rename/SHA identity keep working unchanged.
     fn unlock_common_achievements(&mut self, playtime: &crate::playtime::Playtime) {
-        // 金手指开过的这一局不算数。
-        if self.achievements_locked() {
+        // 金手指开过的这一局不算数；ONS 没有成就，也不算。
+        if self.achievements_locked()
+            || self.state.cart_platform == Some(Platform::Ons)
+        {
             return;
         }
         let Some(root) = self.root.clone() else {
@@ -21129,7 +21286,7 @@ impl App {
         let mut carts = 0u64;
         let mut platforms = 0u8;
         for (rack, shelf) in &self.shelves {
-            if rack.platform().is_some() {
+            if rack.platform().is_some_and(|platform| platform != Platform::Ons) {
                 let count = shelf.carts.len() as u64;
                 if count > 0 {
                     platforms = platforms.saturating_add(1);
@@ -21730,6 +21887,15 @@ impl App {
                     self.shelf()
                         .draw_row(Some(cart), 0.0, self.seat(), 1.0, out);
                     self.chrome(cart, self.seat(), out);
+                    // ONS 插卡后核心初始化可能明显慢于 0.73 s 的插卡动画：
+                    // 在卡片下方补一条载入进度，别让用户对着静止画面等。
+                    if self
+                        .shelf()
+                        .find(cart)
+                        .is_some_and(|(entry, _)| entry.platform == Platform::Ons)
+                    {
+                        self.draw_ons_insert_loading(out, *t, *core_ready);
+                    }
                 }
             }
             Phase::Ejecting { cart, .. } => {
@@ -22951,7 +23117,8 @@ impl App {
         if !intro.armed {
             return;
         }
-        let hints = [faces.hint, faces.hint_delete, faces.hint_achievements];
+        let hints: Vec<(TexId, u32, u32)> =
+            vec![faces.hint, faces.hint_delete, faces.hint_achievements];
         let total_w: f32 = hints.iter().map(|(_, w, _)| *w as f32 + 14.0).sum();
         let mut hint_x = plate_x + (INTRO_PLATE_W - total_w) / 2.0;
         for (tex, w, h) in hints {
@@ -23825,7 +23992,7 @@ impl App {
         let lock = self.swap_lock_at(picker, now);
         let swap_bay = exchange.map(|ex| self.swap_destination_bay(Platform::Gba, picker, ex));
         let swap_geom = Self::swap_geometry_at(Platform::Gba, dx, dy);
-        // Bright photo: armGBA keeps the upper bay, gpSP the lower bay, and the outgoing
+        // Bright photo: arqGBA keeps the upper bay, gpSP the lower bay, and the outgoing
         // mGBA fills the bay vacated by the active core. Never infer the bay from the
         // logical standby index alone: options order and physical placement differ.
         let bays = gp::bright_bays(picker.active(), standby);
@@ -24348,7 +24515,7 @@ impl App {
     /// GBC reference: mGBA upper-left and LS-SYNC cloud-save lower-right. The full-size GBC
     /// selection bracket/caret wraps the active core, the real game title is already stamped in
     /// the dark-green capsule by the face builder, and the independent sage-olive companion board
-    /// on the right is restored with its armGBA / gpSP photographic standby modules.
+    /// on the right is restored with its arqGBA / gpSP photographic standby modules.
     fn draw_gb_core_picker(&self, picker: &CorePicker, out: &mut Vec<Draw>) {
         use slot_ui::gb_picker as gp;
         let now = self.now();
@@ -24436,7 +24603,7 @@ impl App {
                     });
                 }
             }
-            // Active core label: photographed mGBA or the shared neutral gpSP / armGBA restamp.
+            // Active core label: photographed mGBA or the shared neutral gpSP / arqGBA restamp.
             if exchange.is_none() {
             if let Some(row) = self.core_chip_faces.get(Platform::Gb.index()) {
                 if let Some(tex) = row.get(picker.active().index()).copied() {
@@ -24457,7 +24624,7 @@ impl App {
                 }
             }
             }
-            // armGBA prefers the upper bay; gpSP and promoted fallbacks prefer the lower bay.
+            // arqGBA prefers the upper bay; gpSP and promoted fallbacks prefer the lower bay.
             // Same stable rule as GBA: untouched modules stay, outgoing mGBA fills the vacated bay.
             let layout = slot_ui::gbc_picker::standby_bays(picker.active(), standby);
             let placement: Vec<Option<usize>> = standby
@@ -24717,7 +24884,7 @@ impl App {
     /// GBC-only rendering (photographic multicore edition): the opened portrait cartridge shows a
     /// photographed clear-shell GBC over an emerald PCB with mGBA / LS-SYNC markings and the real
     /// cart stem engraved at runtime in warm silkscreen ink. The active-core patch is drawn over
-    /// the left QFP: photographed mGBA by default, neutral stamped gpSP / armGBA when promoted.
+    /// the left QFP: photographed mGBA by default, neutral stamped gpSP / arqGBA when promoted.
     /// Installed GBA-family cores wait on the independent sage-olive companion board to the right;
     /// empty bays keep its clean photographic footprints. Arrow keys move focus, A promotes the
     /// focused standby. Stage, label patch, selection chrome and extension share the canvas offset
@@ -24801,7 +24968,7 @@ impl App {
                 }
             }
             // Active core label patch over the photographed left QFP: mGBA keeps the original
-            // photo lettering, promoted gpSP / armGBA relabel the cleaned epoxy body.
+            // photo lettering, promoted gpSP / arqGBA relabel the cleaned epoxy body.
             if exchange.is_none() {
             if let Some(row) = self.core_chip_faces.get(Platform::Gbc.index()) {
                 if let Some(tex) = row.get(picker.active().index()).copied() {
@@ -24822,7 +24989,7 @@ impl App {
                 }
             }
             }
-            // Assign each installed standby core to its physical bay (armGBA upper, the rest
+            // Assign each installed standby core to its physical bay (arqGBA upper, the rest
             // lower) and draw the photo module sprite, lifting the focused one slightly.
             let layout = slot_ui::gbc_picker::standby_bays(picker.active(), standby);
             let placement: Vec<Option<usize>> = standby
@@ -27335,7 +27502,7 @@ impl App {
         if matches!(platform, Platform::Arcade | Platform::Neogeo) {
             return self.apply_host_arcade_action(action, platform);
         }
-        if !Platform::BUILTIN.contains(&platform) {
+        if !Platform::BUILTIN.contains(&platform) && platform != Platform::Ons {
             eprintln!(
                 "slot: linkdock action ignored: unsupported platform {:?}",
                 platform
@@ -27372,8 +27539,21 @@ impl App {
                     action.stem,
                     action.rom
                 );
-                self.insert(action.clean);
-                matches!(self.phase, Phase::Inserting { .. })
+                if platform == Platform::Ons {
+                    if let Some(root) = self.root.clone() {
+                        if matches!(
+                            slot_store::ons_game_state(&root, &action.stem),
+                            slot_store::OnsGameState::Installed { .. }
+                        ) {
+                            self.insert(false);
+                        } else {
+                            self.ons_activate(&action.stem, true);
+                        }
+                    }
+                } else {
+                    self.insert(action.clean);
+                }
+                matches!(self.phase, Phase::Inserting { .. }) || self.ons_install.is_some()
             }
             HostActionKind::Options => {
                 eprintln!(
@@ -27439,7 +27619,7 @@ impl App {
         self.slot_letter = None;
         self.shelf_named = None;
         self.name_pending = true;
-        self.enter_arcade(platform);
+        self.enter_arcade_for_host(platform);
         let index = self
             .arcade_boards
             .iter()
@@ -27825,6 +28005,10 @@ impl App {
         let Some(cart) = self.shelf().carts.get(self.shelf().index).cloned() else {
             return;
         };
+        // ONS ships exactly one core; the detail page is its only entry.
+        if cart.platform == Platform::Ons {
+            return;
+        }
         self.sync_picker = None;
         // Opening the PCB is the one moment where a disabled/uninstalled mod
         // is removed from the chip and the default cloud route is restored.
@@ -28025,8 +28209,8 @@ impl App {
             self.game_menu = Some(GameMenu::Pick(self.last_role));
             return;
         }
-        if self.core == Core::Armgba {
-            // armGBA carries a two-player session over libretro's netpacket
+        if self.core == Core::Arqgba {
+            // arqGBA carries a two-player session over libretro's netpacket
             // interface (Link Mode Separate): the cable, or the Wireless
             // Adapter. Its netpacket implementation starts from gpSP's
             // carried whitelist, so an unproven cart is refused before a
@@ -28039,7 +28223,7 @@ impl App {
                 .seated()
                 .and_then(|stem| self.auto_link(stem))
                 .is_some_and(|(cart, _)| {
-                    crate::link_kind::armgba_link_carried(&cart.code, &cart.title)
+                    crate::link_kind::arqgba_link_carried(&cart.code, &cart.title)
                 });
             if !carried {
                 self.hud.toast(Toast::NoLink, self.now());
@@ -29445,6 +29629,13 @@ impl App {
         }
     }
 
+    pub fn clear_game_intro_faces(&mut self) {
+        if let Some(intro) = self.game_intro.as_mut() {
+            intro.faces = None;
+            intro.rebuild = false;
+        }
+    }
+
     pub fn set_game_intro_video(&mut self, video: IntroVideoFaces) {
         let now = self.now();
         if let Some(intro) = self.game_intro.as_mut() {
@@ -29491,7 +29682,279 @@ impl App {
         }
     }
 
-    fn delete_current_cart(&mut self) {
+    /// A on the shelf: ONS opens the game detail page (where A starts or
+    /// installs); every other platform keeps the direct insert path.
+    fn activate_current(&mut self) {
+        let Some(cart) = self.shelf().carts.get(self.shelf().index).cloned() else {
+            return;
+        };
+        if cart.platform == Platform::Ons {
+            if let Some(root) = self.root.clone() {
+                crate::ons::ensure_registered(&root, &cart.stem);
+            }
+            self.open_game_intro();
+            if let Some(intro) = self.game_intro.as_mut() {
+                intro.armed = true;
+            }
+        } else {
+            self.insert(false);
+        }
+    }
+
+    fn select_ons_cart(&mut self, stem: &str) -> bool {
+        for at in 0..self.shelves.len() {
+            if self.shelves[at].0 != Rack::Of(Platform::Ons) {
+                continue;
+            }
+            if let Some(index) = self.shelves[at]
+                .1
+                .carts
+                .iter()
+                .position(|cart| cart.stem == stem)
+            {
+                self.shelves[at].1.select(index);
+                self.shelf_at = at;
+                self.folder_mode = false;
+                return true;
+            }
+        }
+        false
+    }
+
+    fn ons_activate(&mut self, stem: &str, start_after: bool) {
+        if self.ons_install.is_some() {
+            return;
+        }
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        crate::ons::ensure_registered(&root, stem);
+        let now = self.now();
+        match slot_store::ons_game_state(&root, stem) {
+            slot_store::OnsGameState::Installed { .. } => {
+                if self.select_ons_cart(stem) {
+                    self.insert(false);
+                }
+            }
+            slot_store::OnsGameState::Pending { .. } => {
+                match crate::ons::start_install(root.clone(), stem.to_string(), start_after) {
+                    Some(task) => {
+                        self.game_intro = None;
+                        self.ons_install = Some(OnsInstallUi {
+                            stem: stem.to_string(),
+                            task: Some(task),
+                            start_after,
+                            error: None,
+                            cancelling: false,
+                            cancel_hold: None,
+                            started: now,
+                        });
+                    }
+                    None => {
+                        self.ons_install = Some(OnsInstallUi {
+                            stem: stem.to_string(),
+                            task: None,
+                            start_after,
+                            error: Some("已有另一个 ONS 游戏正在安装，请稍候".into()),
+                            cancelling: false,
+                            cancel_hold: None,
+                            started: now,
+                        });
+                    }
+                }
+            }
+            slot_store::OnsGameState::Incomplete { .. } => {
+                self.ons_install = Some(OnsInstallUi {
+                    stem: stem.to_string(),
+                    task: None,
+                    start_after,
+                    error: Some(
+                        "未找到可安装的 ONS 压缩包或有效脚本。请确认 Games/ONS/<名称>.zip 或解压目录根存在 nscript.dat / 0.txt / 00.txt。"
+                            .into(),
+                    ),
+                    cancelling: false,
+                    cancel_hold: None,
+                    started: now,
+                });
+            }
+        }
+    }
+
+    fn ons_install_input(&mut self, action: Action) {
+        let now = self.now();
+        let (has_task, cancelling) = match self.ons_install.as_ref() {
+            Some(ui) => (ui.task.is_some(), ui.cancelling),
+            None => return,
+        };
+        if !has_task {
+            // Error panel: B returns, A retries when the zip is still there.
+            if matches!(action, Action::GbaDown(Btn::B) | Action::QuickMenu) {
+                let Some(ui) = self.ons_install.take() else {
+                    return;
+                };
+                if ui.start_after {
+                    self.open_game_intro_on_ons(&ui.stem);
+                }
+                return;
+            }
+            if matches!(action, Action::GbaDown(Btn::A) | Action::Insert) {
+                let Some(ui) = self.ons_install.take() else {
+                    return;
+                };
+                let Some(root) = self.root.clone() else {
+                    self.ons_install = Some(ui);
+                    return;
+                };
+                let state = slot_store::ons_game_state(&root, &ui.stem);
+                if matches!(state, slot_store::OnsGameState::Pending { .. }) {
+                    if let Some(task) =
+                        crate::ons::start_install(root, ui.stem.clone(), ui.start_after)
+                    {
+                        self.ons_install = Some(OnsInstallUi {
+                            task: Some(task),
+                            error: None,
+                            cancelling: false,
+                            cancel_hold: None,
+                            started: now,
+                            ..ui
+                        });
+                    } else {
+                        self.ons_install = Some(ui);
+                    }
+                } else {
+                    self.ons_install = Some(ui);
+                }
+            }
+            return;
+        }
+        if cancelling {
+            return;
+        }
+        if let Some(ui) = self.ons_install.as_mut() {
+            match action {
+                Action::GbaDown(Btn::B) => {
+                    // Long hold: the timer is watched in `poll_ons_install`.
+                    ui.cancel_hold = Some(now);
+                }
+                Action::GbaUp(Btn::B) => {
+                    ui.cancel_hold = None;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn open_game_intro_on_ons(&mut self, stem: &str) {
+        if self.select_ons_cart(stem) {
+            self.open_game_intro();
+            if let Some(intro) = self.game_intro.as_mut() {
+                intro.armed = true;
+            }
+        }
+    }
+
+    fn poll_ons_install(&mut self) {
+        let now = self.now();
+        let Some(ui) = self.ons_install.as_mut() else {
+            return;
+        };
+        if let Some(task) = &ui.task {
+            if !ui.cancelling {
+                if let Some(hold) = ui.cancel_hold {
+                    if now.saturating_sub(hold) >= 900 {
+                        ui.cancelling = true;
+                        task.cancel
+                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+            }
+            if !task.done.load(std::sync::atomic::Ordering::Acquire) {
+                return;
+            }
+            let outcome = task.result.lock().ok().and_then(|mut slot| slot.take());
+            let Some(outcome) = outcome else {
+                return;
+            };
+            let ui = self.ons_install.take().expect("install ui checked");
+            match outcome {
+                Ok(_) => {
+                    self.reload_shelves();
+                    if ui.start_after && self.select_ons_cart(&ui.stem) {
+                        self.insert(false);
+                    }
+                }
+                Err(error) if error == "cancelled" => {
+                    eprintln!("slot: ons install cancelled: {}", ui.stem);
+                    if ui.start_after {
+                        self.open_game_intro_on_ons(&ui.stem);
+                    }
+                }
+                Err(error) => {
+                    eprintln!("slot: ons install failed: {}: {error}", ui.stem);
+                    self.ons_install = Some(OnsInstallUi {
+                        task: None,
+                        error: Some(error),
+                        cancelling: false,
+                        cancel_hold: None,
+                        ..ui
+                    });
+                }
+            }
+        }
+    }
+
+    pub fn ons_install_view(&self) -> Option<slot_ui::ons_install::OnsInstallView> {
+        let ui = self.ons_install.as_ref()?;
+        if let Some(error) = &ui.error {
+            let retryable = self.root.as_ref().is_some_and(|root| {
+                !matches!(
+                    slot_store::ons_game_state(root, &ui.stem),
+                    slot_store::OnsGameState::Incomplete { zip: None, .. }
+                )
+            });
+            return Some(slot_ui::ons_install::OnsInstallView {
+                stem: ui.stem.clone(),
+                phase: "inspect",
+                fraction: 0.0,
+                message: String::new(),
+                error: Some(error.clone()),
+                cancelling: false,
+                can_cancel: false,
+                retryable,
+                started_ms: ui.started,
+            });
+        }
+        let (progress, has_task) = match &ui.task {
+            Some(task) => (
+                task.progress
+                    .lock()
+                    .map(|p| p.clone())
+                    .unwrap_or_default(),
+                true,
+            ),
+            None => (crate::ons::InstallProgress::default(), false),
+        };
+        let phase = match progress.phase {
+            crate::ons::InstallPhase::Inspect => "inspect",
+            crate::ons::InstallPhase::Extract => "extract",
+            crate::ons::InstallPhase::Verify => "verify",
+            crate::ons::InstallPhase::Commit => "commit",
+            crate::ons::InstallPhase::Done => "done",
+        };
+        Some(slot_ui::ons_install::OnsInstallView {
+            stem: ui.stem.clone(),
+            phase,
+            fraction: progress.fraction(),
+            message: progress.message,
+            error: None,
+            cancelling: ui.cancelling,
+            can_cancel: has_task && !ui.cancelling,
+            retryable: false,
+            started_ms: ui.started,
+        })
+    }
+
+    pub fn delete_current_cart(&mut self) {
         self.cart_delete_confirm = false;
         let Some(root) = self.root.clone() else {
             return;
@@ -29499,6 +29962,36 @@ impl App {
         let Some(cart) = self.shelf().carts.get(self.shelf().index).cloned() else {
             return;
         };
+        if cart.platform == Platform::Ons {
+            if !matches!(
+                slot_store::ons_game_state(&root, &cart.stem),
+                slot_store::OnsGameState::Installed { .. }
+            ) {
+                return;
+            }
+            if self.card_read_only
+                || self
+                    .power
+                    .as_ref()
+                    .is_some_and(|power| power.card_read_only())
+            {
+                self.hud.toast(Toast::CartDeleteFailed, self.now());
+                return;
+            }
+            match crate::ons::delete_installed(&root, &cart.stem) {
+                Ok(()) => {
+                    self.game_intro = None;
+                    self.utility = None;
+                    self.reload_shelves();
+                    self.hud.toast(Toast::CartDeleted, self.now());
+                }
+                Err(error) => {
+                    eprintln!("slot: ons delete failed: {error}");
+                    self.hud.toast(Toast::CartDeleteFailed, self.now());
+                }
+            }
+            return;
+        }
         if self.card_read_only
             || self
                 .power
@@ -29552,7 +30045,7 @@ impl App {
         let cover = cart.label.clone();
         let mut description = slot_i18n::t(lang, "device.app.guide.no_intro").to_string();
         self.achievement_init();
-        let (achievements, ach_done, ach_total) = self.game_achievement_summary(&cart, lang);
+        let (mut achievements, mut ach_done, mut ach_total) = self.game_achievement_summary(&cart, lang);
         let mut stats = slot_i18n::t(lang, "device.app.intro.stats_never").to_string();
         let mut demo = None;
         if let Some(root) = self.root.clone() {
@@ -29586,8 +30079,38 @@ impl App {
                 };
             }
         }
+        if cart.platform == Platform::Ons {
+            demo = None;
+            achievements = "ONS · 不支持成就".to_string();
+            ach_done = 0;
+            ach_total = 0;
+            if let Some(root) = self.root.clone() {
+                match slot_store::ons_game_state(&root, &cart.stem) {
+                    slot_store::OnsGameState::Installed { .. } => {
+                        let encoding = crate::ons::encoding_for(&root, &cart.stem);
+                        description = format!(
+                            "ONS 视觉小说 · 已安装\n脚本编码：{encoding}（详情页按 Y 切换）\n存档保存在游戏目录内，首次启动需初始化字体与资源，请耐心等待。\n按 A 开始游戏；按 X 删除卡带；按 B 返回书架。"
+                        );
+                        stats = format!("脚本编码：{encoding}");
+                    }
+                    slot_store::OnsGameState::Pending { .. } => {
+                        description =
+                            "ONS 视觉小说 · 待安装\n压缩包尚未解压。按 A 开始安装，完成后会自动启动游戏；安装期间长按 B 可取消，不会破坏原压缩包。"
+                                .to_string();
+                        stats = "待安装".to_string();
+                    }
+                    slot_store::OnsGameState::Incomplete { .. } => {
+                        description =
+                            "ONS 视觉小说 · 安装不完整\n未在目录根找到 ONS 脚本（nscript.dat / 0.txt / 00.txt 等），且没有可用的同名 zip。请重新放入完整压缩包或手动解压到 Games/ONS/<名称>/。"
+                                .to_string();
+                        stats = "不可用".to_string();
+                    }
+                }
+            }
+        }
         self.game_intro = Some(GameIntro {
             platform: cart.platform,
+            stem: cart.stem.clone(),
             shell,
             title,
             description,
@@ -29603,6 +30126,7 @@ impl App {
             cancel: None,
             back: None,
             faces: None,
+            rebuild: false,
             scroll: 0,
             max_scroll: 0,
         });
@@ -30507,6 +31031,112 @@ impl App {
             return;
         };
         self.draw_arcade_screen(screen, out);
+    }
+
+    /// ONS 插卡载入进度：插卡动画 0.73 s 内走到 85%；核心还没 ready 时
+    /// 继续缓慢逼近 96% 并来回扫一道高光，避免长时间停在同一个数字上；
+    /// 核心 ready 后跟插卡动画一起走完到 100%。
+    fn ons_insert_loading_progress(t: f32, core_ready: bool) -> f32 {
+        let anim = (t / INSERT_S).clamp(0.0, 1.0);
+        if core_ready {
+            return anim;
+        }
+        if t <= INSERT_S {
+            return anim * 0.85;
+        }
+        let extra = t - INSERT_S;
+        0.85 + 0.11 * (extra / (extra + 2.5))
+    }
+
+    /// ONS 插卡时卡片架下方的载入进度条：标签 + 轨道 + 已走填充 + 等待高光。
+    fn draw_ons_insert_loading(
+        &self,
+        out: &mut Vec<Draw>,
+        t: f32,
+        core_ready: bool,
+    ) {
+        let out_w = slot_ui::out_w() as f32;
+        let stage_top = slot_ui::chrome().stage_top;
+        let bar_w = (out_w - 220.0).clamp(200.0, 340.0);
+        let bar_h = 6.0;
+        let bar_x = (out_w - bar_w) / 2.0;
+        let bar_y = stage_top - 34.0;
+        let accent = slot_ui::switch_style::accent();
+        let accent_f = [
+            accent[0] as f32 / 255.0,
+            accent[1] as f32 / 255.0,
+            accent[2] as f32 / 255.0,
+            1.0,
+        ];
+        let progress = Self::ons_insert_loading_progress(t, core_ready);
+
+        if let Some((tex, w, h)) = self.arcade_faces.loading {
+            let scale = (bar_w / w as f32).min(1.0);
+            let tw = w as f32 * scale;
+            let th = h as f32 * scale;
+            out.push(Draw::Tex {
+                x: bar_x + (bar_w - tw) / 2.0,
+                y: bar_y - 16.0 - th,
+                w: tw,
+                h: th,
+                tex,
+                alpha: 1.0,
+            });
+        }
+
+        // 轨道底衬 + 轨道
+        out.push(Draw::Rect {
+            x: bar_x - 1.0,
+            y: bar_y - 1.0,
+            w: bar_w + 2.0,
+            h: bar_h + 2.0,
+            colour: [0.0, 0.0, 0.0, 0.45],
+        });
+        out.push(Draw::Rect {
+            x: bar_x,
+            y: bar_y,
+            w: bar_w,
+            h: bar_h,
+            colour: [0.11, 0.12, 0.15, 1.0],
+        });
+        if progress > 0.0 {
+            let fw = (bar_w * progress)
+                .max(3.0)
+                .min(bar_w);
+            out.push(Draw::Rect {
+                x: bar_x,
+                y: bar_y,
+                w: fw,
+                h: bar_h,
+                colour: accent_f,
+            });
+            if fw > 14.0 {
+                out.push(Draw::Rect {
+                    x: bar_x + fw - 14.0,
+                    y: bar_y,
+                    w: 14.0,
+                    h: bar_h,
+                    colour: [1.0, 1.0, 1.0, 0.20],
+                });
+            }
+        }
+        // 核心加载慢于插卡动画：在轨道上扫一段柔和高光，表明还在干活。
+        if !core_ready && t > INSERT_S {
+            let sweep = 36.0;
+            let phase = (self.now() % 1300) as f32 / 1300.0;
+            let sx = bar_x - sweep + (bar_w + sweep) * phase;
+            let x0 = sx.max(bar_x);
+            let x1 = (sx + sweep).min(bar_x + bar_w);
+            if x1 > x0 {
+                out.push(Draw::Rect {
+                    x: x0,
+                    y: bar_y,
+                    w: x1 - x0,
+                    h: bar_h,
+                    colour: [1.0, 1.0, 1.0, 0.22],
+                });
+            }
+        }
     }
 
     /// 街机开局的柜内载入 + CRT 放大。画面主体仍是街机主界面；只把 CRT
@@ -33452,16 +34082,16 @@ impl App {
             });
             return;
         }
-        if self.core == Core::Armgba {
-            // armGBA reads Link Mode and the port at load (changing either
+        if self.core == Core::Arqgba {
+            // arqGBA reads Link Mode and the port at load (changing either
             // restarts the console), so the cart comes up again with the
             // netpacket link already on. The link itself starts after the
             // reload, and `attach_link` hands the socket to the core.
             self.link_hardware = kind;
             crate::link_log::debug(
-                "armGBA: both ends must run the same build (armGBA link 3)",
+                "arqGBA: both ends must run the same build (arqGBA link 3)",
             );
-            let port = crate::link_kind::armgba_port(kind);
+            let port = crate::link_kind::arqgba_port(kind);
             if loaded == port {
                 // This core is already open on the same netpacket port: no
                 // second restart, just start the cable.
@@ -33911,6 +34541,9 @@ impl App {
     fn autosave(&mut self) {
         self.autosave_at = self.now() + AUTOSAVE_MS;
         self.settle_saves();
+        if !self.core.uses_libretro_state() && !self.core.uses_libretro_save_ram() {
+            return;
+        }
         let (Some(root), Some(snapshot), Some(cart)) = (&self.root, &self.snapshot, self.seated())
         else {
             return;
@@ -33952,6 +34585,9 @@ impl App {
     pub fn flush_resume(&mut self) {
         self.settle_saves();
         self.autosave_at = self.now() + AUTOSAVE_MS;
+        if !self.core.uses_libretro_state() && !self.core.uses_libretro_save_ram() {
+            return;
+        }
         let (Some(root), Some(snapshot), Some(cart)) = (&self.root, &self.snapshot, self.seated())
         else {
             return;
@@ -34101,6 +34737,9 @@ impl App {
     }
 
     fn save_state(&mut self) {
+        if !self.core.uses_libretro_state() {
+            return self.refuse();
+        }
         let (Some(ring), Some(snapshot)) = (self.ring(), &self.snapshot) else {
             return;
         };
@@ -35555,6 +36194,88 @@ mod hostmode_tests {
             assert!(app.cancel_host_launch());
             assert!(matches!(app.phase, Phase::Arcade { .. }));
         }
+    }
+
+    #[test]
+    fn host_arcade_launch_skips_dat_load_and_reuses_cached_catalog() {
+        for (platform, stem) in [(Platform::Arcade, "sf2"), (Platform::Neogeo, "mslug")] {
+            let dir = tempfile::tempdir().unwrap();
+            let board = Cart {
+                platform,
+                stem: stem.into(),
+                rom: PathBuf::from(format!("Games/{}/{stem}.zip", platform.dir_name())),
+                label: None,
+                title: stem.to_uppercase(),
+                code: String::new(),
+                shell: None,
+                model: Default::default(),
+                front: None,
+            };
+            let mut app = App::new(vec![board]);
+            app.root = Some(dir.path().to_path_buf());
+            app.hosted = vec![Platform::Arcade, Platform::Neogeo];
+            app.shelves = shelves_of(app.library.clone(), &app.state, &app.hosted);
+
+            // First host launch: no DAT read, the unfiltered board list comes
+            // straight from the library.
+            assert!(app.apply_host_action(HostAction {
+                kind: HostActionKind::Launch,
+                platform,
+                stem: stem.into(),
+                rom: String::new(),
+                clean: false,
+            }));
+            assert!(matches!(app.phase, Phase::Inserting { .. }));
+            assert!(
+                app.arcade_catalog.is_none(),
+                "{platform:?} host launch must not synchronously load the DAT"
+            );
+            assert!(app.arcade_systems.is_empty());
+            assert_eq!(app.arcade_boards.len(), 1);
+            assert_eq!(app.arcade_boards[0].stem, stem);
+            assert_eq!(app.arcade_coins, 1);
+
+            // Cancel lands on the cabinet; a second launch with a cached catalog
+            // reuses it instead of clearing/reloading it.
+            assert!(app.cancel_host_launch());
+            assert!(matches!(app.phase, Phase::Arcade { .. }));
+            app.arcade_catalog = Some(slot_store::arcade_dat::Catalog::empty(platform));
+            app.arcade_systems = vec!["CACHED-SYSTEM".into()];
+            assert!(app.apply_host_action(HostAction {
+                kind: HostActionKind::Launch,
+                platform,
+                stem: stem.into(),
+                rom: String::new(),
+                clean: true,
+            }));
+            assert!(matches!(&app.phase, Phase::Inserting { clean: true, cart, .. } if cart == stem));
+            assert!(app.arcade_catalog.is_some(), "cached catalog must be reused");
+            assert_eq!(app.arcade_systems, vec!["CACHED-SYSTEM"]);
+            assert_eq!(app.arcade_boards.len(), 1);
+            assert_eq!(app.arcade_boards[0].stem, stem);
+        }
+    }
+
+    #[test]
+    fn handheld_enter_arcade_still_loads_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new(vec![Cart {
+            platform: Platform::Arcade,
+            stem: "sf2".into(),
+            rom: PathBuf::from("Games/Arcade/sf2.zip"),
+            label: None,
+            title: "SF2".into(),
+            code: String::new(),
+            shell: None,
+            model: Default::default(),
+            front: None,
+        }]);
+        app.root = Some(dir.path().to_path_buf());
+        app.enter_arcade(Platform::Arcade);
+        assert!(
+            app.arcade_catalog.is_some(),
+            "handheld cabinet entry keeps loading the platform catalog"
+        );
     }
 }
 
@@ -41690,5 +42411,302 @@ mod bt_input_tests {
         assert_eq!(app.output_volume(), 45);
         app.bt_audio_active = false;
         assert_eq!(app.output_volume(), 20, "the wired level did not come back");
+    }
+}
+
+#[cfg(test)]
+mod ons_regression_tests {
+    use super::*;
+
+    fn ons_cart(stem: &str) -> Cart {
+        Cart {
+            platform: Platform::Ons,
+            stem: stem.to_string(),
+            rom: PathBuf::from(format!("Games/ONS/{stem}.zip")),
+            label: None,
+            title: stem.to_string(),
+            code: String::new(),
+            shell: None,
+            model: Default::default(),
+            front: None,
+        }
+    }
+
+    /// ONS 没有成就：启动游戏只记游玩时间，不弹“初次启动/游戏时长”成就，
+    /// 也不把 ONS 卡带算进书架的成就统计。
+    #[test]
+    fn starting_an_ons_cart_does_not_unlock_achievements() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let game = root.join("Games/ONS/test");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("nscript.dat"), b"script").unwrap();
+
+        let mut app = App::new(vec![ons_cart("test")]);
+        app.root = Some(root.to_path_buf());
+        app.hosted = vec![Platform::Ons];
+        app.shelves = shelves_of(app.library.clone(), &app.state, &app.hosted);
+        app.platform = Platform::Ons;
+        app.state.cart = Some("test".into());
+        app.state.cart_platform = Some(Platform::Ons);
+
+        app.record_play_start();
+
+        assert!(
+            app.ach_notices.is_empty(),
+            "ONS must not queue any achievement notice: {:?}",
+            app.ach_notices
+        );
+        assert!(
+            !root.join("linkSlot/Achievements").join("totals.json").exists(),
+            "ONS start must not write achievement totals"
+        );
+        let playtime = crate::playtime::read(&app.playtime_target().unwrap());
+        assert_eq!(playtime.plays, 1, "ONS playtime should still be recorded");
+
+        let (carts, platforms) = app.shelf_achievement_counts();
+        assert_eq!(
+            (carts, platforms),
+            (0, 0),
+            "ONS carts must not count toward achievement totals"
+        );
+    }
+
+    /// ONS 详情页的 X 必须能走到删除确认（旧版只有非 ONS 能按 X）；
+    /// 两次确认后删掉已解压目录，而不是保留死代码。
+    #[test]
+    fn ons_intro_x_deletes_the_extracted_game_after_confirmation() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let game = root.join("Games/ONS/demo");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("nscript.dat"), b"script").unwrap();
+
+        let mut app = App::new(vec![ons_cart("demo")]);
+        app.root = Some(root.to_path_buf());
+        app.hosted = vec![Platform::Ons];
+        app.shelves = shelves_of(app.library.clone(), &app.state, &app.hosted);
+        app.shelf_at = app
+            .shelves
+            .iter()
+            .position(|(rack, shelf)| rack.platform() == Some(Platform::Ons) && !shelf.carts.is_empty())
+            .expect("ONS shelf missing");
+        app.open_game_intro();
+        let intro = app.game_intro.as_mut().expect("ONS detail page did not open");
+        intro.armed = true;
+
+        app.apply(Action::GbaDown(Btn::X));
+        assert_eq!(
+            app.utility,
+            Some((10, DELETE_CONFIRM_CANCEL)),
+            "X on an ONS detail page must open the delete page with Cancel focused"
+        );
+        assert!(game.join("nscript.dat").exists(), "X alone deleted the game");
+
+        // Down moves to Delete, A opens the modal, A again confirms.
+        app.apply(Action::GbaDown(Btn::Down));
+        assert_eq!(app.utility, Some((10, 0)), "Down did not select Delete");
+        app.apply(Action::GbaDown(Btn::A));
+        assert!(app.cart_delete_confirm, "A on Delete must open the modal");
+        assert!(game.join("nscript.dat").exists(), "modal alone deleted the game");
+
+        app.apply(Action::GbaDown(Btn::A));
+        assert!(
+            !game.exists(),
+            "confirmed ONS delete left the extracted directory behind"
+        );
+        assert!(app.game_intro.is_none(), "detail page survived the delete");
+    }
+
+    /// ONS 核心没有 serialize 状态：即使设置里开着倒带，也不得每两帧录制，
+    /// 也不得提供读档/存档入口。
+    #[test]
+    fn ons_never_records_rewind_or_offers_state_loads() {
+        let mut app = App::new(vec![ons_cart("test")]);
+        app.platform = Platform::Ons;
+        app.state.rewind = true;
+
+        app.core = Core::Onsyuri;
+        assert!(!app.records_rewind(), "ONS must not record rewind snapshots");
+        assert!(!app.may_rewind(), "ONS rewind must be unavailable");
+        assert!(!app.may_load_state(), "ONS must not load libretro states");
+
+        // 反证：同一套设置换成支持状态的核心时，倒带照常录制。
+        app.core = Core::Mgba;
+        assert!(app.records_rewind());
+        assert!(app.may_rewind());
+        assert!(app.may_load_state());
+    }
+
+    /// ONS 插卡启动时卡片架下方要有载入文案和进度条：插卡动画期间走到
+    /// 约 85%，核心还没 ready 时继续缓慢前进但不假装完成，ready 后走满。
+    #[test]
+    fn inserting_an_ons_cart_shows_a_loading_bar_until_the_core_is_ready() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let game = root.join("Games/ONS/demo");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("nscript.dat"), b"script").unwrap();
+
+        let mut app = App::new(vec![ons_cart("demo")]);
+        app.root = Some(root.to_path_buf());
+        app.hosted = vec![Platform::Ons];
+        app.shelves = shelves_of(app.library.clone(), &app.state, &app.hosted);
+        app.shelf_at = app
+            .shelves
+            .iter()
+            .position(|(rack, shelf)| {
+                rack.platform() == Some(Platform::Ons) && !shelf.carts.is_empty()
+            })
+            .expect("ONS shelf missing");
+        app.platform = Platform::Ons;
+        app.language = Language::ZhCn;
+        app.state.cart = Some("demo".into());
+        app.state.cart_platform = Some(Platform::Ons);
+        app.arcade_faces.loading = Some((TexId::from_raw(88), 180, 18));
+
+        // 进度曲线：单调递增、未 ready 时封顶在 ~96%，ready 后才到 100%。
+        assert_eq!(App::ons_insert_loading_progress(0.0, false), 0.0);
+        let mid = App::ons_insert_loading_progress(0.365, false);
+        assert!((mid - 0.425).abs() < 0.01, "mid progress {mid}");
+        let at_insert = App::ons_insert_loading_progress(INSERT_S, false);
+        assert!((at_insert - 0.85).abs() < 0.001, "insert end {at_insert}");
+        let slow_a = App::ons_insert_loading_progress(2.0, false);
+        let slow_b = App::ons_insert_loading_progress(6.0, false);
+        assert!(slow_a > at_insert && slow_b > slow_a, "bar stopped moving while waiting");
+        assert!(
+            App::ons_insert_loading_progress(60.0, false) < 0.97,
+            "bar must not claim to be finished while the core is still loading"
+        );
+        assert_eq!(App::ons_insert_loading_progress(INSERT_S, true), 1.0);
+
+        let bar_w = (slot_ui::out_w() as f32 - 220.0).clamp(200.0, 340.0);
+        let accent = slot_ui::switch_style::accent();
+        let accent_f = [
+            accent[0] as f32 / 255.0,
+            accent[1] as f32 / 255.0,
+            accent[2] as f32 / 255.0,
+        ];
+        let fill_width = |out: &[Draw]| {
+            out.iter().find_map(|draw| match draw {
+                Draw::Rect {
+                    w, h, colour, ..
+                } if (h - 6.0).abs() < 0.01
+                    && (colour[0] - accent_f[0]).abs() < 0.01
+                    && (colour[1] - accent_f[1]).abs() < 0.01
+                    && (colour[2] - accent_f[2]).abs() < 0.01 =>
+                {
+                    Some(*w)
+                }
+                _ => None,
+            })
+        };
+        let frame = |app: &mut App| {
+            let mut out = Vec::new();
+            app.draw(&mut out);
+            out
+        };
+
+        app.phase = Phase::Inserting {
+            cart: "demo".into(),
+            t: 0.365,
+            core_ready: false,
+            resumed: false,
+            clean: false,
+        };
+        let label = app.ons_loading_label().expect("ONS insert has no loading label");
+        assert!(label.starts_with("正在载入"), "label was {label:?}");
+        assert!(label.contains("demo"), "label was {label:?}");
+        assert!(
+            app.arcade_loading_label().is_none(),
+            "ONS insert must not be treated as arcade loading"
+        );
+        let out = frame(&mut app);
+        assert!(
+            out.iter()
+                .any(|draw| matches!(draw, Draw::Tex { tex, .. } if *tex == TexId::from_raw(88))),
+            "ONS loading label texture was not drawn"
+        );
+        let early = fill_width(&out).expect("ONS insert progress fill missing");
+        assert!(early > 0.0 && early < bar_w * 0.6, "fill {early} vs track {bar_w}");
+
+        // 核心比插卡动画慢：进度条继续走，但不能走满。
+        app.phase = Phase::Inserting {
+            cart: "demo".into(),
+            t: 4.0,
+            core_ready: false,
+            resumed: false,
+            clean: false,
+        };
+        let out = frame(&mut app);
+        let late = fill_width(&out).expect("ONS insert progress fill missing");
+        assert!(late > early, "progress did not move: {early} -> {late}");
+        assert!(late < bar_w, "progress claimed completion while core was loading");
+        // 整条轨道仍在，进度条没有脱离轨道画到别处。
+        assert!(
+            out.iter().any(|draw| matches!(
+                draw,
+                Draw::Rect { w, h, colour, .. }
+                    if (h - 6.0).abs() < 0.01
+                        && (w - bar_w).abs() < 0.01
+                        && (colour[3] - 1.0).abs() < 0.01
+            )),
+            "ONS loading track missing"
+        );
+
+        // 核心 ready 且插卡动画结束：进度走满。
+        app.phase = Phase::Inserting {
+            cart: "demo".into(),
+            t: INSERT_S,
+            core_ready: true,
+            resumed: false,
+            clean: false,
+        };
+        let out = frame(&mut app);
+        let full = fill_width(&out).expect("ONS insert progress fill missing");
+        assert!((full - bar_w).abs() < 0.01, "fill {full} did not reach {bar_w}");
+
+        // 读档恢复（resumed）直接跳过插卡画面，不应再出载入条。
+        app.phase = Phase::Inserting {
+            cart: "demo".into(),
+            t: INSERT_S,
+            core_ready: true,
+            resumed: true,
+            clean: false,
+        };
+        assert!(app.ons_loading_label().is_none(), "resumed load must not show the bar");
+    }
+
+    /// 非 ONS 卡带插卡不出现 ONS 载入条/文案。
+    #[test]
+    fn a_gba_cart_insert_does_not_show_the_ons_loading_bar() {
+        let gba = Cart {
+            platform: Platform::Gba,
+            stem: "emerald".into(),
+            rom: PathBuf::from("Games/GBA/emerald.gba"),
+            label: None,
+            title: "Emerald".into(),
+            code: String::new(),
+            shell: None,
+            model: Default::default(),
+            front: None,
+        };
+        let mut app = App::new(vec![gba]);
+        app.hosted = vec![Platform::Gba];
+        app.shelves = shelves_of(app.library.clone(), &app.state, &app.hosted);
+        app.platform = Platform::Gba;
+        app.state.cart = Some("emerald".into());
+        app.state.cart_platform = Some(Platform::Gba);
+        app.phase = Phase::Inserting {
+            cart: "emerald".into(),
+            t: 0.3,
+            core_ready: false,
+            resumed: false,
+            clean: false,
+        };
+        assert!(
+            app.ons_loading_label().is_none(),
+            "GBA insert must not use the ONS loading label"
+        );
     }
 }

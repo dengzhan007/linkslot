@@ -31,11 +31,14 @@ pub enum Core {
     Snes9x,
     /// Famicom/NES 的高兼容可选核心（LSP 扩展包安装）。
     Nestopia,
-    /// GBA 的第三个核心（LSP 扩展包安装）；单人游玩，联机仍走 mGBA/gpSP。
-    Armgba,
+    /// GBA 的第三个核心（LSP 扩展包安装）；支持 netpacket 联机。
+    Arqgba,
     /// FBNeo：街机 + NeoGeo 的唯一核心，由平台扩展包提供。追加在最后，
     /// 因为 `index()` 就是判别值，中间插入会让旧记录错位。
     Fbneo,
+    /// OnscripterYuri：ONS 视觉小说核心，由平台扩展包提供。追加在最后，
+    /// 因为 `index()` 就是判别值，中间插入会让旧记录错位。
+    Onsyuri,
 }
 
 impl Core {
@@ -47,7 +50,7 @@ impl Core {
 
     /// Every core the app can load, including ones with no picker socket
     /// (the Famicom core is chosen by the cart's platform, not by hand).
-    pub const EVERY: [Core; 9] = [
+    pub const EVERY: [Core; 10] = [
         Core::Mgba,
         Core::Gpsp,
         Core::Nes,
@@ -55,8 +58,9 @@ impl Core {
         Core::Gpgx,
         Core::Snes9x,
         Core::Nestopia,
-        Core::Armgba,
+        Core::Arqgba,
         Core::Fbneo,
+        Core::Onsyuri,
     ];
 
     /// 核心 id（与 `slot-model` 表一致）。
@@ -69,8 +73,9 @@ impl Core {
             Core::Gpgx => "genesis_plus_gx",
             Core::Snes9x => "snes9x",
             Core::Nestopia => "nestopia",
-            Core::Armgba => "armgba",
+            Core::Arqgba => "arqgba",
             Core::Fbneo => "fbneo",
+            Core::Onsyuri => "onsyuri",
         }
     }
 
@@ -85,15 +90,16 @@ impl Core {
     /// SFC/FC 各有两个旧式插槽），不是核心能力；能力见
     /// [`Core::spec().machines`](slot_model::CoreSpec::machines)。
     pub fn options_for(platform: Platform) -> &'static [Core] {
-        const GBA: [Core; 3] = [Core::Mgba, Core::Gpsp, Core::Armgba];
+        const GBA: [Core; 3] = [Core::Mgba, Core::Gpsp, Core::Arqgba];
         const MGBA: [Core; 1] = [Core::Mgba];
         /// FC 默认 fceumm；Nestopia 为可选核心（LSP 扩展包安装）。
         const FC: [Core; 2] = [Core::Nes, Core::Nestopia];
         /// SFC 默认 snes9x；supafaust 为可选核心（用户自备，见 README）。
         const SFC: [Core; 2] = [Core::Snes9x, Core::Snes];
         const GENESIS: [Core; 1] = [Core::Gpgx];
-        /// 街机与 NeoGeo 共用 FBNeo；它在卡上出现之前选择器里不该有它。
+        /// 街机与 NeoGeo 共用 FBNeo；ONS 使用 OnscripterYuri。
         const FBNEO: [Core; 1] = [Core::Fbneo];
+        const ONS: [Core; 1] = [Core::Onsyuri];
         match platform {
             Platform::Gba => &GBA,
             Platform::Gb | Platform::Gbc => &MGBA,
@@ -101,6 +107,7 @@ impl Core {
             Platform::Sfc => &SFC,
             Platform::Md => &GENESIS,
             Platform::Arcade | Platform::Neogeo => &FBNEO,
+            Platform::Ons => &ONS,
         }
     }
 
@@ -114,15 +121,17 @@ impl Core {
             .join(self.as_str())
             .join(format!(
                 "{}_libretro.{}",
-                self.as_str(),
+                self.spec().dylib,
                 std::env::consts::DLL_EXTENSION
             ))
             .is_file()
     }
 
-    /// 动态库文件名前缀（`System/<as_str>_libretro.so`）。
+    /// 规范核心 id：配置、状态目录与 `System/linkSlot/cores/<id>/` 都使用它。
+    /// 动态库文件名前缀另见 [`Core::spec`] 的 `dylib`（两者不一定相同，
+    /// 例如 arqGBA 的 id 是 `arqgba`，库文件是 `arq_gba_libretro.so`）。
     pub fn as_str(self) -> &'static str {
-        self.spec().dylib
+        self.id()
     }
 
     /// 整机 `serialize()` 字节是否足够确定，可直接哈希成联机状态签名。
@@ -132,6 +141,24 @@ impl Core {
     /// MD 继续走锁步、输入同步和画面签名，但不参与整机状态签名比对。
     pub fn supports_state_sig(self) -> bool {
         !matches!(self, Core::Gpgx)
+    }
+
+    /// 该核心是否支持 libretro 即时存档/读档。onsyuri 的 `retro_serialize*`
+    /// 是空实现（size 返回 0），必须在会话/UI 层禁用，避免写出 0 字节假存档。
+    pub fn uses_libretro_state(self) -> bool {
+        !matches!(self, Core::Onsyuri)
+    }
+
+    /// 该核心是否使用 libretro 的 SRAM 电池存档。ONS 的存档由核心直接写在
+    /// 可写游戏目录里，不走 `Saves/<平台>`，因此跳过 `.sav` 的读写。
+    pub fn uses_libretro_save_ram(self) -> bool {
+        !matches!(self, Core::Onsyuri)
+    }
+
+    /// ONS 核心需要把内容路径原样交给 `retro_load_game()`，不能把目录或
+    /// GB 级 zip 读进内存。
+    pub fn path_only(self) -> bool {
+        matches!(self, Core::Onsyuri)
     }
 
     pub fn index(self) -> usize {
@@ -157,8 +184,10 @@ impl Core {
             "snes9x" | "snes9x_libretro" => Some(Core::Snes9x),
             "nestopia" | "nestopia_libretro" => Some(Core::Nestopia),
             "genesis_plus_gx" | "genesisplusgx" | "gpgx" | "genplusgx" => Some(Core::Gpgx),
-            "armgba" | "armgba_libretro" => Some(Core::Armgba),
+            "arqgba" | "arqgba_libretro" | "arq_gba" | "arq_gba_libretro"
+            | "armgba" | "armgba_libretro" => Some(Core::Arqgba),
             "fbneo" | "fbneo_libretro" => Some(Core::Fbneo),
+            "onsyuri" | "onsyuri_libretro" => Some(Core::Onsyuri),
             _ => None,
         }
     }
@@ -195,12 +224,12 @@ pub fn core_for_platform(root: &Path, stem: &str, platform: Platform) -> Core {
         .as_deref()
         .and_then(Core::parse)
         // The GB / GBC boards' companion slots reuse the installed GBA-family core packs
-        // (gpSP / armGBA) in the approved shared expansion-board artwork, so a recorded
+        // (gpSP / arqGBA) in the approved shared expansion-board artwork, so a recorded
         // board choice is valid there too.
         .filter(|core| {
             core.runs(platform)
                 || (matches!(platform, Platform::Gb | Platform::Gbc)
-                    && matches!(core, Core::Gpsp | Core::Armgba))
+                    && matches!(core, Core::Gpsp | Core::Arqgba))
         });
     // 记录的核心可能已不在卡上（例如老游戏记录着 supafaust，而包只带 snes9x）：
     // 这时回退到机种默认核心，避免"一启动就报缺核心"。
@@ -219,7 +248,10 @@ pub fn core_for_platform(root: &Path, stem: &str, platform: Platform) -> Core {
 /// 而不是回退到默认核心。否则"没装包"也会被当成"有 FBNeo 可跑"，屏蔽条件就
 /// 从平台包跑到选择器里去了。
 pub fn available_options(root: &Path, platform: Platform) -> Vec<Core> {
-    if matches!(platform, Platform::Arcade | Platform::Neogeo) {
+    if matches!(
+        platform,
+        Platform::Arcade | Platform::Neogeo | Platform::Ons
+    ) {
         if !crate::platform_packs::active(root, platform) {
             return Vec::new();
         }
@@ -242,11 +274,11 @@ pub fn available_options(root: &Path, platform: Platform) -> Vec<Core> {
 /// Cores offered by the physical picker board for `platform`.
 ///
 /// For GB and GBC this is the installed mGBA core plus any installed GBA-family standby cores
-/// (gpSP / armGBA) shown on the shared companion board. Other platforms are unchanged.
+/// (gpSP / arqGBA) shown on the shared companion board. Other platforms are unchanged.
 pub fn board_options(root: &Path, platform: Platform) -> Vec<Core> {
     let mut out = available_options(root, platform);
     if matches!(platform, Platform::Gb | Platform::Gbc) {
-        for core in [Core::Gpsp, Core::Armgba] {
+        for core in [Core::Gpsp, Core::Arqgba] {
             if core.is_available(root) && !out.contains(&core) {
                 out.push(core);
             }

@@ -88,6 +88,8 @@ pub const FC_SHELL: Shell = shell([0xd8, 0xa8, 0x3e], Finish::Solid);
 pub const SFC_SHELL: Shell = shell([0xcd, 0xd0, 0xd7], Finish::Solid);
 /// Mega Drive's charcoal plastic.
 pub const MD_SHELL: Shell = shell([0x2b, 0x2b, 0x33], Finish::Solid);
+/// ONS 小说卡带：深墨绿哑光封皮。
+pub const ONS_SHELL: Shell = shell([0x1e, 0x38, 0x34], Finish::Solid);
 
 pub fn shell_for(cart: &Cart) -> Shell {
     if let Some(choice) = cart.shell {
@@ -107,6 +109,7 @@ pub fn shell_for(cart: &Cart) -> Shell {
         // TODO(phase 4): 街机没有可换的塑料壳，NeoGeo 是 MVS 卡座的黑壳；
         // 现在沿用 MD 的黑塑料，避免出现全黑的未定义颜色。
         Platform::Arcade | Platform::Neogeo => MD_SHELL,
+        Platform::Ons => ONS_SHELL,
     }
 }
 

@@ -1,0 +1,12 @@
+diff --git a/src/thread/windows/SDL_syscond_cv.c b/src/thread/windows/SDL_syscond_cv.c
+index b532231..1a4036a 100644
+--- a/src/thread/windows/SDL_syscond_cv.c
++++ b/src/thread/windows/SDL_syscond_cv.c
+@@ -23,6 +23,7 @@
+ #include "SDL_hints.h"
+ #include "SDL_thread.h"
+ 
++#define SDL_THREAD_GENERIC_COND_SUFFIX
+ #include "../generic/SDL_syscond_c.h"
+ #include "SDL_sysmutex_c.h"
+ 

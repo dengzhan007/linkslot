@@ -43,6 +43,7 @@ pub mod navigation;
 mod net_slot;
 pub mod network;
 pub mod notice;
+pub mod ons_install;
 pub mod room_panel;
 pub use net_slot::{
     module_label_face, net_card_face, net_card_label_face, net_module_face, net_slot_face,

@@ -8,13 +8,16 @@
 //! System/linkSlot/cores/supafaust/supafaust_libretro.so
 //! ```
 //!
-//! 支持三种 `kind`：
+//! 支持两种 `kind`：
 //!
-//! - `core`：只允许写入 `System/linkSlot/cores/<id>/<id>_libretro.so`；
-//! - `achievements`：只允许写入 `linkSlot/Achievements/defs|badges/`；
+//! - `core`：只允许写入 `System/linkSlot/cores/<id>/<dylib>_libretro.so`；
+//!   `<dylib>` 由核心表决定（多数与 id 相同，arqGBA 为 `arq_gba`）；
 //! - `platform`（schema 2）：平台扩展包，写一个核心 `.so` + 该包的 DAT/资产，
 //!   以及街机运行所需的 BIOS/依赖文件（`BIOS/fbneo/...`），并把"已激活哪些
 //!   平台"记进安装记录。见 [`validate_platform_pack`]。
+//!
+//! 成就定义与徽章不再作为扩展包安装，改为随 linkSlot 整合包/游戏包
+//! （`crates/slot/src/collection.rs`）导入导出。
 //!
 //! 任何一种都不碰 `bin/`、`shell/`、`Config/` 或用户数据。安装记录写在
 //! `linkSlot/Config/packs/installed.json`（裸数组）。
@@ -29,7 +32,7 @@ use sha2::{Digest, Sha256};
 use crate::upgrade::parse_zip_with_limits;
 
 pub(crate) const MANIFEST: &str = "pack.json";
-pub(crate) const KINDS: &[&str] = &["core", "achievements", "platform"];
+pub(crate) const KINDS: &[&str] = &["core", "platform"];
 pub(crate) const RECORD_DIR: &str = "linkSlot/Config/packs";
 pub(crate) const RECORD_FILE: &str = "installed.json";
 const STAGE_DIR: &str = "stage";
@@ -41,7 +44,6 @@ const MAX_FILE_BYTES: usize = 96 * 1024 * 1024;
 /// 要么是 zip 炸弹，要么是用户拿了别的发行版。
 const MAX_PAYLOAD_BYTES: usize = 128 * 1024 * 1024;
 const CORE_PREFIX: [&str; 3] = ["System", "linkSlot", "cores"];
-const ACHIEVEMENTS_PREFIX: [&str; 2] = ["linkSlot", "Achievements"];
 /// 平台包的 DAT / 资产目录（`System/linkSlot/extensions/platforms/<pack>/`）。
 const PLATFORM_PREFIX: [&str; 4] = ["System", "linkSlot", "extensions", "platforms"];
 
@@ -55,6 +57,12 @@ const SCANNER_ARCADE_ZIP: &str = "arcade_zip_v1";
 const UI_ARCADE_CABINET: &str = "arcade_cabinet_v1";
 /// 平台包里唯一被认识的输入模板（6 键 + COIN）。
 const INPUT_ARCADE_6BUTTON: &str = "arcade_6button_v1";
+/// ONS 平台扩展包模板：扫描 `Games/ONS/*.zip` 与已解压目录。
+const SCANNER_ONS_V1: &str = "ons_scan_v1";
+/// ONS 书形卡带 UI 模板。
+const UI_ONS_CARTRIDGE: &str = "ons_cartridge_v1";
+/// ONS 输入模板（视觉小说映射 + 鼠标模拟修饰键）。
+const INPUT_ONS_V1: &str = "ons_visual_novel_v1";
 /// 平台包允许的封面/铭牌扩展名。
 const ASSET_EXTENSIONS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
 /// 单张资产上限：铭牌/封面是贴图，不该比一张照片大。
@@ -199,6 +207,12 @@ pub(crate) struct InstalledPack {
 pub(crate) fn parse_manifest(bytes: &[u8]) -> Result<PackMeta, String> {
     let meta: PackMeta =
         serde_json::from_slice(bytes).map_err(|error| format!("pack.json 格式错误：{error}"))?;
+    if meta.kind == "achievements" {
+        return Err(
+            "成就包已改为随 linkSlot 整合包导入，不再作为扩展包安装（请在游戏库导入 .zip 整合包）"
+                .into(),
+        );
+    }
     if !KINDS.contains(&meta.kind.as_str()) {
         return Err(format!("不支持的扩展包类型：{}", meta.kind));
     }
@@ -214,7 +228,6 @@ pub(crate) fn parse_manifest(bytes: &[u8]) -> Result<PackMeta, String> {
                 return Err(format!("未知的核心 id：{}", meta.id));
             }
         }
-        "achievements" => validate_pack_id(&meta.id)?,
         "platform" => validate_platform_pack(&meta)?,
         _ => unreachable!("KINDS and the match must stay in sync"),
     }
@@ -361,7 +374,12 @@ fn validate_platform_pack(meta: &PackMeta) -> Result<(), String> {
     if core_id.is_empty() || slot_model::core(core_id).is_none() {
         return Err(format!("未知的核心 id：{core_id}"));
     }
-    let expected_dylib = format!("{core_id}_libretro.so");
+    let expected_dylib = format!(
+        "{}_libretro.so",
+        slot_model::core(core_id)
+            .expect("core_id was validated above")
+            .dylib
+    );
     if core.dylib.trim() != expected_dylib {
         return Err(format!(
             "核心 {core_id} 的 dylib 必须是 {expected_dylib}：{}",
@@ -415,29 +433,38 @@ fn validate_platform_decl(
     if decl.rom_extensions.len() != 1 || !decl.rom_extensions[0].trim().eq_ignore_ascii_case("zip") {
         return Err(format!("平台 {id} 的 rom_extensions 必须是 [\"zip\"]"));
     }
-    if decl.scanner.trim() != SCANNER_ARCADE_ZIP {
+    let (scanner, ui, input, profile) = if platform == slot_model::Platform::Ons {
+        (SCANNER_ONS_V1, UI_ONS_CARTRIDGE, INPUT_ONS_V1, "ons")
+    } else {
+        (
+            SCANNER_ARCADE_ZIP,
+            UI_ARCADE_CABINET,
+            INPUT_ARCADE_6BUTTON,
+            id.as_str(),
+        )
+    };
+    if decl.scanner.trim() != scanner {
         return Err(format!(
             "平台 {id} 的 scanner 未知（{}），请更新 linkSlot",
             decl.scanner.trim()
         ));
     }
-    if decl.ui.trim() != UI_ARCADE_CABINET {
+    if decl.ui.trim() != ui {
         return Err(format!(
             "平台 {id} 的 ui 未知（{}），请更新 linkSlot",
             decl.ui.trim()
         ));
     }
-    if decl.input.trim() != INPUT_ARCADE_6BUTTON {
+    if decl.input.trim() != input {
         return Err(format!(
             "平台 {id} 的 input 未知（{}），请更新 linkSlot",
             decl.input.trim()
         ));
     }
-    // ui_profile 决定柜子/PCB 的画法，必须与机种一一对应（arcade 走 4:3 拉伸，
-    // neogeo 走 304×224 整数缩放）。
-    if decl.ui_profile.trim().to_ascii_lowercase() != id {
+    // ui_profile 决定画面与卡带的画法，必须与机种一一对应。
+    if decl.ui_profile.trim().to_ascii_lowercase() != profile {
         return Err(format!(
-            "平台 {id} 的 ui_profile 必须是 {id}：{}",
+            "平台 {id} 的 ui_profile 必须是 {profile}：{}",
             decl.ui_profile
         ));
     }
@@ -462,20 +489,43 @@ fn validate_platform_decl(
             decl.default_core.trim()
         ));
     }
+    if platform == slot_model::Platform::Ons && !decl.bios.is_empty() {
+        return Err(format!("平台 {id} 不接受 BIOS 文件（ONS 第一版不需要 BIOS）"));
+    }
     for bios in &decl.bios {
         let name = bios.trim().to_ascii_lowercase();
         if !KNOWN_BIOS_SETS.contains(&name.as_str()) {
             return Err(format!("平台 {id} 不接受 BIOS 文件：{}", bios.trim()));
         }
     }
+    if platform == slot_model::Platform::Ons {
+        if meta.cores[0].id.trim() != "onsyuri" {
+            return Err("ONS 平台包的核心必须是 onsyuri".into());
+        }
+        if !meta.cores[0].system_dir.trim().is_empty() {
+            return Err("ONS 平台包不支持 system_dir（不需要 BIOS/系统目录）".into());
+        }
+        if meta.platforms.len() != 1 {
+            return Err("ONS 平台包只能声明 ons 一个平台".into());
+        }
+        for file in &meta.files {
+            if !matches!(
+                platform_file(&meta.id, &[id.clone()], &["onsyuri".to_string()], &file.path)?,
+                PlatformFile::Core(_)
+            ) {
+                return Err(format!("ONS 平台包只允许携带核心文件：{}", file.path));
+            }
+        }
+    }
     Ok(())
 }
 
-/// 平台包只允许激活 app 里预置的两台机种。
+/// 平台包只允许激活 app 里预置的平台机种（Arcade / NeoGeo / ONS）。
 fn known_platform(raw: &str) -> Result<slot_model::Platform, String> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "arcade" => Ok(slot_model::Platform::Arcade),
         "neogeo" => Ok(slot_model::Platform::Neogeo),
+        "ons" => Ok(slot_model::Platform::Ons),
         _ => Err(format!("未知平台 {}，请更新 linkSlot", raw.trim())),
     }
 }
@@ -519,7 +569,10 @@ fn platform_file<'a>(
         let Some(id) = cores.iter().find(|declared| declared.eq_ignore_ascii_case(core)) else {
             return Err(format!("平台包不能写入未声明的核心目录：{path}"));
         };
-        let expected = format!("{id}_libretro.so");
+        let expected = match slot_model::core(id.trim()) {
+            Some(spec) => format!("{}_libretro.so", spec.dylib),
+            None => format!("{id}_libretro.so"),
+        };
         if segments[4] != expected {
             return Err(format!("核心文件名必须是 {expected}：{path}"));
         }
@@ -868,8 +921,14 @@ fn prune_empty_tree(dir: &Path) {
 }
 
 /// 已安装扩展包列表；记录损坏时当作空列表。
+///
+/// 旧版本可能仍在 `installed.json` 里留着 `kind = "achievements"` 的记录；
+/// 成就包已改为随整合包管理，这里过滤掉，避免再出现在扩展包列表里。
 pub(crate) fn installed(root: &Path) -> Vec<InstalledPack> {
     read_installed(root)
+        .into_iter()
+        .filter(|pack| pack.kind != "achievements")
+        .collect()
 }
 
 fn record_dir(root: &Path) -> PathBuf {
@@ -958,9 +1017,24 @@ fn normalize_segments(raw: &str) -> Result<Vec<String>, String> {
     Ok(segments)
 }
 
-/// 核心扩展包只允许 `<id>_libretro.so` 落在 `System/linkSlot/cores/<id>/`。
+/// 核心扩展包的文件名前缀。
+///
+/// 已知核心用核心表里的 `dylib`；旧版已安装记录的 `armgba` 保留原名，
+/// 这样升级扩展包功能后旧记录仍然可以正常校验路径并卸载。
+fn core_pack_dylib(id: &str) -> Option<&'static str> {
+    if id == "armgba" {
+        return Some("armgba");
+    }
+    slot_model::core(id).map(|spec| spec.dylib)
+}
+
+/// 核心扩展包只允许 `<dylib>_libretro.so` 落在 `System/linkSlot/cores/<id>/`。
 fn core_target(id: &str, path: &str) -> Result<(), String> {
     let segments = normalize_segments(path)?;
+    let Some(dylib) = core_pack_dylib(id) else {
+        return Err(format!("未知的核心 id：{id}"));
+    };
+    let expected = format!("{dylib}_libretro.so");
     if segments.len() != 5
         || segments[0] != CORE_PREFIX[0]
         || segments[1] != CORE_PREFIX[1]
@@ -968,10 +1042,9 @@ fn core_target(id: &str, path: &str) -> Result<(), String> {
         || segments[3] != id
     {
         return Err(format!(
-            "核心包只允许 System/linkSlot/cores/{id}/{id}_libretro.so：{path}"
+            "核心包只允许 System/linkSlot/cores/{id}/{expected}：{path}"
         ));
     }
-    let expected = format!("{id}_libretro.so");
     if segments[4] != expected {
         return Err(format!("文件名必须是 {expected}：{path}"));
     }
@@ -989,7 +1062,6 @@ fn pack_target(
 ) -> Result<(), String> {
     match meta.kind.as_str() {
         "core" => core_target(&meta.id, path),
-        "achievements" => achievements_target(path),
         "platform" => platform_target(&meta.id, platforms, cores, path),
         _ => Err(format!("不支持的扩展包类型：{}", meta.kind)),
     }
@@ -999,40 +1071,9 @@ fn pack_target(
 fn installed_target(pack: &InstalledPack, path: &str) -> Result<(), String> {
     match pack.kind.as_str() {
         "core" => core_target(&pack.id, path),
-        "achievements" => achievements_target(path),
         "platform" => platform_target(&pack.id, &pack.platforms, &pack.cores, path),
         _ => Err(format!("不支持的扩展包类型：{}", pack.kind)),
     }
-}
-
-fn achievements_target(path: &str) -> Result<(), String> {
-    let segments = normalize_segments(path)?;
-    if segments.len() == 5
-        && segments[0] == ACHIEVEMENTS_PREFIX[0]
-        && segments[1] == ACHIEVEMENTS_PREFIX[1]
-        && segments[2] == "defs"
-        && valid_platform(&segments[3])
-        && segments[4].ends_with(".json")
-        && segments[4].len() > 5
-    {
-        return Ok(());
-    }
-    if segments.len() == 6
-        && segments[0] == ACHIEVEMENTS_PREFIX[0]
-        && segments[1] == ACHIEVEMENTS_PREFIX[1]
-        && segments[2] == "badges"
-        && valid_platform(&segments[3])
-        && segments[4].len() == 64
-        && segments[4].chars().all(|c| c.is_ascii_hexdigit())
-        && segments[5]
-            .strip_suffix(".png")
-            .is_some_and(|id| !id.is_empty() && id.len() <= 10 && id.chars().all(|c| c.is_ascii_digit()))
-    {
-        return Ok(());
-    }
-    Err(format!(
-        "成就包只允许 linkSlot/Achievements/defs/<平台>/<名称>.json 或 linkSlot/Achievements/badges/<平台>/<sha256>/<ID>.png：{path}"
-    ))
 }
 
 fn validate_pack_id(id: &str) -> Result<(), String> {
@@ -1045,12 +1086,6 @@ fn validate_pack_id(id: &str) -> Result<(), String> {
         return Err(format!("扩展包 id 不合法：{id}"));
     }
     Ok(())
-}
-
-fn valid_platform(platform: &str) -> bool {
-    !platform.is_empty()
-        && platform.len() <= 16
-        && platform.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
 fn ensure_plain_dirs(root: &Path, segments: &[String]) -> Result<PathBuf, String> {
@@ -1191,6 +1226,7 @@ pub(crate) mod tests {
     }
 
     fn core_meta(id: &str, version: &str, data: &[u8]) -> serde_json::Value {
+        let dylib = if id == "arqgba" { "arq_gba" } else { id };
         json!({
             "schema": 1,
             "kind": "core",
@@ -1198,7 +1234,7 @@ pub(crate) mod tests {
             "name": "测试核心",
             "version": version,
             "files": [{
-                "path": format!("System/linkSlot/cores/{id}/{id}_libretro.so"),
+                "path": format!("System/linkSlot/cores/{id}/{dylib}_libretro.so"),
                 "size": data.len(),
                 "sha256": sha_hex(data),
             }],
@@ -1233,6 +1269,51 @@ pub(crate) mod tests {
         let listed = installed_packs(root.path());
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, "supafaust");
+    }
+
+    #[test]
+    fn installs_an_arqgba_core_pack_with_the_upstream_library_name() {
+        let root = tempfile::tempdir().unwrap();
+        let data = b"fake arqgba".as_slice();
+        let path = "System/linkSlot/cores/arqgba/arq_gba_libretro.so";
+        let meta = core_meta("arqgba", "2.5.0", data);
+        let zip = pack(&meta, &[(path, data)]);
+        let installed = install(root.path(), &zip).unwrap();
+        assert_eq!(installed.id, "arqgba");
+        assert_eq!(installed.version, "2.5.0");
+        assert!(root.path().join(path).is_file());
+        let removed = uninstall(root.path(), "arqgba").unwrap();
+        assert_eq!(removed.id, "arqgba");
+        assert!(!root.path().join(path).exists());
+
+        // 目录用核心 id、文件用 dylib：把旧名字当文件名会被拒装。
+        let bad = pack(
+            &core_meta("arqgba", "2.5.0", data),
+            &[(
+                "System/linkSlot/cores/arqgba/arqgba_libretro.so",
+                data,
+            )],
+        );
+        assert!(install(root.path(), &bad).is_err());
+    }
+
+    #[test]
+    fn legacy_armgba_core_record_still_validates_for_uninstall() {
+        assert!(core_target(
+            "armgba",
+            "System/linkSlot/cores/armgba/armgba_libretro.so"
+        )
+        .is_ok());
+        assert!(core_target(
+            "arqgba",
+            "System/linkSlot/cores/arqgba/arq_gba_libretro.so"
+        )
+        .is_ok());
+        assert!(core_target(
+            "arqgba",
+            "System/linkSlot/cores/arqgba/arqgba_libretro.so"
+        )
+        .is_err());
     }
 
     fn installed_packs(root: &Path) -> Vec<InstalledPack> {
@@ -1485,7 +1566,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn installs_and_uninstalls_an_achievements_pack() {
+    fn achievements_packs_are_no_longer_extension_packs() {
         let root = tempfile::tempdir().unwrap();
         let definition = br#"{"schema":1,"game":{"platform":"FC","sha256":"deadbeef","title":"Test"},"achievements":[]}"#;
         let badge = b"fake badge png";
@@ -1515,46 +1596,57 @@ pub(crate) mod tests {
             &meta,
             &[(definition_path, definition), (&badge_path, badge)],
         );
-        let installed_pack = install(root.path(), &zip).unwrap();
-        assert_eq!(installed_pack.kind, "achievements");
-        assert!(root.path().join(definition_path).is_file());
-        assert!(root.path().join(&badge_path).is_file());
-
-        let removed = uninstall(root.path(), "contra-1447").unwrap();
-        assert_eq!(removed.kind, "achievements");
+        let error = install(root.path(), &zip).unwrap_err();
+        assert!(error.contains("整合包"), "{error}");
         assert!(!root.path().join(definition_path).exists());
         assert!(!root.path().join(&badge_path).exists());
         assert!(installed(root.path()).is_empty());
+
+        // Even a malformed path is rejected by the kind gate first: the
+        // achievements kind no longer goes through LSP validation at all.
+        let mut meta = meta;
+        meta["files"][0]["path"] = json!("linkSlot/Achievements/games/FC/deadbeef.json");
+        let zip = pack(
+            &meta,
+            &[("linkSlot/Achievements/games/FC/deadbeef.json", definition)],
+        );
+        let error = install(root.path(), &zip).unwrap_err();
+        assert!(error.contains("整合包"), "{error}");
     }
 
     #[test]
-    fn achievements_packs_cannot_write_outside_their_directories() {
+    fn legacy_installed_achievement_records_are_hidden() {
         let root = tempfile::tempdir().unwrap();
-        let data = b"x";
-        let mut meta = json!({
-            "schema": 1,
-            "kind": "achievements",
+        let record = json!([{
             "id": "contra-1447",
-            "name": "Test",
+            "kind": "achievements",
+            "name": "Test achievements",
             "version": "1.0.0",
-            "files": [{
-                "path": "linkSlot/Achievements/games/FC/deadbeef.json",
-                "size": data.len(),
-                "sha256": sha_hex(data),
-            }],
-        });
-        let zip = pack(
-            &meta,
-            &[("linkSlot/Achievements/games/FC/deadbeef.json", data)],
+            "installed_at": 1,
+            "files": ["linkSlot/Achievements/defs/FC/Test.json"],
+        }]);
+        let dir = root.path().join(RECORD_DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(RECORD_FILE),
+            serde_json::to_vec_pretty(&record).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(read_installed(root.path()).len(), 1);
+        assert!(
+            installed(root.path()).is_empty(),
+            "legacy achievement packs must not appear as extension packs"
         );
-        assert!(install(root.path(), &zip).is_err(), "unlock records are not installable");
 
-        meta["files"][0]["path"] = json!("linkSlot/Achievements/defs/FC/Test.json");
+        let data = b"core";
+        let meta = core_meta("supafaust", "1.0.0", data);
         let zip = pack(
             &meta,
-            &[("linkSlot/Achievements/defs/FC/Test.json", data)],
+            &[("System/linkSlot/cores/supafaust/supafaust_libretro.so", data)],
         );
-        assert!(install(root.path(), &zip).is_ok());
+        install(root.path(), &zip).unwrap();
+        assert_eq!(installed(root.path()).len(), 1);
+        assert_eq!(installed(root.path())[0].kind, "core");
     }
 
     #[test]
@@ -2342,10 +2434,10 @@ pub(crate) mod tests {
     fn a_generated_lsp_pack_installs() {
         let root = tempfile::tempdir().unwrap();
         let mut checked = 0;
-        for (id, file) in [
-            ("supafaust", "linkslot-pack-supafaust-v1.0.0.lsp"),
-            ("nestopia", "linkslot-pack-nestopia-v1.0.0.lsp"),
-            ("armgba", "linkslot-pack-armgba-v1.0.0.lsp"),
+        for (id, file, version) in [
+            ("supafaust", "linkslot-pack-supafaust-v1.0.0.lsp", "1.0.0"),
+            ("nestopia", "linkslot-pack-nestopia-v1.0.0.lsp", "1.0.0"),
+            ("arqgba", "linkslot-pack-arqgba-v2.5.0.lsp", "2.5.0"),
         ] {
             let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../dist/packs")
@@ -2355,10 +2447,11 @@ pub(crate) mod tests {
             };
             let installed = install(root.path(), &bytes).unwrap();
             assert_eq!(installed.id, id);
-            assert_eq!(installed.version, "1.0.0");
+            assert_eq!(installed.version, version);
+            let dylib = if id == "arqgba" { "arq_gba" } else { id };
             assert!(root
                 .path()
-                .join(format!("System/linkSlot/cores/{id}/{id}_libretro.so"))
+                .join(format!("System/linkSlot/cores/{id}/{dylib}_libretro.so"))
                 .is_file());
             checked += 1;
         }

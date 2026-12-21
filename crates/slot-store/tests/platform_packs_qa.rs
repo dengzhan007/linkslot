@@ -32,9 +32,10 @@ fn so_name(core: &str) -> String {
 }
 
 fn core_file(root: &Path, core: &str) -> PathBuf {
+    let dylib = if core == "arqgba" { "arq_gba" } else { core };
     root.join("System/linkSlot/cores")
         .join(core)
-        .join(so_name(core))
+        .join(so_name(dylib))
 }
 
 fn write_file(path: &Path, bytes: &[u8]) {
@@ -664,7 +665,7 @@ fn qa10_builtin_core_options_are_unchanged_and_never_offer_fbneo() {
     install_pack(card.path(), &["arcade", "neogeo"]);
 
     let cases: [(Platform, Vec<Core>); 6] = [
-        (Platform::Gba, vec![Core::Mgba, Core::Gpsp, Core::Armgba]),
+        (Platform::Gba, vec![Core::Mgba, Core::Gpsp, Core::Arqgba]),
         (Platform::Gb, vec![Core::Mgba]),
         (Platform::Gbc, vec![Core::Mgba]),
         (Platform::Fc, vec![Core::Nes, Core::Nestopia]),
@@ -729,9 +730,9 @@ fn qa10_every_core_maps_one_to_one_with_the_model_table() {
 
 #[test]
 fn qa10_builtin_is_the_first_six_of_all_and_the_arcade_slots_are_appended() {
-    assert_eq!(Platform::ALL.len(), 8);
+    assert_eq!(Platform::ALL.len(), 9);
     assert_eq!(&Platform::ALL[..6], &Platform::BUILTIN[..]);
-    assert_eq!(slot_model::MACHINES.len(), 8);
+    assert_eq!(slot_model::MACHINES.len(), 9);
     for (i, platform) in Platform::ALL.iter().enumerate() {
         assert_eq!(platform.index(), i, "{platform:?} 的落盘槽位被重排了");
         assert_eq!(
@@ -743,6 +744,7 @@ fn qa10_builtin_is_the_first_six_of_all_and_the_arcade_slots_are_appended() {
     assert_eq!(Platform::Neogeo.index(), 7);
     assert_eq!(Platform::Arcade as usize, 6);
     assert_eq!(Platform::Neogeo as usize, 7);
+    assert_eq!(Platform::Ons.index(), 8);
     assert!(!Platform::BUILTIN.contains(&Platform::Arcade));
     assert!(!Platform::BUILTIN.contains(&Platform::Neogeo));
 

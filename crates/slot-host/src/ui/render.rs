@@ -2217,7 +2217,7 @@ fn draw_core_chip(
     let short = match core.id {
         "mgba" => "m",
         "gpsp" => "g",
-        "armgba" => "A",
+        "arqgba" => "A",
         "fceumm" => "F",
         "nestopia" => "N",
         "snes9x" => "S",

@@ -107,7 +107,7 @@ pub(super) fn model_put(shared: &Shared, request: &Request) -> Response {
                 model,
                 slot_store::CartModel::Famicom | slot_store::CartModel::Slot66
             ),
-            slot_store::Platform::Arcade | slot_store::Platform::Neogeo => false,
+            slot_store::Platform::Arcade | slot_store::Platform::Neogeo | slot_store::Platform::Ons => false,
         };
         if !allowed {
             return Err(Response::error(400, "这个机种不支持所选卡带模型"));

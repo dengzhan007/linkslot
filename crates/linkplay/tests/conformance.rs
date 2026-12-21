@@ -70,6 +70,7 @@ fn platform_ids_are_the_frozen_appendix_only_table() {
             (5, "MD"),
             (6, "Arcade"),
             (7, "NeoGeo"),
+            (8, "ONS"),
         ]
     );
     for (index, (id, name)) in PLATFORM_IDS.iter().enumerate() {
@@ -78,7 +79,7 @@ fn platform_ids_are_the_frozen_appendix_only_table() {
         assert_eq!(platform_name(*id), Some(*name));
     }
     assert_eq!(platform_id("NES"), None);
-    assert_eq!(platform_name(8), None);
+    assert_eq!(platform_name(9), None);
 }
 
 #[test]
@@ -93,8 +94,9 @@ fn core_ids_are_the_frozen_append_only_table() {
             (4, "genesis_plus_gx"),
             (5, "snes9x"),
             (6, "nestopia"),
-            (7, "armgba"),
+            (7, "arqgba"),
             (8, "fbneo"),
+            (9, "onsyuri"),
         ]
     );
     for (index, (id, name)) in CORE_IDS.iter().enumerate() {
@@ -103,7 +105,7 @@ fn core_ids_are_the_frozen_append_only_table() {
         assert_eq!(core_name(*id), Some(*name));
     }
     assert_eq!(core_id("mGBA"), None);
-    assert_eq!(core_name(9), None);
+    assert_eq!(core_name(10), None);
 }
 
 #[test]

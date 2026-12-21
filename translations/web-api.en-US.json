@@ -52,6 +52,7 @@
     "web_api.error.invalid_force_time": "force_network_time must be a boolean",
     "web_api.error.invalid_fc_sprite": "fc_no_sprite_limit must be a boolean",
     "web_api.error.invalid_auto_connect": "auto_connect_on_boot must be a boolean",
-    "web_api.error.invalid_picture_aspect": "picture_aspect must be 4:3 or 8:7"
+    "web_api.error.invalid_picture_aspect": "picture_aspect must be 4:3 or 8:7",
+    "web_api.error.invalid_host_show_fps": "host_show_fps must be a boolean"
   }
 }

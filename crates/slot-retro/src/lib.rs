@@ -12,7 +12,7 @@ pub use ffi::{
     MEMORY_SYSTEM_RAM, NETPACKET_BROADCAST, NETPACKET_FLUSH_HINT, NETPACKET_RELIABLE,
     NETPACKET_UNRELIABLE, NETPACKET_UNSEQUENCED,
 };
-pub use libretro::LibretroCore;
+pub use libretro::{LibretroCore, OpenOptions};
 pub use link::{Link, LinkChannel, LinkStats, LoopbackLink};
 pub use mock::MockCore;
 pub use rumble::Rumble;
