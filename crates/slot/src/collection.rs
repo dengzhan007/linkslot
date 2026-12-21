@@ -112,6 +112,22 @@ pub fn export_platform_with_limit(
         return Err(format!("Games/{} 里没有 ROM", platform.dir_name()));
     }
 
+    if let Ok(mut status) = status.lock() {
+        status.stage = "计算 ROM SHA-256".to_string();
+    }
+    let mut hashes = HashMap::new();
+    for rom in &roms {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("已取消".to_string());
+        }
+        let Ok(relative) = rom.strip_prefix(&games_dir) else {
+            continue;
+        };
+        let rel = relative.to_string_lossy().replace('\\', "/");
+        let digest =
+            crate::rom_id::sha256_file(rom).map_err(|error| format!("计算 SHA-256 失败：{error}"))?;
+        hashes.insert(format!("Games/{}/{rel}", platform.dir_name()), digest);
+    }
 
     // ZIP entry name, source path.  The manifest goes first.  Each game's
     // artwork follows its ROM, so volumes split for a huge platform export
@@ -119,16 +135,15 @@ pub fn export_platform_with_limit(
     let mut files: Vec<(String, PathBuf)> = Vec::new();
     let mut games = Vec::new();
     let mut seen_assets = HashSet::new();
+    let achievements = AchievementIndex::scan(root, platform);
     for rom in &roms {
         let Ok(relative) = rom.strip_prefix(&games_dir) else {
             continue;
         };
         let rel = relative.to_string_lossy().replace('\\', "/");
+        let rom_name = format!("Games/{}/{rel}", platform.dir_name());
         games.push(rel.clone());
-        files.push((
-            format!("Games/{}/{rel}", platform.dir_name()),
-            rom.clone(),
-        ));
+        files.push((rom_name.clone(), rom.clone()));
         let Some(stem) = rom.file_stem().and_then(|s| s.to_str()) else {
             continue;
         };
@@ -179,24 +194,13 @@ pub fn export_platform_with_limit(
                 }
             }
         }
-    }
-
-    if let Ok(mut status) = status.lock() {
-        status.stage = "计算 ROM SHA-256".to_string();
-    }
-    let mut hashes = HashMap::new();
-    for rom in &roms {
-        if cancel.load(Ordering::Relaxed) {
-            return Err("已取消".to_string());
+        if let Some(digest) = hashes.get(&rom_name) {
+            achievements.take_for_game(stem, digest, &mut files, &mut seen_assets);
         }
-        let Ok(relative) = rom.strip_prefix(&games_dir) else {
-            continue;
-        };
-        let rel = relative.to_string_lossy().replace('\\', "/");
-        let digest =
-            crate::rom_id::sha256_file(rom).map_err(|error| format!("计算 SHA-256 失败：{error}"))?;
-        hashes.insert(format!("Games/{}/{rel}", platform.dir_name()), digest);
     }
+    // Definitions for games that are not on this card still belong to the
+    // platform's achievement data; keep them in the export as well.
+    achievements.take_remaining(&mut files, &mut seen_assets);
 
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -565,12 +569,21 @@ pub fn export_game(
         }
     }
 
+    // Achievements for this game ride along with it: matching definition
+    // JSON plus the badge folder keyed by the ROM's SHA-256.
+    let digest = crate::rom_id::sha256_file(&cart.rom)
+        .map_err(|error| format!("计算 ROM SHA-256 失败：{error}"))?;
+    AchievementIndex::scan(root, platform).take_for_game(
+        &cart.stem,
+        &digest,
+        &mut files,
+        &mut seen,
+    );
+
     files.sort_by(|left, right| left.0.cmp(&right.0));
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |duration| duration.as_secs());
-    let digest = crate::rom_id::sha256_file(&cart.rom)
-        .map_err(|error| format!("计算 ROM SHA-256 失败：{error}"))?;
     metadata.sha256 = Some(digest.clone());
     let mut hashes = HashMap::new();
     hashes.insert(rom_rel.clone(), digest);
@@ -670,6 +683,182 @@ fn walk_files(dir: &Path, out: &mut Vec<PathBuf>) {
             out.push(path);
         }
     }
+}
+
+/// Achievement definitions and badges for one platform, indexed so each game
+/// export carries only its own files while a platform export carries all.
+struct AchievementIndex {
+    defs: Vec<AchievementDefFile>,
+    badges: Vec<AchievementBadgeFile>,
+}
+
+struct AchievementDefFile {
+    archive: String,
+    path: PathBuf,
+    stem: String,
+    /// Lower-case ROM SHA-256 from the definition; `None` for old/malformed
+    /// entries without a usable hash.
+    sha: Option<String>,
+}
+
+struct AchievementBadgeFile {
+    archive: String,
+    path: PathBuf,
+    /// Lower-case SHA-256 taken from the badge folder name.
+    sha: String,
+}
+
+impl AchievementIndex {
+    fn scan(root: &Path, platform: Platform) -> Self {
+        let dir = platform.dir_name();
+        let base = root.join("linkSlot/Achievements");
+
+        let mut defs = Vec::new();
+        if let Ok(entries) = fs::read_dir(base.join("defs").join(dir)) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !plain_file(&path) {
+                    continue;
+                }
+                let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                    continue;
+                };
+                if !achievement_def_filename_ok(name) {
+                    continue;
+                }
+                let Some(stem) = path
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .map(str::to_string)
+                else {
+                    continue;
+                };
+                let sha = fs::read(&path)
+                    .ok()
+                    .and_then(|bytes| {
+                        serde_json::from_slice::<crate::cheevos::GameDefinition>(&bytes).ok()
+                    })
+                    .map(|definition| definition.game.sha256.trim().to_ascii_lowercase())
+                    .filter(|sha| crate::rom_id::is_sha256(sha));
+                defs.push(AchievementDefFile {
+                    archive: format!("linkSlot/Achievements/defs/{dir}/{name}"),
+                    path,
+                    stem,
+                    sha,
+                });
+            }
+        }
+        defs.sort_by(|left, right| left.archive.cmp(&right.archive));
+
+        let mut badges = Vec::new();
+        let mut folders = Vec::new();
+        if let Ok(entries) = fs::read_dir(base.join("badges").join(dir)) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !plain_dir(&path) {
+                    continue;
+                }
+                let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                    continue;
+                };
+                if name.len() == 64 && name.chars().all(|ch| ch.is_ascii_hexdigit()) {
+                    folders.push((name.to_string(), path));
+                }
+            }
+        }
+        folders.sort_by(|left, right| left.0.cmp(&right.0));
+        for (folder_name, folder_path) in folders {
+            let Ok(entries) = fs::read_dir(&folder_path) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !plain_file(&path) {
+                    continue;
+                }
+                let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                    continue;
+                };
+                if !achievement_badge_filename_ok(name) {
+                    continue;
+                }
+                badges.push(AchievementBadgeFile {
+                    archive: format!(
+                        "linkSlot/Achievements/badges/{dir}/{folder_name}/{name}"
+                    ),
+                    path,
+                    sha: folder_name.to_ascii_lowercase(),
+                });
+            }
+        }
+        badges.sort_by(|left, right| left.archive.cmp(&right.archive));
+        Self { defs, badges }
+    }
+
+    fn take_for_game(
+        &self,
+        stem: &str,
+        rom_sha: &str,
+        files: &mut Vec<(String, PathBuf)>,
+        seen: &mut HashSet<String>,
+    ) {
+        let sha = rom_sha.trim().to_ascii_lowercase();
+        let sha_ok = crate::rom_id::is_sha256(&sha);
+        let mut badge_shas = Vec::new();
+        if sha_ok {
+            badge_shas.push(sha.clone());
+        }
+        for def in &self.defs {
+            let by_sha = sha_ok && def.sha.as_deref() == Some(sha.as_str());
+            // Same rule as `load_for_game`: a stem-named definition with a
+            // different SHA belongs to a different dump of the same-named ROM.
+            let by_stem = def.stem == stem
+                && (def.sha.is_none() || def.sha.as_deref() == Some(sha.as_str()));
+            if !by_sha && !by_stem {
+                continue;
+            }
+            add_pack_file(files, seen, def.archive.clone(), def.path.clone());
+            if let Some(def_sha) = &def.sha {
+                if !badge_shas.iter().any(|known| known.eq_ignore_ascii_case(def_sha)) {
+                    badge_shas.push(def_sha.clone());
+                }
+            }
+        }
+        for badge in &self.badges {
+            if badge_shas.iter().any(|known| known.eq_ignore_ascii_case(&badge.sha)) {
+                add_pack_file(files, seen, badge.archive.clone(), badge.path.clone());
+            }
+        }
+    }
+
+    fn take_remaining(&self, files: &mut Vec<(String, PathBuf)>, seen: &mut HashSet<String>) {
+        for def in &self.defs {
+            add_pack_file(files, seen, def.archive.clone(), def.path.clone());
+        }
+        for badge in &self.badges {
+            add_pack_file(files, seen, badge.archive.clone(), badge.path.clone());
+        }
+    }
+}
+
+fn achievement_def_filename_ok(name: &str) -> bool {
+    name.ends_with(".json") && name.len() > 5
+}
+
+fn achievement_badge_filename_ok(name: &str) -> bool {
+    name.strip_suffix(".png").is_some_and(|id| {
+        !id.is_empty() && id.len() <= 10 && id.chars().all(|ch| ch.is_ascii_digit())
+    })
+}
+
+fn plain_file(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .is_ok_and(|metadata| metadata.file_type().is_file())
+}
+
+fn plain_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .is_ok_and(|metadata| metadata.file_type().is_dir())
 }
 
 /// A file name that keeps the game's own name, including Chinese, and only
@@ -911,8 +1100,14 @@ pub fn import_zip_into(
         if cancel.load(Ordering::Relaxed) {
             return Err("已取消".to_string());
         }
+        // Achievement definitions/badges are not skipped with a duplicate
+        // ROM: importing a pack into a library that already has the game
+        // should still install its achievements.
+        let is_achievement = relative.starts_with("linkSlot/Achievements/");
         if duplicate_roms.contains(&relative)
-            || (!relative.starts_with("Games/") && mentions_stem(&relative, &duplicate_stems))
+            || (!is_achievement
+                && !relative.starts_with("Games/")
+                && mentions_stem(&relative, &duplicate_stems))
         {
             skipped += 1;
             bump(status, |status| {
@@ -1085,6 +1280,51 @@ fn rebase_entry(relative: PathBuf, platform: Platform, base: Option<&str>) -> Pa
     PathBuf::from(format!("Games/{}/{base}/{rest}", platform.dir_name()))
 }
 
+/// 成就包随整合包导入，只接受与清单机种一致的定义 JSON 和徽章 PNG。
+/// 目标路径按规范大小写重建，避免 Linux/大小写敏感的卡上落到错误目录。
+fn allowed_achievement_entry(parts: &[&str], platform: Platform) -> Option<PathBuf> {
+    if parts.iter().any(|part| {
+        part.is_empty()
+            || *part == "."
+            || *part == ".."
+            || part.contains(':')
+            || part.chars().any(char::is_control)
+    }) {
+        return None;
+    }
+    let dir = platform.dir_name();
+    if parts.len() >= 4 && !parts[3].eq_ignore_ascii_case(dir) {
+        return None;
+    }
+    let kind = parts[2];
+    if kind.eq_ignore_ascii_case("defs") {
+        if parts.len() != 5 || !achievement_def_filename_ok(parts[4]) {
+            return None;
+        }
+        return Some(PathBuf::from(format!(
+            "linkSlot/Achievements/defs/{dir}/{}",
+            parts[4]
+        )));
+    }
+    if kind.eq_ignore_ascii_case("badges") {
+        if parts.len() != 6 {
+            return None;
+        }
+        let sha = parts[4];
+        if sha.len() != 64 || !sha.chars().all(|ch| ch.is_ascii_hexdigit()) {
+            return None;
+        }
+        let name = parts[5];
+        if !achievement_badge_filename_ok(name) {
+            return None;
+        }
+        return Some(PathBuf::from(format!(
+            "linkSlot/Achievements/badges/{dir}/{sha}/{name}"
+        )));
+    }
+    None
+}
+
 fn allowed_entry(name: &str, platform: Platform) -> Option<PathBuf> {
     let name = name.replace('\\', "/");
     if name.contains('\0') || name.starts_with('/') {
@@ -1094,8 +1334,12 @@ fn allowed_entry(name: &str, platform: Platform) -> Option<PathBuf> {
     if parts.len() < 3 {
         return None;
     }
-    // 本前端私有区里的前盖工程：linkSlot/Fronts/<机种>/...
+    // 本前端私有区里的前盖工程 / 成就包：linkSlot/Fronts/<机种>/...、
+    // linkSlot/Achievements/defs|badges/<机种>/...
     if parts[0] == "linkSlot" {
+        if parts[1].eq_ignore_ascii_case("Achievements") {
+            return allowed_achievement_entry(&parts, platform);
+        }
         if parts.len() < 4 || !parts[1].eq_ignore_ascii_case("Fronts") {
             return None;
         }
@@ -1716,6 +1960,207 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_game_pack_carries_its_achievements_and_imports_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("Games/GBA")).unwrap();
+        fs::write(root.join("Games/GBA/Test.gba"), b"rom bytes").unwrap();
+        let sha = crate::rom_id::sha256_hex(b"rom bytes");
+        let other_sha = crate::rom_id::sha256_hex(b"other rom");
+        let def_dir = root.join("linkSlot/Achievements/defs/GBA");
+        let badge_dir = root.join("linkSlot/Achievements/badges/GBA").join(&sha);
+        let other_badge_dir = root.join("linkSlot/Achievements/badges/GBA").join(&other_sha);
+        let unlock_dir = root.join("linkSlot/Achievements/games/GBA");
+        fs::create_dir_all(&def_dir).unwrap();
+        fs::create_dir_all(&badge_dir).unwrap();
+        fs::create_dir_all(&other_badge_dir).unwrap();
+        fs::create_dir_all(&unlock_dir).unwrap();
+        let definition = format!(
+            r#"{{"schema":1,"game":{{"platform":"GBA","sha256":"{sha}"}},"achievements":[]}}"#
+        );
+        fs::write(def_dir.join("Test.json"), definition.as_bytes()).unwrap();
+        fs::write(badge_dir.join("4266.png"), b"badge").unwrap();
+        fs::write(
+            def_dir.join("Other.json"),
+            format!(
+                r#"{{"schema":1,"game":{{"platform":"GBA","sha256":"{other_sha}"}},"achievements":[]}}"#
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        fs::write(other_badge_dir.join("1.png"), b"other badge").unwrap();
+        fs::write(unlock_dir.join(format!("{sha}.json")), b"unlocked").unwrap();
+
+        let status = Arc::new(Mutex::new(Status::default()));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let zip = export_game(root, "Games/GBA/Test.gba", &status, &cancel).unwrap();
+        let entries = zip_entries(&zip);
+        assert!(
+            entries.contains(&"linkSlot/Achievements/defs/GBA/Test.json".to_string()),
+            "{entries:?}"
+        );
+        assert!(
+            entries.contains(&format!(
+                "linkSlot/Achievements/badges/GBA/{sha}/4266.png"
+            )),
+            "{entries:?}"
+        );
+        assert!(
+            !entries.iter().any(|name| name.contains("Other.json")
+                || name.contains(&other_sha)
+                || name.starts_with("linkSlot/Achievements/games/")),
+            "unrelated achievements or unlock progress leaked into the pack: {entries:?}"
+        );
+
+        let imported = tempfile::tempdir().unwrap();
+        let target = imported.path();
+        import_zip(target, &zip, true, &status, &cancel).unwrap();
+        assert_eq!(
+            fs::read(target.join("linkSlot/Achievements/defs/GBA/Test.json")).unwrap(),
+            definition.as_bytes()
+        );
+        assert_eq!(
+            fs::read(target.join(format!(
+                "linkSlot/Achievements/badges/GBA/{sha}/4266.png"
+            )))
+            .unwrap(),
+            b"badge"
+        );
+        assert!(
+            !target
+                .join("linkSlot/Achievements/defs/GBA/Other.json")
+                .exists()
+        );
+
+        // Re-importing into a library that already has the ROM (even when its
+        // achievement files were removed) still restores the achievements.
+        fs::remove_dir_all(target.join("linkSlot/Achievements")).unwrap();
+        let second = Arc::new(Mutex::new(Status::default()));
+        let outcome = import_zip_into(
+            target,
+            &zip,
+            false,
+            &second,
+            &cancel,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(outcome.imported, 2, "{outcome:?}");
+        assert_eq!(second.lock().unwrap().duplicates, 1);
+        assert!(target.join("linkSlot/Achievements/defs/GBA/Test.json").is_file());
+        assert!(target
+            .join(format!("linkSlot/Achievements/badges/GBA/{sha}/4266.png"))
+            .is_file());
+    }
+
+    #[test]
+    fn a_platform_pack_carries_all_platform_achievements() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("Games/GBA")).unwrap();
+        fs::create_dir_all(root.join("Games/FC")).unwrap();
+        fs::write(root.join("Games/GBA/Test.gba"), b"rom bytes").unwrap();
+        fs::write(root.join("Games/FC/Test.nes"), b"fc bytes").unwrap();
+        let sha = crate::rom_id::sha256_hex(b"rom bytes");
+        let orphan = crate::rom_id::sha256_hex(b"orphan");
+        let fc_sha = crate::rom_id::sha256_hex(b"fc bytes");
+        let base = root.join("linkSlot/Achievements");
+        fs::create_dir_all(base.join("defs/GBA")).unwrap();
+        fs::create_dir_all(base.join("defs/FC")).unwrap();
+        fs::create_dir_all(base.join("badges/GBA").join(&sha)).unwrap();
+        fs::create_dir_all(base.join("badges/GBA").join(&orphan)).unwrap();
+        fs::create_dir_all(base.join("badges/FC").join(&fc_sha)).unwrap();
+        fs::write(
+            base.join("defs/GBA/Test.json"),
+            format!(r#"{{"schema":1,"game":{{"platform":"GBA","sha256":"{sha}"}},"achievements":[]}}"#),
+        )
+        .unwrap();
+        fs::write(
+            base.join("defs/GBA/Bonus.json"),
+            format!(r#"{{"schema":1,"game":{{"platform":"GBA","sha256":"{orphan}"}},"achievements":[]}}"#),
+        )
+        .unwrap();
+        fs::write(
+            base.join("defs/FC/Test.json"),
+            format!(r#"{{"schema":1,"game":{{"platform":"FC","sha256":"{fc_sha}"}},"achievements":[]}}"#),
+        )
+        .unwrap();
+        fs::write(base.join("badges/GBA").join(&sha).join("1.png"), b"gba badge").unwrap();
+        fs::write(base.join("badges/GBA").join(&orphan).join("2.png"), b"orphan badge").unwrap();
+        fs::write(base.join("badges/FC").join(&fc_sha).join("3.png"), b"fc badge").unwrap();
+
+        let status = Arc::new(Mutex::new(Status::default()));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let zip = export_platform(root, Platform::Gba, &status, &cancel).unwrap();
+        let entries = zip_entries(&zip);
+        for expected in [
+            "linkSlot/Achievements/defs/GBA/Test.json".to_string(),
+            "linkSlot/Achievements/defs/GBA/Bonus.json".to_string(),
+            format!("linkSlot/Achievements/badges/GBA/{sha}/1.png"),
+            format!("linkSlot/Achievements/badges/GBA/{orphan}/2.png"),
+        ] {
+            assert!(entries.contains(&expected), "missing {expected}: {entries:?}");
+        }
+        assert!(
+            !entries.iter().any(|name| name.contains("/FC/")),
+            "another platform's achievements leaked in: {entries:?}"
+        );
+
+        let imported = tempfile::tempdir().unwrap();
+        import_zip(imported.path(), &zip, true, &status, &cancel).unwrap();
+        assert!(imported
+            .path()
+            .join("linkSlot/Achievements/defs/GBA/Bonus.json")
+            .is_file());
+        assert!(imported
+            .path()
+            .join(format!("linkSlot/Achievements/badges/GBA/{orphan}/2.png"))
+            .is_file());
+        assert!(!imported.path().join("linkSlot/Achievements/defs/FC").exists());
+    }
+
+    #[test]
+    fn import_only_accepts_achievements_for_the_pack_platform() {
+        let sha = crate::rom_id::sha256_hex(b"rom");
+        assert!(allowed_entry(
+            "linkSlot/Achievements/defs/GBA/Test.json",
+            Platform::Gba
+        )
+        .is_some());
+        assert!(allowed_entry(
+            &format!("linkSlot/Achievements/badges/GBA/{sha}/4266.png"),
+            Platform::Gba
+        )
+        .is_some());
+        // Casing of shared directory names is normalized to the canonical path.
+        let normalized = allowed_entry(
+            "linkSlot/achievements/DEFS/gba/Test.json",
+            Platform::Gba,
+        )
+        .unwrap();
+        assert_eq!(
+            normalized,
+            PathBuf::from("linkSlot/Achievements/defs/GBA/Test.json")
+        );
+        // Wrong platform, unlock records, traversal and non-whitelisted files.
+        for name in [
+            "linkSlot/Achievements/defs/FC/Test.json".to_string(),
+            format!("linkSlot/Achievements/badges/FC/{sha}/4266.png"),
+            "linkSlot/Achievements/games/GBA/deadbeef.json".to_string(),
+            "linkSlot/Achievements/defs/GBA/../../escape.json".to_string(),
+            "linkSlot/Achievements/defs/GBA/Test.txt".to_string(),
+            format!("linkSlot/Achievements/badges/GBA/{sha}/badge.png"),
+            format!("linkSlot/Achievements/badges/GBA/{}/1.png", "z".repeat(64)),
+        ] {
+            assert!(
+                allowed_entry(&name, Platform::Gba).is_none(),
+                "unsafe achievement entry was accepted: {name}"
+            );
         }
     }
 }

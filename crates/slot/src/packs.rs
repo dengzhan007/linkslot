@@ -8,14 +8,16 @@
 //! System/linkSlot/cores/supafaust/supafaust_libretro.so
 //! ```
 //!
-//! 支持三种 `kind`：
+//! 支持两种 `kind`：
 //!
 //! - `core`：只允许写入 `System/linkSlot/cores/<id>/<dylib>_libretro.so`；
 //!   `<dylib>` 由核心表决定（多数与 id 相同，arqGBA 为 `arq_gba`）；
-//! - `achievements`：只允许写入 `linkSlot/Achievements/defs|badges/`；
 //! - `platform`（schema 2）：平台扩展包，写一个核心 `.so` + 该包的 DAT/资产，
 //!   以及街机运行所需的 BIOS/依赖文件（`BIOS/fbneo/...`），并把"已激活哪些
 //!   平台"记进安装记录。见 [`validate_platform_pack`]。
+//!
+//! 成就定义与徽章不再作为扩展包安装，改为随 linkSlot 整合包/游戏包
+//! （`crates/slot/src/collection.rs`）导入导出。
 //!
 //! 任何一种都不碰 `bin/`、`shell/`、`Config/` 或用户数据。安装记录写在
 //! `linkSlot/Config/packs/installed.json`（裸数组）。
@@ -30,7 +32,7 @@ use sha2::{Digest, Sha256};
 use crate::upgrade::parse_zip_with_limits;
 
 pub(crate) const MANIFEST: &str = "pack.json";
-pub(crate) const KINDS: &[&str] = &["core", "achievements", "platform"];
+pub(crate) const KINDS: &[&str] = &["core", "platform"];
 pub(crate) const RECORD_DIR: &str = "linkSlot/Config/packs";
 pub(crate) const RECORD_FILE: &str = "installed.json";
 const STAGE_DIR: &str = "stage";
@@ -42,7 +44,6 @@ const MAX_FILE_BYTES: usize = 96 * 1024 * 1024;
 /// 要么是 zip 炸弹，要么是用户拿了别的发行版。
 const MAX_PAYLOAD_BYTES: usize = 128 * 1024 * 1024;
 const CORE_PREFIX: [&str; 3] = ["System", "linkSlot", "cores"];
-const ACHIEVEMENTS_PREFIX: [&str; 2] = ["linkSlot", "Achievements"];
 /// 平台包的 DAT / 资产目录（`System/linkSlot/extensions/platforms/<pack>/`）。
 const PLATFORM_PREFIX: [&str; 4] = ["System", "linkSlot", "extensions", "platforms"];
 
@@ -206,6 +207,12 @@ pub(crate) struct InstalledPack {
 pub(crate) fn parse_manifest(bytes: &[u8]) -> Result<PackMeta, String> {
     let meta: PackMeta =
         serde_json::from_slice(bytes).map_err(|error| format!("pack.json 格式错误：{error}"))?;
+    if meta.kind == "achievements" {
+        return Err(
+            "成就包已改为随 linkSlot 整合包导入，不再作为扩展包安装（请在游戏库导入 .zip 整合包）"
+                .into(),
+        );
+    }
     if !KINDS.contains(&meta.kind.as_str()) {
         return Err(format!("不支持的扩展包类型：{}", meta.kind));
     }
@@ -221,7 +228,6 @@ pub(crate) fn parse_manifest(bytes: &[u8]) -> Result<PackMeta, String> {
                 return Err(format!("未知的核心 id：{}", meta.id));
             }
         }
-        "achievements" => validate_pack_id(&meta.id)?,
         "platform" => validate_platform_pack(&meta)?,
         _ => unreachable!("KINDS and the match must stay in sync"),
     }
@@ -915,8 +921,14 @@ fn prune_empty_tree(dir: &Path) {
 }
 
 /// 已安装扩展包列表；记录损坏时当作空列表。
+///
+/// 旧版本可能仍在 `installed.json` 里留着 `kind = "achievements"` 的记录；
+/// 成就包已改为随整合包管理，这里过滤掉，避免再出现在扩展包列表里。
 pub(crate) fn installed(root: &Path) -> Vec<InstalledPack> {
     read_installed(root)
+        .into_iter()
+        .filter(|pack| pack.kind != "achievements")
+        .collect()
 }
 
 fn record_dir(root: &Path) -> PathBuf {
@@ -1050,7 +1062,6 @@ fn pack_target(
 ) -> Result<(), String> {
     match meta.kind.as_str() {
         "core" => core_target(&meta.id, path),
-        "achievements" => achievements_target(path),
         "platform" => platform_target(&meta.id, platforms, cores, path),
         _ => Err(format!("不支持的扩展包类型：{}", meta.kind)),
     }
@@ -1060,40 +1071,9 @@ fn pack_target(
 fn installed_target(pack: &InstalledPack, path: &str) -> Result<(), String> {
     match pack.kind.as_str() {
         "core" => core_target(&pack.id, path),
-        "achievements" => achievements_target(path),
         "platform" => platform_target(&pack.id, &pack.platforms, &pack.cores, path),
         _ => Err(format!("不支持的扩展包类型：{}", pack.kind)),
     }
-}
-
-fn achievements_target(path: &str) -> Result<(), String> {
-    let segments = normalize_segments(path)?;
-    if segments.len() == 5
-        && segments[0] == ACHIEVEMENTS_PREFIX[0]
-        && segments[1] == ACHIEVEMENTS_PREFIX[1]
-        && segments[2] == "defs"
-        && valid_platform(&segments[3])
-        && segments[4].ends_with(".json")
-        && segments[4].len() > 5
-    {
-        return Ok(());
-    }
-    if segments.len() == 6
-        && segments[0] == ACHIEVEMENTS_PREFIX[0]
-        && segments[1] == ACHIEVEMENTS_PREFIX[1]
-        && segments[2] == "badges"
-        && valid_platform(&segments[3])
-        && segments[4].len() == 64
-        && segments[4].chars().all(|c| c.is_ascii_hexdigit())
-        && segments[5]
-            .strip_suffix(".png")
-            .is_some_and(|id| !id.is_empty() && id.len() <= 10 && id.chars().all(|c| c.is_ascii_digit()))
-    {
-        return Ok(());
-    }
-    Err(format!(
-        "成就包只允许 linkSlot/Achievements/defs/<平台>/<名称>.json 或 linkSlot/Achievements/badges/<平台>/<sha256>/<ID>.png：{path}"
-    ))
 }
 
 fn validate_pack_id(id: &str) -> Result<(), String> {
@@ -1106,12 +1086,6 @@ fn validate_pack_id(id: &str) -> Result<(), String> {
         return Err(format!("扩展包 id 不合法：{id}"));
     }
     Ok(())
-}
-
-fn valid_platform(platform: &str) -> bool {
-    !platform.is_empty()
-        && platform.len() <= 16
-        && platform.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
 fn ensure_plain_dirs(root: &Path, segments: &[String]) -> Result<PathBuf, String> {
@@ -1592,7 +1566,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn installs_and_uninstalls_an_achievements_pack() {
+    fn achievements_packs_are_no_longer_extension_packs() {
         let root = tempfile::tempdir().unwrap();
         let definition = br#"{"schema":1,"game":{"platform":"FC","sha256":"deadbeef","title":"Test"},"achievements":[]}"#;
         let badge = b"fake badge png";
@@ -1622,46 +1596,57 @@ pub(crate) mod tests {
             &meta,
             &[(definition_path, definition), (&badge_path, badge)],
         );
-        let installed_pack = install(root.path(), &zip).unwrap();
-        assert_eq!(installed_pack.kind, "achievements");
-        assert!(root.path().join(definition_path).is_file());
-        assert!(root.path().join(&badge_path).is_file());
-
-        let removed = uninstall(root.path(), "contra-1447").unwrap();
-        assert_eq!(removed.kind, "achievements");
+        let error = install(root.path(), &zip).unwrap_err();
+        assert!(error.contains("整合包"), "{error}");
         assert!(!root.path().join(definition_path).exists());
         assert!(!root.path().join(&badge_path).exists());
         assert!(installed(root.path()).is_empty());
+
+        // Even a malformed path is rejected by the kind gate first: the
+        // achievements kind no longer goes through LSP validation at all.
+        let mut meta = meta;
+        meta["files"][0]["path"] = json!("linkSlot/Achievements/games/FC/deadbeef.json");
+        let zip = pack(
+            &meta,
+            &[("linkSlot/Achievements/games/FC/deadbeef.json", definition)],
+        );
+        let error = install(root.path(), &zip).unwrap_err();
+        assert!(error.contains("整合包"), "{error}");
     }
 
     #[test]
-    fn achievements_packs_cannot_write_outside_their_directories() {
+    fn legacy_installed_achievement_records_are_hidden() {
         let root = tempfile::tempdir().unwrap();
-        let data = b"x";
-        let mut meta = json!({
-            "schema": 1,
-            "kind": "achievements",
+        let record = json!([{
             "id": "contra-1447",
-            "name": "Test",
+            "kind": "achievements",
+            "name": "Test achievements",
             "version": "1.0.0",
-            "files": [{
-                "path": "linkSlot/Achievements/games/FC/deadbeef.json",
-                "size": data.len(),
-                "sha256": sha_hex(data),
-            }],
-        });
-        let zip = pack(
-            &meta,
-            &[("linkSlot/Achievements/games/FC/deadbeef.json", data)],
+            "installed_at": 1,
+            "files": ["linkSlot/Achievements/defs/FC/Test.json"],
+        }]);
+        let dir = root.path().join(RECORD_DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(RECORD_FILE),
+            serde_json::to_vec_pretty(&record).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(read_installed(root.path()).len(), 1);
+        assert!(
+            installed(root.path()).is_empty(),
+            "legacy achievement packs must not appear as extension packs"
         );
-        assert!(install(root.path(), &zip).is_err(), "unlock records are not installable");
 
-        meta["files"][0]["path"] = json!("linkSlot/Achievements/defs/FC/Test.json");
+        let data = b"core";
+        let meta = core_meta("supafaust", "1.0.0", data);
         let zip = pack(
             &meta,
-            &[("linkSlot/Achievements/defs/FC/Test.json", data)],
+            &[("System/linkSlot/cores/supafaust/supafaust_libretro.so", data)],
         );
-        assert!(install(root.path(), &zip).is_ok());
+        install(root.path(), &zip).unwrap();
+        assert_eq!(installed(root.path()).len(), 1);
+        assert_eq!(installed(root.path())[0].kind, "core");
     }
 
     #[test]

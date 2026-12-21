@@ -15472,19 +15472,17 @@
 
   function packKind(pack) {
     var kind = String((pack && pack.kind) || 'other');
-    return kind === 'core' || kind === 'achievements' || kind === 'platform' ? kind : 'other';
+    return kind === 'core' || kind === 'platform' ? kind : 'other';
   }
 
   function packKindLabel(kind) {
     if (kind === 'core') return t('web.about.packsKindCore');
-    if (kind === 'achievements') return t('web.about.packsKindAchievements');
     if (kind === 'platform') return t('web.about.packsKindPlatform');
     return t('web.about.packsKindOther');
   }
 
   function packFilterLabel(kind) {
     if (kind === 'core') return t('web.about.packsFilterCore');
-    if (kind === 'achievements') return t('web.about.packsFilterAchievements');
     if (kind === 'platform') return t('web.about.packsFilterPlatform');
     return t('web.about.packsFilterAll');
   }
@@ -15494,17 +15492,19 @@
     if (!box) return;
     box.textContent = '';
     var packs = state.packs || [];
-    var counts = { all: packs.length, core: 0, achievements: 0, platform: 0 };
+    var counts = { all: packs.length, core: 0, platform: 0 };
     packs.forEach(function (pack) {
       var kind = packKind(pack);
       if (kind === 'core') counts.core += 1;
-      else if (kind === 'achievements') counts.achievements += 1;
       else if (kind === 'platform') counts.platform += 1;
     });
-    ['all', 'core', 'achievements', 'platform'].forEach(function (kind) {
+    var filter = state.packFilter === 'core' || state.packFilter === 'platform'
+      ? state.packFilter
+      : 'all';
+    ['all', 'core', 'platform'].forEach(function (kind) {
       var button = document.createElement('button');
       button.type = 'button';
-      button.className = 'chip' + (state.packFilter === kind ? ' active' : '');
+      button.className = 'chip' + (filter === kind ? ' active' : '');
       button.textContent = packFilterLabel(kind) + ' ' + counts[kind];
       button.addEventListener('click', function () {
         state.packFilter = kind;
@@ -15525,7 +15525,9 @@
       var b = (right.name || right.id || '').toLowerCase();
       return a < b ? -1 : a > b ? 1 : 0;
     });
-    var filter = state.packFilter || 'all';
+    var filter = state.packFilter === 'core' || state.packFilter === 'platform'
+      ? state.packFilter
+      : 'all';
     var visible = packs.filter(function (pack) {
       return filter === 'all' || packKind(pack) === filter;
     });

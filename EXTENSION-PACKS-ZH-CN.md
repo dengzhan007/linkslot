@@ -1,15 +1,18 @@
 # LSP 扩展包
 
-扩展包用于给已发布的 linkSlot 增加**可选核心**、**成就定义/徽章**，以及
-**街机 / NeoGeo 平台**（平台包），不需要重新刷整包，也不需要手动拷卡。支持
-`kind = "core"`、`kind = "achievements"` 和 `kind = "platform"`。
+扩展包用于给已发布的 linkSlot 增加**可选核心**以及**街机 / NeoGeo 平台**（平台包），
+不需要重新刷整包，也不需要手动拷卡。支持 `kind = "core"` 和 `kind = "platform"`。
+
+> **成就包不再是扩展包**：成就定义与徽章随 linkSlot 整合包 / 游戏包 ZIP 导出和导入
+> （Web → 游戏库 → 导出游戏包 / 导出合集 → 导入 linkslot 游戏包）。旧 `.lsp` 成就包
+> 现在会被拒绝，并提示改用整合包导入；旧 `installed.json` 里的成就包记录也不再
+> 显示在扩展包列表中。
 
 | 扩展包 | 机种 | 说明 |
 |---|---|---|
 | `linkslot-pack-supafaust-v1.0.0.lsp` | SFC | 第二个 SFC 核心，兼容性选项 |
 | `linkslot-pack-nestopia-v1.0.0.lsp` | FC | 高兼容 FC 核心，适合汉化/特殊 mapper 游戏 |
 | `linkslot-pack-arqgba-v2.5.0.lsp` | GBA | 第三个 GBA 核心 arqGBA v2.5（AArch64 重编译器，GPL-2.0-or-later）；netpacket 联机（Link Mode Separate，电缆/无线） |
-| `linkslot-pack-contra-1447-v1.0.0.lsp` | FC | 《魂斗罗》RA 中文化成就 + 徽章 |
 | `linkslot-pack-arcade-neogeo-v1.1.0.lsp` | Arcade + NeoGeo | 平台包：一次激活两台机种，带一个 FBNeo，并携带 `neogeo.zip` / `pgm.zip` 等街机依赖 |
 
 > `arqGBA` 的 libretro 核心通过 netpacket 提供联机（`Link Mode = Separate`，
@@ -19,9 +22,7 @@
 
 1. 下载 `linkslot-pack-<id>-v<version>.lsp`；
 2. 设备 Web → **扩展** → **扩展包** → 选择文件 → **上传并安装**；
-3. 安装成功后：
-   - 核心包：重开对应卡带的插槽选择器，多出一颗芯片；
-   - 成就包：刷新 Web「成就」页，即可看到新增定义和徽章。
+3. 安装成功后重开对应卡带的插槽选择器，多出一颗芯片（平台包同时点亮对应机种）。
 
 不需要重启，也不需要解压。卸载在同一张卡片里点「卸载」。
 
@@ -73,7 +74,7 @@ System/linkSlot/cores/supafaust/supafaust_libretro.so
 | 字段 | 说明 |
 |---|---|
 | `schema` | 固定 `1`；平台包固定 `2` |
-| `kind` | `core`、`achievements` 或 `platform` |
+| `kind` | `core` 或 `platform`（成就包不再走 `.lsp` 扩展包，见下文“成就包”） |
 | `id` | 核心 id，必须是 linkSlot 已知核心（`mgba`/`gpsp`/`fceumm`/`snes9x`/`supafaust`/`genesis_plus_gx`/`nestopia`/`arqgba`，旧 `armgba` 记录仅保留卸载兼容） |
 | `version` | 扩展包版本（字符串，≤ 32 字符） |
 | `min_app` | 可选；要求的最低 linkSlot 版本，格式 `x.y.z` |
@@ -83,30 +84,40 @@ System/linkSlot/cores/supafaust/supafaust_libretro.so
 安装限制（v1）：
 
 - `core`：只允许写 `System/linkSlot/cores/<id>/<dylib>_libretro.so`，其中 `dylib` 通常与 id 相同；`arqGBA` 为 `System/linkSlot/cores/arqgba/arq_gba_libretro.so`（旧 `armgba/armgba_libretro.so` 仅用于兼容卸载）；
-- `achievements`：只允许写
-  `linkSlot/Achievements/defs/<平台>/<名称>.json` 和
-  `linkSlot/Achievements/badges/<平台>/<sha256>/<成就ID>.png`；
+- 平台包：路径白名单见下文“平台包”；
 - `bin/`、`shell/`、`linkSlot/Config/`、游戏/存档等目录一律拒绝；
 - 不允许 `..`、绝对路径、反斜杠、符号链接；
 - 压缩包内除 `pack.json` 外不能有多余文件，清单里的文件也不能缺失；
 - 安装记录在 `linkSlot/Config/packs/installed.json`，卸载只删除记录中的文件；
 - 同一 `id` 重装会覆盖旧文件并更新记录；
-- 成就包不包含解锁记录，不会覆盖已有进度。
+- 旧记录里的 `kind = "achievements"` 不再出现在扩展包列表；成就进度始终独立保存在
+  `linkSlot/Achievements/games/` 与 `unlocks.json`，不会被整合包覆盖。
+
+## 成就包（随整合包导入导出）
+
+成就包不再是 `.lsp` 扩展包，也不在 `installed.json` 里登记：
+
+- 定义与徽章仍落在卡内
+  `linkSlot/Achievements/defs/<平台>/<名称>.json` 和
+  `linkSlot/Achievements/badges/<平台>/<sha256>/<成就ID>.png`；
+- Web → 游戏库导出**游戏包**时，会按 ROM 的 SHA-256 / 文件名匹配，把该游戏的定义
+  和对应徽章打进同一个 ZIP；导出**平台合集**时会带上该平台的全部定义与徽章（含
+  卡上暂时缺 ROM 的定义）；
+- 导入 `linkslot` 整合包 / 游戏包时，ZIP 里的
+  `linkSlot/Achievements/defs/<清单机种>/...` 与
+  `linkSlot/Achievements/badges/<清单机种>/...` 会按白名单校验后一并导入；
+  其它机种、解锁记录、路径穿越和非法扩展名会被忽略；
+- 只导出定义与徽章，不导出 `linkSlot/Achievements/games/` 与 `unlocks.json`；
+  导入不会清空或覆盖已有解锁进度；
+- 如果卡上已有同一 ROM，导入仍会补齐包里缺失的成就定义与徽章（`overwrite=false`
+  时已存在的目标文件按冲突处理，保持原样）。
+
+成就定义与徽章由独立工具仓库 `linkslot_tool`（命令 `linkslot-ra`）生成后放入上述
+目录；不再生成 `.lsp` 成就包。
 
 ## 打包
 
-核心包用本仓库的 `build/pack_lsp.py`；**成就包**用独立工具仓库
-`linkslot_tool`（命令 `linkslot-ra`）生成，不在本仓库：
-
-```bash
-linkslot-ra \
-  --patch-json tmp/contra-patch.json \
-  --rom "Games/FC/Contra (USA).nes" \
-  --badges-dir tmp/badges \
-  --out dist/packs/linkslot-pack-contra-1447-v1.0.0.lsp
-```
-
-核心包：
+核心包用本仓库的 `build/pack_lsp.py`：
 
 ```bash
 python3 build/pack_lsp.py \
@@ -179,7 +190,7 @@ linkslot-pack-arcade-neogeo-v1.1.0.lsp
 
 | 字段 | 说明 |
 |---|---|
-| `schema` | 固定 `2`（`core` / `achievements` 仍是 `1`） |
+| `schema` | 固定 `2`（`core` 仍是 `1`） |
 | `kind` | 固定 `platform` |
 | `extension_api` | 固定 `1`；app 不认识就拒装并提示升级 |
 | `min_app` | **必填**，格式 `x.y.z` |
