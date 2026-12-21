@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.4.2（2026-12-20 构建）
+- **TV 主机模式支持全部八种平台**：补齐平台识别、货架与详情视图适配、过渡画面与主机切换逻辑（GBA / GB / GBC / FC / SFC / MD / Arcade / NeoGeo）。
+- **TV 主机详情预览视频 GPU 优化**：详情页视频预览改为 GPU 图层合成，以稳定 30 fps 播放，优化进入/退出过渡与背景合成，不再挤占主渲染节奏。
+
 ## v1.4.1（2026-12-20 构建）
 - **ONS 扩展包**：新增 `ons` 平台（`Games/ONS/`，支持已解压目录与 GBK 文件名 zip）和 `onsyuri` 核心（OnscripterYuri libretro，路径直通加载，不把大游戏读入内存）；新增 ONS 游戏扫描、安装配置 `linkSlot/Config/ons-games.json`、zip 首次启动安装进度页（检查/解压/校验/提交、可长按 B 取消、A 重试）、失败回滚与中断清理、详情页按 Y 切换脚本编码 GBK/UTF-8/SHIFTJIS、书架按 X 删除已解压文件并保留 zip 以便重装；ONS 不写 `Saves/`/`States/`，不支持即时存档、联机、金手指和成就；掌机新增书形卡带美术与 ONS 书架，主机模式新增 ONS 页签、专属详情页（开始游戏/安装并开始）及安装进度展示；`packs/ons/` 提供扩展包清单模板与打包说明（核心 `.so` 与 `.lsp` 由发布流程生成）。LinkPlay 协议表追加 ONS 平台与 onsyuri 核心编号（仅占位，ONS 不参与联机）。
 - **arqGBA 升级**：GBA 第三核心由 armGBA 升级为 arqGBA v2.5（核心 id `arqgba`，库文件 `arq_gba_libretro.so`，核心选项前缀 `arq_gba_*`，netpacket 协议 `arqGBA link 3`）；扩展包 `linkslot-pack-arqgba-v2.5.0.lsp` 使用上游官方 aarch64 预编译核心；核心选择器丝印与切换素材更新为 `arqGBA`；旧 `selected_core.txt` 中的 `armgba` 自动迁移为 `arqgba`，旧 armGBA 扩展包需卸载后安装新包，`.sav` 存档兼容、旧即时存档不保证兼容。
