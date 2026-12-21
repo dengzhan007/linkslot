@@ -23,15 +23,16 @@ pub fn shader_panel_face(
     let mut face = kb::blank(cw, ch, [0, 0, 0, 0]);
 
     let s = (cw as f32 / 720.0).min(ch as f32 / 480.0).max(0.5);
-    let panel_w = (472.0 * s).round();
+    // 参考图里的黑框接近整屏宽（约 88%）且水平居中，而不是贴在右下角。
+    let panel_w = (cw as f32 * 0.88).round();
     let pad = (10.0 * s).round();
     let row_h = (46.0 * s).round();
     let row_gap = (6.0 * s).round();
     let section_gap = (8.0 * s).round();
     let footer_h = (34.0 * s).round();
     let panel_h = pad + row_h * 2.0 + row_gap + section_gap + footer_h;
-    let panel_x = cw as f32 - (18.0 * s).round() - panel_w;
-    let panel_y = ch as f32 - (16.0 * s).round() - panel_h;
+    let panel_x = ((cw as f32 - panel_w) / 2.0).round();
+    let panel_y = ch as f32 - (20.0 * s).round() - panel_h;
 
     // 底板：半透明黑，透出后面的游戏画面。
     fill_round_rect(&mut face, panel_x, panel_y, panel_w, panel_h, 7.0 * s, [0, 0, 0, 132]);
@@ -39,8 +40,8 @@ pub fn shader_panel_face(
     let left_w = (panel_w * 0.44).round();
     let rows_x = panel_x + pad;
     let rows_w = panel_w - pad * 2.0;
-    let label_px = 22.0 * s;
-    let value_px = 22.0 * s;
+    let label_px = 24.0 * s;
+    let value_px = 24.0 * s;
     let labels = [
         slot_i18n::t(lang, "device.app.shader_panel.shader"),
         slot_i18n::t(lang, "device.app.shader_panel.blending"),
