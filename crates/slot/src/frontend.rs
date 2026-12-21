@@ -3265,18 +3265,26 @@ impl Frontend {
         } else {
             slot_ui::hint_face("B", slot_i18n::t(lang, "device.app.common.back"))
         };
-        let hint_delete = if platform == slot_store::Platform::Ons {
-            slot_ui::hint_face("Y", "切换脚本编码")
+        let (hint_delete, hint_achievements) = if platform == slot_store::Platform::Ons {
+            (
+                slot_ui::hint_face(
+                    "X",
+                    slot_i18n::t(lang, "device.app.intro.delete_cart"),
+                ),
+                slot_ui::hint_face("Y", "切换脚本编码"),
+            )
         } else {
-            slot_ui::hint_face(
-                "X",
-                slot_i18n::t(lang, "device.app.intro.delete_cart"),
+            (
+                slot_ui::hint_face(
+                    "X",
+                    slot_i18n::t(lang, "device.app.intro.delete_cart"),
+                ),
+                slot_ui::hint_face(
+                    "Y",
+                    slot_i18n::t(lang, "device.app.intro.achievements"),
+                ),
             )
         };
-        let hint_achievements = slot_ui::hint_face(
-            "Y",
-            slot_i18n::t(lang, "device.app.intro.achievements"),
-        );
         // A previous intro should already have released these; drain anything
         // left so reopening cannot silently accumulate GL textures. This must
         // happen before the new stats faces are uploaded: otherwise the new

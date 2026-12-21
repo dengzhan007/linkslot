@@ -84,6 +84,9 @@ struct InputContext {
     layouts_active: bool,
     /// SELECT+L2/R2 is the picture chord on the MD/SFC inside a game.
     display_chord_phase: bool,
+    /// Inside an ONS game SELECT is the core's mouse modifier, so it must
+    /// bypass the P1 shortcut/chord layer (including custom shortcuts).
+    ons_mouse: bool,
 }
 
 pub struct Session {
@@ -498,6 +501,7 @@ impl Session {
             layouts_active: self.playing() && !self.showing_polaroids(),
             display_chord_phase: matches!(self.app.platform(), Platform::Md | Platform::Sfc)
                 && matches!(self.app.phase(), Phase::Playing { .. }),
+            ons_mouse: self.app.platform() == Platform::Ons && self.app.in_game(),
         };
         self.ensure_builtin_source();
         self.app.set_select_held(self.p1_select_held());
@@ -612,6 +616,7 @@ impl Session {
             let Some(state) = self.inputs.get_mut(id) else {
                 continue;
             };
+            state.gestures.set_select_passthrough(ctx.ons_mouse);
             let mut ticked = state.gestures.tick(now);
             if menu_holders.len() > 1 && menu_holders.iter().next() != Some(id) {
                 ticked.retain(|action| !matches!(action, Action::Eject));
@@ -764,6 +769,7 @@ impl Session {
             actions.extend(self.feed_one(id, RawEvent::Up(btn), ctx, select_held));
         }
         if let Some(state) = self.inputs.get_mut(id) {
+            state.gestures.set_select_passthrough(ctx.ons_mouse);
             actions.extend(state.gestures.tick(ctx.now));
             // A latched fast-forward must not outlive the pad that armed it.
             actions.extend(state.gestures.drop_ff_latch());
@@ -876,6 +882,7 @@ impl Session {
         let Some(state) = self.inputs.get_mut(source) else {
             return actions;
         };
+        state.gestures.set_select_passthrough(ctx.ons_mouse);
         let slot = state.slot;
 
         // The MD six-button C/Z and the SFC's own L/R reach the game as plain
@@ -930,7 +937,7 @@ impl Session {
                 state.select_down = true;
             } else if btn == Btn::Menu {
                 state.menu_down = true;
-            } else if !was_held && slot == PlayerSlot::P1 {
+            } else if !was_held && slot == PlayerSlot::P1 && !(ctx.ons_mouse && state.select_down) {
                 if let Some(action) = shortcuts.and_then(|keys| {
                     custom_shortcut(
                         &keys,

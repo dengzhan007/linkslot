@@ -208,7 +208,12 @@ fn picture_fit_for(legacy: bool, platform: Platform, mode: VideoMode) -> bool {
 
 /// [`App::picture_from_picture`] 的纯函数版本。
 fn picture_from_picture_for(platform: Platform, mode: VideoMode) -> bool {
-    mode == VideoMode::Stretch && matches!(platform, Platform::Gb | Platform::Gbc)
+    // ONS's core reports its real picture size (e.g. 793x446 / 960x640) inside
+    // a padded 1024x768 frame; always size the target from the cropped picture
+    // so widescreen and 3:2 visual novels keep their aspect instead of being
+    // stretched into the 4:3 canvas.
+    platform == Platform::Ons
+        || (mode == VideoMode::Stretch && matches!(platform, Platform::Gb | Platform::Gbc))
 }
 
 fn picture_aspect_for(
@@ -9486,6 +9491,9 @@ impl App {
     ///
     /// - GB / GBC：核心帧是 240×160，画面只有中间的 160×144；全屏（Stretch）
     ///   按画面尺寸铺满高度，左右留黑边（Wide 上同样如此，不再拉成 3:2）；
+    /// - ONS：核心帧是 1024×768 的补边画布，真实画面由 `core_picture` 上报
+    ///   （常见 640×480、800×600、793×446、960×640），必须按裁剪后的比例
+    ///   等比适配，否则宽屏/3:2 游戏会被拉成 4:3；
     /// - 竖屏街机：转过的纹理里有 wrapper 补的边，同理按裁出来的真实画面算，
     ///   否则补边会被当成画面的一部分，整块缩小（1941 在 1:1 屏上只占 44% 宽）。
     pub fn picture_from_picture(&self) -> bool {
@@ -10703,7 +10711,7 @@ impl App {
     }
 
     pub fn may_rewind(&self) -> bool {
-        self.state.rewind && !self.link_paired()
+        self.state.rewind && self.core.uses_libretro_state() && !self.link_paired()
     }
 
     pub fn button_layout(&self) -> slot_store::ButtonLayout { self.state.button_layout }
@@ -10720,7 +10728,10 @@ impl App {
     }
 
     pub fn records_rewind(&self) -> bool {
-        self.state.rewind
+        // rewind records a core snapshot every couple of frames; ONS's
+        // serialize is unimplemented (size 0), so recording would call it
+        // uselessly and log a failure on every step.
+        self.state.rewind && self.core.uses_libretro_state()
     }
 
     /// The canvas this machine's core hands over: the Advance/Game Boy's
@@ -10867,7 +10878,7 @@ impl App {
     }
 
     pub fn may_load_state(&self) -> bool {
-        !self.link_paired()
+        self.core.uses_libretro_state() && !self.link_paired()
     }
 
     pub fn may_fast_forward(&self) -> bool {
@@ -14758,7 +14769,7 @@ impl App {
                             eprintln!("slot: ons encoding: {error}");
                         } else {
                             intro.description = format!(
-                                "ONS 视觉小说 · 已安装\n脚本编码：{next}（详情页按 Y 切换）\n存档保存在游戏目录内，首次启动需初始化字体与资源，请耐心等待。\n按 A 开始游戏；按 B 返回书架。"
+                                "ONS 视觉小说 · 已安装\n脚本编码：{next}（详情页按 Y 切换）\n存档保存在游戏目录内，首次启动需初始化字体与资源，请耐心等待。\n按 A 开始游戏；按 X 删除卡带；按 B 返回书架。"
                             );
                             intro.stats = format!("脚本编码：{next}");
                             intro.scroll = 0;
@@ -14772,10 +14783,11 @@ impl App {
                     // frequent read-only action.
                     self.open_game_achievements();
                 }
-                Action::GbaDown(Btn::X) if !closing && intro.platform != Platform::Ons => {
+                Action::GbaDown(Btn::X) if !closing => {
                     // X keeps the destructive action off the main button, and
                     // the confirmation opens on Cancel so a double-press cannot
-                    // delete the cart.
+                    // delete the cart.  ONS also deletes its extracted
+                    // Games/ONS/<name>/ here (the original zip is kept).
                     self.utility = Some((10, DELETE_CONFIRM_CANCEL));
                 }
                 Action::GbaDown(Btn::B) | Action::QuickMenu => {
@@ -21012,6 +21024,13 @@ impl App {
             }
         }
         let after = crate::playtime::read(&dir);
+        // ONS has no achievements (pack README: no save states, save RAM,
+        // netplay, cheats or achievements).  Keep recording playtime, but do
+        // not unlock the built-in "first launch / playtime" achievements or
+        // count ONS carts in the shelf totals.
+        if self.state.cart_platform == Some(Platform::Ons) {
+            return;
+        }
         self.unlock_common_achievements(&after);
         self.achievement_init();
         if self.ach_ready {
@@ -21172,8 +21191,10 @@ impl App {
     /// These use the same per-game unlock file as RA achievements, so cloud
     /// union sync and rename/SHA identity keep working unchanged.
     fn unlock_common_achievements(&mut self, playtime: &crate::playtime::Playtime) {
-        // 金手指开过的这一局不算数。
-        if self.achievements_locked() {
+        // 金手指开过的这一局不算数；ONS 没有成就，也不算。
+        if self.achievements_locked()
+            || self.state.cart_platform == Some(Platform::Ons)
+        {
             return;
         }
         let Some(root) = self.root.clone() else {
@@ -21238,7 +21259,7 @@ impl App {
         let mut carts = 0u64;
         let mut platforms = 0u8;
         for (rack, shelf) in &self.shelves {
-            if rack.platform().is_some() {
+            if rack.platform().is_some_and(|platform| platform != Platform::Ons) {
                 let count = shelf.carts.len() as u64;
                 if count > 0 {
                     platforms = platforms.saturating_add(1);
@@ -23060,12 +23081,8 @@ impl App {
         if !intro.armed {
             return;
         }
-        let hints: Vec<(TexId, u32, u32)> = if intro.platform == Platform::Ons {
-            // ONS: B back + Y switch script encoding; no X delete or Y achievements.
-            vec![faces.hint, faces.hint_delete]
-        } else {
-            vec![faces.hint, faces.hint_delete, faces.hint_achievements]
-        };
+        let hints: Vec<(TexId, u32, u32)> =
+            vec![faces.hint, faces.hint_delete, faces.hint_achievements];
         let total_w: f32 = hints.iter().map(|(_, w, _)| *w as f32 + 14.0).sum();
         let mut hint_x = plate_x + (INTRO_PLATE_W - total_w) / 2.0;
         for (tex, w, h) in hints {
@@ -30036,7 +30053,7 @@ impl App {
                     slot_store::OnsGameState::Installed { .. } => {
                         let encoding = crate::ons::encoding_for(&root, &cart.stem);
                         description = format!(
-                            "ONS 视觉小说 · 已安装\n脚本编码：{encoding}（详情页按 Y 切换）\n存档保存在游戏目录内，首次启动需初始化字体与资源，请耐心等待。\n按 A 开始游戏；按 B 返回书架。"
+                            "ONS 视觉小说 · 已安装\n脚本编码：{encoding}（详情页按 Y 切换）\n存档保存在游戏目录内，首次启动需初始化字体与资源，请耐心等待。\n按 A 开始游戏；按 X 删除卡带；按 B 返回书架。"
                         );
                         stats = format!("脚本编码：{encoding}");
                     }
@@ -34578,6 +34595,9 @@ impl App {
     }
 
     fn save_state(&mut self) {
+        if !self.core.uses_libretro_state() {
+            return self.refuse();
+        }
         let (Some(ring), Some(snapshot)) = (self.ring(), &self.snapshot) else {
             return;
         };
@@ -42249,5 +42269,130 @@ mod bt_input_tests {
         assert_eq!(app.output_volume(), 45);
         app.bt_audio_active = false;
         assert_eq!(app.output_volume(), 20, "the wired level did not come back");
+    }
+}
+
+#[cfg(test)]
+mod ons_regression_tests {
+    use super::*;
+
+    fn ons_cart(stem: &str) -> Cart {
+        Cart {
+            platform: Platform::Ons,
+            stem: stem.to_string(),
+            rom: PathBuf::from(format!("Games/ONS/{stem}.zip")),
+            label: None,
+            title: stem.to_string(),
+            code: String::new(),
+            shell: None,
+            model: Default::default(),
+            front: None,
+        }
+    }
+
+    /// ONS 没有成就：启动游戏只记游玩时间，不弹“初次启动/游戏时长”成就，
+    /// 也不把 ONS 卡带算进书架的成就统计。
+    #[test]
+    fn starting_an_ons_cart_does_not_unlock_achievements() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let game = root.join("Games/ONS/test");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("nscript.dat"), b"script").unwrap();
+
+        let mut app = App::new(vec![ons_cart("test")]);
+        app.root = Some(root.to_path_buf());
+        app.hosted = vec![Platform::Ons];
+        app.shelves = shelves_of(app.library.clone(), &app.state, &app.hosted);
+        app.platform = Platform::Ons;
+        app.state.cart = Some("test".into());
+        app.state.cart_platform = Some(Platform::Ons);
+
+        app.record_play_start();
+
+        assert!(
+            app.ach_notices.is_empty(),
+            "ONS must not queue any achievement notice: {:?}",
+            app.ach_notices
+        );
+        assert!(
+            !root.join("linkSlot/Achievements").join("totals.json").exists(),
+            "ONS start must not write achievement totals"
+        );
+        let playtime = crate::playtime::read(&app.playtime_target().unwrap());
+        assert_eq!(playtime.plays, 1, "ONS playtime should still be recorded");
+
+        let (carts, platforms) = app.shelf_achievement_counts();
+        assert_eq!(
+            (carts, platforms),
+            (0, 0),
+            "ONS carts must not count toward achievement totals"
+        );
+    }
+
+    /// ONS 详情页的 X 必须能走到删除确认（旧版只有非 ONS 能按 X）；
+    /// 两次确认后删掉已解压目录，而不是保留死代码。
+    #[test]
+    fn ons_intro_x_deletes_the_extracted_game_after_confirmation() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let game = root.join("Games/ONS/demo");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("nscript.dat"), b"script").unwrap();
+
+        let mut app = App::new(vec![ons_cart("demo")]);
+        app.root = Some(root.to_path_buf());
+        app.hosted = vec![Platform::Ons];
+        app.shelves = shelves_of(app.library.clone(), &app.state, &app.hosted);
+        app.shelf_at = app
+            .shelves
+            .iter()
+            .position(|(rack, shelf)| rack.platform() == Some(Platform::Ons) && !shelf.carts.is_empty())
+            .expect("ONS shelf missing");
+        app.open_game_intro();
+        let intro = app.game_intro.as_mut().expect("ONS detail page did not open");
+        intro.armed = true;
+
+        app.apply(Action::GbaDown(Btn::X));
+        assert_eq!(
+            app.utility,
+            Some((10, DELETE_CONFIRM_CANCEL)),
+            "X on an ONS detail page must open the delete page with Cancel focused"
+        );
+        assert!(game.join("nscript.dat").exists(), "X alone deleted the game");
+
+        // Down moves to Delete, A opens the modal, A again confirms.
+        app.apply(Action::GbaDown(Btn::Down));
+        assert_eq!(app.utility, Some((10, 0)), "Down did not select Delete");
+        app.apply(Action::GbaDown(Btn::A));
+        assert!(app.cart_delete_confirm, "A on Delete must open the modal");
+        assert!(game.join("nscript.dat").exists(), "modal alone deleted the game");
+
+        app.apply(Action::GbaDown(Btn::A));
+        assert!(
+            !game.exists(),
+            "confirmed ONS delete left the extracted directory behind"
+        );
+        assert!(app.game_intro.is_none(), "detail page survived the delete");
+    }
+
+    /// ONS 核心没有 serialize 状态：即使设置里开着倒带，也不得每两帧录制，
+    /// 也不得提供读档/存档入口。
+    #[test]
+    fn ons_never_records_rewind_or_offers_state_loads() {
+        let mut app = App::new(vec![ons_cart("test")]);
+        app.platform = Platform::Ons;
+        app.state.rewind = true;
+
+        app.core = Core::Onsyuri;
+        assert!(!app.records_rewind(), "ONS must not record rewind snapshots");
+        assert!(!app.may_rewind(), "ONS rewind must be unavailable");
+        assert!(!app.may_load_state(), "ONS must not load libretro states");
+
+        // 反证：同一套设置换成支持状态的核心时，倒带照常录制。
+        app.core = Core::Mgba;
+        assert!(app.records_rewind());
+        assert!(app.may_rewind());
+        assert!(app.may_load_state());
     }
 }

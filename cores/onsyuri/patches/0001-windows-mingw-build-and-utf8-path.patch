@@ -1,0 +1,276 @@
+diff --git a/src/onsyuri_libretro/CMakeLists.txt b/src/onsyuri_libretro/CMakeLists.txt
+index 5c4644c..5e44df0 100644
+--- a/src/onsyuri_libretro/CMakeLists.txt
++++ b/src/onsyuri_libretro/CMakeLists.txt
+@@ -51,15 +51,46 @@ file(COPY deps/SDL_dynapi.h DESTINATION ${CMAKE_SOURCE_DIR}/deps/SDL/src/dynapi)
+ file(COPY deps/close_code.h DESTINATION ${CMAKE_SOURCE_DIR}/deps/SDL/include)
+ 
+ # prepare <SDL2/*.h> headers directory for onsyuri
+-file(CREATE_LINK ${CMAKE_SOURCE_DIR}/deps/SDL/include
+-  ${CMAKE_SOURCE_DIR}/deps/SDL/include/SDL2 SYMBOLIC)
+-file(CREATE_LINK ${CMAKE_SOURCE_DIR}/deps/SDL_image/include/SDL_image.h
+-  ${CMAKE_SOURCE_DIR}/deps/SDL/include/SDL2/SDL_image.h SYMBOLIC)
+-file(CREATE_LINK ${CMAKE_SOURCE_DIR}/deps/SDL_mixer/include/SDL_mixer.h
+-  ${CMAKE_SOURCE_DIR}/deps/SDL/include/SDL2/SDL_mixer.h SYMBOLIC)
+-file(CREATE_LINK ${CMAKE_SOURCE_DIR}/deps/SDL_ttf/SDL_ttf.h
+-  ${CMAKE_SOURCE_DIR}/deps/SDL/include/SDL2/SDL_ttf.h SYMBOLIC)
++if (CMAKE_SHARED_LIBRARY_SUFFIX STREQUAL ".dll")
++  file(MAKE_DIRECTORY ${CMAKE_SOURCE_DIR}/deps/SDL/include/SDL2)
++  file(GLOB SDL_HDRS ${CMAKE_SOURCE_DIR}/deps/SDL/include/*.h)
++  file(COPY ${SDL_HDRS} DESTINATION ${CMAKE_SOURCE_DIR}/deps/SDL/include/SDL2)
++  file(COPY ${CMAKE_SOURCE_DIR}/deps/SDL_image/include/SDL_image.h
++    ${CMAKE_SOURCE_DIR}/deps/SDL_mixer/include/SDL_mixer.h
++    ${CMAKE_SOURCE_DIR}/deps/SDL_ttf/SDL_ttf.h
++    DESTINATION ${CMAKE_SOURCE_DIR}/deps/SDL/include/SDL2)
++else()
++  file(CREATE_LINK ${CMAKE_SOURCE_DIR}/deps/SDL/include
++    ${CMAKE_SOURCE_DIR}/deps/SDL/include/SDL2 SYMBOLIC)
++  file(CREATE_LINK ${CMAKE_SOURCE_DIR}/deps/SDL_image/include/SDL_image.h
++    ${CMAKE_SOURCE_DIR}/deps/SDL/include/SDL2/SDL_image.h SYMBOLIC)
++  file(CREATE_LINK ${CMAKE_SOURCE_DIR}/deps/SDL_mixer/include/SDL_mixer.h
++    ${CMAKE_SOURCE_DIR}/deps/SDL/include/SDL2/SDL_mixer.h SYMBOLIC)
++  file(CREATE_LINK ${CMAKE_SOURCE_DIR}/deps/SDL_ttf/SDL_ttf.h
++    ${CMAKE_SOURCE_DIR}/deps/SDL/include/SDL2/SDL_ttf.h SYMBOLIC)
++endif()
+ 
++if (CMAKE_SHARED_LIBRARY_SUFFIX STREQUAL ".dll")
++  set(SDL_PLATFORM_SOURCES
++    deps/SDL/src/thread/generic/SDL_syscond.c
++    deps/SDL/src/thread/windows/SDL_syscond_cv.c
++    deps/SDL/src/thread/windows/SDL_sysmutex.c
++    deps/SDL/src/thread/windows/SDL_syssem.c
++    deps/SDL/src/thread/windows/SDL_systhread.c
++    deps/SDL/src/thread/windows/SDL_systls.c
++    deps/SDL/src/timer/windows/SDL_systimer.c
++  )
++else()
++  set(SDL_PLATFORM_SOURCES
++    deps/SDL/src/core/linux/SDL_threadprio.c
++    deps/SDL/src/thread/pthread/SDL_syscond.c
++    deps/SDL/src/thread/pthread/SDL_sysmutex.c
++    deps/SDL/src/thread/pthread/SDL_syssem.c
++    deps/SDL/src/thread/pthread/SDL_systhread.c
++    deps/SDL/src/thread/pthread/SDL_systls.c
++    deps/SDL/src/timer/unix/SDL_systimer.c
++  )
++endif()
+ add_library(sdl2 STATIC
+   SDL_libretro.c
+   deps/SDL/src/SDL.c
+@@ -79,7 +110,6 @@ add_library(sdl2 STATIC
+   deps/SDL/src/audio/SDL_audiotypecvt.c
+   deps/SDL/src/audio/SDL_mixer.c
+   deps/SDL/src/audio/SDL_wave.c
+-  deps/SDL/src/core/linux/SDL_threadprio.c
+   deps/SDL/src/cpuinfo/SDL_cpuinfo.c
+   deps/SDL/src/dynapi/SDL_dynapi.c
+   deps/SDL/src/events/SDL_clipboardevents.c
+@@ -130,13 +160,8 @@ add_library(sdl2 STATIC
+   deps/SDL/src/stdlib/SDL_string.c
+   deps/SDL/src/stdlib/SDL_strtokr.c
+   deps/SDL/src/thread/SDL_thread.c
+-  deps/SDL/src/thread/pthread/SDL_syscond.c
+-  deps/SDL/src/thread/pthread/SDL_sysmutex.c
+-  deps/SDL/src/thread/pthread/SDL_syssem.c
+-  deps/SDL/src/thread/pthread/SDL_systhread.c
+-  deps/SDL/src/thread/pthread/SDL_systls.c
+   deps/SDL/src/timer/SDL_timer.c
+-  deps/SDL/src/timer/unix/SDL_systimer.c
++  ${SDL_PLATFORM_SOURCES}
+   deps/SDL/src/video/SDL_RLEaccel.c
+   deps/SDL/src/video/SDL_blit.c
+   deps/SDL/src/video/SDL_blit_0.c
+@@ -332,17 +357,29 @@ if (LIBRETRO_STATIC)
+ else ()
+   add_library(onsyuri_libretro SHARED ${SOURCES})
+ 
+-  target_link_options(onsyuri_libretro PRIVATE
+-    -Wl,--version-script=${CMAKE_SOURCE_DIR}/link.T
+-    -Wl,--no-undefined
+-    -lm -pthread
+-  )
++  if (CMAKE_SHARED_LIBRARY_SUFFIX STREQUAL ".dll")
++    target_link_options(onsyuri_libretro PRIVATE
++      -Wl,--export-all-symbols
++      -static -static-libgcc -static-libstdc++
++    )
++  else()
++    target_link_options(onsyuri_libretro PRIVATE
++      -Wl,--version-script=${CMAKE_SOURCE_DIR}/link.T
++      -Wl,--no-undefined
++      -lm -pthread
++    )
++  endif()
+ endif ()
+ 
++if (CMAKE_SHARED_LIBRARY_SUFFIX STREQUAL ".dll")
++  target_sources(sdl2 PRIVATE deps/SDL/src/core/windows/SDL_windows.c)
++endif()
++
+ target_link_libraries(onsyuri_libretro
+   bzip2 sdl2 sdl2_image sdl2_mixer sdl2_ttf lua
+ )
+ 
++target_link_libraries(onsyuri_libretro winmm)
+ target_include_directories(onsyuri_libretro PRIVATE
+   ../onsyuri
+   deps
+diff --git a/src/onsyuri_libretro/deps/SDL_config.h b/src/onsyuri_libretro/deps/SDL_config.h
+index d11c8f5..6f19281 100644
+--- a/src/onsyuri_libretro/deps/SDL_config.h
++++ b/src/onsyuri_libretro/deps/SDL_config.h
+@@ -105,9 +105,9 @@
+ #define HAVE_WCSSTR 1
+ #define HAVE_WCSCMP 1
+ #define HAVE_WCSNCMP 1
+-#define HAVE_WCSCASECMP 1
++/* #undef HAVE_WCSCASECMP */
+ /* #undef HAVE__WCSICMP */
+-#define HAVE_WCSNCASECMP 1
++/* #undef HAVE_WCSNCASECMP */
+ /* #undef HAVE__WCSNICMP */
+ #define HAVE_STRLEN 1
+ /* #define HAVE_STRLCPY 1 */
+@@ -140,7 +140,7 @@
+ #define HAVE_STRCASECMP 1
+ /* #undef HAVE__STRNICMP */
+ #define HAVE_STRNCASECMP 1
+-#define HAVE_STRCASESTR 1
++/* #undef HAVE_STRCASESTR */
+ #define HAVE_SSCANF 1
+ #define HAVE_VSSCANF 1
+ #define HAVE_VSNPRINTF 1
+@@ -190,23 +190,39 @@
+ /* #define HAVE_FOPEN64 1 */
+ #define HAVE_FSEEKO 1
+ /* #define HAVE_FSEEKO64 1 */
++#ifndef _WIN32
+ #define HAVE_MEMFD_CREATE 1
++#endif
++#ifndef _WIN32
+ #define HAVE_POSIX_FALLOCATE 1
++#endif
++#ifndef _WIN32
+ #define HAVE_SIGACTION 1
++#endif
++#ifndef _WIN32
+ #define HAVE_SA_SIGACTION 1
++#endif
+ #define HAVE_SETJMP 1
+ #define HAVE_NANOSLEEP 1
++#ifndef _WIN32
+ #define HAVE_SYSCONF 1
++#endif
+ /* #undef HAVE_SYSCTLBYNAME */
+ #define HAVE_CLOCK_GETTIME 1
+ /* #undef HAVE_GETPAGESIZE */
++#ifndef _WIN32
+ #define HAVE_MPROTECT 1
++#endif
+ /* #define HAVE_ICONV 1 */
+ /* #undef SDL_USE_LIBICONV */
++#ifndef _WIN32
+ #define HAVE_PTHREAD_SETNAME_NP 1
++#endif
+ /* #undef HAVE_PTHREAD_SET_NAME_NP */
+ #define HAVE_SEM_TIMEDWAIT 1
++#ifndef _WIN32
+ #define HAVE_GETAUXVAL 1
++#endif
+ /* #undef HAVE_ELF_AUX_INFO */
+ #define HAVE_POLL 1
+ #define HAVE__EXIT 1
+@@ -227,7 +243,9 @@
+ /* #define HAVE_INOTIFY_INIT1 0 */
+ /* #define HAVE_INOTIFY 0 */
+ /* #undef HAVE_LIBUSB */
++#ifndef _WIN32
+ #define HAVE_O_CLOEXEC 1
++#endif
+ 
+ /* Apple platforms might be building universal binaries, where Intel builds
+    can use immintrin.h but other architectures can't. */
+@@ -385,11 +403,11 @@
+ /* #undef SDL_LOADSO_OS2 */
+ 
+ /* Enable various threading systems */
+-/* #undef SDL_THREAD_GENERIC_COND_SUFFIX */
+-#define SDL_THREAD_PTHREAD 1
+-#define SDL_THREAD_PTHREAD_RECURSIVE_MUTEX 1
++#define SDL_THREAD_GENERIC_COND_SUFFIX 1
++/* #undef SDL_THREAD_PTHREAD */
++/* #undef SDL_THREAD_PTHREAD_RECURSIVE_MUTEX */
+ /* #undef SDL_THREAD_PTHREAD_RECURSIVE_MUTEX_NP */
+-/* #undef SDL_THREAD_WINDOWS */
++#define SDL_THREAD_WINDOWS 1
+ /* #undef SDL_THREAD_OS2 */
+ /* #undef SDL_THREAD_VITA */
+ /* #undef SDL_THREAD_PSP */
+@@ -399,8 +417,8 @@
+ /* Enable various timer systems */
+ /* #undef SDL_TIMER_HAIKU */
+ /* #undef SDL_TIMER_DUMMY */
+-#define SDL_TIMER_UNIX 1
+-/* #undef SDL_TIMER_WINDOWS */
++/* #undef SDL_TIMER_UNIX */
++#define SDL_TIMER_WINDOWS 1
+ /* #undef SDL_TIMER_OS2 */
+ /* #undef SDL_TIMER_VITA */
+ /* #undef SDL_TIMER_PSP */
+diff --git a/src/onsyuri_libretro/libretro.cpp b/src/onsyuri_libretro/libretro.cpp
+index cd41e41..4fe7004 100644
+--- a/src/onsyuri_libretro/libretro.cpp
++++ b/src/onsyuri_libretro/libretro.cpp
+@@ -5,6 +5,31 @@
+ #include <string>
+ #include <sys/stat.h>
+ 
++#ifdef _WIN32
++#include <windows.h>
++#include <wchar.h>
++#include <stdlib.h>
++static bool _wchdir_utf8(const char* path)
++{
++    int len = MultiByteToWideChar(CP_UTF8, 0, path, -1, NULL, 0);
++    if (len <= 0) return false;
++    wchar_t* w = (wchar_t*)malloc((size_t)len * sizeof(wchar_t));
++    if (!w) return false;
++    if (MultiByteToWideChar(CP_UTF8, 0, path, -1, w, len) <= 0) { free(w); return false; }
++    DWORD attr = GetFileAttributesW(w);
++    if (attr == INVALID_FILE_ATTRIBUTES) { free(w); return false; }
++    if (!(attr & FILE_ATTRIBUTE_DIRECTORY)) {
++        wchar_t* slash = wcsrchr(w, L'\\\\');
++        if (!slash) slash = wcsrchr(w, L'/');
++        if (!slash) { free(w); return false; }
++        *slash = 0;
++    }
++    BOOL ok = SetCurrentDirectoryW(w);
++    free(w);
++    return ok != 0;
++}
++#endif
++
+ #ifdef __ANDROID__
+ #define DEFAULT_MOUSE_MODE "Touch"
+ #else
+@@ -224,6 +249,12 @@ retro_load_game(const struct retro_game_info* game)
+     if (!game)
+         return false;
+ 
++#ifdef _WIN32
++    if (!_wchdir_utf8(game->path)) {
++        log_cb(RETRO_LOG_ERROR, "chdir failed: %s\n", game->path);
++        return false;
++    }
++#else
+     struct stat sb;
+     if (stat(game->path, &sb) == -1) {
+         log_cb(RETRO_LOG_ERROR, "stat: %s\n", strerror(errno));
+@@ -236,6 +267,7 @@ retro_load_game(const struct retro_game_info* game)
+         char* gamedir = dirname(SDL_strdup(game->path));
+         chdir(gamedir);
+     }
++#endif
+ 
+     // Ignore SDL_AUDIODRIVER and SDL_VIDEODRIVER.
+     SDL_SetHintWithPriority(SDL_HINT_AUDIODRIVER, "libretro", SDL_HINT_OVERRIDE);

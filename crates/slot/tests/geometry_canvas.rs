@@ -297,3 +297,62 @@ fn the_wide_pixels_are_unchanged() {
         assert_eq!((rw, rh), want);
     }
 }
+
+/// ONS 核心在 1024×768 的补边画布里上报真实画面（640×480、800×600、
+/// 793×446、798×449、960×640…）。前端必须按裁剪后的画面等比适配：
+/// 4:3 的老游戏保持原样，宽屏/3:2 的视觉小说不能被拉成 4:3。
+#[test]
+fn ons_fits_its_reported_picture_without_stretching() {
+    let canvases = [
+        Canvas::WIDE,
+        Canvas::STANDARD,
+        Canvas::SQUARE,
+        NEW_WIDE,
+    ];
+    for canvas in canvases {
+        slot_ui::with_canvas(canvas, || {
+            let d = common::tmp_root_with_carts(&[]);
+            let mut app = App::boot(d.path());
+            app.set_platform(Platform::Ons);
+            app.set_video_mode(VideoMode::Stretch);
+            assert!(app.picture_fit(), "{canvas}: ONS must fit its picture");
+            assert!(
+                app.picture_from_picture(),
+                "{canvas}: ONS must size its target from the cropped picture"
+            );
+            for (w, h) in [
+                (640, 480),
+                (800, 600),
+                (793, 446),
+                (798, 449),
+                (960, 640),
+            ] {
+                app.set_core_picture(Some((w, h)));
+                let [sx, sy, sw, sh] = app.source_rect();
+                let (fw, fh) = app.frame_size();
+                assert_eq!((fw, fh), (1024, 768), "ONS padded frame");
+                let cw = (sw * fw as f32).round() as u32;
+                let ch = (sh * fh as f32).round() as u32;
+                assert_eq!((cw, ch), (w, h), "{canvas}: crop is not the picture");
+                // Crop is centred in the padded 1024×768 frame.
+                assert!((sx - (fw - w) as f32 / 2.0 / fw as f32).abs() < 0.01);
+                assert!((sy - (fh - h) as f32 / 2.0 / fh as f32).abs() < 0.01);
+
+                // The compositor computes fit_w/fit_h from source_rect when
+                // fit_from_picture is on, then fits that box into the canvas.
+                let (_, _, dw, dh) = slot_gfx::screen_rect_fit(canvas, cw, ch, 1.0);
+                let want = w as f32 / h as f32;
+                assert!(
+                    (dw / dh - want).abs() < 0.01,
+                    "{canvas}: {w}x{h} displayed as {dw}x{dh}, want aspect {want}"
+                );
+                let fills_one_axis = dw >= canvas.w() as f32 - 0.5
+                    || dh >= canvas.h() as f32 - 0.5;
+                assert!(
+                    fills_one_axis,
+                    "{canvas}: {w}x{h} picture {dw}x{dh} leaves bars on both axes"
+                );
+            }
+        });
+    }
+}

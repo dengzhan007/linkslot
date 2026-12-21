@@ -10,12 +10,16 @@ Upstream does not publish prebuilt libretro binaries. Build inside a Debian
 bullseye arm64 container (GLIBC <= 2.31) at the pinned commit:
 
 ```
-git clone https://github.com/AndrealZhang/OnscripterYuri.git
+git clone --recursive https://github.com/YuriSizuku/OnscripterYuri.git
 cd OnscripterYuri
 git checkout 08f744b31cc1907b66a15f0402e62321a131ed81
 git submodule update --init --recursive
 # follow the libretro target under src/onsyuri_libretro/
 ```
+
+Windows（MinGW-w64）测试用 `onsyuri_libretro.dll` 的中文路径与构建补丁、复现步骤见
+`cores/onsyuri/README.md` 和 `cores/onsyuri/patches/`；Linux/arm64 发布构建不需要
+应用这些 Windows 补丁。
 
 Then package the resulting `.so` together with `pack.json`:
 

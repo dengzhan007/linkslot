@@ -69,6 +69,11 @@ enum Select {
 #[derive(Default)]
 pub struct Gestures {
     select: Select,
+    /// ONS uses SELECT as the core's mouse modifier: while this is on, SELECT
+    /// and every button pressed with it go straight to the core instead of
+    /// being claimed by the SELECT+button shortcut layer.
+    select_passthrough: bool,
+    select_passthrough_down: bool,
     chord_held: u16,
     menu_down_at: Option<Millis>,
     menu_eject_fired: bool,
@@ -107,6 +112,24 @@ impl Gestures {
         Self::default()
     }
 
+    /// Switch SELECT into passthrough for cores (ONS) that read SELECT as a
+    /// mouse modifier.  Turning it on drops any half-formed SELECT tap/chord
+    /// state so the next press is delivered as a plain `GbaDown(Select)`.
+    pub fn set_select_passthrough(&mut self, on: bool) {
+        if self.select_passthrough == on {
+            return;
+        }
+        if on {
+            self.select = Select::Idle;
+            self.chord_held = 0;
+            self.bright_up_at = None;
+            self.bright_down_at = None;
+            self.bright_up_ramp = None;
+            self.bright_down_ramp = None;
+        }
+        self.select_passthrough = on;
+    }
+
     pub fn ff_latched(&self) -> bool {
         self.ff_latched
     }
@@ -127,6 +150,10 @@ impl Gestures {
 
     pub fn tick(&mut self, now: Millis) -> Vec<Action> {
         let mut out = Vec::new();
+        if !self.select_passthrough && self.select_passthrough_down {
+            self.select_passthrough_down = false;
+            out.push(Action::GbaUp(Btn::Select));
+        }
         if let Select::ReleaseDue(due) = self.select {
             if now >= due {
                 self.select = Select::Idle;
@@ -186,22 +213,31 @@ impl Gestures {
     }
 
     fn down(&mut self, b: Btn, now: Millis) -> Vec<Action> {
-        if let (true, Some((bit, action))) = (self.chording(now), chord(b)) {
-            self.mark_chorded();
-            self.chord_held |= bit;
-            // 亮度键按住不放时按 ramp 节奏继续加减，起点与首次触发在此登记。
-            match action {
-                Action::BrightnessUp => {
-                    self.bright_up_at = Some(now);
-                    self.bright_up_ramp = None;
-                }
-                Action::BrightnessDown => {
-                    self.bright_down_at = Some(now);
-                    self.bright_down_ramp = None;
-                }
-                _ => {}
+        if self.select_passthrough && b == Btn::Select {
+            if self.select_passthrough_down {
+                return Vec::new();
             }
-            return vec![action];
+            self.select_passthrough_down = true;
+            return vec![Action::GbaDown(Btn::Select)];
+        }
+        if !self.select_passthrough {
+            if let (true, Some((bit, action))) = (self.chording(now), chord(b)) {
+                self.mark_chorded();
+                self.chord_held |= bit;
+                // 亮度键按住不放时按 ramp 节奏继续加减，起点与首次触发在此登记。
+                match action {
+                    Action::BrightnessUp => {
+                        self.bright_up_at = Some(now);
+                        self.bright_up_ramp = None;
+                    }
+                    Action::BrightnessDown => {
+                        self.bright_down_at = Some(now);
+                        self.bright_down_ramp = None;
+                    }
+                    _ => {}
+                }
+                return vec![action];
+            }
         }
         match b {
             Btn::Select => self.select_down(now),
@@ -224,6 +260,13 @@ impl Gestures {
     }
 
     fn up(&mut self, b: Btn, now: Millis) -> Vec<Action> {
+        if self.select_passthrough && b == Btn::Select {
+            if !self.select_passthrough_down {
+                return Vec::new();
+            }
+            self.select_passthrough_down = false;
+            return vec![Action::GbaUp(Btn::Select)];
+        }
         if let Some((bit, action)) = chord(b) {
             if self.chord_held & bit != 0 {
                 self.chord_held &= !bit;

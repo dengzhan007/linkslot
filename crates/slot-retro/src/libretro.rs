@@ -562,6 +562,9 @@ pub struct LibretroCore {
     /// ONS style path-only loading: hand the core the path in `GameInfo.path`
     /// without slurping the file/archive into memory.
     path_only: bool,
+    /// A core whose `retro_serialize_size()` is 0 (ONS): report it once instead
+    /// of printing a line for every snapshot request.
+    no_state_warned: bool,
     _lib: Library,
 }
 
@@ -819,6 +822,7 @@ impl LibretroCore {
             six_button: false,
             four_player: false,
             path_only,
+            no_state_warned: false,
             _lib: lib,
         })
     }
@@ -1070,12 +1074,15 @@ impl RetroCore for LibretroCore {
             unsafe { (self.api.serialize_size)() }
         };
         if size == 0 {
-            eprintln!(
-                "slot: core: serialize_size=0 loaded={} rom={:?} geom={:?}",
-                self.loaded,
-                self.rom_path.is_some(),
-                self.host.video_geom
-            );
+            if !self.no_state_warned {
+                self.no_state_warned = true;
+                eprintln!(
+                    "slot: core: serialize_size=0 (no save state; reported once) loaded={} rom={:?} geom={:?}",
+                    self.loaded,
+                    self.rom_path.is_some(),
+                    self.host.video_geom
+                );
+            }
             return Err(CoreError::State("core reports no state".into()));
         }
         self.serialize_at(size)
