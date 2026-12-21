@@ -4122,6 +4122,64 @@ fn start_in_a_running_game_reaches_the_pad_and_says_nothing() {
 }
 
 #[test]
+fn the_shader_panel_takes_the_pad_but_lets_the_game_keep_running() {
+    let d = common::tmp_root_with_md_carts(&["Sonic", "Zzz"]);
+    let mut s = session_playing(d.path());
+
+    // 浮层打开前 START 正常进核心。
+    s.feed([RawEvent::Down(Btn::Start)], 100);
+    assert_ne!(pad(&s) & ButtonMask::START, 0);
+    s.feed([RawEvent::Up(Btn::Start)], 120);
+
+    // 默认快捷键 SELECT+A 现在只打开浮层，且不能把 A 漏进游戏。
+    s.feed([RawEvent::Down(Btn::Select)], 140);
+    s.feed([RawEvent::Down(Btn::A)], 160);
+    assert!(s.app().shader_panel_open(), "SELECT+A did not open the panel");
+    assert_eq!(pad(&s), 0, "opening the panel leaked a button into the core");
+    s.feed([RawEvent::Up(Btn::A), RawEvent::Up(Btn::Select)], 180);
+
+    // 游戏核心继续跑：浮层打开期间帧计数仍在前进。
+    let before = s.emu().expect("no core").published_count();
+    for _ in 0..40 {
+        s.update(1.0 / 60.0);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        s.emu().expect("no core").published_count() > before,
+        "the core stopped while the shader panel was open"
+    );
+    assert!(
+        matches!(s.app().phase(), Phase::Playing { .. }),
+        "the panel must not turn into a blocking menu"
+    );
+
+    // 面板里的方向键/A 也只归面板：Down 选到第二行，Right 把帧混合切到 Mix。
+    s.feed([RawEvent::Down(Btn::Down)], 200);
+    s.feed([RawEvent::Up(Btn::Down)], 220);
+    assert_eq!(s.app().shader_panel_selected(), Some(1));
+    s.feed([RawEvent::Down(Btn::Right)], 240);
+    s.feed([RawEvent::Up(Btn::Right)], 260);
+    assert_eq!(pad(&s), 0, "panel navigation leaked into the core");
+    assert_eq!(
+        slot_store::read_slot_state(d.path()).blending_gb,
+        slot_store::Blending::Mix
+    );
+
+    // A 关掉浮层后，后续按键照常回到游戏。
+    s.feed([RawEvent::Down(Btn::A)], 280);
+    s.feed([RawEvent::Up(Btn::A)], 300);
+    assert!(!s.app().shader_panel_open());
+    assert_eq!(pad(&s), 0, "the closing A press must not stay stuck");
+    s.feed([RawEvent::Down(Btn::Start)], 320);
+    assert_ne!(
+        pad(&s) & ButtonMask::START,
+        0,
+        "the game did not get its pad back after closing the panel"
+    );
+    s.feed([RawEvent::Up(Btn::Start)], 340);
+}
+
+#[test]
 fn md_shoulders_reach_the_game_and_select_keeps_the_state_keys() {
     let d = common::tmp_root_with_md_carts(&["Sonic", "Zzz"]);
     let mut s = session_playing(d.path());
@@ -4711,71 +4769,79 @@ fn a_letter_jump_names_the_shelf_plate() {
 }
 
 #[test]
-fn the_shader_shortcut_steps_the_seated_carts_shader_both_ways_and_names_it() {
+fn the_shader_shortcut_opens_the_two_row_panel_and_edits_shader_and_blending() {
     let d = common::tmp_root_with_carts(&["Emerald", "Fusion"]);
     let (mut s, _motor) = common::session_with_platform(d.path());
     s.app_mut().apply(slot_input::Action::Insert);
-    use slot_store::Shader;
-    for (action, want, said) in [
-        (
-            slot_input::Action::ShaderNext,
-            Shader::Dot,
-            slot_ui::Toast::ShaderDot,
-        ),
-        (
-            slot_input::Action::ShaderNext,
-            Shader::Halftone,
-            slot_ui::Toast::ShaderHalftone,
-        ),
-        (
-            slot_input::Action::ShaderNext,
-            Shader::FourPass,
-            slot_ui::Toast::ShaderFourPass,
-        ),
-        (
-            slot_input::Action::ShaderNext,
-            Shader::Reflective,
-            slot_ui::Toast::ShaderReflective,
-        ),
-        (
-            slot_input::Action::ShaderPrev,
-            Shader::FourPass,
-            slot_ui::Toast::ShaderFourPass,
-        ),
-        (
-            slot_input::Action::ShaderPrev,
-            Shader::Halftone,
-            slot_ui::Toast::ShaderHalftone,
-        ),
-        (
-            slot_input::Action::ShaderPrev,
-            Shader::Dot,
-            slot_ui::Toast::ShaderDot,
-        ),
-        (
-            slot_input::Action::ShaderPrev,
-            Shader::Grid,
-            slot_ui::Toast::ShaderGrid,
-        ),
-        (
-            slot_input::Action::ShaderPrev,
-            Shader::Lcd3x,
-            slot_ui::Toast::ShaderLcd3x,
-        ),
-    ] {
-        s.app_mut().apply(action);
-        assert_eq!(
-            slot_store::read_slot_state(d.path()).shader_gba,
-            want,
-            "{action:?}"
-        );
-        assert_eq!(s.app().toast(), Some(said), "{action:?}");
-    }
+    use slot_store::{Blending, Shader};
+
+    // 旧快捷键不再直接轮换着色器，而是打开黑框浮层，停在第一行。
+    s.app_mut().apply(slot_input::Action::ShaderNext);
+    assert_eq!(s.app().screen_shader(), Shader::Grid, "opening must not cycle");
+    assert_eq!(s.app().shader_panel_selected(), Some(0));
+    assert_eq!(s.app().toast(), None, "the panel is its own feedback");
+    assert_eq!(
+        s.app().shader_panel_view(slot_ui::Language::ZhCn),
+        Some((0, "网格", "关闭"))
+    );
+
+    // 第一行：左右改着色器，立刻落盘；GB 桶不受 GBA 影响。
+    s.app_mut().apply(Action::GbaDown(Btn::Right));
+    assert_eq!(slot_store::read_slot_state(d.path()).shader_gba, Shader::Dot);
+    assert_eq!(
+        s.app().shader_panel_view(slot_ui::Language::ZhCn),
+        Some((0, "点阵", "关闭"))
+    );
+    s.app_mut().apply(Action::GbaDown(Btn::Left));
+    assert_eq!(slot_store::read_slot_state(d.path()).shader_gba, Shader::Grid);
     assert_eq!(
         slot_store::read_slot_state(d.path()).shader_gb,
         Shader::Simpletex,
         "a GBA cart moved the GB shader"
     );
+
+    // 第二行：左右改帧混合，着色器不能被顺带改掉。
+    s.app_mut().apply(Action::GbaDown(Btn::Down));
+    assert_eq!(s.app().shader_panel_selected(), Some(1));
+    s.app_mut().apply(Action::GbaDown(Btn::Right));
+    assert_eq!(
+        slot_store::read_slot_state(d.path()).blending_gba,
+        Blending::Mix
+    );
+    s.app_mut().apply(Action::GbaDown(Btn::Right));
+    let state = slot_store::read_slot_state(d.path());
+    assert_eq!(state.blending_gba, Blending::Ghosting);
+    assert_eq!(state.blending_gb, Blending::Off);
+    assert_eq!(state.shader_gba, Shader::Grid);
+    assert_eq!(
+        s.app().shader_panel_view(slot_ui::Language::ZhCn),
+        Some((1, "网格", "液晶拖影"))
+    );
+    assert_eq!(
+        s.app().blending_lcd(),
+        slot_gfx::Lcd::Gba,
+        "GBA uses the GBA response curve"
+    );
+
+    // A 只负责关面板；选项保留。
+    s.app_mut().apply(Action::GbaDown(Btn::A));
+    assert!(!s.app().shader_panel_open());
+    assert_eq!(
+        s.app().shader_panel_view(slot_ui::Language::ZhCn),
+        None,
+        "closed panel has no view"
+    );
+
+    // 备用快捷键同样打开面板；面板开着时再按快捷键直接切着色器。
+    s.app_mut().apply(slot_input::Action::ShaderPrev);
+    assert_eq!(s.app().shader_panel_selected(), Some(0));
+    s.app_mut().apply(slot_input::Action::ShaderPrev);
+    assert_eq!(
+        slot_store::read_slot_state(d.path()).shader_gba,
+        Shader::Lcd3x
+    );
+    s.app_mut().apply(Action::GbaDown(Btn::B));
+    assert!(!s.app().shader_panel_open());
 }
 
 #[test]

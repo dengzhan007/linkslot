@@ -11,9 +11,9 @@ use slot_power::{Battery, Charge, LedState, LidPolicy, Power, RepairResult};
 use slot_retro::{LinkChannel, NETPACKET_RELIABLE};
 use slot_store::{
     format_stamp, read_slot_state, scan_cached, scan_fast_resume, write_slot_state, Binding,
-    CarouselAction, CarouselKeys, Cart, CartModel, ControllerId, ControllerRegistry, Controls,
-    Core, Device, FolderCatalog, GbPalette, GameButton, Modifier, Platform, PlayerSlot, Recent,
-    ResumeKind, Shader, Shortcut, ShortcutKeys, SlotState, StateEntry, StateRing, Theme,
+    Blending, CarouselAction, CarouselKeys, Cart, CartModel, ControllerId, ControllerRegistry,
+    Controls, Core, Device, FolderCatalog, GbPalette, GameButton, Modifier, Platform, PlayerSlot,
+    Recent, ResumeKind, Shader, Shortcut, ShortcutKeys, SlotState, StateEntry, StateRing, Theme,
     ThemePreset, BLUE_LIGHT_MAX, BRIGHTNESS_MAX, FF_SPEEDS, RING_MAX, VOLUME_MAX,
 };
 pub use slot_ui::service_panel::{
@@ -2518,6 +2518,8 @@ pub struct App {
     /// 这局结束（重新插卡 / 换游戏时在 `Inserting → Playing` 里清掉）。
     cheats_used: bool,
     phase: Phase,
+    /// 游戏内「着色器 / 帧混合」黑框浮层当前选中的行；`None` 表示关闭。
+    shader_panel: Option<usize>,
     pub wifi_ui: Option<WifiUi>,
     pub bt_ui: Option<BtUi>,
     /// Address of the Bluetooth device whose Forget job is in flight; on
@@ -3793,6 +3795,7 @@ impl App {
             cheat_rows: Vec::new(), cheat_key: String::new(), cheat_pending: None,
             cheats_used: false,
             phase: Phase::Shelf,
+            shader_panel: None,
             wifi_ui: None,
             bt_ui: None,
             bt_forget_pending: None,
@@ -9572,6 +9575,9 @@ impl App {
     }
 
     pub fn takes_from_the_game(&self, action: Action) -> bool {
+        if self.shader_panel_open() {
+            return true;
+        }
         match action {
             Action::GbaDown(btn) | Action::GbaUp(btn) => self.taken_buttons().contains(&btn),
             _ => false,
@@ -11369,6 +11375,45 @@ impl App {
             Platform::Arcade | Platform::Neogeo => self.state.shader_gb,
             Platform::Ons => self.state.shader_gb,
         }
+    }
+
+    /// 当前机种的帧混合档位（与着色器一样按 GBA / GB 两桶存）。
+    pub fn blending(&self) -> Blending {
+        match self.platform {
+            Platform::Gba => self.state.blending_gba,
+            _ => self.state.blending_gb,
+        }
+    }
+
+    /// 帧混合按哪块液晶的响应曲线走：GB = DMG，GBC = GBC，其余（含 GBA）
+    /// 用 GBA 的快速液晶参数。
+    pub fn blending_lcd(&self) -> slot_gfx::Lcd {
+        match self.platform {
+            Platform::Gb => slot_gfx::Lcd::Dmg,
+            Platform::Gbc => slot_gfx::Lcd::Gbc,
+            _ => slot_gfx::Lcd::Gba,
+        }
+    }
+
+    /// 游戏内黑框浮层是否打开（仅插卡/运行阶段有效）。
+    pub fn shader_panel_open(&self) -> bool {
+        self.shader_panel.is_some()
+            && matches!(self.phase, Phase::Inserting { .. } | Phase::Playing { .. })
+    }
+
+    /// 浮层当前选中的行：0 = 着色器，1 = 帧混合。
+    pub fn shader_panel_selected(&self) -> Option<usize> {
+        self.shader_panel_open().then(|| self.shader_panel.unwrap_or(0).min(1))
+    }
+
+    /// 浮层要显示的两项当前值（已本地化）：(选中行, 着色器, 帧混合)。
+    pub fn shader_panel_view(&self, lang: Language) -> Option<(usize, &'static str, &'static str)> {
+        let selected = self.shader_panel_selected()?;
+        Some((
+            selected,
+            shader_value(self.screen_shader()).text(lang),
+            blending_text(self.blending(), lang),
+        ))
     }
 
     pub fn dpad_guard(&self) -> slot_store::DpadGuardMode {
@@ -14981,6 +15026,10 @@ impl App {
         if self.utility.is_some() {
             return self.utility_input(action);
         }
+        if self.shader_panel_open() && !Self::shader_panel_passes(action) {
+            self.shader_panel_input(action);
+            return;
+        }
         if self.adjust(action) {
             return;
         }
@@ -15118,6 +15167,7 @@ impl App {
     }
 
     fn open_quick_menu(&mut self) {
+        self.shader_panel = None;
         self.phase = Phase::QuickMenu {
             row: QuickRow::MAIN[0],
         };
@@ -20028,35 +20078,105 @@ impl App {
         self.apply(action);
     }
 
-    fn step_shader(&mut self, right: bool) {
+    fn shader_choices(&self) -> &'static [Shader] {
+        match self.platform {
+            Platform::Gba => &Shader::GBA[..],
+            // FC / GB / GBC / SFC / MD / 街机 / NeoGeo / ONS 共用 GB 预设桶。
+            _ => &Shader::GB[..],
+        }
+    }
+
+    fn shader_mut(&mut self) -> &mut Shader {
+        match self.platform {
+            Platform::Gba => &mut self.state.shader_gba,
+            _ => &mut self.state.shader_gb,
+        }
+    }
+
+    fn blending_mut(&mut self) -> &mut Blending {
+        match self.platform {
+            Platform::Gba => &mut self.state.blending_gba,
+            _ => &mut self.state.blending_gb,
+        }
+    }
+
+    /// 原「循环切换着色器」快捷键的新行为：在游戏画面上打开两行黑框浮层。
+    fn open_shader_panel(&mut self) {
         if !matches!(self.phase, Phase::Inserting { .. } | Phase::Playing { .. }) {
             return;
         }
-        let (shader, choices) = match self.platform {
-            Platform::Gba => (&mut self.state.shader_gba, &Shader::GBA[..]),
-            // FC rides the Game Boy bucket — see `screen_shader` for why.
-            Platform::Gb | Platform::Gbc | Platform::Fc | Platform::Sfc | Platform::Md => {
-                (&mut self.state.shader_gb, &Shader::GB[..])
+        self.shader_panel = Some(0);
+    }
+
+    fn close_shader_panel(&mut self) {
+        self.shader_panel = None;
+        // 浮层开着时 MENU 可能已被 track_hold_exit 记成短按/长按，关面板时一起清掉，
+        // 免得下一次 KeyUp 又弹出整屏工具菜单或退出游戏。
+        self.hold_exit = None;
+        self.pending_game_menu = false;
+        self.exit_hold_committed = false;
+    }
+
+    fn adjust_shader_row(&mut self, row: usize, right: bool) {
+        let changed = if row == 0 {
+            let choices = self.shader_choices();
+            let next = self.shader_mut().step(choices, right);
+            let slot = self.shader_mut();
+            if *slot == next {
+                false
+            } else {
+                *slot = next;
+                true
             }
-            // 同上：街机 / NeoGeo 暂时共用 Game Boy 的预设桶。
-            Platform::Arcade | Platform::Neogeo => {
-                (&mut self.state.shader_gb, &Shader::GB[..])
+        } else {
+            let next = self.blending().step(right);
+            if self.blending() == next {
+                false
+            } else {
+                *self.blending_mut() = next;
+                true
             }
-            Platform::Ons => (&mut self.state.shader_gb, &Shader::GB[..]),
         };
-        *shader = shader.step(choices, right);
-        let said = match *shader {
-            Shader::Off => Toast::ShaderOff,
-            Shader::Lcd3x => Toast::ShaderLcd3x,
-            Shader::Grid => Toast::ShaderGrid,
-            Shader::Dot => Toast::ShaderDot,
-            Shader::Halftone => Toast::ShaderHalftone,
-            Shader::Simpletex => Toast::ShaderSimpletex,
-            Shader::FourPass => Toast::ShaderFourPass,
-            Shader::Reflective => Toast::ShaderReflective,
+        if changed {
+            self.persist();
+        }
+    }
+
+    fn shader_panel_input(&mut self, action: Action) {
+        let Some(selected) = self.shader_panel_selected() else {
+            return;
         };
-        self.persist();
-        self.hud.toast(said, self.now());
+        match action {
+            Action::GbaDown(Btn::Up) => self.shader_panel = Some(selected.saturating_sub(1)),
+            Action::GbaDown(Btn::Down) => self.shader_panel = Some((selected + 1).min(1)),
+            Action::GbaDown(Btn::Left) => self.adjust_shader_row(selected, false),
+            Action::GbaDown(Btn::Right) => self.adjust_shader_row(selected, true),
+            Action::GbaDown(Btn::A) | Action::GbaDown(Btn::B)
+            | Action::QuickMenu | Action::Eject => self.close_shader_panel(),
+            // 浮层开着时再按快捷键，直接切当前项，不用先关再开。
+            Action::ShaderNext => self.adjust_shader_row(selected, true),
+            Action::ShaderPrev => self.adjust_shader_row(selected, false),
+            _ => {}
+        }
+    }
+
+    /// 浮层打开时这些系统动作仍然放行（音量/亮度/合盖/电源），其余输入全归浮层。
+    fn shader_panel_passes(action: Action) -> bool {
+        matches!(
+            action,
+            Action::VolumeUp
+                | Action::VolumeDown
+                | Action::MuteToggle
+                | Action::BrightnessUp
+                | Action::BrightnessDown
+                | Action::BlueLightUp
+                | Action::BlueLightDown
+                | Action::LidClose
+                | Action::LidOpen
+                | Action::PowerPress
+                | Action::PowerHold
+                | Action::PowerTap
+        )
     }
 
     fn adjust(&mut self, action: Action) -> bool {
@@ -20065,7 +20185,7 @@ impl App {
             return true;
         }
         if let Action::ShaderNext | Action::ShaderPrev = action {
-            self.step_shader(action == Action::ShaderNext);
+            self.open_shader_panel();
             return true;
         }
         if let Action::PaletteNext | Action::PalettePrev = action {
@@ -35363,6 +35483,14 @@ fn shader_value(shader: Shader) -> QuickValue {    match shader {
         Shader::Simpletex => QuickValue::Simpletex,
         Shader::FourPass => QuickValue::FourPass,
         Shader::Reflective => QuickValue::Reflective,
+    }
+}
+
+fn blending_text(blend: Blending, lang: Language) -> &'static str {
+    match blend {
+        Blending::Off => slot_i18n::t(lang, "device.quick.value.off"),
+        Blending::Mix => slot_i18n::t(lang, "device.quick.value.blending_mix"),
+        Blending::Ghosting => slot_i18n::t(lang, "device.quick.value.blending_ghosting"),
     }
 }
 

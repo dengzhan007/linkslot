@@ -78,7 +78,7 @@ pub use scan::{
     OnsGameState, StoreError,
 };
 pub use slot_state::{
-    BgmPlayMode, DpadGuardMode,
+    BgmPlayMode, Blending, DpadGuardMode,
     read_slot_state, write_slot_state, ButtonLayout, Recent, ResumeKind, Shader, SlotState,
     BGM_VOLUME_MAX, BLUE_LIGHT_MAX, BRIGHTNESS_MAX, BRIGHTNESS_MIN, FF_SPEEDS,
     FF_SPEED_DEFAULT, RECENTS_MAX, UTC_OFFSET_MAX, UTC_OFFSET_MIN, VOLUME_MAX,

@@ -998,6 +998,11 @@ impl Session {
     }
 
     fn sync_pad(&mut self) {
+        // 黑框浮层打开时游戏照常跑（能看到着色器/帧混合的实时效果），但按键全给浮层，
+        // 不能让方向键或 A/B 漏进核心。
+        if self.app.shader_panel_open() {
+            self.pad.clear();
+        }
         for btn in self.app.taken_buttons() {
             self.pad.apply(Action::GbaUp(*btn));
         }
@@ -1101,7 +1106,7 @@ impl Session {
             Action::FfStop => self.fast = false,
             _ => {}
         }
-        let menu = self.overlaid();
+        let menu = self.overlaid() || self.app.shader_panel_open();
         let select_held = self.p1_select_held();
         self.bridge_link(|app| {
             // The gesture layer may emit a synthetic SELECT-up when it turns
@@ -1120,9 +1125,9 @@ impl Session {
                 emu.set_volume(self.app.output_volume());
             }
         }
-        if menu || self.overlaid() {
+        if menu || self.overlaid() || self.app.shader_panel_open() {
             self.pad.clear();
-        self.dpad_guard.reset();
+            self.dpad_guard.reset();
         } else if self.app.takes_from_the_game(action) {
             if let Action::GbaDown(btn) | Action::GbaUp(btn) = action {
                 self.pad.apply_for(Action::GbaUp(btn), self.pad_layout());

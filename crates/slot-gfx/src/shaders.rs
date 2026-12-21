@@ -175,6 +175,27 @@ void main() {
 }
 "#;
 
+/// 帧混合：把当前帧 `u_tex` 与上一帧 `u_prev` 按液晶响应系数混合。
+///
+/// 移植自 Slot-Lite 的 `slot-gfx/src/ghost.rs` / `GHOST_FRAG`（`u_keep = [上升, 下降]`）。
+/// 每个通道分开比较：`now >= was` 用上升 keep，否则用下降 keep；两帧几乎相同
+/// （≤1.5/255）时直接显示新帧，避免静止画面永远被旧帧拖住。
+pub const GHOST_FRAG: &str = r#"
+precision mediump float;
+uniform sampler2D u_tex;
+uniform sampler2D u_prev;
+uniform vec2 u_keep;
+varying vec2 v_uv;
+void main() {
+    vec3 now = texture2D(u_tex, v_uv).rgb;
+    vec3 was = texture2D(u_prev, v_uv).rgb;
+    vec3 keep = mix(vec3(u_keep.y), vec3(u_keep.x), step(was, now));
+    vec3 c = mix(now, was, keep);
+    c = mix(c, now, step(abs(now - was), vec3(1.5 / 255.0)));
+    FRAG_COLOR = vec4(c, 1.0);
+}
+"#;
+
 /// 屏幕反射（漏光）的 3×3 盒式模糊：把当前游戏帧按源纹素九宫格取平均，写入与源帧
 /// 同分辨率的 `blur` 目标。展平成九次采样，避免部分 GLES 1.00 驱动拒绝片段着色器里的
 /// 动态循环。

@@ -152,6 +152,40 @@ impl BgmPlayMode {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Blending {
+    #[default]
+    Off,
+    Mix,
+    Ghosting,
+}
+
+impl Blending {
+    pub fn name(self) -> &'static str {
+        match self {
+            Blending::Off => "off",
+            Blending::Mix => "mix",
+            Blending::Ghosting => "ghosting",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        [Blending::Off, Blending::Mix, Blending::Ghosting]
+            .into_iter()
+            .find(|m| m.name() == name)
+    }
+
+    pub fn step(self, right: bool) -> Self {
+        let all = [Blending::Off, Blending::Mix, Blending::Ghosting];
+        let at = all.iter().position(|&m| m == self).unwrap_or(0);
+        all[if right {
+            (at + 1) % all.len()
+        } else {
+            (at + all.len() - 1) % all.len()
+        }]
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct SlotState {
     pub show_rom_title: bool,
@@ -181,6 +215,9 @@ pub struct SlotState {
     pub colour_correction: bool,
     pub shader_gba: Shader,
     pub shader_gb: Shader,
+    /// 帧混合：GBA 单独一档，其余共用 GB 一档（与着色器分桶一致）。
+    pub blending_gba: Blending,
+    pub blending_gb: Blending,
     /// Per-platform "load resume.state on insert" switches.
     ///
     /// Presence means "the player set this machine explicitly"; absence means
@@ -515,6 +552,8 @@ impl Default for SlotState {
             colour_correction: false,
             shader_gba: Shader::Grid,
             shader_gb: Shader::Simpletex,
+            blending_gba: Blending::Off,
+            blending_gb: Blending::Off,
             resume_load: BTreeMap::new(),
             resume_save: BTreeMap::new(),
             resume_load_default: true,
@@ -658,6 +697,11 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
         turbo_csv(&s.turbo_platform)
     ));
     text.push_str(&format!("show_recents={}\n", s.show_recents as u8));
+    text.push_str(&format!(
+        "blending_gba={}\nblending_gb={}\n",
+        s.blending_gba.name(),
+        s.blending_gb.name()
+    ));
     text.push_str(&format!("power_hold_off={}\n", s.power_hold_off as u8));
     text.push_str(&format!("gba_bios_intro={}\n", s.gba_bios_intro as u8));
     text.push_str(&format!("dpad_guard={}\n", s.dpad_guard.as_str()));
@@ -739,6 +783,8 @@ fn parse(text: &str) -> Option<SlotState> {
     let mut colour_correction = None;
     let mut shader_gba = None;
     let mut shader_gb = None;
+    let mut blending_gba = None;
+    let mut blending_gb = None;
     let mut resume_load: BTreeMap<MachineId, bool> = BTreeMap::new();
     let mut resume_save: BTreeMap<MachineId, bool> = BTreeMap::new();
     let mut perf_platform: BTreeMap<MachineId, CpuPerformanceMode> = BTreeMap::new();
@@ -843,6 +889,8 @@ fn parse(text: &str) -> Option<SlotState> {
             "ff_sound" => ff_sound = flag(value),
             "colour_correction" => colour_correction = flag(value),
             "shader_gba" => shader_gba = Shader::parse(value).filter(|s| Shader::GBA.contains(s)),
+            "blending_gba" => blending_gba = Blending::parse(value),
+            "blending_gb" => blending_gb = Blending::parse(value),
             "resume_load_default" => resume_load_default = flag(value),
             "resume_save_default" => resume_save_default = flag(value),
             // Older state files wrote one global `turbo_enabled`.  It is folded
@@ -977,6 +1025,8 @@ fn parse(text: &str) -> Option<SlotState> {
         colour_correction: colour_correction.unwrap_or(fallback.colour_correction),
         shader_gba: shader_gba.unwrap_or(fallback.shader_gba),
         shader_gb: shader_gb.unwrap_or(fallback.shader_gb),
+        blending_gba: blending_gba.unwrap_or(fallback.blending_gba),
+        blending_gb: blending_gb.unwrap_or(fallback.blending_gb),
         resume_load: migrate(resume_load),
         resume_save: migrate(resume_save),
         resume_load_default: default_load,
