@@ -533,6 +533,30 @@ impl Compositor {
         self.turn = Some(turn);
     }
 
+    /// Draw translucent layers onto the default framebuffer on top of the
+    /// frame just presented by [`end_frame`], in the same logical canvas
+    /// coordinates as [`draw_list`].  Host TV mode uses this for the optional
+    /// FPS badge so it never enters the compositor FBO (and therefore never
+    /// contaminates screenshots or the exit-transition snapshot).
+    pub fn draw_overlay(&mut self, window: (u32, u32), items: &[Draw]) {
+        if items.is_empty() {
+            return;
+        }
+        let (x, y, w, h) = if self.fill_window {
+            fill_rect(self.canvas, window, self.shake)
+        } else {
+            blit_rect(self.canvas, window, self.shake)
+        };
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        unsafe {
+            gl::BindFramebuffer(gl::FRAMEBUFFER, 0);
+            gl::Viewport(x, y, w, h);
+        }
+        self.sprites.draw(items, &self.quad);
+    }
+
     fn output(&mut self, window: (u32, u32), target: gl::types::GLuint) {
         // 原生画布：1:1 全屏，抬屏/断屏这些"4:3 遮罩"特效一律不参与。
         let native = self.canvas.is_native(window);

@@ -571,6 +571,7 @@
       <button class="chip active" type="button" role="tab" aria-selected="true" data-settings-tab="general" aria-controls="settingsGeneral" data-i18n="web.settings.tabGeneral">通用</button>
       <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="sound" aria-controls="settingsSound" data-i18n="web.settings.tabSound">声音设置</button>
       <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="backdrops" aria-controls="settingsBackdrops" data-i18n="web.settings.tabBackdrops">游戏平台设置</button>
+      <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="host" aria-controls="settingsHost" data-i18n="web.settings.tabHost">主机模式</button>
       <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="network" aria-controls="settingsNetwork" data-i18n="web.nav.network">网络</button>
       <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="maintenance" aria-controls="settingsMaintenance" data-i18n="web.settings.tabMaintenance">维护</button>
       <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="about" aria-controls="settingsAbout" data-i18n="web.nav.about">关于</button>
@@ -1104,6 +1105,32 @@
           <p id="webFcSettingsStatus" class="hint" role="status"></p>
         </form>
       </section>
+      </div>
+    </div>
+
+    <div id="settingsHost" data-settings-panel="host" role="tabpanel" hidden>
+      <div class="grid cols-2">
+        <section class="card settings-wide">
+          <h2 data-i18n="web.settings.hostTitle">主机模式设置</h2>
+          <p class="hint" data-i18n="web.settings.hostHint">
+            这里的选项只影响电视主机模式（linkSlot --host），不会改变掌机模式。
+          </p>
+          <form id="webHostSettingsForm">
+            <div class="field">
+              <label class="check">
+                <input id="webHostShowFps" type="checkbox">
+                <span data-i18n="web.settings.hostShowFpsLabel">显示主机模式 FPS</span>
+              </label>
+              <p class="hint" data-i18n="web.settings.hostShowFpsHint">
+                在主机模式游戏画面右上角显示模拟器实际帧率，默认关闭。仅在游戏运行时显示；关闭时不创建纹理、不采样，几乎没有额外开销。保存后下次进入主机模式生效。
+              </p>
+            </div>
+            <div class="actions">
+              <button class="btn primary" type="submit" id="saveWebHostSettings" data-i18n="web.common.save">保存设置</button>
+            </div>
+            <p id="webHostSettingsStatus" class="hint" role="status"></p>
+          </form>
+        </section>
       </div>
     </div>
 

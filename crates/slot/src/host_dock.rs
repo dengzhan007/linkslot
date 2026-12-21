@@ -24,6 +24,7 @@ use std::sync::mpsc::{sync_channel, Receiver, TryRecvError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use slot::frontend::Frontend;
+use slot::host_fps::HostFpsMeter;
 use slot::intro_video;
 use slot::input::DeviceInput;
 use slot_gfx::{canvas_size, Canvas, Class, Compositor, Draw, FbdevSurface, Surface, TexId};
@@ -1883,9 +1884,128 @@ impl Pacer {
     }
 }
 
+/// Optional host-mode FPS badge, drawn after the frontend frame on the default
+/// framebuffer so it stays out of the compositor FBO, screenshots, and the
+/// exit-transition snapshot.
+struct HostFpsOverlay {
+    show: bool,
+    visible: bool,
+    shown: Option<String>,
+    meter: HostFpsMeter,
+    pill_tex: Option<TexId>,
+    pill_size: (u32, u32),
+    text_tex: Option<TexId>,
+    text_size: (u32, u32),
+}
+
+impl HostFpsOverlay {
+    fn new(show: bool) -> Self {
+        HostFpsOverlay {
+            show,
+            visible: false,
+            shown: None,
+            meter: HostFpsMeter::default(),
+            pill_tex: None,
+            pill_size: (0, 0),
+            text_tex: None,
+            text_size: (0, 0),
+        }
+    }
+
+    /// Hide the badge and forget the frame-rate baseline (pause, quick menu,
+    /// new launch).  The cached textures stay wrapped in the compositor for the
+    /// next measurement instead of being recreated every time a game pauses.
+    fn reset(&mut self) {
+        self.meter.reset();
+        self.visible = false;
+        self.shown = None;
+    }
+
+    fn update(&mut self, compositor: &mut Compositor, now: Instant, published: u64, playing: bool) {
+        if !self.show {
+            return;
+        }
+        if !playing {
+            self.reset();
+            return;
+        }
+        let Some(fps) = self.meter.sample(now, published) else {
+            return;
+        };
+        let text = slot::host_fps::label(fps);
+        if self.shown.as_deref() == Some(text.as_str()) {
+            self.visible = true;
+            return;
+        }
+        self.set_text(compositor, &text);
+    }
+
+    fn set_text(&mut self, compositor: &mut Compositor, text: &str) {
+        let ink = slot_ui::sync_overlay::line_face_coloured(text, 140.0, 15.0, [242, 247, 252]);
+        if ink.w == 0 || ink.h == 0 {
+            self.visible = false;
+            self.shown = None;
+            return;
+        }
+        let w = ink.w + 22;
+        let h = 28;
+        let pill =
+            slot_ui::switch_style::rounded_face(w, h, 10.0, [8, 12, 18, 190], Some([255, 255, 255, 36]));
+        match self.pill_tex {
+            Some(id) => compositor.update_texture(id, pill.w, pill.h, &pill.rgba),
+            None => {
+                self.pill_tex = Some(compositor.create_texture(pill.w, pill.h, &pill.rgba));
+            }
+        }
+        self.pill_size = (pill.w, pill.h);
+        match self.text_tex {
+            Some(id) => compositor.update_texture(id, ink.w, ink.h, &ink.rgba),
+            None => {
+                self.text_tex = Some(compositor.create_texture(ink.w, ink.h, &ink.rgba));
+            }
+        }
+        self.text_size = (ink.w, ink.h);
+        self.shown = Some(text.to_string());
+        self.visible = true;
+    }
+
+    fn draw(&self, compositor: &mut Compositor, window: (u32, u32)) {
+        if !self.show || !self.visible {
+            return;
+        }
+        let (Some(pill), Some(text)) = (self.pill_tex, self.text_tex) else {
+            return;
+        };
+        let (pw, ph) = (self.pill_size.0 as f32, self.pill_size.1 as f32);
+        let (tw, th) = (self.text_size.0 as f32, self.text_size.1 as f32);
+        let x = slot_ui::out_w() as f32 - pw - 12.0;
+        let y = 12.0;
+        let draws = [
+            Draw::Tex {
+                x,
+                y,
+                w: pw,
+                h: ph,
+                tex: pill,
+                alpha: 1.0,
+            },
+            Draw::Tex {
+                x: x + (pw - tw) / 2.0,
+                y: y + (ph - th) / 2.0,
+                w: tw,
+                h: th,
+                tex: text,
+                alpha: 1.0,
+            },
+        ];
+        compositor.draw_overlay(window, &draws);
+    }
+}
+
 struct GameState {
     frontend: Frontend,
     compositor: Compositor,
+    fps_overlay: HostFpsOverlay,
     started: bool,
     began: Instant,
     pacer: Pacer,
@@ -2084,7 +2204,7 @@ fn sync_game_cpu(frontend: &mut Frontend, last: &mut Option<slot_store::CpuPerfo
     );
 }
 
-fn boot_game(root: &Path, surface: &FbdevSurface) -> Result<GameState, String> {
+fn boot_game(root: &Path, surface: &FbdevSurface, show_fps: bool) -> Result<GameState, String> {
     // Route linkSlot's audio sink to the H700 HDMI card and draw its UI in the
     // normal 720x480 wide canvas, stretched to fill the 1280x720 TV window.
     std::env::set_var(slot::audio::HDMI_ENV, "1");
@@ -2106,6 +2226,7 @@ fn boot_game(root: &Path, surface: &FbdevSurface) -> Result<GameState, String> {
     Ok(GameState {
         frontend,
         compositor,
+        fps_overlay: HostFpsOverlay::new(show_fps),
         started: false,
         began: Instant::now(),
         pacer: Pacer::new(),
@@ -2964,6 +3085,10 @@ fn run_host_loop(
     resume: Option<(HostPlatform, String)>,
 ) -> LoopExit {
     let window = surface.window_size();
+    let host_show_fps = slot::host_settings::show_fps(root);
+    if host_show_fps {
+        eprintln!("slot: host: FPS overlay enabled");
+    }
     let mut presenter = match HostPresenter::new(surface) {
         Ok(presenter) => presenter,
         Err(err) => {
@@ -3199,7 +3324,7 @@ let mut mode = if opts.ui == "testcard" {
                         // linkSlot's deferred HDMI sink opens the ALSA device.
                         cart_sfx = None;
                         std::thread::sleep(Duration::from_millis(80));
-                        match boot_game(root, surface) {
+                        match boot_game(root, surface, host_show_fps) {
                             Ok(state) => game = Some(state),
                             Err(err) => {
                                 eprintln!("slot: host: cannot boot game frontend: {err}");
@@ -3237,6 +3362,7 @@ let mut mode = if opts.ui == "testcard" {
                         }
                         game_cpu_mode = None;
                         if accept_host_action(&mut g.frontend, request) {
+                            g.fps_overlay.reset();
                             if let Some(assets) = assets {
                                 let game_size = canvas_size(Canvas::WIDE, window);
                                 g.tex = Some(TransitionTex::upload(
@@ -3279,7 +3405,7 @@ let mut mode = if opts.ui == "testcard" {
                     if game.is_none() {
                         cart_sfx = None;
                         std::thread::sleep(Duration::from_millis(80));
-                        match boot_game(root, surface) {
+                        match boot_game(root, surface, host_show_fps) {
                             Ok(state) => game = Some(state),
                             Err(err) => eprintln!("slot: host: cannot boot settings frontend: {err}"),
                         }
@@ -4001,10 +4127,17 @@ let mut mode = if opts.ui == "testcard" {
                             g.frontend.repair();
                         }
                         let _ = g.frontend.step_emulator(g.pacer.period, STEP_TIMEOUT);
+                        g.fps_overlay.update(
+                            &mut g.compositor,
+                            Instant::now(),
+                            g.frontend.frame_counters().0,
+                            still_playing,
+                        );
                         // In-game menus (including the M game menu) use the same
                         // handheld renderer as device mode; no host-side redraw or
                         // extra menu textures are allocated while a game runs.
                         g.frontend.render(&mut g.compositor, window);
+                        g.fps_overlay.draw(&mut g.compositor, window);
                         let swap_started = Instant::now();
                         if let Err(err) = surface.swap() {
                             eprintln!("slot: host game: swap failed: {err}");

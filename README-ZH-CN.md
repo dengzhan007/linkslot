@@ -347,6 +347,7 @@ H700 系列有三种**画幅**，前端按面板的宽高比**自动选画幅**�
 | `cart_shell.txt` | 卡带外壳样式覆盖 |
 | `wifi_saved.toml` | 已保存 WiFi 列表 |
 | `web.toml` | Web 单文件上传上限（默认 512 MB，1–4096 MB） |
+| `host.toml` | TV 主机模式设置：游戏画面右上角显示 FPS 开关（默认关闭，Web「设置 → 主机模式」） |
 | `core-options.txt` | 核心选项：FC 的 fceumm「无精灵限制」（Web → 设置 → 通用 → 模拟器） |
 | `log_level.txt` | `error` / `warn` / `info` / `debug` |
 | `device_name.txt` | 联机显示名（最多 16 字节） |

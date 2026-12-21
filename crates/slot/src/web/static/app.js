@@ -17,7 +17,7 @@
   // Old bookmarks keep working after the menu merge: #achievements opens the
   // library's achievements view, #network and #about open a settings sub-tab.
   var TAB_ALIASES = { achievements: 'roms', network: 'settings', about: 'settings' };
-  var SETTINGS_TABS = ['general', 'sound', 'backdrops', 'network', 'maintenance', 'about'];
+  var SETTINGS_TABS = ['general', 'sound', 'backdrops', 'host', 'network', 'maintenance', 'about'];
   var ROM_BATCH = 40;
   var SAVE_BATCH = 10;
   var EXPORT_PLAN_KEY = 'linkslot.exportPlan.v1';
@@ -779,6 +779,8 @@
       loadBezel();
       // FC 的模拟器设置挂在这个页面上（平台子 tab 选 FC 时才显示），
       // 进来时顺带刷新，掌机上刚改过的值不会显示成旧的。
+      loadWebSettings();
+    } else if (wanted === 'host') {
       loadWebSettings();
     } else if (wanted === 'network') {
       loadNetworkStatus();
@@ -13790,6 +13792,7 @@
         if ($('webAutoWifi')) $('webAutoWifi').checked = !!data.auto_connect_on_boot;
         if ($('webWallpaperParallax')) $('webWallpaperParallax').checked = data.wallpaper_parallax !== false;
         if ($('webWallpaperVignette')) $('webWallpaperVignette').checked = data.wallpaper_vignette !== false;
+        if ($('webHostShowFps')) $('webHostShowFps').checked = !!data.host_show_fps;
         if ($('webFcSettingsStatus')) {
           $('webFcSettingsStatus').textContent = t('web.settings.fcCurrent', {
             state: t(data.fc_no_sprite_limit ? 'web.settings.fcOn' : 'web.settings.fcOff')
@@ -13906,6 +13909,33 @@
         if ($('webFcNoSpriteLimit')) $('webFcNoSpriteLimit').checked = savedOn;
         var state = t(savedOn ? 'web.settings.fcOn' : 'web.settings.fcOff');
         var text = t('web.settings.fcSaved', { state: state });
+        if (status) status.textContent = text;
+        toast(text, 'ok');
+      })
+      .catch(function (error) {
+        if (status) {
+          status.textContent = t('web.settings.save_failed', { message: error.message });
+        }
+        showError(error, t('web.settings.save_error'));
+      });
+  }
+
+  /// 主机模式设置的「显示 FPS」开关：写卡上的 host.toml，下次 `slot --host`
+  /// 启动主机模式时读取；掌机模式和 Web 预览不受影响。
+  function saveWebHostSettings() {
+    var status = $('webHostSettingsStatus');
+    if (!isWritable()) {
+      toast(t('web.settings.readonly'), 'warn');
+      return Promise.resolve();
+    }
+    var on = !!($('webHostShowFps') && $('webHostShowFps').checked);
+    if (status) status.textContent = t('web.settings.saving');
+    return apiWrite('/api/settings', { host_show_fps: on })
+      .then(function (data) {
+        var savedOn = !!(data && data.host_show_fps);
+        if ($('webHostShowFps')) $('webHostShowFps').checked = savedOn;
+        var state = t(savedOn ? 'web.settings.fcOn' : 'web.settings.fcOff');
+        var text = t('web.settings.hostShowFpsSaved', { state: state });
         if (status) status.textContent = text;
         toast(text, 'ok');
       })
@@ -14218,6 +14248,13 @@
       pictureForm.addEventListener('submit', function (event) {
         event.preventDefault();
         saveWebPicture();
+      });
+    }
+    var hostForm = $('webHostSettingsForm');
+    if (hostForm) {
+      hostForm.addEventListener('submit', function (event) {
+        event.preventDefault();
+        saveWebHostSettings();
       });
     }
     bindLedEvents();

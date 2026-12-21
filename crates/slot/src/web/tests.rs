@@ -2216,6 +2216,58 @@ fn the_fc_no_sprite_limit_switch_is_saved_for_the_device_launch() {
 }
 
 #[test]
+fn the_host_mode_fps_switch_defaults_off_and_is_saved_for_the_next_launch() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let value = body_json(&get(&shared, "/api/settings", ""));
+    assert_eq!(
+        value["host_show_fps"], false,
+        "host FPS overlay is off by default"
+    );
+
+    let saved = post(
+        &shared,
+        "/api/settings",
+        serde_json::json!({"host_show_fps": true}),
+        true,
+    );
+    assert_eq!(saved.status, 200, "{}", body_text(&saved));
+    assert_eq!(body_json(&saved)["host_show_fps"], true);
+    assert!(dir.path().join("linkSlot/Config/host.toml").is_file());
+    // `linkslot --host` reads this file when host mode starts.
+    assert!(crate::host_settings::show_fps(dir.path()));
+    assert_eq!(
+        body_json(&get(&shared, "/api/settings", ""))["host_show_fps"],
+        true
+    );
+
+    let bad = post(
+        &shared,
+        "/api/settings",
+        serde_json::json!({"host_show_fps": "on"}),
+        true,
+    );
+    assert_eq!(bad.status, 400);
+    assert!(
+        crate::host_settings::show_fps(dir.path()),
+        "rejected write changed the file"
+    );
+
+    let off = post(
+        &shared,
+        "/api/settings",
+        serde_json::json!({"host_show_fps": false}),
+        true,
+    );
+    assert_eq!(off.status, 200, "{}", body_text(&off));
+    assert!(!crate::host_settings::show_fps(dir.path()));
+    assert_eq!(
+        body_json(&get(&shared, "/api/settings", ""))["host_show_fps"],
+        false
+    );
+}
+
+#[test]
 fn the_console_picture_aspect_is_saved_for_the_next_launch() {
     let dir = rom_fixture();
     let shared = test_support::test_shared(dir.path().to_path_buf());
