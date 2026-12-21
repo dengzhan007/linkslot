@@ -1602,6 +1602,7 @@ fn status_json_shape() {
     // Cross-device playtime of the only unit that has playtime.json.
     assert_eq!(value["storage"]["playtime_seconds"], 10800);
     assert_eq!(value["writable"], true);
+    assert_eq!(value["collection_folders"], true);
 
     shared.writable.store(false, Ordering::Relaxed);
     let value = body_json(&get(&shared, "/api/status", ""));
@@ -6250,4 +6251,115 @@ fn bgm_settings_validate_and_queue_a_merged_live_request() {
     );
     assert_ne!(guarded.status, 200);
     assert!(shared.take_bgm_request().is_none());
+}
+
+fn collection_zip(platform: &str, entry: &str, bytes: &[u8]) -> Vec<u8> {
+    let manifest = serde_json::json!({
+        "format": "linkslot-collection",
+        "version": 2,
+        "platform": platform,
+        "created": 0,
+        "games": [entry],
+        "hashes": {},
+    });
+    let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
+    zip_bytes(&[
+        ("linkSlot-collection.json", manifest_bytes.as_slice()),
+        (entry, bytes),
+    ])
+}
+
+fn upload_collection_zip(shared: &Arc<Shared>, zip: &[u8]) {
+    let response = post(shared, "/api/collection/upload/start", serde_json::json!({}), true);
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    let response = put(shared, "/api/collection/upload", "offset=0", zip, true);
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+}
+
+fn wait_collection_import(shared: &Arc<Shared>) {
+    for _ in 0..200 {
+        let done = shared
+            .collection_status
+            .lock()
+            .map(|status| status.finished && !status.running)
+            .unwrap_or(false);
+        if done {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("collection import did not finish in time");
+}
+
+#[test]
+fn collection_upload_finish_preserves_platform_subfolders() {
+    let dir = temp_root();
+    let root = dir.path();
+    write_file(root, "Games/GBA/Existing.gba", b"existing");
+    let shared = test_support::test_shared(root.to_path_buf());
+
+    // Explicit base: the pack lands under Games/GBA/<base>/.
+    let gba = collection_zip("GBA", "Games/GBA/Test.gba", b"rom");
+    upload_collection_zip(&shared, &gba);
+    let response = post(
+        &shared,
+        "/api/collection/upload/finish",
+        serde_json::json!({ "overwrite": true, "base": "动作游戏/横版" }),
+        true,
+    );
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    wait_collection_import(&shared);
+    assert_eq!(
+        std::fs::read(root.join("Games/GBA/动作游戏/横版/Test.gba")).unwrap(),
+        b"rom"
+    );
+
+    // Browser relative_path: the platform segment is the root, the rest is base.
+    let gba2 = collection_zip("GBA", "Games/GBA/Test2.gba", b"rom2");
+    upload_collection_zip(&shared, &gba2);
+    let response = post(
+        &shared,
+        "/api/collection/upload/finish",
+        serde_json::json!({
+            "overwrite": true,
+            "relative_path": "整合包/GBA/动作游戏/横版/Test2.zip"
+        }),
+        true,
+    );
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    wait_collection_import(&shared);
+    assert_eq!(
+        std::fs::read(root.join("Games/GBA/动作游戏/横版/Test2.gba")).unwrap(),
+        b"rom2"
+    );
+
+    // Unsupported platform refuses an explicit folder.
+    let ons = collection_zip("ONS", "Games/ONS/Demo.zip", b"ons-zip");
+    upload_collection_zip(&shared, &ons);
+    let response = post(
+        &shared,
+        "/api/collection/upload/finish",
+        serde_json::json!({ "overwrite": true, "base": "视觉小说" }),
+        true,
+    );
+    assert_eq!(response.status, 400, "{}", body_text(&response));
+    assert!(body_text(&response).contains("不支持子文件夹导入"));
+    assert!(!root.join("Games/ONS/视觉小说").exists());
+    assert!(!root.join(crate::collection::UPLOAD_TEMP).exists());
+
+    // Relative path for ONS is ignored so the game still lands at Games/ONS/.
+    upload_collection_zip(&shared, &ons);
+    let response = post(
+        &shared,
+        "/api/collection/upload/finish",
+        serde_json::json!({
+            "overwrite": true,
+            "relative_path": "整合包/ONS/视觉小说/Demo.zip"
+        }),
+        true,
+    );
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    wait_collection_import(&shared);
+    assert!(root.join("Games/ONS/Demo.zip").is_file());
+    assert!(!root.join("Games/ONS/视觉小说").exists());
 }

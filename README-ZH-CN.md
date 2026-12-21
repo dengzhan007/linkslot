@@ -1540,6 +1540,11 @@ Web 固定使用最初的青色 SaveContinue 风格（深色背景 + 青绿→�
   `Exports/linkslot-<平台>-<时间戳>.zip`；导入按 8 MB 分片上传，相同内容的 ROM
   跳过，同名但内容不同会覆盖；如果导入的单个游戏包内含金手指、电池存档、即时
   存档或游戏时长，会覆盖同名内容，导入前请先备份；
+- 合集导入的子文件夹：`GBA / GB / GBC / FC / SFC / MD` 支持保留
+  `Games/<平台>/<子文件夹>/` 目录结构（整合包工具上传时发送 `base`，Web 选择
+  文件夹批量导入时按 `relative_path` 推导目录）；`Arcade / NeoGeo / ONS`
+  始终拍平到平台根目录；`/api/status` 返回 `collection_folders: true` 供客户端
+  检测能力；
 - 游戏包与平台合集导出/导入都会携带盒子封面（`BoxFronts/`）、卡带前盖
   （`linkSlot/Fronts/`）以及对应的成就定义与徽章
   （`linkSlot/Achievements/defs|badges/`）；解锁记录（`games/`、`unlocks.json`）

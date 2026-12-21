@@ -391,6 +391,22 @@ impl Platform {
         }
     }
 
+    /// 导入整合包时是否允许保留平台目录下的子文件夹结构。
+    ///
+    /// 只有六个内置卡带机种支持；Arcade / NeoGeo / ONS 的导入仍拍平到各自
+    /// 平台根目录（ONS 的扫描本身也只认 `Games/ONS/` 顶层，不递归子目录）。
+    pub fn supports_collection_folders(self) -> bool {
+        matches!(
+            self,
+            Platform::Gba
+                | Platform::Gb
+                | Platform::Gbc
+                | Platform::Fc
+                | Platform::Sfc
+                | Platform::Md
+        )
+    }
+
     pub fn accepts(self, path: &Path) -> bool {
         path.extension()
             .and_then(|e| e.to_str())

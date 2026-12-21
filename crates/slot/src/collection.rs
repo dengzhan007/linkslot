@@ -961,6 +961,104 @@ fn mentions_stem(relative: &Path, stems: &HashSet<String>) -> bool {
     })
 }
 
+/// Normalize a destination sub-folder under `Games/<platform>/`.
+///
+/// Returns `Ok(None)` for an empty path. Rejects `.`/`..`, control characters,
+/// Windows-illegal characters, over-long segments and names with leading or
+/// trailing whitespace / trailing dots so the path stays portable on FAT32.
+pub fn normalize_import_base(raw: &str) -> Result<Option<String>, String> {
+    let text = raw.replace('\\', "/");
+    let text = text.trim().trim_matches('/').to_string();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    if text.len() > 1024 {
+        return Err("导入子目录过长".to_string());
+    }
+    for part in text.split('/') {
+        if part.is_empty() || part == "." || part == ".." {
+            return Err("导入子目录无效".to_string());
+        }
+        if part.len() > 255 {
+            return Err("导入子目录名称过长".to_string());
+        }
+        if part.trim() != part || part.ends_with('.') {
+            return Err("导入子目录名称不能以空格或点结尾".to_string());
+        }
+        if part.chars().any(|ch| ch.is_control() || "<>:\"|?*".contains(ch)) {
+            return Err("导入子目录名称包含非法字符".to_string());
+        }
+    }
+    Ok(Some(text))
+}
+
+/// Read and validate the collection manifest from an opened ZIP archive.
+fn read_collection_manifest(
+    archive: &mut zip::ZipArchive<fs::File>,
+) -> Result<Manifest, String> {
+    let mut entry = archive
+        .by_name(MANIFEST)
+        .map_err(|_| format!("合集缺少 {MANIFEST}"))?;
+    let mut bytes = Vec::new();
+    entry
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("读取合集清单失败：{error}"))?;
+    let manifest: Manifest =
+        serde_json::from_slice(&bytes).map_err(|error| format!("合集清单损坏：{error}"))?;
+    if manifest.format != "linkslot-collection" || !matches!(manifest.version, 1 | 2) {
+        return Err("不支持的合集格式".to_string());
+    }
+    Ok(manifest)
+}
+
+/// Inspect a collection ZIP and return its declared platform.
+pub fn inspect_zip_platform(zip_path: &Path) -> Result<Platform, String> {
+    let file = fs::File::open(zip_path).map_err(|error| format!("打开合集失败：{error}"))?;
+    let mut archive =
+        zip::ZipArchive::new(file).map_err(|error| format!("合集不是有效 ZIP：{error}"))?;
+    let manifest = read_collection_manifest(&mut archive)?;
+    platform(&manifest.platform).ok_or_else(|| "合集平台无效".to_string())
+}
+
+/// Derive a destination sub-folder from a browser relative path such as
+/// `整合包/GBA/动作游戏/龙珠大冒险.zip`.
+///
+/// The last directory segment matching the platform directory is treated as
+/// the platform root; everything after it becomes the base folder. If no such
+/// segment exists, all directory segments are used. Unsupported platforms
+/// always ignore folders and return `Ok(None)`.
+pub fn base_from_relative_path(
+    relative_path: &str,
+    platform: Platform,
+) -> Result<Option<String>, String> {
+    if !platform.supports_collection_folders() {
+        return Ok(None);
+    }
+    let normalized = relative_path.replace('\\', "/");
+    let raw = normalized.trim_matches('/');
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let parts: Vec<&str> = raw.split('/').collect();
+    if parts
+        .iter()
+        .any(|part| part.is_empty() || *part == "." || *part == "..")
+    {
+        return Err("导入子目录无效".to_string());
+    }
+    let dirs = if parts.len() <= 1 {
+        &[][..]
+    } else {
+        &parts[..parts.len() - 1]
+    };
+    let start = dirs
+        .iter()
+        .rposition(|part| part.eq_ignore_ascii_case(platform.dir_name()))
+        .map(|index| index + 1)
+        .unwrap_or(0);
+    normalize_import_base(&dirs[start..].join("/"))
+}
+
 pub fn import_zip(
     root: &Path,
     zip_path: &Path,
@@ -978,6 +1076,10 @@ pub fn import_zip(
 /// is not already inside that folder, so an exported package that carries its
 /// own sub-directory keeps its layout.  `expect` refuses a pack whose manifest
 /// names a different platform than the import folder.
+///
+/// Sub-folders are only accepted for the six cartridge platforms
+/// ([`Platform::supports_collection_folders`]); other platforms reject a
+/// non-empty base instead of silently flattening.
 pub fn import_zip_into(
     root: &Path,
     zip_path: &Path,
@@ -990,19 +1092,7 @@ pub fn import_zip_into(
     let file = fs::File::open(zip_path).map_err(|error| format!("打开合集失败：{error}"))?;
     let mut archive =
         zip::ZipArchive::new(file).map_err(|error| format!("合集不是有效 ZIP：{error}"))?;
-    let manifest: Manifest = {
-        let mut entry = archive
-            .by_name(MANIFEST)
-            .map_err(|_| format!("合集缺少 {MANIFEST}"))?;
-        let mut bytes = Vec::new();
-        entry
-            .read_to_end(&mut bytes)
-            .map_err(|error| format!("读取合集清单失败：{error}"))?;
-        serde_json::from_slice(&bytes).map_err(|error| format!("合集清单损坏：{error}"))?
-    };
-    if manifest.format != "linkslot-collection" || !matches!(manifest.version, 1 | 2) {
-        return Err("不支持的合集格式".to_string());
-    }
+    let manifest = read_collection_manifest(&mut archive)?;
     let platform = platform(&manifest.platform).ok_or_else(|| "合集平台无效".to_string())?;
     if let Some(expect) = expect {
         if expect != platform {
@@ -1014,20 +1104,15 @@ pub fn import_zip_into(
         }
     }
     let base = match base {
-        Some(raw) => {
-            let text = raw.replace('\\', "/");
-            let text = text.trim_matches('/').to_string();
-            if !text.is_empty()
-                && text
-                    .split('/')
-                    .any(|part| part.is_empty() || part == "." || part == "..")
-            {
-                return Err("导入子目录无效".to_string());
-            }
-            (!text.is_empty()).then_some(text)
-        }
+        Some(raw) => normalize_import_base(raw)?,
         None => None,
     };
+    if base.is_some() && !platform.supports_collection_folders() {
+        return Err(format!(
+            "{} 机种不支持子文件夹导入（仅支持 GBA/GB/GBC/FC/SFC/MD）",
+            platform.dir_name()
+        ));
+    }
     let mut imported = 0usize;
     let mut skipped = 0usize;
     let mut conflicts: Vec<String> = Vec::new();
@@ -2162,5 +2247,138 @@ mod tests {
                 "unsafe achievement entry was accepted: {name}"
             );
         }
+    }
+
+    #[test]
+    fn import_base_normalization_and_relative_path_derivation() {
+        assert_eq!(normalize_import_base("/").unwrap(), None);
+        assert_eq!(
+            normalize_import_base(" /动作游戏\\横版/ ").unwrap(),
+            Some("动作游戏/横版".to_string())
+        );
+        for bad in [
+            "../escape",
+            "动作/../游戏",
+            "动作//游戏",
+            "动作/./游戏",
+            "动作/游戏:1",
+            "动作/游戏*",
+            "动作/游戏?",
+            "动作/ 游戏",
+            "动作/游戏.",
+            "动作/游戏<",
+        ] {
+            assert!(
+                normalize_import_base(bad).is_err(),
+                "unsafe base was accepted: {bad}"
+            );
+        }
+        assert_eq!(
+            base_from_relative_path("整合包/GBA/动作游戏/横版/龙珠.zip", Platform::Gba).unwrap(),
+            Some("动作游戏/横版".to_string())
+        );
+        assert_eq!(
+            base_from_relative_path("GBA/龙珠.zip", Platform::Gba).unwrap(),
+            None
+        );
+        assert_eq!(
+            base_from_relative_path("动作游戏/龙珠.zip", Platform::Gba).unwrap(),
+            Some("动作游戏".to_string())
+        );
+        assert_eq!(
+            base_from_relative_path("龙珠.zip", Platform::Gba).unwrap(),
+            None
+        );
+        assert_eq!(
+            base_from_relative_path("整合包/FC/动作游戏/龙珠.zip", Platform::Fc).unwrap(),
+            Some("动作游戏".to_string())
+        );
+        // Unsupported platforms ignore folders so ONS/Arcade/NeoGeo stay flat.
+        assert_eq!(
+            base_from_relative_path("整合包/ONS/视觉小说/游戏.zip", Platform::Ons).unwrap(),
+            None
+        );
+        assert!(base_from_relative_path("GBA/../escape/龙珠.zip", Platform::Gba).is_err());
+    }
+
+    #[test]
+    fn nested_import_base_moves_rom_metadata_and_rejects_other_platforms() {
+        let source = tempfile::tempdir().unwrap();
+        fs::create_dir_all(source.path().join("Games/GBA")).unwrap();
+        fs::write(source.path().join("Games/GBA/Test.gba"), b"rom").unwrap();
+        let status = Arc::new(Mutex::new(Status::default()));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let zip = export_game(source.path(), "Games/GBA/Test.gba", &status, &cancel).unwrap();
+        assert_eq!(inspect_zip_platform(&zip).unwrap(), Platform::Gba);
+
+        let card = tempfile::tempdir().unwrap();
+        let outcome = import_zip_into(
+            card.path(),
+            &zip,
+            false,
+            &status,
+            &cancel,
+            Some("动作游戏/横版"),
+            Some(Platform::Gba),
+        )
+        .unwrap();
+        assert_eq!(outcome.imported, 1);
+        let rom = card.path().join("Games/GBA/动作游戏/横版/Test.gba");
+        assert!(rom.is_file());
+        let carts = slot_store::scan_quiet(card.path()).unwrap();
+        let cart = carts.iter().find(|cart| cart.rom == rom).unwrap();
+        let meta = cart_meta::read(card.path(), Platform::Gba, &cart.rom, &cart.stem).unwrap();
+        assert_eq!(meta.rom, "Games/GBA/动作游戏/横版/Test.gba");
+
+        // Unsupported platforms (ONS/Arcade/NeoGeo) refuse a non-empty base.
+        let ons_dir = tempfile::tempdir().unwrap();
+        let ons_zip = ons_dir.path().join("Demo.zip");
+        {
+            let mut output = fs::File::create(&ons_zip).unwrap();
+            let mut writer = zip::ZipWriter::new(&mut output);
+            let options = zip::write::SimpleFileOptions::default();
+            let manifest = serde_json::json!({
+                "format": "linkslot-collection",
+                "version": 2,
+                "platform": "ONS",
+                "created": 0,
+                "games": ["Games/ONS/Demo.zip"],
+                "hashes": {},
+            });
+            writer.start_file(MANIFEST, options).unwrap();
+            writer
+                .write_all(serde_json::to_string(&manifest).unwrap().as_bytes())
+                .unwrap();
+            writer.start_file("Games/ONS/Demo.zip", options).unwrap();
+            writer.write_all(b"ons-zip").unwrap();
+            writer.finish().unwrap();
+        }
+        assert_eq!(inspect_zip_platform(&ons_zip).unwrap(), Platform::Ons);
+        let ons_card = tempfile::tempdir().unwrap();
+        let error = import_zip_into(
+            ons_card.path(),
+            &ons_zip,
+            false,
+            &status,
+            &cancel,
+            Some("视觉小说"),
+            Some(Platform::Ons),
+        )
+        .unwrap_err();
+        assert!(error.contains("不支持子文件夹导入"), "{error}");
+        assert!(!ons_card.path().join("Games/ONS/视觉小说").exists());
+
+        // Without a base the ONS pack still imports flat at Games/ONS/.
+        import_zip_into(
+            ons_card.path(),
+            &ons_zip,
+            false,
+            &status,
+            &cancel,
+            None,
+            Some(Platform::Ons),
+        )
+        .unwrap();
+        assert!(ons_card.path().join("Games/ONS/Demo.zip").is_file());
     }
 }

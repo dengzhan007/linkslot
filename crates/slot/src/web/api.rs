@@ -384,6 +384,7 @@ fn status(shared: &Shared) -> Response {
             "disk": disk_space(&shared.root),
             "writable": shared.writable(),
             "developer_mode": shared.developer_mode(),
+            "collection_folders": true,
         }),
     )
 }

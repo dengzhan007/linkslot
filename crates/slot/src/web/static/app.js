@@ -6190,7 +6190,11 @@
         batch.currentPhase = 'import';
         batch.currentPercent = 100;
         renderBatchImport();
-        return apiWrite('/api/collection/upload/finish', { overwrite: true });
+        var finishPayload = { overwrite: true };
+        if (file && file.webkitRelativePath) {
+          finishPayload.relative_path = file.webkitRelativePath;
+        }
+        return apiWrite('/api/collection/upload/finish', finishPayload);
       })
       .then(function () {
         return waitCollectionIdle(function (status) {
