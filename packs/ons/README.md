@@ -43,3 +43,6 @@ whose `files` array is filled by the release script).
   `linkSlot/Config/ons-games.json`.
 - ONS does not support save states, save RAM files, netplay, cheats or
   achievements; saves are written by the core inside the game directory.
+- Inserting an ONS cart in handheld mode draws a loading bar under the cart
+  (85 % during the 0.73 s insert animation, creeping toward 96 % with a shimmer
+  while the core is still loading, and completing only once the core is ready).

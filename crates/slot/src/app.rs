@@ -6756,6 +6756,33 @@ impl App {
         ))
     }
 
+    /// ONS 插卡载入时进度条上方那行文案（复用 `Loading` 文字纹理缓存）。
+    pub fn ons_loading_label(&self) -> Option<String> {
+        let Phase::Inserting {
+            cart,
+            resumed: false,
+            ..
+        } = &self.phase
+        else {
+            return None;
+        };
+        let (entry, _) = self.shelf().find(cart)?;
+        if entry.platform != Platform::Ons {
+            return None;
+        }
+        let title = entry.title.trim();
+        let shown = if title.is_empty() {
+            cart.as_str()
+        } else {
+            title
+        };
+        Some(format!(
+            "{}  {}",
+            slot_i18n::t(self.language, "device.app.insert.loading"),
+            shown
+        ))
+    }
+
     /// 从机台开的游戏还在跑吗？（决定要不要画街机小牌）
     pub fn arcade_playing(&self) -> bool {
         matches!(self.phase, Phase::Playing { .. }) && self.arcade_return.is_some()
@@ -21860,6 +21887,15 @@ impl App {
                     self.shelf()
                         .draw_row(Some(cart), 0.0, self.seat(), 1.0, out);
                     self.chrome(cart, self.seat(), out);
+                    // ONS 插卡后核心初始化可能明显慢于 0.73 s 的插卡动画：
+                    // 在卡片下方补一条载入进度，别让用户对着静止画面等。
+                    if self
+                        .shelf()
+                        .find(cart)
+                        .is_some_and(|(entry, _)| entry.platform == Platform::Ons)
+                    {
+                        self.draw_ons_insert_loading(out, *t, *core_ready);
+                    }
                 }
             }
             Phase::Ejecting { cart, .. } => {
@@ -30995,6 +31031,112 @@ impl App {
             return;
         };
         self.draw_arcade_screen(screen, out);
+    }
+
+    /// ONS 插卡载入进度：插卡动画 0.73 s 内走到 85%；核心还没 ready 时
+    /// 继续缓慢逼近 96% 并来回扫一道高光，避免长时间停在同一个数字上；
+    /// 核心 ready 后跟插卡动画一起走完到 100%。
+    fn ons_insert_loading_progress(t: f32, core_ready: bool) -> f32 {
+        let anim = (t / INSERT_S).clamp(0.0, 1.0);
+        if core_ready {
+            return anim;
+        }
+        if t <= INSERT_S {
+            return anim * 0.85;
+        }
+        let extra = t - INSERT_S;
+        0.85 + 0.11 * (extra / (extra + 2.5))
+    }
+
+    /// ONS 插卡时卡片架下方的载入进度条：标签 + 轨道 + 已走填充 + 等待高光。
+    fn draw_ons_insert_loading(
+        &self,
+        out: &mut Vec<Draw>,
+        t: f32,
+        core_ready: bool,
+    ) {
+        let out_w = slot_ui::out_w() as f32;
+        let stage_top = slot_ui::chrome().stage_top;
+        let bar_w = (out_w - 220.0).clamp(200.0, 340.0);
+        let bar_h = 6.0;
+        let bar_x = (out_w - bar_w) / 2.0;
+        let bar_y = stage_top - 34.0;
+        let accent = slot_ui::switch_style::accent();
+        let accent_f = [
+            accent[0] as f32 / 255.0,
+            accent[1] as f32 / 255.0,
+            accent[2] as f32 / 255.0,
+            1.0,
+        ];
+        let progress = Self::ons_insert_loading_progress(t, core_ready);
+
+        if let Some((tex, w, h)) = self.arcade_faces.loading {
+            let scale = (bar_w / w as f32).min(1.0);
+            let tw = w as f32 * scale;
+            let th = h as f32 * scale;
+            out.push(Draw::Tex {
+                x: bar_x + (bar_w - tw) / 2.0,
+                y: bar_y - 16.0 - th,
+                w: tw,
+                h: th,
+                tex,
+                alpha: 1.0,
+            });
+        }
+
+        // 轨道底衬 + 轨道
+        out.push(Draw::Rect {
+            x: bar_x - 1.0,
+            y: bar_y - 1.0,
+            w: bar_w + 2.0,
+            h: bar_h + 2.0,
+            colour: [0.0, 0.0, 0.0, 0.45],
+        });
+        out.push(Draw::Rect {
+            x: bar_x,
+            y: bar_y,
+            w: bar_w,
+            h: bar_h,
+            colour: [0.11, 0.12, 0.15, 1.0],
+        });
+        if progress > 0.0 {
+            let fw = (bar_w * progress)
+                .max(3.0)
+                .min(bar_w);
+            out.push(Draw::Rect {
+                x: bar_x,
+                y: bar_y,
+                w: fw,
+                h: bar_h,
+                colour: accent_f,
+            });
+            if fw > 14.0 {
+                out.push(Draw::Rect {
+                    x: bar_x + fw - 14.0,
+                    y: bar_y,
+                    w: 14.0,
+                    h: bar_h,
+                    colour: [1.0, 1.0, 1.0, 0.20],
+                });
+            }
+        }
+        // 核心加载慢于插卡动画：在轨道上扫一段柔和高光，表明还在干活。
+        if !core_ready && t > INSERT_S {
+            let sweep = 36.0;
+            let phase = (self.now() % 1300) as f32 / 1300.0;
+            let sx = bar_x - sweep + (bar_w + sweep) * phase;
+            let x0 = sx.max(bar_x);
+            let x1 = (sx + sweep).min(bar_x + bar_w);
+            if x1 > x0 {
+                out.push(Draw::Rect {
+                    x: x0,
+                    y: bar_y,
+                    w: x1 - x0,
+                    h: bar_h,
+                    colour: [1.0, 1.0, 1.0, 0.22],
+                });
+            }
+        }
     }
 
     /// 街机开局的柜内载入 + CRT 放大。画面主体仍是街机主界面；只把 CRT
@@ -42394,5 +42536,177 @@ mod ons_regression_tests {
         assert!(app.records_rewind());
         assert!(app.may_rewind());
         assert!(app.may_load_state());
+    }
+
+    /// ONS 插卡启动时卡片架下方要有载入文案和进度条：插卡动画期间走到
+    /// 约 85%，核心还没 ready 时继续缓慢前进但不假装完成，ready 后走满。
+    #[test]
+    fn inserting_an_ons_cart_shows_a_loading_bar_until_the_core_is_ready() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let game = root.join("Games/ONS/demo");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("nscript.dat"), b"script").unwrap();
+
+        let mut app = App::new(vec![ons_cart("demo")]);
+        app.root = Some(root.to_path_buf());
+        app.hosted = vec![Platform::Ons];
+        app.shelves = shelves_of(app.library.clone(), &app.state, &app.hosted);
+        app.shelf_at = app
+            .shelves
+            .iter()
+            .position(|(rack, shelf)| {
+                rack.platform() == Some(Platform::Ons) && !shelf.carts.is_empty()
+            })
+            .expect("ONS shelf missing");
+        app.platform = Platform::Ons;
+        app.language = Language::ZhCn;
+        app.state.cart = Some("demo".into());
+        app.state.cart_platform = Some(Platform::Ons);
+        app.arcade_faces.loading = Some((TexId::from_raw(88), 180, 18));
+
+        // 进度曲线：单调递增、未 ready 时封顶在 ~96%，ready 后才到 100%。
+        assert_eq!(App::ons_insert_loading_progress(0.0, false), 0.0);
+        let mid = App::ons_insert_loading_progress(0.365, false);
+        assert!((mid - 0.425).abs() < 0.01, "mid progress {mid}");
+        let at_insert = App::ons_insert_loading_progress(INSERT_S, false);
+        assert!((at_insert - 0.85).abs() < 0.001, "insert end {at_insert}");
+        let slow_a = App::ons_insert_loading_progress(2.0, false);
+        let slow_b = App::ons_insert_loading_progress(6.0, false);
+        assert!(slow_a > at_insert && slow_b > slow_a, "bar stopped moving while waiting");
+        assert!(
+            App::ons_insert_loading_progress(60.0, false) < 0.97,
+            "bar must not claim to be finished while the core is still loading"
+        );
+        assert_eq!(App::ons_insert_loading_progress(INSERT_S, true), 1.0);
+
+        let bar_w = (slot_ui::out_w() as f32 - 220.0).clamp(200.0, 340.0);
+        let accent = slot_ui::switch_style::accent();
+        let accent_f = [
+            accent[0] as f32 / 255.0,
+            accent[1] as f32 / 255.0,
+            accent[2] as f32 / 255.0,
+        ];
+        let fill_width = |out: &[Draw]| {
+            out.iter().find_map(|draw| match draw {
+                Draw::Rect {
+                    w, h, colour, ..
+                } if (h - 6.0).abs() < 0.01
+                    && (colour[0] - accent_f[0]).abs() < 0.01
+                    && (colour[1] - accent_f[1]).abs() < 0.01
+                    && (colour[2] - accent_f[2]).abs() < 0.01 =>
+                {
+                    Some(*w)
+                }
+                _ => None,
+            })
+        };
+        let frame = |app: &mut App| {
+            let mut out = Vec::new();
+            app.draw(&mut out);
+            out
+        };
+
+        app.phase = Phase::Inserting {
+            cart: "demo".into(),
+            t: 0.365,
+            core_ready: false,
+            resumed: false,
+            clean: false,
+        };
+        let label = app.ons_loading_label().expect("ONS insert has no loading label");
+        assert!(label.starts_with("正在载入"), "label was {label:?}");
+        assert!(label.contains("demo"), "label was {label:?}");
+        assert!(
+            app.arcade_loading_label().is_none(),
+            "ONS insert must not be treated as arcade loading"
+        );
+        let out = frame(&mut app);
+        assert!(
+            out.iter()
+                .any(|draw| matches!(draw, Draw::Tex { tex, .. } if *tex == TexId::from_raw(88))),
+            "ONS loading label texture was not drawn"
+        );
+        let early = fill_width(&out).expect("ONS insert progress fill missing");
+        assert!(early > 0.0 && early < bar_w * 0.6, "fill {early} vs track {bar_w}");
+
+        // 核心比插卡动画慢：进度条继续走，但不能走满。
+        app.phase = Phase::Inserting {
+            cart: "demo".into(),
+            t: 4.0,
+            core_ready: false,
+            resumed: false,
+            clean: false,
+        };
+        let out = frame(&mut app);
+        let late = fill_width(&out).expect("ONS insert progress fill missing");
+        assert!(late > early, "progress did not move: {early} -> {late}");
+        assert!(late < bar_w, "progress claimed completion while core was loading");
+        // 整条轨道仍在，进度条没有脱离轨道画到别处。
+        assert!(
+            out.iter().any(|draw| matches!(
+                draw,
+                Draw::Rect { w, h, colour, .. }
+                    if (h - 6.0).abs() < 0.01
+                        && (w - bar_w).abs() < 0.01
+                        && (colour[3] - 1.0).abs() < 0.01
+            )),
+            "ONS loading track missing"
+        );
+
+        // 核心 ready 且插卡动画结束：进度走满。
+        app.phase = Phase::Inserting {
+            cart: "demo".into(),
+            t: INSERT_S,
+            core_ready: true,
+            resumed: false,
+            clean: false,
+        };
+        let out = frame(&mut app);
+        let full = fill_width(&out).expect("ONS insert progress fill missing");
+        assert!((full - bar_w).abs() < 0.01, "fill {full} did not reach {bar_w}");
+
+        // 读档恢复（resumed）直接跳过插卡画面，不应再出载入条。
+        app.phase = Phase::Inserting {
+            cart: "demo".into(),
+            t: INSERT_S,
+            core_ready: true,
+            resumed: true,
+            clean: false,
+        };
+        assert!(app.ons_loading_label().is_none(), "resumed load must not show the bar");
+    }
+
+    /// 非 ONS 卡带插卡不出现 ONS 载入条/文案。
+    #[test]
+    fn a_gba_cart_insert_does_not_show_the_ons_loading_bar() {
+        let gba = Cart {
+            platform: Platform::Gba,
+            stem: "emerald".into(),
+            rom: PathBuf::from("Games/GBA/emerald.gba"),
+            label: None,
+            title: "Emerald".into(),
+            code: String::new(),
+            shell: None,
+            model: Default::default(),
+            front: None,
+        };
+        let mut app = App::new(vec![gba]);
+        app.hosted = vec![Platform::Gba];
+        app.shelves = shelves_of(app.library.clone(), &app.state, &app.hosted);
+        app.platform = Platform::Gba;
+        app.state.cart = Some("emerald".into());
+        app.state.cart_platform = Some(Platform::Gba);
+        app.phase = Phase::Inserting {
+            cart: "emerald".into(),
+            t: 0.3,
+            core_ready: false,
+            resumed: false,
+            clean: false,
+        };
+        assert!(
+            app.ons_loading_label().is_none(),
+            "GBA insert must not use the ONS loading label"
+        );
     }
 }

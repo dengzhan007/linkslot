@@ -683,6 +683,7 @@
     "device.app.arcade.orientation_v": "竖屏 3:4",
     "device.app.arcade.set": "基板: {set} · {core}",
     "device.app.arcade.loading": "正在载入",
+    "device.app.insert.loading": "正在载入",
     "device.app.arcade.no_boards": "暂无基板",
     "device.app.arcade.cabinet_switch": "选柜",
     "device.app.arcade.filter": "筛选",

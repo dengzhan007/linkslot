@@ -2252,10 +2252,15 @@ impl Frontend {
     ///
     /// 和 intro 卡一样，纹理按帧上传但不按帧创建：只有"选中块 / 筛选 / 计数"
     /// 三者之一变了才动 GL。
-    /// 街机载入中：进度条上方那一行字（`正在载入 DINO`）。和机台小牌一样自带
-    /// 缓存，因为街机相位的纹理在载入时已经释放。
+    /// 街机 / ONS 载入中：进度条上方那一行字（`正在载入 DINO`、`正在载入 魔女的花园`）。
+    /// 和机台小牌一样自带缓存，因为街机相位的纹理在载入时已经释放。
     fn sync_arcade_loading(&mut self, compositor: &mut Compositor) {
-        let Some(label) = self.session.app().arcade_loading_label() else {
+        let Some(label) = self
+            .session
+            .app()
+            .arcade_loading_label()
+            .or_else(|| self.session.app().ons_loading_label())
+        else {
             if self.arcade_loading_shown.take().is_some() {
                 if let Some(tex) = self.arcade_loading_tex.take() {
                     compositor.delete_texture(tex);
@@ -2270,7 +2275,17 @@ impl Frontend {
         let ink = slot_ui::switch_style::ink();
         // The face hugs the text so the app can centre it over the bar; a fixed
         // 300 px face would leave the line hanging off to the left.
-        let width = chip_width(&label).min(560);
+        let width = slot_ui::text::label_font()
+            .map(|font| {
+                let ink = slot_ui::text::line_width(
+                    font,
+                    &label,
+                    13.0,
+                    slot_ui::text::tracking(13.0),
+                );
+                (ink.ceil() as u32 + 10).clamp(40, 440)
+            })
+            .unwrap_or_else(|| chip_width(&label).min(560));
         if let Some(face) = arcade_text_face(&label, width, 18, 13.0, ink) {
             let id = compositor.create_texture(face.w, face.h, &face.rgba);
             if let Some(old) = self.arcade_loading_tex.replace(id) {

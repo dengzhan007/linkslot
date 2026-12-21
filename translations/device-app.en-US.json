@@ -683,6 +683,7 @@
     "device.app.arcade.orientation_v": "3:4 PORTRAIT",
     "device.app.arcade.set": "SET: {set} · {core}",
     "device.app.arcade.loading": "Loading",
+    "device.app.insert.loading": "Loading",
     "device.app.arcade.no_boards": "NO BOARDS",
     "device.app.arcade.cabinet_switch": "CABINET",
     "device.app.arcade.filter": "FILTER",
