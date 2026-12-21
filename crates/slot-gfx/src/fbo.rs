@@ -318,6 +318,16 @@ impl Compositor {
         self.game.set_effect(effect);
     }
 
+    /// 帧混合档位：关闭 / 混合 / 液晶拖影。
+    pub fn set_frame_blend(&mut self, blend: crate::FrameBlend) {
+        self.game.set_blend(blend);
+    }
+
+    /// 帧混合使用的液晶响应曲线。
+    pub fn set_frame_lcd(&mut self, lcd: crate::Lcd) {
+        self.game.set_lcd(lcd);
+    }
+
     pub fn set_picture(&mut self, rect: [f32; 4]) {
         self.game.set_picture(rect);
     }

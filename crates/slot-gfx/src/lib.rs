@@ -6,7 +6,9 @@ mod draw;
 mod fbdev;
 mod fbo;
 mod four_pass;
+mod ghost;
 mod glow;
+pub use ghost::{FrameBlend, Lcd};
 mod gl;
 mod grade;
 #[cfg(target_os = "macos")]

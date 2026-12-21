@@ -1,4 +1,5 @@
 use crate::canvas::Canvas;
+use crate::ghost::{FrameBlend, Ghost, Lcd};
 use crate::lcd3x::ScreenEffect;
 use crate::power::screen_brightness;
 use crate::quad::Quad;
@@ -26,7 +27,18 @@ pub struct GamePass {
     /// compositor only shows the shelf, so this (large) shader has no business
     /// being compiled there.
     prog: Option<gl::types::GLuint>,
-    game: gl::types::GLuint,
+    /// 双缓冲游戏帧：`upload` 交替写入，上一帧留在另一张纹理里给帧混合用。
+    game: [gl::types::GLuint; 2],
+    at: usize,
+    /// 当前系统已经收到的帧数，封顶为 2（0 = 没有，1 = 只有当前帧，2 = 有上一帧）。
+    held: u8,
+    blend: FrameBlend,
+    lcd: Lcd,
+    /// 懒创建：开机书架页不编译帧混合着色器，也不分配两张源尺寸纹理。
+    ghost: Option<Ghost>,
+    ghost_failed: bool,
+    frame_pending: bool,
+    reblend_pending: bool,
     src_w: u32,
     src_h: u32,
     scale: u32,
@@ -58,7 +70,9 @@ pub struct GamePass {
 impl GamePass {
     pub fn new(canvas: Canvas) -> Result<Self, GfxError> {
         let (src_w, src_h) = (DEFAULT_SRC_W, DEFAULT_SRC_H);
-        let game = crate::gl::texture(src_w, src_h, gl::NEAREST, gl::CLAMP_TO_EDGE, gl::BGRA, None);
+        let game = [0, 1].map(|_| {
+            crate::gl::texture(src_w, src_h, gl::NEAREST, gl::CLAMP_TO_EDGE, gl::BGRA, None)
+        });
         let paper = crate::gl::texture(
             1,
             1,
@@ -72,6 +86,14 @@ impl GamePass {
             last_present: None,
             prog: None,
             game,
+            at: 0,
+            held: 0,
+            blend: FrameBlend::Off,
+            lcd: Lcd::default(),
+            ghost: None,
+            ghost_failed: false,
+            frame_pending: false,
+            reblend_pending: false,
             src_w,
             src_h,
             scale: crate::system::scale_for(canvas, src_w, src_h),
@@ -143,15 +165,25 @@ impl GamePass {
         if w == 0 || h == 0 || (w == self.src_w && h == self.src_h) {
             return;
         }
-        let game = crate::gl::texture(w, h, gl::NEAREST, gl::CLAMP_TO_EDGE, gl::BGRA, None);
-        unsafe { gl::DeleteTextures(1, &self.game) };
+        let game = [0, 1].map(|_| {
+            crate::gl::texture(w, h, gl::NEAREST, gl::CLAMP_TO_EDGE, gl::BGRA, None)
+        });
+        unsafe { gl::DeleteTextures(2, self.game.as_ptr()) };
         self.game = game;
+        self.at = 0;
+        self.held = 0;
+        self.frame_pending = false;
+        self.reblend_pending = false;
+        // Ghost 的 FBO 绑定的是旧尺寸纹理；换分辨率后按新尺寸懒重建。
+        self.ghost = None;
+        self.ghost_failed = false;
         self.src_w = w;
         self.src_h = h;
         self.scale = crate::system::scale_for(self.canvas, w, h);
         // four-pass 的中间帧缓冲也是按旧画布建的，必须让它下次按新尺寸重建，
         // 否则新机种会被裁进旧 FBO。
         self.four_pass = std::cell::OnceCell::new();
+        self.last_present = None;
         if let Some(prog) = self.prog {
             unsafe {
                 gl::UseProgram(prog);
@@ -166,6 +198,106 @@ impl GamePass {
 
     pub fn set_power(&mut self, t: f32) {
         self.power = t.clamp(0.0, 1.0);
+        // 熄屏/切卡时丢掉历史帧：重新亮屏或换一张卡后，残影不该跨局串台。
+        if self.power <= 0.0 {
+            self.cut();
+        }
+    }
+
+    fn cut(&mut self) {
+        self.held = 0;
+        self.frame_pending = false;
+        self.reblend_pending = false;
+        if let Some(ghost) = self.ghost.as_mut() {
+            ghost.reset();
+        }
+    }
+
+    pub fn set_blend(&mut self, blend: FrameBlend) {
+        if blend == self.blend {
+            return;
+        }
+        self.blend = blend;
+        if let Some(ghost) = self.ghost.as_mut() {
+            ghost.reset();
+        }
+        self.reblend_pending = true;
+    }
+
+    pub fn set_lcd(&mut self, lcd: Lcd) {
+        if lcd == self.lcd {
+            return;
+        }
+        self.lcd = lcd;
+        self.reblend_pending = true;
+    }
+
+    /// 懒创建 Ghost；编译失败后不再每帧重试，直接退回未混合画面。
+    fn ensure_ghost(&mut self) -> bool {
+        if self.ghost.is_some() {
+            return true;
+        }
+        if self.ghost_failed {
+            return false;
+        }
+        match Ghost::new(self.src_w, self.src_h) {
+            Ok(ghost) => {
+                self.ghost = Some(ghost);
+                true
+            }
+            Err(err) => {
+                eprintln!("slot: frame blend: {err}");
+                self.ghost_failed = true;
+                false
+            }
+        }
+    }
+
+    /// 把刚上传的新帧（或刚切换的混合档位）与上一帧合成。
+    fn apply_blend(&mut self, quad: &Quad) {
+        let frame_pending = self.frame_pending;
+        let reblend = self.reblend_pending;
+        self.frame_pending = false;
+        self.reblend_pending = false;
+        if self.blend == FrameBlend::Off || self.held == 0 {
+            return;
+        }
+        if !self.ensure_ghost() {
+            return;
+        }
+        let game = self.game[self.at];
+        let last = self.game[1 - self.at];
+        let held = self.held;
+        let blend = self.blend;
+        let response = self.lcd.response();
+        let Some(ghost) = self.ghost.as_mut() else {
+            return;
+        };
+        if reblend {
+            // 切换档位/面板响应时立即用「当前帧 + 上一帧」重建输出，不等下一帧。
+            ghost.reset();
+            if held == 1 {
+                ghost.respond(game, [0.0; 2], quad);
+            } else {
+                match blend {
+                    FrameBlend::Off => {}
+                    FrameBlend::Mix => {
+                        ghost.respond(last, [0.0; 2], quad);
+                        ghost.mix(game, last, quad);
+                    }
+                    FrameBlend::Ghosting => {
+                        ghost.respond(last, [0.0; 2], quad);
+                        ghost.respond(game, response, quad);
+                    }
+                }
+            }
+        } else if frame_pending {
+            match blend {
+                FrameBlend::Off => {}
+                FrameBlend::Mix => ghost.mix(game, last, quad),
+                FrameBlend::Ghosting => ghost.respond(game, response, quad),
+            }
+        }
     }
 
     pub(crate) fn last_present(&self) -> Option<Present> {
@@ -238,8 +370,12 @@ impl GamePass {
         if w != self.src_w || h != self.src_h {
             self.set_system(w, h);
         }
+        self.at = 1 - self.at;
+        self.held = (self.held + 1).min(2);
+        self.frame_pending = true;
         unsafe {
-            gl::BindTexture(gl::TEXTURE_2D, self.game);
+            gl::ActiveTexture(gl::TEXTURE0);
+            gl::BindTexture(gl::TEXTURE_2D, self.game[self.at]);
             gl::PixelStorei(gl::UNPACK_ALIGNMENT, 1);
             gl::TexSubImage2D(
                 gl::TEXTURE_2D,
@@ -256,13 +392,20 @@ impl GamePass {
     }
 
     pub fn draw(&mut self, quad: &Quad) {
+        if self.frame_pending || self.reblend_pending {
+            self.apply_blend(quad);
+        }
+        let game = match (self.blend, self.ghost.as_ref().and_then(Ghost::texture)) {
+            (FrameBlend::Off, _) | (_, None) => self.game[self.at],
+            (_, Some(tex)) => tex,
+        };
         let src = match self.effect {
             // Grid 的整像素对齐只在整数缩放时成立；分数铺满时保留整幅，
             // 否则会被整数 scale 裁掉左右边缘。
             ScreenEffect::Grid if !self.fit => self.whole_scale_source(),
             _ => self.src,
         };
-        self.draw_source(self.game, quad, src);
+        self.draw_source(game, quad, src);
     }
 
     /// 栅格线要落在输出像素的整边界上：画出来的那一块若不是整数倍，
@@ -370,7 +513,7 @@ fn whole_scale(at: f32, len: f32, texels: f32, out: f32) -> (f32, f32) {
 impl Drop for GamePass {
     fn drop(&mut self) {
         unsafe {
-            gl::DeleteTextures(1, &self.game);
+            gl::DeleteTextures(2, self.game.as_ptr());
             gl::DeleteTextures(1, &self.paper);
             if let Some(prog) = self.prog {
                 gl::DeleteProgram(prog);

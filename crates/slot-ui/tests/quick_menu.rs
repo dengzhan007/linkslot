@@ -359,8 +359,21 @@ fn the_pages_partition_the_rows_without_overlap() {
     }
 
     for page in &pages {
-        let labels: HashSet<&str> = page.iter().map(|r| r.label(Language::ZhCn)).collect();
-        assert_eq!(labels.len(), page.len(), "two rows on the same page share a label");
+        let mut labels: HashSet<&str> = HashSet::new();
+        for &row in page.iter() {
+            let label = row.label(Language::ZhCn);
+            if !labels.insert(label) {
+                // 着色器 / 帧混合面板的两个快捷键（下一个 / 上一个）打开同一个面板，
+                // 共用同一个行名是有意的；其余同页行仍不能重名。
+                assert!(
+                    matches!(
+                        row,
+                        QuickRow::ShortcutShaderNext | QuickRow::ShortcutShaderBack
+                    ),
+                    "two rows on the same page share a label: {row:?} ({label})"
+                );
+            }
+        }
     }
     assert!(QuickRow::ALL.iter().all(|r| !r.label(Language::ZhCn).is_empty()));
 }
@@ -384,8 +397,8 @@ fn the_shortcut_map_page_hangs_every_shortcut_off_the_main_menu() {
             "切换色彩校正",
             "上一个调色板",
             "下一个调色板",
-            "下一个着色器",
-            "上一个着色器",
+            "着色器 / 帧混合",
+            "着色器 / 帧混合",
             "按住快进",
             "按住倒带",
             "截图",
@@ -533,8 +546,8 @@ fn the_values_read_in_both_languages() {
     assert_eq!(QuickValue::Off.text(Language::EnUs), "Off");
     assert_eq!(QuickValue::Never.text(Language::EnUs), "Never");
     assert_eq!(QuickValue::SyncState.text(Language::EnUs), "States only");
-    assert_eq!(QuickValue::Reflective.text(Language::ZhCn), "反射");
-    assert_eq!(QuickValue::Reflective.text(Language::EnUs), "Reflective");
+    assert_eq!(QuickValue::Reflective.text(Language::ZhCn), "反射屏");
+    assert_eq!(QuickValue::Reflective.text(Language::EnUs), "Reflective Screen");
     for value in [QuickValue::Halftone, QuickValue::Reflective] {
         assert_eq!(QuickValue::ALL[value.index()], value, "{value:?} 缺少贴图槽");
     }
@@ -637,7 +650,7 @@ fn the_values_read_as_the_menu_prints_them() {
             "网点",
             "纸感",
             "四级 LCD",
-            "反射",
+            "反射屏",
             "交换R1L1和R2L2",
             "XY替代LR",
             "同时启用",
