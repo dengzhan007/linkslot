@@ -1,8 +1,9 @@
 //! Read-only view of linkSlot's game library for host mode.
 //!
 //! Host mode never imports ROMs or writes linkSlot's database.  It reads the
-//! supported platforms (GBA, FC, Arcade and NeoGeo) from
-//! `linkSlot/Metadata/library.db`, resolves the already imported cover files:
+//! supported platforms (the same GBA / GB / GBC / FC / SFC / MD / Arcade / NeoGeo
+//! order as the handheld) from `linkSlot/Metadata/library.db`, resolves the
+//! already imported cover files:
 //! `BoxFronts/<platform>/<stem>.{png,jpg,jpeg}` (retail box art) first, then
 //! the database `cover` path / `Labels/<platform>/<stem|title>.png` fallback,
 //! and pulls optional metadata (recents, favourites, playtime, last selection, UTC
@@ -23,29 +24,46 @@ pub const DB_REL_PATH: &str = "linkSlot/Metadata/library.db";
 pub const SELECTED_CORE_FILE: &str = "linkSlot/Config/selected_core.txt";
 pub const CORES_DIR_REL: &str = "System/linkSlot/cores";
 
-/// Platforms shown by the host-mode desktop, in tab order.
+/// Platforms shown by the host-mode desktop, in the same tab order as the
+/// handheld (`Platform::ALL`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HostPlatform {
     Gba,
+    Gb,
+    Gbc,
     Fc,
+    Sfc,
+    Md,
     Arcade,
     Neogeo,
+    Ons,
 }
 
 impl HostPlatform {
-    pub const ALL: [HostPlatform; 4] = [
+    pub const COUNT: usize = 9;
+    pub const ALL: [HostPlatform; Self::COUNT] = [
         HostPlatform::Gba,
+        HostPlatform::Gb,
+        HostPlatform::Gbc,
         HostPlatform::Fc,
+        HostPlatform::Sfc,
+        HostPlatform::Md,
         HostPlatform::Arcade,
         HostPlatform::Neogeo,
+        HostPlatform::Ons,
     ];
 
     pub fn index(self) -> usize {
         match self {
             HostPlatform::Gba => 0,
-            HostPlatform::Fc => 1,
-            HostPlatform::Arcade => 2,
-            HostPlatform::Neogeo => 3,
+            HostPlatform::Gb => 1,
+            HostPlatform::Gbc => 2,
+            HostPlatform::Fc => 3,
+            HostPlatform::Sfc => 4,
+            HostPlatform::Md => 5,
+            HostPlatform::Arcade => 6,
+            HostPlatform::Neogeo => 7,
+            HostPlatform::Ons => 8,
         }
     }
 
@@ -53,9 +71,14 @@ impl HostPlatform {
     pub fn dir_name(self) -> &'static str {
         match self {
             HostPlatform::Gba => "GBA",
+            HostPlatform::Gb => "GB",
+            HostPlatform::Gbc => "GBC",
             HostPlatform::Fc => "FC",
+            HostPlatform::Sfc => "SFC",
+            HostPlatform::Md => "MD",
             HostPlatform::Arcade => "Arcade",
             HostPlatform::Neogeo => "NeoGeo",
+            HostPlatform::Ons => "ONS",
         }
     }
 
@@ -63,9 +86,14 @@ impl HostPlatform {
     pub fn action_name(self) -> &'static str {
         match self {
             HostPlatform::Gba => "GBA",
+            HostPlatform::Gb => "GB",
+            HostPlatform::Gbc => "GBC",
             HostPlatform::Fc => "FC",
+            HostPlatform::Sfc => "SFC",
+            HostPlatform::Md => "MD",
             HostPlatform::Arcade => "ARCADE",
             HostPlatform::Neogeo => "NEOGEO",
+            HostPlatform::Ons => "ONS",
         }
     }
 
@@ -73,9 +101,14 @@ impl HostPlatform {
     pub fn label(self) -> &'static str {
         match self {
             HostPlatform::Gba => "GBA",
+            HostPlatform::Gb => "GB",
+            HostPlatform::Gbc => "GBC",
             HostPlatform::Fc => "FC",
+            HostPlatform::Sfc => "SFC",
+            HostPlatform::Md => "MD",
             HostPlatform::Arcade => "街机",
             HostPlatform::Neogeo => "NEO",
+            HostPlatform::Ons => "ONS",
         }
     }
 
@@ -83,9 +116,14 @@ impl HostPlatform {
     pub fn display_name(self) -> &'static str {
         match self {
             HostPlatform::Gba => "GBA",
+            HostPlatform::Gb => "GB",
+            HostPlatform::Gbc => "GBC",
             HostPlatform::Fc => "FC",
+            HostPlatform::Sfc => "SFC",
+            HostPlatform::Md => "MD",
             HostPlatform::Arcade => "街机",
             HostPlatform::Neogeo => "NEO GEO",
+            HostPlatform::Ons => "ONS 视觉小说",
         }
     }
 
@@ -93,32 +131,57 @@ impl HostPlatform {
         matches!(self, HostPlatform::Arcade | HostPlatform::Neogeo)
     }
 
+    pub fn is_ons(self) -> bool {
+        self == HostPlatform::Ons
+    }
+
+    /// Whether the user may pick a different libretro core for this platform.
+    pub fn has_core_picker(self) -> bool {
+        !self.is_arcade() && !self.is_ons()
+    }
+
     pub fn default_core_id(self) -> &'static str {
         match self {
-            HostPlatform::Gba => "mgba",
+            HostPlatform::Gba | HostPlatform::Gb | HostPlatform::Gbc => "mgba",
             HostPlatform::Fc => "fceumm",
+            HostPlatform::Sfc => "snes9x",
+            HostPlatform::Md => "genesis_plus_gx",
             HostPlatform::Arcade | HostPlatform::Neogeo => "fbneo",
+            HostPlatform::Ons => "onsyuri",
         }
     }
 
     /// Cores linkSlot lets the user pick for this platform, in display order.
     pub fn core_ids(self) -> &'static [&'static str] {
-        const GBA: [&str; 3] = ["mgba", "gpsp", "armgba"];
+        const GBA: [&str; 3] = ["mgba", "gpsp", "arqgba"];
+        const MGBA: [&str; 1] = ["mgba"];
         const FC: [&str; 2] = ["fceumm", "nestopia"];
+        const SFC: [&str; 2] = ["snes9x", "supafaust"];
+        const MD: [&str; 1] = ["genesis_plus_gx"];
         const FBNEO: [&str; 1] = ["fbneo"];
+        const ONS: [&str; 1] = ["onsyuri"];
         match self {
             HostPlatform::Gba => &GBA,
+            HostPlatform::Gb | HostPlatform::Gbc => &MGBA,
             HostPlatform::Fc => &FC,
+            HostPlatform::Sfc => &SFC,
+            HostPlatform::Md => &MD,
             HostPlatform::Arcade | HostPlatform::Neogeo => &FBNEO,
+            HostPlatform::Ons => &ONS,
         }
     }
 
     pub fn from_token(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "gba" => Some(HostPlatform::Gba),
+            "gb" | "dmg" | "gameboy" => Some(HostPlatform::Gb),
+            "gbc" | "cgb" | "gameboycolor" => Some(HostPlatform::Gbc),
             "fc" | "nes" | "famicom" => Some(HostPlatform::Fc),
+            "sfc" | "snes" | "superfamicom" | "super-famicom" => Some(HostPlatform::Sfc),
+            "md" | "genesis" | "megadrive" | "mega-drive" => Some(HostPlatform::Md),
             "arcade" => Some(HostPlatform::Arcade),
             "neogeo" | "neo-geo" | "neo" => Some(HostPlatform::Neogeo),
+            "ons" => Some(HostPlatform::Ons),
             _ => None,
         }
     }
@@ -129,38 +192,70 @@ pub struct HostCoreInfo {
     pub id: &'static str,
     pub name: &'static str,
     pub note: &'static str,
+    /// Library filename stem inside `cores/<id>/` (`<dylib>_libretro.so`).
+    pub dylib: &'static str,
 }
 
-pub const HOST_CORES: [HostCoreInfo; 6] = [
+pub const HOST_CORES: [HostCoreInfo; 10] = [
     HostCoreInfo {
         id: "mgba",
         name: "mGBA",
         note: "默认核心",
+        dylib: "mgba",
     },
     HostCoreInfo {
         id: "gpsp",
         name: "gpSP",
         note: "高速核心",
+        dylib: "gpsp",
     },
     HostCoreInfo {
-        id: "armgba",
-        name: "armGBA",
+        id: "arqgba",
+        name: "arqGBA",
         note: "备用核心",
+        dylib: "arq_gba",
     },
     HostCoreInfo {
         id: "fceumm",
         name: "FCEUmm",
         note: "默认核心",
+        dylib: "fceumm",
     },
     HostCoreInfo {
         id: "nestopia",
         name: "Nestopia",
         note: "高兼容核心",
+        dylib: "nestopia",
+    },
+    HostCoreInfo {
+        id: "snes9x",
+        name: "Snes9x",
+        note: "默认核心",
+        dylib: "snes9x",
+    },
+    HostCoreInfo {
+        id: "supafaust",
+        name: "supafaust",
+        note: "备用核心",
+        dylib: "supafaust",
+    },
+    HostCoreInfo {
+        id: "genesis_plus_gx",
+        name: "Genesis Plus GX",
+        note: "默认核心",
+        dylib: "genesis_plus_gx",
     },
     HostCoreInfo {
         id: "fbneo",
         name: "FBNeo",
         note: "街机核心",
+        dylib: "fbneo",
+    },
+    HostCoreInfo {
+        id: "onsyuri",
+        name: "OnscripterYuri",
+        note: "ONS 核心",
+        dylib: "onsyuri",
     },
 ];
 
@@ -173,20 +268,41 @@ pub struct CoreChoice {
 pub fn core_info(id: &str) -> Option<HostCoreInfo> {
     let wanted = id.trim().to_ascii_lowercase();
     let wanted = wanted.strip_suffix("_libretro").unwrap_or(&wanted);
+    // Accept the upstream library stem and the pre-rename legacy id so an old
+    // `selected_core.txt` entry keeps working after upgrading the core pack.
+    let wanted = match wanted {
+        "arq_gba" | "armgba" => "arqgba",
+        other => other,
+    };
     HOST_CORES.iter().copied().find(|core| core.id == wanted)
 }
 
 fn core_installed(root: &Path, id: &str) -> bool {
+    let Some(info) = core_info(id) else {
+        return false;
+    };
     root.join(CORES_DIR_REL)
-        .join(id)
-        .join(format!("{id}_libretro.so"))
+        .join(info.id)
+        .join(format!("{}_libretro.so", info.dylib))
         .is_file()
 }
 
+#[cfg(test)]
+pub(crate) fn install_core_artifact(root: &Path, id: &str) {
+    let info = core_info(id).unwrap_or(HOST_CORES[0]);
+    let path = root
+        .join(CORES_DIR_REL)
+        .join(info.id)
+        .join(format!("{}_libretro.so", info.dylib));
+    let _ = fs::create_dir_all(path.parent().unwrap());
+    let _ = fs::write(path, b"fake");
+}
+
 /// Same policy as linkSlot's `available_options(root, Platform)`:
-/// offer installed cores in the canonical order.  GBA/FC keep the default
-/// core visible as a disabled fallback when nothing is installed; Arcade and
-/// NeoGeo have no manual core picker until FBNeo is present.
+/// offer installed cores in the canonical order.  Built-in cartridge
+/// platforms keep the default core visible as a disabled fallback when nothing
+/// is installed; Arcade and NeoGeo have no manual core picker until FBNeo is
+/// present.
 pub fn core_options_for(root: &Path, platform: HostPlatform) -> Vec<CoreChoice> {
     let mut choices: Vec<CoreChoice> = platform
         .core_ids()
@@ -198,7 +314,7 @@ pub fn core_options_for(root: &Path, platform: HostPlatform) -> Vec<CoreChoice> 
         })
         .filter(|choice| choice.installed)
         .collect();
-    if choices.is_empty() && !platform.is_arcade() {
+    if choices.is_empty() && platform.has_core_picker() {
         if let Some(info) = core_info(platform.default_core_id()) {
             choices.push(CoreChoice {
                 info,
@@ -459,9 +575,9 @@ pub struct HostLibrary {
     pub preferred: Option<(HostPlatform, String)>,
     pub selected_cores: HashMap<String, String>,
     platform: HostPlatform,
-    games: [Vec<HostGame>; 4],
-    statuses: [LibraryStatus; 4],
-    core_options: [Vec<CoreChoice>; 4],
+    games: [Vec<HostGame>; HostPlatform::COUNT],
+    statuses: [LibraryStatus; HostPlatform::COUNT],
+    core_options: [Vec<CoreChoice>; HostPlatform::COUNT],
 }
 
 pub fn resolve_root(explicit: Option<&str>) -> PathBuf {
@@ -648,6 +764,9 @@ impl HostLibrary {
     /// Missing or empty files mean “continue” is not available.
     pub fn quick_save_at(&self, platform: HostPlatform, stem: &str) -> Option<u64> {
         let core = slot_store::Core::parse(self.current_core_id_for(platform, stem))?;
+        if !core.uses_libretro_state() {
+            return None;
+        }
         let platform = host_platform_to_store(platform);
         let dir = slot_store::StateRing::new(&self.root, platform, core, stem).dir().to_path_buf();
         let meta = fs::metadata(dir.join("resume.state")).ok()?;
@@ -824,9 +943,14 @@ fn is_safe_component(name: &str) -> bool {
 fn host_platform_to_store(platform: HostPlatform) -> slot_store::Platform {
     match platform {
         HostPlatform::Gba => slot_store::Platform::Gba,
+        HostPlatform::Gb => slot_store::Platform::Gb,
+        HostPlatform::Gbc => slot_store::Platform::Gbc,
         HostPlatform::Fc => slot_store::Platform::Fc,
+        HostPlatform::Sfc => slot_store::Platform::Sfc,
+        HostPlatform::Md => slot_store::Platform::Md,
         HostPlatform::Arcade => slot_store::Platform::Arcade,
         HostPlatform::Neogeo => slot_store::Platform::Neogeo,
+        HostPlatform::Ons => slot_store::Platform::Ons,
     }
 }
 
@@ -1183,11 +1307,42 @@ mod tests {
     }
 
     #[test]
+    fn platform_registry_matches_handheld_order_and_aliases() {
+        assert_eq!(
+            HostPlatform::ALL
+                .iter()
+                .map(|p| p.dir_name())
+                .collect::<Vec<_>>(),
+            vec!["GBA", "GB", "GBC", "FC", "SFC", "MD", "Arcade", "NeoGeo", "ONS"]
+        );
+        for (index, platform) in HostPlatform::ALL.iter().copied().enumerate() {
+            assert_eq!(platform.index(), index);
+            assert_eq!(HostPlatform::from_token(platform.dir_name()), Some(platform));
+            assert_eq!(
+                HostPlatform::from_token(platform.action_name()),
+                Some(platform)
+            );
+            assert!(!platform.label().is_empty());
+            assert!(!platform.display_name().is_empty());
+            assert!(platform.core_ids().contains(&platform.default_core_id()));
+        }
+        assert_eq!(HostPlatform::from_token("snes"), Some(HostPlatform::Sfc));
+        assert_eq!(HostPlatform::from_token("GBC"), Some(HostPlatform::Gbc));
+        assert_eq!(HostPlatform::from_token("genesis"), Some(HostPlatform::Md));
+        assert_eq!(HostPlatform::from_token("dmg"), Some(HostPlatform::Gb));
+        assert_eq!(HostPlatform::from_token("psp"), None);
+    }
+
+    #[test]
     fn loads_supported_platforms_and_resolves_covers() {
         let tmp = TempRoot::new("load");
         let cover_path = write_cover_for(&tmp.0, HostPlatform::Gba, "ct", b"fake");
         let fallback_path = write_cover_for(&tmp.0, HostPlatform::Gba, "aladdin", b"fake");
         let fc_path = write_cover_for(&tmp.0, HostPlatform::Fc, "mario", b"fake");
+        let gb_path = write_cover_for(&tmp.0, HostPlatform::Gb, "tetris", b"fake");
+        let gbc_path = write_cover_for(&tmp.0, HostPlatform::Gbc, "crystal", b"fake");
+        let sfc_path = write_cover_for(&tmp.0, HostPlatform::Sfc, "smw", b"fake");
+        let md_path = write_cover_for(&tmp.0, HostPlatform::Md, "sonic", b"fake");
         let arcade_path = write_cover_for(&tmp.0, HostPlatform::Arcade, "SF2 Title", b"fake");
         make_db(
             &tmp.0,
@@ -1200,10 +1355,19 @@ mod tests {
                     Some("Labels/GBA/ct.png"),
                 ),
                 ("Roms/GBA/Aladdin.gba", "GBA", "aladdin", "", None),
+                ("Roms/GB/Tetris.gb", "GB", "tetris", "Tetris", Some("Labels/GB/tetris.png")),
+                (
+                    "Roms/GBC/Crystal.gbc",
+                    "GBC",
+                    "crystal",
+                    "宝可梦 水晶",
+                    Some("Labels/GBC/crystal.png"),
+                ),
                 ("Roms/FC/Mario.nes", "FC", "mario", "马里奥", None),
+                ("Roms/SFC/SMW.sfc", "SFC", "smw", "超级马里奥世界", Some("Labels/SFC/smw.png")),
+                ("Roms/MD/Sonic.md", "MD", "sonic", "索尼克", Some("Labels/MD/sonic.png")),
                 ("Roms/Arcade/sf2.zip", "Arcade", "sf2", "SF2 Title", None),
                 ("Roms/NeoGeo/kof.zip", "NeoGeo", "kof", "KOF", None),
-                ("Roms/GB/Tetris.gb", "GB", "tetris", "Tetris", None),
             ],
         );
         let mut lib = HostLibrary::load(&tmp.0);
@@ -1224,6 +1388,21 @@ mod tests {
         assert_eq!(aladdin.title, "aladdin");
         assert_eq!(aladdin.cover.as_deref(), Some(fallback_path.as_path()));
 
+        lib.set_platform(HostPlatform::Gb);
+        assert_eq!(lib.status_for(HostPlatform::Gb), &LibraryStatus::Ready);
+        let gb = &lib.games()[0];
+        assert_eq!(gb.title, "Tetris");
+        assert_eq!(gb.badge(), "GB");
+        assert_eq!(gb.cover.as_deref(), Some(gb_path.as_path()));
+        assert!(gb.meta_line(0, 480).starts_with("GB  ·  "));
+
+        lib.set_platform(HostPlatform::Gbc);
+        assert_eq!(lib.status_for(HostPlatform::Gbc), &LibraryStatus::Ready);
+        let gbc = &lib.games()[0];
+        assert_eq!(gbc.title, "宝可梦 水晶");
+        assert_eq!(gbc.badge(), "GBC");
+        assert_eq!(gbc.cover.as_deref(), Some(gbc_path.as_path()));
+
         lib.set_platform(HostPlatform::Fc);
         let fc = &lib.games()[0];
         assert_eq!(fc.platform, HostPlatform::Fc);
@@ -1231,6 +1410,20 @@ mod tests {
         assert_eq!(fc.cover.as_deref(), Some(fc_path.as_path()));
         assert_eq!(fc.badge(), "FC");
         assert!(fc.meta_line(0, 480).starts_with("FC  ·  "));
+
+        lib.set_platform(HostPlatform::Sfc);
+        assert_eq!(lib.status_for(HostPlatform::Sfc), &LibraryStatus::Ready);
+        let sfc = &lib.games()[0];
+        assert_eq!(sfc.title, "超级马里奥世界");
+        assert_eq!(sfc.badge(), "SFC");
+        assert_eq!(sfc.cover.as_deref(), Some(sfc_path.as_path()));
+
+        lib.set_platform(HostPlatform::Md);
+        assert_eq!(lib.status_for(HostPlatform::Md), &LibraryStatus::Ready);
+        let md = &lib.games()[0];
+        assert_eq!(md.title, "索尼克");
+        assert_eq!(md.badge(), "MD");
+        assert_eq!(md.cover.as_deref(), Some(md_path.as_path()));
 
         lib.set_platform(HostPlatform::Arcade);
         let arcade = &lib.games()[0];
@@ -1241,6 +1434,42 @@ mod tests {
         lib.set_platform(HostPlatform::Neogeo);
         assert_eq!(lib.status_for(HostPlatform::Neogeo), &LibraryStatus::Ready);
         assert_eq!(lib.games()[0].badge(), "NEO");
+    }
+
+    #[test]
+    fn quick_save_paths_cover_gb_gbc_sfc_and_md() {
+        let tmp = TempRoot::new("quick-save-all");
+        make_db(
+            &tmp.0,
+            &[
+                ("Roms/GB/Tetris.gb", "GB", "tetris", "Tetris", None),
+                ("Roms/GBC/Crystal.gbc", "GBC", "crystal", "Crystal", None),
+                ("Roms/SFC/SMW.sfc", "SFC", "smw", "SMW", None),
+                ("Roms/MD/Sonic.md", "MD", "sonic", "Sonic", None),
+            ],
+        );
+        let lib = HostLibrary::load(&tmp.0);
+        for (platform, store, core, stem) in [
+            (HostPlatform::Gb, slot_store::Platform::Gb, "mgba", "tetris"),
+            (HostPlatform::Gbc, slot_store::Platform::Gbc, "mgba", "crystal"),
+            (HostPlatform::Sfc, slot_store::Platform::Sfc, "snes9x", "smw"),
+            (
+                HostPlatform::Md,
+                slot_store::Platform::Md,
+                "genesis_plus_gx",
+                "sonic",
+            ),
+        ] {
+            assert_eq!(lib.quick_save_at(platform, stem), None);
+            let dir = slot_store::state_dir(&tmp.0, store, slot_store::Core::parse(core).unwrap(), stem);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("resume.state"), b"state").unwrap();
+            assert!(
+                lib.quick_save_at(platform, stem).is_some(),
+                "{platform:?} quick save must resolve under States/{}",
+                platform.dir_name()
+            );
+        }
     }
 
     #[test]
@@ -1398,12 +1627,7 @@ mod tests {
     }
 
     fn install_core(root: &Path, id: &str) {
-        let path = root
-            .join(CORES_DIR_REL)
-            .join(id)
-            .join(format!("{id}_libretro.so"));
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, b"fake").unwrap();
+        install_core_artifact(root, id);
     }
 
     #[test]
@@ -1415,31 +1639,55 @@ mod tests {
                 ("a.gba", "GBA", "a", "Alpha", None),
                 ("b.gba", "GBA", "b", "Beta", None),
                 ("m.nes", "FC", "m", "Mario", None),
+                ("w.sfc", "SFC", "w", "World", None),
+                ("s.md", "MD", "s", "Sonic", None),
             ],
         );
         install_core(&tmp.0, "mgba");
-        install_core(&tmp.0, "armgba");
+        install_core(&tmp.0, "arqgba");
         install_core(&tmp.0, "fceumm");
+        install_core(&tmp.0, "snes9x");
+        install_core(&tmp.0, "supafaust");
+        install_core(&tmp.0, "genesis_plus_gx");
         let config = tmp.0.join("linkSlot/Config");
         fs::create_dir_all(&config).unwrap();
         fs::write(
             config.join("selected_core.txt"),
-            "# keep me\na = armgba\nb = gpsp\nm = nestopia\n",
+            "# keep me\na = armgba\nb = gpsp\nm = nestopia\nw = supafaust\ns = genesis_plus_gx\n",
         )
         .unwrap();
         let mut lib = HostLibrary::load(&tmp.0);
         let ids: Vec<_> = lib.core_options().iter().map(|c| c.info.id).collect();
-        assert_eq!(ids, vec!["mgba", "armgba"], "uninstalled gpSP is hidden");
-        assert_eq!(lib.current_core_id("a"), "armgba");
+        assert_eq!(ids, vec!["mgba", "arqgba"], "uninstalled gpSP is hidden");
+        assert_eq!(lib.current_core_id("a"), "arqgba");
         // Recorded gpSP is no longer installed on this card -> default mGBA.
         assert_eq!(lib.current_core_id("b"), "mgba");
-        assert_eq!(lib.current_core("a").name, "armGBA");
+        assert_eq!(lib.current_core("a").name, "arqGBA");
 
         lib.set_platform(HostPlatform::Fc);
         let fc_ids: Vec<_> = lib.core_options().iter().map(|c| c.info.id).collect();
         assert_eq!(fc_ids, vec!["fceumm"]);
         assert_eq!(lib.current_core_id("m"), "fceumm");
         assert_eq!(lib.current_core("m").name, "FCEUmm");
+
+        lib.set_platform(HostPlatform::Gb);
+        let gb_ids: Vec<_> = lib.core_options().iter().map(|c| c.info.id).collect();
+        assert_eq!(gb_ids, vec!["mgba"]);
+        assert_eq!(lib.current_core_id("tetris"), "mgba");
+        lib.set_platform(HostPlatform::Gbc);
+        assert_eq!(lib.current_core_id("crystal"), "mgba");
+
+        lib.set_platform(HostPlatform::Sfc);
+        let sfc_ids: Vec<_> = lib.core_options().iter().map(|c| c.info.id).collect();
+        assert_eq!(sfc_ids, vec!["snes9x", "supafaust"]);
+        assert_eq!(lib.current_core_id("w"), "supafaust");
+        assert_eq!(lib.current_core_id("other"), "snes9x");
+
+        lib.set_platform(HostPlatform::Md);
+        let md_ids: Vec<_> = lib.core_options().iter().map(|c| c.info.id).collect();
+        assert_eq!(md_ids, vec!["genesis_plus_gx"]);
+        assert_eq!(lib.current_core_id("s"), "genesis_plus_gx");
+        assert_eq!(lib.current_core("s").name, "Genesis Plus GX");
 
         lib.set_platform(HostPlatform::Arcade);
         assert!(lib.core_options().is_empty());
@@ -1463,6 +1711,14 @@ mod tests {
         assert_eq!(fc.len(), 1);
         assert_eq!(fc[0].info.id, "fceumm");
         assert!(!fc[0].installed);
+        let sfc = core_options_for(&tmp.0, HostPlatform::Sfc);
+        assert_eq!(sfc.len(), 1);
+        assert_eq!(sfc[0].info.id, "snes9x");
+        assert!(!sfc[0].installed);
+        let md = core_options_for(&tmp.0, HostPlatform::Md);
+        assert_eq!(md.len(), 1);
+        assert_eq!(md[0].info.id, "genesis_plus_gx");
+        assert!(!md[0].installed);
         assert!(core_options_for(&tmp.0, HostPlatform::Arcade).is_empty());
     }
 
@@ -1474,13 +1730,13 @@ mod tests {
         let path = config.join("selected_core.txt");
         fs::write(
             &path,
-            "# comment\nalpha = mgba\nbeta = armgba\nalpha = gpsp\n",
+            "# comment\nalpha = mgba\nbeta = arqgba\nalpha = gpsp\n",
         )
         .unwrap();
         write_selected_core(&tmp.0, "alpha", "gpsp").unwrap();
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
-            "# comment\nalpha = gpsp\nbeta = armgba\n"
+            "# comment\nalpha = gpsp\nbeta = arqgba\n"
         );
         write_selected_core(&tmp.0, "beta", "mgba").unwrap();
         assert_eq!(
@@ -1490,7 +1746,7 @@ mod tests {
         write_selected_core(&tmp.0, "gamma", "armgba").unwrap();
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
-            "# comment\nalpha = gpsp\nbeta = mgba\ngamma = armgba\n"
+            "# comment\nalpha = gpsp\nbeta = mgba\ngamma = arqgba\n"
         );
         write_selected_core(&tmp.0, "mario", "nestopia").unwrap();
         assert!(fs::read_to_string(&path).unwrap().contains("mario = nestopia\n"));

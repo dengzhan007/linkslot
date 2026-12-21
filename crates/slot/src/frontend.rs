@@ -342,6 +342,8 @@ pub struct Frontend {
     /// Full-screen system-upgrade confirmation/progress modal.
     upgrade_tex: Option<TexId>,
     upgrade_shown: Option<(slot_ui::mod_choice::ModChoiceView, Language)>,
+    ons_install_tex: Option<TexId>,
+    ons_install_shown: Option<slot_ui::ons_install::OnsInstallView>,
     intro_video: Option<IntroVideoJob>,
     /// Every GL texture owned by the current intro card.  Deleted together
     /// when the card closes, so opening videos repeatedly cannot grow the
@@ -624,6 +626,8 @@ impl Frontend {
             mod_choice_shown: None,
             upgrade_tex: None,
             upgrade_shown: None,
+            ons_install_tex: None,
+            ons_install_shown: None,
             intro_video: None,
             intro_texs: Vec::new(),
             arcade_video: None,
@@ -2248,10 +2252,15 @@ impl Frontend {
     ///
     /// 和 intro 卡一样，纹理按帧上传但不按帧创建：只有"选中块 / 筛选 / 计数"
     /// 三者之一变了才动 GL。
-    /// 街机载入中：进度条上方那一行字（`正在载入 DINO`）。和机台小牌一样自带
-    /// 缓存，因为街机相位的纹理在载入时已经释放。
+    /// 街机 / ONS 载入中：进度条上方那一行字（`正在载入 DINO`、`正在载入 魔女的花园`）。
+    /// 和机台小牌一样自带缓存，因为街机相位的纹理在载入时已经释放。
     fn sync_arcade_loading(&mut self, compositor: &mut Compositor) {
-        let Some(label) = self.session.app().arcade_loading_label() else {
+        let Some(label) = self
+            .session
+            .app()
+            .arcade_loading_label()
+            .or_else(|| self.session.app().ons_loading_label())
+        else {
             if self.arcade_loading_shown.take().is_some() {
                 if let Some(tex) = self.arcade_loading_tex.take() {
                     compositor.delete_texture(tex);
@@ -2266,7 +2275,17 @@ impl Frontend {
         let ink = slot_ui::switch_style::ink();
         // The face hugs the text so the app can centre it over the bar; a fixed
         // 300 px face would leave the line hanging off to the left.
-        let width = chip_width(&label).min(560);
+        let width = slot_ui::text::label_font()
+            .map(|font| {
+                let ink = slot_ui::text::line_width(
+                    font,
+                    &label,
+                    13.0,
+                    slot_ui::text::tracking(13.0),
+                );
+                (ink.ceil() as u32 + 10).clamp(40, 440)
+            })
+            .unwrap_or_else(|| chip_width(&label).min(560));
         if let Some(face) = arcade_text_face(&label, width, 18, 13.0, ink) {
             let id = compositor.create_texture(face.w, face.h, &face.rgba);
             if let Some(old) = self.arcade_loading_tex.replace(id) {
@@ -3194,6 +3213,15 @@ impl Frontend {
             self.release_intro(compositor);
             return;
         };
+        let rebuild = intro.rebuild;
+        if rebuild {
+            self.release_intro(compositor);
+            self.session.app_mut().clear_game_intro_faces();
+        }
+        let Some(intro) = self.session.app().game_intro() else {
+            self.release_intro(compositor);
+            return;
+        };
         let scroll = intro.scroll;
         if let Some(faces) = intro.faces.as_ref() {
             if faces.body_scroll != scroll {
@@ -3252,14 +3280,26 @@ impl Frontend {
         } else {
             slot_ui::hint_face("B", slot_i18n::t(lang, "device.app.common.back"))
         };
-        let hint_delete = slot_ui::hint_face(
-            "X",
-            slot_i18n::t(lang, "device.app.intro.delete_cart"),
-        );
-        let hint_achievements = slot_ui::hint_face(
-            "Y",
-            slot_i18n::t(lang, "device.app.intro.achievements"),
-        );
+        let (hint_delete, hint_achievements) = if platform == slot_store::Platform::Ons {
+            (
+                slot_ui::hint_face(
+                    "X",
+                    slot_i18n::t(lang, "device.app.intro.delete_cart"),
+                ),
+                slot_ui::hint_face("Y", "切换脚本编码"),
+            )
+        } else {
+            (
+                slot_ui::hint_face(
+                    "X",
+                    slot_i18n::t(lang, "device.app.intro.delete_cart"),
+                ),
+                slot_ui::hint_face(
+                    "Y",
+                    slot_i18n::t(lang, "device.app.intro.achievements"),
+                ),
+            )
+        };
         // A previous intro should already have released these; drain anything
         // left so reopening cannot silently accumulate GL textures. This must
         // happen before the new stats faces are uploaded: otherwise the new
@@ -4286,7 +4326,36 @@ impl Frontend {
         self.draw_conflict_page(compositor);
         self.draw_mod_choice(compositor);
         self.draw_upgrade(compositor);
+        self.draw_ons_install(compositor);
         compositor.draw_list(&self.draws);
+    }
+
+    fn draw_ons_install(&mut self, compositor: &mut Compositor) {
+        let Some(view) = self.session.app().ons_install_view() else {
+            self.ons_install_shown = None;
+            return;
+        };
+        if self.ons_install_shown.as_ref() != Some(&view) {
+            let face = slot_ui::ons_install::face(&view, self.session.app().language());
+            match self.ons_install_tex {
+                Some(id) => compositor.update_texture(id, face.w, face.h, &face.rgba),
+                None => {
+                    self.ons_install_tex =
+                        Some(compositor.create_texture(face.w, face.h, &face.rgba));
+                }
+            }
+            self.ons_install_shown = Some(view);
+        }
+        if let Some(tex) = self.ons_install_tex {
+            self.draws.push(Draw::Tex {
+                x: 0.0,
+                y: 0.0,
+                w: slot_ui::out_w() as f32,
+                h: slot_ui::out_h() as f32,
+                tex,
+                alpha: 1.0,
+            });
+        }
     }
 
     /// Render (or re-use) the three-page conflict texture and blit it
@@ -5759,6 +5828,7 @@ fn intro_back_face(
         // 还没有版式，先用机种短名占位。
         Platform::Arcade => "ARCADE",
         Platform::Neogeo => "NEOGEO",
+        Platform::Ons => "ONS",
     };
     let scale = |factor: f32| {
         [

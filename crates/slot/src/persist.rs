@@ -39,15 +39,19 @@ pub fn flush_with_thumb(
     sav: Option<&[u8]>,
     thumb: Option<&[u8]>,
 ) -> std::io::Result<()> {
-    if let Some(state) = state {
-        let ring = StateRing::new(root, platform, core, stem);
-        ring.write_resume(state)?;
-        if let Some(thumb) = thumb.filter(|bytes| !bytes.is_empty()) {
-            ring.write_resume_thumb(thumb)?;
+    if core.uses_libretro_state() {
+        if let Some(state) = state {
+            let ring = StateRing::new(root, platform, core, stem);
+            ring.write_resume(state)?;
+            if let Some(thumb) = thumb.filter(|bytes| !bytes.is_empty()) {
+                ring.write_resume_thumb(thumb)?;
+            }
         }
     }
-    if let Some(sav) = sav {
-        write_sav(root, platform, stem, sav)?;
+    if core.uses_libretro_save_ram() {
+        if let Some(sav) = sav {
+            write_sav(root, platform, stem, sav)?;
+        }
     }
     Ok(())
 }
@@ -80,6 +84,9 @@ pub fn eject_with_thumb(
 }
 
 pub fn write_sav(root: &Path, platform: Platform, stem: &str, sav: &[u8]) -> std::io::Result<bool> {
+    if platform == Platform::Ons {
+        return Ok(false);
+    }
     let path = sav_path(root, platform, stem);
     if let Some(old) = read_sav(root, platform, stem) {
         if old == sav {
@@ -94,6 +101,9 @@ pub fn write_sav(root: &Path, platform: Platform, stem: &str, sav: &[u8]) -> std
 }
 
 pub fn read_sav(root: &Path, platform: Platform, stem: &str) -> Option<Vec<u8>> {
+    if platform == Platform::Ons {
+        return None;
+    }
     std::fs::read(sav_path(root, platform, stem))
         .or_else(|_| {
             std::fs::read(
@@ -106,6 +116,9 @@ pub fn read_sav(root: &Path, platform: Platform, stem: &str) -> Option<Vec<u8>> 
 }
 
 pub fn read_resume(root: &Path, platform: Platform, core: Core, stem: &str) -> Option<Vec<u8>> {
+    if !core.uses_libretro_state() {
+        return None;
+    }
     StateRing::new(root, platform, core, stem)
         .read_resume()
         .ok()

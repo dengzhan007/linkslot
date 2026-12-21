@@ -15,7 +15,7 @@ pub enum Toast {
     StateLoaded,
     NeedsGpsp,
     NoLink,
-    /// The selected core (armGBA) has no linkslot-compatible link.
+    /// The selected core (arqGBA) has no linkslot-compatible link.
     CoreNoLink,
     /// 机台（街机 / NeoGeo）没有卡带可搬，卡带传输只对白名单机种开放。
     TransferUnsupported,

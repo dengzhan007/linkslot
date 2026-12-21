@@ -1,5 +1,5 @@
 #!/bin/sh
-# armGBA libretro core (GPL-2.0, includes Gambatte).
+# arqGBA libretro core (GPL-2.0-or-later, formerly armGBA).
 #
 # Delivered as an optional LSP pack rather than the base image, so this script
 # is not part of build/fetch-cores.sh yet.  It follows the same stamp/build
@@ -7,7 +7,7 @@
 set -eu
 
 here="$(cd "$(dirname "$0")" && pwd)"
-source_url="https://github.com/MagnominusGit/armGBA"
+source_url="https://github.com/Arqulation/arqGBA"
 
 usage() {
 	echo "usage: $0 stamp COMMIT | build COMMIT WORKDIR OUT" >&2
@@ -17,17 +17,18 @@ usage() {
 stamp() {
 	echo "commit=$1"
 	echo "source=$source_url/tree/$1"
-	echo "recipe=cmake -DARMGBA_SDL=OFF -DARMGBA_JIT=ON"
+	echo "recipe=cmake -DARQ_GBA_JIT=ON"
 }
 
 install_deps() {
 	need=""
 	command -v cmake >/dev/null 2>&1 || need="$need cmake"
 	command -v g++ >/dev/null 2>&1 || need="$need g++"
+	command -v git >/dev/null 2>&1 || need="$need git"
 	[ -f /usr/include/zlib.h ] || need="$need zlib1g-dev"
 	[ -z "$need" ] && return 0
 	command -v apt-get >/dev/null 2>&1 || {
-		echo "building armGBA needs:$need" >&2
+		echo "building arqGBA needs:$need" >&2
 		exit 1
 	}
 	sed -i '/bullseye-security/d' /etc/apt/sources.list 2>/dev/null || true
@@ -38,50 +39,58 @@ install_deps() {
 
 build() {
 	commit="$1" work="$2" out="$3"
-	src="$work/armGBA"
+	src="$work/arqGBA"
 	obj="$work/build"
 
 	mkdir -p "$work"
 	if [ ! -d "$src/.git" ] && [ -f "$src/CMakeLists.txt" ]; then
-		# Offline/pre-cloned source tree: build it as it is.  Useful on hosts
-		# whose Docker network cannot reach GitHub (the stamp still records
-		# the pinned commit).
+		# Offline/pre-cloned source tree: build it as it is.  The arqulators
+		# submodule must already be populated (the GitHub source tarball alone
+		# does not include submodules).
+		if [ ! -f "$src/arqulators/CMakeLists.txt" ]; then
+			echo "pre-placed $src is missing the arqulators submodule" >&2
+			exit 1
+		fi
 		echo "using the pre-placed source tree at $src" >&2
 	elif [ -d "$src/.git" ]; then
 		git -C "$src" cat-file -e "$commit^{commit}" 2>/dev/null ||
 			git -C "$src" fetch -q --depth 1 "$source_url" "$commit"
 		git -C "$src" checkout -q --force --detach "$commit"
 		git -C "$src" clean -q -fdx
+		git -C "$src" submodule update --init --recursive --depth 1
 	else
 		mkdir -p "$src"
 		git init -q "$src"
 		git -C "$src" fetch -q --depth 1 "$source_url" "$commit"
 		git -C "$src" checkout -q --force --detach "$commit"
+		git -C "$src" submodule update --init --recursive --depth 1
 	fi
 
 	install_deps
 
 	cmake -S "$src" -B "$obj" \
 		-DCMAKE_BUILD_TYPE=Release \
-		-DARMGBA_SDL=OFF \
-		-DARMGBA_JIT=ON >/dev/null
-	cmake --build "$obj" --target armgba_libretro \
+		-DARQ_GBA_JIT=ON >/dev/null
+	cmake --build "$obj" --target arq_gba_libretro \
 		--parallel "$(getconf _NPROCESSORS_ONLN)" >/dev/null
 
 	mkdir -p "$(dirname "$out")"
-	cp "$obj/armgba_libretro.so" "$out"
+	cp "$obj/arq_gba_libretro.so" "$out"
 	stamp "$commit" >"$out.meta"
 
-	# GPL-2.0 corresponding source (the core does not use the armulators
-	# submodule: ARMGBA_SDL=OFF).
+	# GPL corresponding source (including the arqulators submodule).
 	if [ -d "$src/.git" ]; then
-		git -C "$src" archive --format=tar.gz \
-			--prefix="armGBA-$commit/" -o "$work/armGBA-$commit.tar.gz" HEAD
+		mkdir -p "$work/src-tree"
+		rm -rf "$work/src-tree/arqGBA-$commit"
+		cp -a "$src" "$work/src-tree/arqGBA-$commit"
+		tar -czf "$work/arqGBA-$commit.tar.gz" --exclude=.git \
+			-C "$work/src-tree" "arqGBA-$commit"
+		rm -rf "$work/src-tree"
 	else
-		tar -czf "$work/armGBA-$commit.tar.gz" --exclude=.git \
+		tar -czf "$work/arqGBA-$commit.tar.gz" --exclude=.git \
 			-C "$src" .
 	fi
-	echo "source tarball: $work/armGBA-$commit.tar.gz"
+	echo "source tarball: $work/arqGBA-$commit.tar.gz"
 }
 
 case "${1:-}" in

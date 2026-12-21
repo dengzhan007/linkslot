@@ -130,7 +130,7 @@ fn a_hop_started_soon_after_a_refusal_does_not_carry_its_shake() {
 // ── v4 GBA model: one running core in U1 + independent expansion-board standbys ──
 
 fn gba_three() -> Vec<Core> {
-    vec![Core::Mgba, Core::Gpsp, Core::Armgba]
+    vec![Core::Mgba, Core::Gpsp, Core::Arqgba]
 }
 
 fn opened_gba(active: Core, options: Vec<Core>, at: Millis) -> CorePicker {
@@ -145,7 +145,7 @@ fn gba_opens_on_the_persisted_active_core_and_parks_the_rest_in_installed_order(
     assert!(p.is_gba());
     assert_eq!(p.active(), Core::Gpsp, "U1 must not be hard-wired to mGBA");
     assert_eq!(p.seat(), Core::Gpsp);
-    assert_eq!(p.standby(), &[Core::Mgba, Core::Armgba]);
+    assert_eq!(p.standby(), &[Core::Mgba, Core::Arqgba]);
     assert_eq!(p.gba_focus(), Some(GbaFocus::Main));
     assert!(!p.is_three(), "the old three-slot hot-swap layout is gone");
 
@@ -165,7 +165,7 @@ fn gba_arrows_only_move_focus_and_wrap_around_u1_and_both_standbys() {
 
     assert_eq!(p.press(Press::Right, at + 1), Outcome::Nothing);
     assert_eq!(p.gba_focus(), Some(GbaFocus::Standby(1)));
-    assert_eq!(p.seat(), Core::Armgba);
+    assert_eq!(p.seat(), Core::Arqgba);
     assert_eq!(p.active(), Core::Mgba);
 
     assert_eq!(p.press(Press::Right, at + 2), Outcome::Nothing);
@@ -174,7 +174,7 @@ fn gba_arrows_only_move_focus_and_wrap_around_u1_and_both_standbys() {
 
     assert_eq!(p.press(Press::Left, at + 3), Outcome::Nothing);
     assert_eq!(p.gba_focus(), Some(GbaFocus::Standby(1)), "left from U1 wraps to the bottom standby");
-    assert_eq!(p.seat(), Core::Armgba);
+    assert_eq!(p.seat(), Core::Arqgba);
     assert_eq!(p.active(), Core::Mgba);
     assert_eq!(p.chip(at + 3).shake, 0.0, "cyclic focus never refuses at an edge");
     assert!(!p.closing());
@@ -201,19 +201,19 @@ fn gba_keep_on_u1_confirms_the_current_core_without_changing_the_standby_order()
     assert!(p.closing());
     assert!(p.finished(500 + CLOSE_MS));
     assert_eq!(p.active(), Core::Mgba);
-    assert_eq!(p.standby(), &[Core::Gpsp, Core::Armgba]);
+    assert_eq!(p.standby(), &[Core::Gpsp, Core::Arqgba]);
 }
 
 #[test]
 fn gba_keep_on_each_standby_promotes_it_and_returns_the_outgoing_core_to_a_stable_board_order() {
-    // Confirming the first standby reproduces the approved "gpSP active; mGBA, armGBA standby" state.
+    // Confirming the first standby reproduces the approved "gpSP active; mGBA, arqGBA standby" state.
     let mut p = opened_gba(Core::Mgba, gba_three(), 0);
     assert_eq!(p.press(Press::Right, 100), Outcome::Nothing);
     assert_eq!(p.press(Press::Keep, 200), Outcome::Write(Core::Gpsp));
     assert_eq!(p.active(), Core::Gpsp);
     assert_eq!(p.seat(), Core::Gpsp);
     assert_eq!(p.gba_focus(), Some(GbaFocus::Main));
-    assert_eq!(p.standby(), &[Core::Mgba, Core::Armgba]);
+    assert_eq!(p.standby(), &[Core::Mgba, Core::Arqgba]);
     assert!(p.closing());
     assert_eq!(
         p.exchange(),
@@ -233,9 +233,9 @@ fn gba_keep_on_each_standby_promotes_it_and_returns_the_outgoing_core_to_a_stabl
     let mut p = opened_gba(Core::Mgba, gba_three(), 1000);
     p.press(Press::Right, 1001);
     p.press(Press::Right, 1002);
-    assert_eq!(p.seat(), Core::Armgba);
-    assert_eq!(p.press(Press::Keep, 1003), Outcome::Write(Core::Armgba));
-    assert_eq!(p.active(), Core::Armgba);
+    assert_eq!(p.seat(), Core::Arqgba);
+    assert_eq!(p.press(Press::Keep, 1003), Outcome::Write(Core::Arqgba));
+    assert_eq!(p.active(), Core::Arqgba);
     assert_eq!(p.gba_focus(), Some(GbaFocus::Main));
     assert_eq!(p.standby(), &[Core::Mgba, Core::Gpsp]);
     assert!(p.closing());
@@ -244,7 +244,7 @@ fn gba_keep_on_each_standby_promotes_it_and_returns_the_outgoing_core_to_a_stabl
         Some(Exchange {
             started: 1003,
             from: Core::Mgba,
-            to: Core::Armgba,
+            to: Core::Arqgba,
             bay: 1,
         })
     );
@@ -580,7 +580,7 @@ fn an_fc_board_with_only_fceumm_is_a_single_information_board() {
 fn three(seat: Core, alt: Option<Core>) -> CorePicker {
     let mut p = CorePicker::open_three(
         seat,
-        vec![Core::Mgba, Core::Gpsp, Core::Armgba],
+        vec![Core::Mgba, Core::Gpsp, Core::Arqgba],
         alt,
         0,
     );
@@ -597,7 +597,7 @@ fn a_third_gba_core_is_highlighted_in_the_tray_and_swaps_with_slot_two() {
         Some(ThreeLayout {
             slot1: Core::Mgba,
             slot2: Core::Gpsp,
-            tray: Core::Armgba,
+            tray: Core::Arqgba,
         })
     );
     assert_eq!((p.selected_pos(), p.seat(), p.active()), (0, Core::Mgba, Core::Mgba));
@@ -606,20 +606,20 @@ fn a_third_gba_core_is_highlighted_in_the_tray_and_swaps_with_slot_two() {
     assert_eq!((p.selected_pos(), p.seat()), (1, Core::Gpsp));
     assert_eq!(p.active(), Core::Mgba, "the highlight does not run the core");
     assert_eq!(p.press(Press::Right, 200), Outcome::Nothing);
-    assert_eq!((p.selected_pos(), p.seat()), (2, Core::Armgba));
+    assert_eq!((p.selected_pos(), p.seat()), (2, Core::Arqgba));
     assert_eq!(p.active(), Core::Mgba);
 
     let at = 300;
-    assert_eq!(p.press(Press::Keep, at), Outcome::Write(Core::Armgba));
+    assert_eq!(p.press(Press::Keep, at), Outcome::Write(Core::Arqgba));
     assert_eq!(
         p.layout(),
         Some(ThreeLayout {
             slot1: Core::Mgba,
-            slot2: Core::Armgba,
+            slot2: Core::Arqgba,
             tray: Core::Gpsp,
         })
     );
-    assert_eq!((p.selected_pos(), p.active()), (1, Core::Armgba));
+    assert_eq!((p.selected_pos(), p.active()), (1, Core::Arqgba));
     assert_eq!(p.swap_progress(at), Some(0.0));
     assert_eq!(p.swap_progress(at + HOP_MS / 2).map(|q| q > 0.0), Some(true));
     assert_eq!(p.swap_progress(at + HOP_MS), None);
@@ -629,26 +629,26 @@ fn a_third_gba_core_is_highlighted_in_the_tray_and_swaps_with_slot_two() {
 
 #[test]
 fn opening_on_the_hot_core_keeps_mgba_in_slot_one() {
-    let p = three(Core::Armgba, None);
+    let p = three(Core::Arqgba, None);
     assert_eq!(
         p.layout(),
         Some(ThreeLayout {
             slot1: Core::Mgba,
-            slot2: Core::Armgba,
+            slot2: Core::Arqgba,
             tray: Core::Gpsp,
         })
     );
-    assert_eq!((p.selected_pos(), p.seat(), p.active()), (1, Core::Armgba, Core::Armgba));
+    assert_eq!((p.selected_pos(), p.seat(), p.active()), (1, Core::Arqgba, Core::Arqgba));
 }
 
 #[test]
 fn the_remembered_alternative_is_used_when_the_default_core_is_selected() {
-    let p = three(Core::Mgba, Some(Core::Armgba));
+    let p = three(Core::Mgba, Some(Core::Arqgba));
     assert_eq!(
         p.layout(),
         Some(ThreeLayout {
             slot1: Core::Mgba,
-            slot2: Core::Armgba,
+            slot2: Core::Arqgba,
             tray: Core::Gpsp,
         })
     );

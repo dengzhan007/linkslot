@@ -46,14 +46,14 @@ linkSlot 是面向 Anbernic H700 系列掌机的 Game Boy 系前端，基于上�
   `linkSlot/Config/language.txt`，切换后立即生效。
 - **云同步**：WebDAV 或自建 `linksave-server`（可保存多个同步方式、单选生效）；按 ROM
   的 SHA-256 识别游戏，差量上传/下载、冲突保护、自动备份，游戏时长与成就也会合并到云端。
-- **双人 / FC 4 人联机**：GBA 支持 mGBA 电缆、gpSP / armGBA netpacket；FC 支持
+- **双人 / FC 4 人联机**：GBA 支持 mGBA 电缆、gpSP / arqGBA netpacket；FC 支持
   「一台主机两台手柄」式的单机双人，以及最多 4 人的 Four Score 房间；SFC / MD
   仍为单机双人。
 - **卡带传输**：两台掌机之间传卡带，可选「仅卡带 / 仅存档 / 卡带＋存档」。
 - **Web 管理端**：游戏库、存档、云同步、扩展包与插件、文件、设置、成就、日志。
   手机或电脑连同一 WiFi 即可使用。
 - **浏览器游玩**：GBA / GB / GBC / FC 可直接在浏览器里运行，电池存档自动读写。
-- **成就**：15 个全局成就 + 每个 ROM 5 个通用成就 + RetroAchievements 成就扩展包。
+- **成就**：15 个全局成就 + 每个 ROM 5 个通用成就 + RetroAchievements 成就包（随整合包导入）。
 - **外观**：卡带颜色、外壳、标签、前盖（Web 编辑器 + 设备托盘）、收藏金星、
   槽内蚀刻铭牌、主题、屏幕遮罩、机种背景图、壁纸与开机图。
 - **游戏体验**：即时存档相册、金手指、TXT / EPUB 攻略、游戏介绍与演示视频、
@@ -68,12 +68,13 @@ linkSlot 是面向 Anbernic H700 系列掌机的 Game Boy 系前端，基于上�
 
 | 机种 | ROM 目录 | 扩展名 | 随包核心 | 可选核心 | 联机 |
 |---|---|---|---|---|---|
-| GBA | `Games/GBA/` | `.gba` | mGBA、gpSP | armGBA（LSP 扩展包） | 2 人：mGBA 电缆；gpSP 无线；armGBA 电缆/无线 |
+| GBA | `Games/GBA/` | `.gba` | mGBA、gpSP | arqGBA（LSP 扩展包） | 2 人：mGBA 电缆；gpSP 无线；arqGBA 电缆/无线 |
 | GB | `Games/GB/` | `.gb` `.gbc` | mGBA | — | mGBA 电缆（以游戏支持为准） |
 | GBC | `Games/GBC/` | `.gb` `.gbc` | mGBA | — | mGBA 电缆（以游戏支持为准） |
 | FC | `Games/FC/` | `.nes` | fceumm | Nestopia（LSP 扩展包） | 2–4 人：单机双人 / 4 人房间（Four Score；热点 / 同一 Wi-Fi） |
 | SFC | `Games/SFC/` | `.sfc` `.smc` `.fig` | snes9x | supafaust（自行放入 / LSP 扩展包） | 单机双人（热点 / 同一 Wi-Fi） |
 | MD | `Games/MD/` | `.md` `.gen` `.smd` `.bin` | Genesis Plus GX | — | 单机双人（热点 / 同一 Wi-Fi） |
+| ONS | `Games/ONS/` | `.zip`（或已解压目录） | OnscripterYuri（LSP 扩展包） | — | 不支持 |
 
 补充说明：
 
@@ -84,8 +85,8 @@ linkSlot 是面向 Anbernic H700 系列掌机的 Game Boy 系前端，基于上�
 - **SFC 的 X / Y 是正式按键**，不再作为连发键；FC / GB / GBC / GBA 的 X / Y
   仍可作连发 A / B（需在设置里开启连发）。
 - **随包核心固定为 5 个**：mGBA、gpSP、fceumm、snes9x、genesis_plus_gx。
-  Nestopia、supafaust、armGBA 不随版本包分发，需要扩展包或手动放入。
-- 核心文件放在 `System/linkSlot/cores/<核心 id>/<核心 id>_libretro.so`。
+  Nestopia、supafaust、arqGBA 不随版本包分发，需要扩展包或手动放入。
+- 核心文件放在 `System/linkSlot/cores/<核心 id>/<dylib>_libretro.so`；`dylib` 通常等于 id，`arqGBA` 为 `cores/arqgba/arq_gba_libretro.so`。
 
 ### 2.2 画面与缩放
 
@@ -130,7 +131,7 @@ H700 系列有三种**画幅**，前端按面板的宽高比**自动选画幅**�
 - GBA 装有三颗核心时：第 1 槽固定 mGBA，第 2 槽是可热插拔的插座，板下托盘
   放备用芯片；在托盘上按 A 会与第 2 槽对调；
 - GBC 是透明壳实拍风主卡 + 右侧橄榄绿独立副板：左侧主 QFP 是当前核心，右侧
-  两个 QFP 焊位显示已安装的可选待机核心。mGBA 为主时 armGBA 偏好上槽、gpSP
+  两个 QFP 焊位显示已安装的可选待机核心。mGBA 为主时 arqGBA 偏好上槽、gpSP
   偏好下槽；把任一待机芯片升为主核心后，原主核心（包括 mGBA）也可作为待机
   模块落在空闲焊位。←/→ 把白色圆角选框移到待机芯片，A 将其升为主核心；
   未安装的焊位保留干净的空焊盘；
@@ -144,13 +145,32 @@ H700 系列有三种**画幅**，前端按面板的宽高比**自动选画幅**�
 
 | 核心 | 机种 | 获取方式 | 说明 |
 |---|---|---|---|
-| armGBA | GBA | `linkslot-pack-armgba-*.lsp` | 第三颗 GBA 核心；netpacket 联机（电缆/无线） |
+| arqGBA | GBA | `linkslot-pack-arqgba-v2.5.0.lsp` | 第三颗 GBA 核心（v2.5，官方预编译核心）；netpacket 联机（电缆/无线） |
 | Nestopia | FC | `linkslot-pack-nestopia-*.lsp` | 高兼容 FC 核心，适合汉化/特殊 mapper 游戏 |
 | supafaust | SFC | 自行放入 `System/linkSlot/cores/supafaust/`，或安装 `linkslot-pack-supafaust-*.lsp` | 因许可证与 GLIBC 兼容性原因不随包分发 |
 
-- armGBA 的联机沿用 gpSP 的 carried 白名单；未验证游戏（例如马里奥赛车）会被拒绝，
-  请改用 mGBA 电缆联机。armGBA 的 netpacket 协议按构建匹配，**两端需同一构建**。
+- 旧 `armGBA` 扩展包请先卸载，再安装 `linkslot-pack-arqgba-v2.5.0.lsp`；旧 `selected_core.txt` 中的 `armgba` 会自动迁移为 `arqgba`，`.sav` 存档兼容，旧即时存档不保证兼容。
+- arqGBA 的联机沿用 gpSP 的 carried 白名单；未验证游戏（例如马里奥赛车）会被拒绝，
+  请改用 mGBA 电缆联机。arqGBA 的 netpacket 协议按构建匹配，**两端需同一构建**。
 - 只安装可信来源的核心：核心是原生代码，会以设备权限运行。
+
+### 2.5 ONS 视觉小说（扩展包）
+
+- ONS 通过平台扩展包接入：安装 `ons` 扩展包后才会扫描 `Games/ONS/` 并显示 ONS 书架和核心；
+  未安装时不会扫描该目录。扩展包清单模板与打包说明在 `packs/ons/`。
+- 每个游戏是 `Games/ONS/<游戏名>/`（已解压、目录根部含 `nscript.dat` / `0.txt` 等脚本）
+  或 `Games/ONS/<游戏名>.zip`（GBK 文件名可直接识别）。zip 首次启动时在卡带详情页点按 A，
+  进入安装进度页并解压到 `Games/ONS/<游戏名>/`；安装过程可长按 B 取消，失败可 A 重试。
+  原 zip 保留；需要重装时，在卡带详情页按 X 删除已解压文件（保留 zip），再按 A 重新安装。
+- 脚本编码默认 GBK，可在卡带详情页按 Y 在 `GBK → UTF-8 → SHIFTJIS` 间切换。
+  安装记录保存在 `linkSlot/Config/ons-games.json`；游戏内存档留在游戏自己的目录，不写入
+  `Saves/` / `States/`。ONS 不支持即时存档、联机、金手指与成就。
+- ONS 游戏内 `SELECT` 是核心的鼠标修饰键：按住 `SELECT` 再按 `A` / `B` 为鼠标左键 / 右键，
+  按住 `SELECT` + 方向键移动鼠标，`SELECT+X` 把鼠标移回画面中心；此时 `SELECT` 组合键
+  不再触发全局快捷键（着色器、截图、即时存档等），离开游戏后恢复。
+- ONS 使用深墨绿书形卡带；掌机与主机模式（TV 桌面 ONS 页签、专属详情页、安装进度画面）均支持。
+  掌机插卡启动时卡片架下方会显示「正在载入 <游戏名>」和进度条：插卡动画期间走到约 85%，
+  核心仍在初始化时缓慢逼近约 96% 并在轨道上扫光提示，核心就绪后才走满进入游戏。
 
 ---
 
@@ -215,23 +235,26 @@ H700 系列有三种**画幅**，前端按面板的宽高比**自动选画幅**�
 
 ### 3.3 LSP 扩展包
 
-扩展包是 ZIP 容器（扩展名 `.lsp`），可给已发布的 linkSlot 增加可选核心或成就：
+扩展包是 ZIP 容器（扩展名 `.lsp`），可给已发布的 linkSlot 增加可选核心或平台扩展包：
 
 1. 下载 `linkslot-pack-<id>-v<version>.lsp`；
 2. Web → **插件列表** → **扩展包** → 选择文件 → **上传并安装**；
-3. 安装后：
-   - 核心包：重开对应卡带的核心选择器，多出一颗芯片；
-   - 成就包：刷新 Web「成就」页或设备成就页，即可看到新增定义与徽章。
+3. 安装后重开对应卡带的核心选择器，多出一颗芯片（平台包同时点亮对应机种）。
 
-同一张卡片里可以**批量安装**多个 `.lsp`、按「核心包 / 成就包」筛选、随时卸载。
+同一张卡片里可以**批量安装**多个 `.lsp`、按「核心包 / 平台包」筛选、随时卸载。
 不需要解压或重启。
+
+> 成就包已不再作为 `.lsp` 扩展包管理：成就定义与徽章随 linkSlot 整合包 / 游戏包
+> ZIP 一起导出和导入（游戏库 → 导出游戏包 / 导出合集 → 导入 linkslot 游戏包）。
+> 导入时 `linkSlot/Achievements/defs|badges/` 会一并恢复，解锁进度不随包导出，
+> 也不会覆盖已有进度。
 
 卸载核心包时：
 
 - 卡带的 `selected_core` 记录保留；核心文件不在时启动会回退默认核心并提示一次，
   重新安装后恢复；
 - `Saves/`、`States/`、`Cheats/` 下该核心的存档/状态/金手指不会被删除；
-- 成就包不会包含解锁记录，卸载不会删除已解锁进度。
+- 已解锁的成就进度不会被删除。
 
 扩展包格式、`pack.json` 字段与打包命令见
 [EXTENSION-PACKS-ZH-CN.md](EXTENSION-PACKS-ZH-CN.md)。
@@ -324,6 +347,7 @@ H700 系列有三种**画幅**，前端按面板的宽高比**自动选画幅**�
 | `cart_shell.txt` | 卡带外壳样式覆盖 |
 | `wifi_saved.toml` | 已保存 WiFi 列表 |
 | `web.toml` | Web 单文件上传上限（默认 512 MB，1–4096 MB） |
+| `host.toml` | TV 主机模式设置：游戏画面右上角显示 FPS 开关（默认关闭，Web「设置 → 主机模式」） |
 | `core-options.txt` | 核心选项：FC 的 fceumm「无精灵限制」（Web → 设置 → 通用 → 模拟器） |
 | `log_level.txt` | `error` / `warn` / `info` / `debug` |
 | `device_name.txt` | 联机显示名（最多 16 字节） |
@@ -715,7 +739,7 @@ H700 系列有三种**画幅**，前端按面板的宽高比**自动选画幅**�
 |---|---|---|
 | GBA + mGBA | 电缆 | 只支持电缆，不会提供「无线」切换；遇到无线卡带（如《火红》《绿宝石》）按 **SELECT + M** 会先提示再按一次，确认后自动切到 gpSP 并从电池存档重启、重新打开联机菜单；未安装 gpSP 时提示先安装扩展包 |
 | GBA + gpSP | netpacket 无线 | 只接受白名单内已验证的卡带；不传主机进度；可选的跨版本联机见下 |
-| GBA + armGBA | netpacket 电缆/无线 | 沿用 gpSP 白名单；两端需同一构建；不传主机进度 |
+| GBA + arqGBA | netpacket 电缆/无线 | 沿用 gpSP 白名单；两端需同一构建；不传主机进度 |
 | GB / GBC + mGBA | 电缆 | 以核心与游戏支持为准 |
 | FC | 单机双人 / 4 人房间 | 2 人：一台主机两台手柄；4 人：主机 + 最多 3 台副机，Four Score 路径，主机 = 1P，副机 = 2–4P |
 | SFC / MD | 单机双人 | 一台主机两台手柄；主机 = 1P，副机 = 2P；可传主机进度与存档 |
@@ -733,8 +757,8 @@ H700 系列有三种**画幅**，前端按面板的宽高比**自动选画幅**�
   Four Score 路径；Famicom 4-player adapter 尚未接入。4 台设备开始前必须在
   同一张卡上；主机开局后换卡会保留联机监听，副机自动重连回房间，再按
   「A 跟随主机」进入新卡并重新开始。
-- gpSP / armGBA 的白名单来自 gpSP 的 carried 列表。马里奥赛车（`AMKE`）等电缆
-  游戏请用 mGBA 并在两端保持在 Cable；armGBA 的协议按构建匹配，两端需同一构建。
+- gpSP / arqGBA 的白名单来自 gpSP 的 carried 列表。马里奥赛车（`AMKE`）等电缆
+  游戏请用 mGBA 并在两端保持在 Cable；arqGBA 的协议按构建匹配，两端需同一构建。
 - **跨版本联机（实验性）**：GBA + gpSP 线缆下，两端可以是**不同 ROM**（例如红宝石
   ↔ 蓝宝石）。默认在第一次遇到新组合时由掌机弹窗询问（10 秒无操作 = 取消）；也可在
   Web 设置 → 网络 → 「跨版本联机」把策略设为「关闭 / 询问 / 自动」，并查看/修改每次
@@ -748,7 +772,7 @@ H700 系列有三种**画幅**，前端按面板的宽高比**自动选画幅**�
 2. 一台在游戏中按 **SELECT + M**（或菜单「联机」）选「创建联机」；
 3. 另一台选「加入联机」；
 4. 主机先等待，副机加入后建立连接；
-5. 主机可以把当前游戏与存档状态交给副机（gpSP / armGBA 不传进度，两端各自
+5. 主机可以把当前游戏与存档状态交给副机（gpSP / arqGBA 不传进度，两端各自
    进入游戏）。
 
 **FC 4 人房间**：
@@ -788,7 +812,7 @@ H700 系列有三种**画幅**，前端按面板的宽高比**自动选画幅**�
 - FC 4 人使用 Four Score 路径；Famicom 4-player adapter 尚未接入；
 - 不支持光枪等外设；SFC / MD 仍只有单机双人；
 - 不支持 `.fds`；
-- mGBA 不提供无线模式；gpSP / armGBA 不支持未验证卡带；
+- mGBA 不提供无线模式；gpSP / arqGBA 不支持未验证卡带；
 - 两端版本差异过大可能无法互通；建议双方使用同一版本。
 
 ---
@@ -1136,9 +1160,9 @@ lane 需要 LinkSave ≥ 0.0.6（`state-format`），旧引擎会退回私有 la
 - `--profile linkslot`：卡布局（`States/`、`Saves/`、`Games/`，即时存档为时间戳环）；
 - `--data-dir linkSlot`：私有目录（配置、缓存、同步锁、设备号、日志）。漏掉会被当成
   一张新卡——配置读不到、缓存与设备号重新生成，云同步会直接报配置错误；
-- `--platform`：`GBA` / `GB` / `GBC` / `FC` / `SFC` / `MD` / `Arcade` / `NeoGeo`（大小写敏感）；
+- `--platform`：`GBA` / `GB` / `GBC` / `FC` / `SFC` / `MD` / `Arcade` / `NeoGeo` / `ONS`（大小写敏感）；
 - `--emulator`：核心 id（`mgba`、`gpsp`、`fceumm`、`snes9x`、`genesis_plus_gx`、
-  `nestopia`、`supafaust`、`armgba`、`fbneo`），必须与平台配对；
+  `nestopia`、`supafaust`、`arqgba`、`fbneo`、`onsyuri`），必须与平台配对；
 - `--game`：本地 `States/<平台>/<核心>/<游戏名>` 目录名；
 - `--rom`：显式指定 ROM；省略时在 `Games/<平台>/` 下递归查找唯一同名 ROM；
 - `--only`：`state` 或 `sav`，只处理指定单元；
@@ -1193,9 +1217,9 @@ stdout 会输出 `LINKSLOT_ACTION`、`LINKSLOT_RESULT`、`LINKSLOT_DIRECTION`、
    `achievements.json`。
 2. **每个 ROM 的通用成就（5 个）**：本作首次启动、本作 1 小时、本作 5 小时、
    启动 10 次、启动 30 次。与 RA 成就共用同一份每游戏解锁文件。
-3. **RetroAchievements 扩展包成就**：通过 `.lsp` 成就包安装，定义在
-   `linkSlot/Achievements/defs/<平台>/`，徽章在
-   `linkSlot/Achievements/badges/<平台>/<SHA-256>/`。
+3. **RetroAchievements 成就包**：定义与徽章随 linkSlot 整合包 / 游戏包 ZIP 导入导出
+   （游戏库 → 导出/导入），落盘在 `linkSlot/Achievements/defs/<平台>/` 与
+   `linkSlot/Achievements/badges/<平台>/<SHA-256>/`；不再作为 `.lsp` 扩展包安装。
 
 ### 11.2 设备端
 
@@ -1212,7 +1236,7 @@ stdout 会输出 `LINKSLOT_ACTION`、`LINKSLOT_RESULT`、`LINKSLOT_DIRECTION`、
 - **游戏库 → 成就**（不是顶级导航）；
 - **通用成就** tab：5 个内置成就的聚合统计，显示覆盖游戏数、总分、每项成就下
   激活的游戏，可展开全部；
-- **扩展包成就** tab：按游戏筛选、搜索、显示已解锁/总数、分数、进度条、解锁时间；
+- **成就包** tab：按游戏筛选、搜索、显示已解锁/总数、分数、进度条、解锁时间；
 - 徽章分别来自 `/api/achievements/public/badge` 和
   `/api/achievements/badge`；
 - 成就页只读，不提供解锁或重置入口。
@@ -1222,7 +1246,7 @@ stdout 会输出 `LINKSLOT_ACTION`、`LINKSLOT_RESULT`、`LINKSLOT_DIRECTION`、
 - 每游戏成就按 ROM SHA-256 保存，改名不会丢进度；
 - 云同步成功后做并集合并：id 只增不减，解锁时间取最早，最多重试 3 轮；
 - 成就同步失败只记警告，不影响存档同步；
-- 成就包不包含解锁记录，重装不会覆盖已有进度；
+- 整合包 / 游戏包不包含解锁记录，重新导入不会覆盖已有进度；
 - **金手指与成就互斥**：一局里开过金手指，这一局就不再解锁成就（全局成就除外），
   详见 7.3。
 
@@ -1355,13 +1379,13 @@ Metroid Fusion = auto 6a3fa0 solid
 
 路径规则：
 
-- GBA：`Cheats/GBA/mgba/`、`Cheats/GBA/gpsp/`、`Cheats/GBA/armgba/`；
+- GBA：`Cheats/GBA/mgba/`、`Cheats/GBA/gpsp/`、`Cheats/GBA/arqgba/`；
 - GB / GBC：`Cheats/GB/mgba/`、`Cheats/GBC/mgba/`；
 - FC：`Cheats/FC/fceumm/`、`Cheats/FC/nestopia/`；
 - SFC：`Cheats/SFC/snes9x/`、`Cheats/SFC/supafaust/`；
 - MD：`Cheats/MD/genesis_plus_gx/`。
 
-核心没有自己的金手指目录时（例如 armGBA），会回退默认核心的目录。
+核心没有自己的金手指目录时（例如 arqGBA），会回退默认核心的目录。
 Web 里留空路径会恢复默认 `Cheats/<平台>/<核心>/<游戏名>.cht`；拒绝绝对路径、
 `..`、反斜杠、非 `.cht` 文件。
 
@@ -1515,10 +1539,19 @@ Web 固定使用最初的青色 SaveContinue 风格（深色背景 + 青绿→�
 - 添加游戏：选择机种并上传一个 ROM；同名或同内容会拒绝；
 - 导入/导出合集：ZIP 根清单 `linkSlot-collection.json`；平台导出文件在
   `Exports/linkslot-<平台>-<时间戳>.zip`；导入按 8 MB 分片上传，相同内容的 ROM
-  跳过，同名但内容不同会覆盖；如果导入的单个游戏包内含金手指、电池存档、即时
+  跳过，同名但内容不同会覆盖。若卡上已有相同 SHA-256 的 ROM，则只补全包内缺失的
+  封面/盒子封面/介绍/视频/攻略/金手指/前盖/成就等材料并跳过已有项（不会覆盖现有
+  文件，元数据也只补空字段）；如果导入的单个游戏包内含金手指、电池存档、即时
   存档或游戏时长，会覆盖同名内容，导入前请先备份；
-- 游戏包与平台合集导出/导入都会携带盒子封面（`BoxFronts/`）和卡带前盖
-  （`linkSlot/Fronts/`）；
+- 合集导入的子文件夹：`GBA / GB / GBC / FC / SFC / MD` 支持保留
+  `Games/<平台>/<子文件夹>/` 目录结构（整合包工具上传时发送 `base`，Web 选择
+  文件夹批量导入时按 `relative_path` 推导目录）；`Arcade / NeoGeo / ONS`
+  始终拍平到平台根目录；`/api/status` 返回 `collection_folders: true` 供客户端
+  检测能力；
+- 游戏包与平台合集导出/导入都会携带盒子封面（`BoxFronts/`）、卡带前盖
+  （`linkSlot/Fronts/`）以及对应的成就定义与徽章
+  （`linkSlot/Achievements/defs|badges/`）；解锁记录（`games/`、`unlocks.json`）
+  不会打包，也不会覆盖已有进度；
 - 游戏卡片点击进入详情：左侧是 1:1 盒子封面（可上传/更换/移除）和卡带封面
   （可替换），右侧四个页签：
   - **概览**：平台、ROM 路径、大小、SHA-256（可复制）、已解锁成就；
@@ -1560,7 +1593,7 @@ Web 固定使用最初的青色 SaveContinue 风格（深色背景 + 青绿→�
 
 **插件列表**：
 
-- **扩展包**：上传 `.lsp`、选择文件夹批量安装、按核心包/成就包筛选、查看
+- **扩展包**：上传 `.lsp`、选择文件夹批量安装、按核心包/平台包筛选、查看
   许可证/来源/最低版本/文件清单、卸载；
 - **插件列表**：导入/导出插件 ZIP、查看 README、打开插件管理页、权限、
   一键赋权、卸载、开发文档；
@@ -1700,9 +1733,9 @@ sh build/dist.sh host
 - **不支持 `.fds`**；FC 只接受 `.nes`。
 - **浏览器游玩只支持 GBA / GB / GBC / FC**；SFC / MD 只能上传/管理或在掌机上玩。
 - **SFC 的 supafaust 不随包**；默认核心是 snes9x。
-- **GBA 的 mGBA 只支持电缆联机**；gpSP / armGBA 使用 netpacket 且受白名单限制；
+- **GBA 的 mGBA 只支持电缆联机**；gpSP / arqGBA 使用 netpacket 且受白名单限制；
   马里奥赛车等电缆游戏请用 mGBA。
-- **gpSP / armGBA 不传主机进度**；两端需同一构建。
+- **gpSP / arqGBA 不传主机进度**；两端需同一构建。
 - **GB / GBC 联机**取决于核心与游戏支持。
 - **Web 无登录**，只适合家庭局域网；不要暴露到公网。
 - **同一时间只有一个 WebDAV 生效**。
@@ -1711,7 +1744,7 @@ sh build/dist.sh host
   同步 / Web 同步。
 - **导出的单游戏包不含存档**；导入第三方包时如果包内带存档，会覆盖同名文件，
   请先备份。
-- **版本包不内置金手指、插件、成就包**；需要时自行安装。
+- **版本包不内置金手指、插件、成就定义与徽章**；需要时自行安装或导入整合包。
 - **游戏名 = ROM 文件名**；改名请用 Web，避免存档目录对不上。
 - **旧版按游戏名的云端目录不会自动迁移**。
 - **整张卡只有 1 个 ROM 时**，开机会直接进入该游戏且不能退卡，因此主界面长按 Y
@@ -1741,8 +1774,8 @@ sh build/dist.sh host
 **联机失败**
 
 - 确认双方机种、核心、ROM 内容一致；
-- GBA mGBA 只能电缆；gpSP/armGBA 只接受白名单游戏；
-- armGBA 两端需同一构建；
+- GBA mGBA 只能电缆；gpSP/arqGBA 只接受白名单游戏；
+- arqGBA 两端需同一构建；
 - FC/SFC/MD 未连 WiFi 时先连接；同一 Wi-Fi 模式需要同一路由器；
 - 热点频段两端必须相同；
 - 联机中不能开金手指、不能同步。
@@ -1787,7 +1820,7 @@ sh build/dist.sh host
 **成就没有解锁**
 
 - 全局/每 ROM 成就需要实际游玩、启动次数等条件；
-- RA 成就需要安装对应成就包，且 ROM 的 SHA-256 与定义匹配；
+- RA 成就需要导入包含对应成就定义的 linkSlot 整合包，且 ROM 的 SHA-256 与定义匹配；
 - 这一局开过金手指：成就整局不发，重新插卡后再解锁（见 7.3）；
 - 成就页在长按 B 的介绍页里按 Y 打开。
 
@@ -1910,8 +1943,9 @@ python3 build/pack_lsp.py \
   --out dist/packs/linkslot-pack-arcade-neogeo-v1.1.0.lsp
 ```
 
-成就包使用独立工具 `linkslot-ra` 生成，详见
-[EXTENSION-PACKS-ZH-CN.md](EXTENSION-PACKS-ZH-CN.md)。
+成就定义与徽章用独立工具 `linkslot-ra` 生成并放入 `linkSlot/Achievements/`，不再打成
+`.lsp` 扩展包；之后导出游戏包 / 平台合集时会自动随 ZIP 打包，导入时一并恢复。
+格式见 [EXTENSION-PACKS-ZH-CN.md](EXTENSION-PACKS-ZH-CN.md) 的成就包说明。
 
 ---
 
@@ -1923,7 +1957,7 @@ python3 build/pack_lsp.py \
 - 作者：`@bilibili 泡面loading`；代码贡献：`@Bilibili仲冬临沧的十一月`、
   `@bilibili CrazySix`。
 - 第三方核心与资源（mGBA、gpSP、fceumm、snes9x、Genesis Plus GX、rcheevos、
-  armGBA、字体、遮罩、脚本等）的许可证与 GPL 对应源码放在
+  arqGBA、字体、遮罩、脚本等）的许可证与 GPL 对应源码放在
   `System/linkSlot/licenses/`。
 - 本项目与 Anbernic 无关；ROM 与 BIOS 需自备并确保合法持有。
 - 作者声明本软件免费使用、禁止倒卖；如为付费购买请立即退款。

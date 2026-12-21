@@ -1,4 +1,4 @@
-//! Link kind (cable vs. wireless) and the per-cart armGBA port choice.
+//! Link kind (cable vs. wireless) and the per-cart arqGBA port choice.
 //!
 //! Moved from the frontend's `link_kind.rs` unchanged.
 
@@ -17,8 +17,8 @@ impl LinkKind {
     }
 }
 
-/// The armGBA core option value for a link port.
-pub fn armgba_port(kind: LinkKind) -> &'static str {
+/// The arqGBA core option value for a link port.
+pub fn arqgba_port(kind: LinkKind) -> &'static str {
     match kind {
         LinkKind::Cable => "cable",
         LinkKind::Wireless => "wireless",
@@ -70,11 +70,11 @@ pub fn link_carried(code: &str, title: &str) -> bool {
         || code.starts_with("AW2")
 }
 
-/// armGBA's netpacket link starts from gpSP's carried list. A cart is only
+/// arqGBA's netpacket link starts from gpSP's carried list. A cart is only
 /// offered a link after its game has been proven to survive the game's own
-/// link checks on armGBA; an unknown cart (Mario Kart, for example) runs solo
+/// link checks on arqGBA; an unknown cart (Mario Kart, for example) runs solo
 /// instead of starting a session that waits for a reply forever.
-pub fn armgba_link_carried(code: &str, title: &str) -> bool {
+pub fn arqgba_link_carried(code: &str, title: &str) -> bool {
     link_carried(code, title)
 }
 
@@ -90,11 +90,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn armgba_starts_with_the_gpsp_carried_list() {
-        assert!(armgba_link_carried("BPEE", "POKEMON EMER"));
-        assert!(armgba_link_carried("AXVE", "POKEMON RUBY"));
-        assert!(armgba_link_carried("AWRE", "ADVANCEWARS"));
-        assert!(!armgba_link_carried("AMKE", "MARIO KART"));
-        assert!(!armgba_link_carried("2ATE", "APOTRIS"));
+    fn arqgba_starts_with_the_gpsp_carried_list() {
+        assert!(arqgba_link_carried("BPEE", "POKEMON EMER"));
+        assert!(arqgba_link_carried("AXVE", "POKEMON RUBY"));
+        assert!(arqgba_link_carried("AWRE", "ADVANCEWARS"));
+        assert!(!arqgba_link_carried("AMKE", "MARIO KART"));
+        assert!(!arqgba_link_carried("2ATE", "APOTRIS"));
     }
 }

@@ -9,8 +9,9 @@
 //! * `HostPresenter` renders the 1280x720 TV desktop through the shared
 //!   EGL/Compositor path (GPU cross-fades instead of CPU page writes);
 //! * the first `A` press boots linkSlot's normal `Frontend` in this process and
-//!   runs the chosen GBA / FC / Arcade / NeoGeo game directly on the TV; leaving
-//!   the game returns to the TV desktop without exiting or restarting;
+//!   runs the chosen GBA / GB / GBC / FC / SFC / MD / Arcade / NeoGeo game
+//!   directly on the TV; leaving the game returns to the TV desktop without
+//!   exiting or restarting;
 //! * exiting host mode drops EGL/fbdev first, then restores the handheld panel.
 
 #![cfg(unix)]
@@ -23,7 +24,8 @@ use std::sync::mpsc::{sync_channel, Receiver, TryRecvError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use slot::frontend::Frontend;
-use slot::intro_video::{self, VideoEvent};
+use slot::host_fps::HostFpsMeter;
+use slot::intro_video;
 use slot::input::DeviceInput;
 use slot_gfx::{canvas_size, Canvas, Class, Compositor, Draw, FbdevSurface, Surface, TexId};
 use slot_host::audio::CartSfxPlayer;
@@ -35,8 +37,9 @@ use slot_host::state::{self, Paths};
 use slot_host::ui::render::{GridTileLayer, RenderContext};
 use slot_host::ui::shelf_anim;
 use slot_host::ui::transition::{
-    HostTransitionAssets, Layer, BAND_H, COVER_PAD, COVER_SIZE, LAUNCH_RECT, PROGRESS_W,
-    PULSE_PAD, PULSE_SIZE, SHEEN_H, SHEEN_W, SPINNER_SIZE,
+    enter_frame_time, enter_progress, enter_reveal_ready, HostTransitionAssets, Layer, BAND_H,
+    COVER_PAD, COVER_SIZE, ENTER_CARD_S, LAUNCH_RECT, PROGRESS_W, PULSE_PAD, PULSE_SIZE,
+    SHEEN_H, SHEEN_W, SPINNER_SIZE,
 };
 use slot_host::ui::library::{HostPlatform, ViewMode};
 use slot_host::ui::{Button, HostResolution, HostSession, SettingsPage};
@@ -57,7 +60,6 @@ const MARGIN: Duration = Duration::from_micros(1500);
 
 // Host-style game enter/exit animation beats (seconds).
 const ENTER_LIFT_S: f32 = 0.12;
-const ENTER_CARD_S: f32 = 0.36;
 const REVEAL_S: f32 = 0.22;
 const EXIT_RETURN_S: f32 = 0.52;
 const EXIT_CANCEL_S: f32 = 0.26;
@@ -806,6 +808,51 @@ impl MenuFx {
         }
         let id = presenter.upload_rgba(layer.pixel_w, layer.pixel_h, &layer.rgba);
         self.panel = Some((id, layer.pixel_w, layer.pixel_h));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// GPU-composed detail page (cached base + small video-card layer)
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct DetailFx {
+    base: Option<(TexId, String)>,
+    card: Option<(TexId, u32, u32)>,
+}
+
+impl DetailFx {
+    fn clear(&mut self, presenter: &mut HostPresenter) {
+        if let Some((tex, _)) = self.base.take() {
+            presenter.delete_rgba(tex);
+        }
+        if let Some((tex, _, _)) = self.card.take() {
+            presenter.delete_rgba(tex);
+        }
+    }
+
+    fn upload_base(&mut self, presenter: &mut HostPresenter, rgba: &[u8], key: String) {
+        let id = presenter.upload_rgba(presenter.physical_w, presenter.physical_h, rgba);
+        if let Some((old, _)) = self.base.replace((id, key)) {
+            presenter.delete_rgba(old);
+        }
+    }
+
+    fn upload_card(
+        &mut self,
+        presenter: &mut HostPresenter,
+        layer: &slot_host::ui::detail::DetailVideoLayer,
+    ) {
+        if let Some((id, w, h)) = self.card {
+            if w == layer.pixel_w && h == layer.pixel_h {
+                presenter.update_rgba(id, layer.pixel_w, layer.pixel_h, &layer.rgba);
+                return;
+            }
+            presenter.delete_rgba(id);
+            self.card = None;
+        }
+        let id = presenter.upload_rgba(layer.pixel_w, layer.pixel_h, &layer.rgba);
+        self.card = Some((id, layer.pixel_w, layer.pixel_h));
     }
 }
 
@@ -1837,9 +1884,128 @@ impl Pacer {
     }
 }
 
+/// Optional host-mode FPS badge, drawn after the frontend frame on the default
+/// framebuffer so it stays out of the compositor FBO, screenshots, and the
+/// exit-transition snapshot.
+struct HostFpsOverlay {
+    show: bool,
+    visible: bool,
+    shown: Option<String>,
+    meter: HostFpsMeter,
+    pill_tex: Option<TexId>,
+    pill_size: (u32, u32),
+    text_tex: Option<TexId>,
+    text_size: (u32, u32),
+}
+
+impl HostFpsOverlay {
+    fn new(show: bool) -> Self {
+        HostFpsOverlay {
+            show,
+            visible: false,
+            shown: None,
+            meter: HostFpsMeter::default(),
+            pill_tex: None,
+            pill_size: (0, 0),
+            text_tex: None,
+            text_size: (0, 0),
+        }
+    }
+
+    /// Hide the badge and forget the frame-rate baseline (pause, quick menu,
+    /// new launch).  The cached textures stay wrapped in the compositor for the
+    /// next measurement instead of being recreated every time a game pauses.
+    fn reset(&mut self) {
+        self.meter.reset();
+        self.visible = false;
+        self.shown = None;
+    }
+
+    fn update(&mut self, compositor: &mut Compositor, now: Instant, published: u64, playing: bool) {
+        if !self.show {
+            return;
+        }
+        if !playing {
+            self.reset();
+            return;
+        }
+        let Some(fps) = self.meter.sample(now, published) else {
+            return;
+        };
+        let text = slot::host_fps::label(fps);
+        if self.shown.as_deref() == Some(text.as_str()) {
+            self.visible = true;
+            return;
+        }
+        self.set_text(compositor, &text);
+    }
+
+    fn set_text(&mut self, compositor: &mut Compositor, text: &str) {
+        let ink = slot_ui::sync_overlay::line_face_coloured(text, 140.0, 15.0, [242, 247, 252]);
+        if ink.w == 0 || ink.h == 0 {
+            self.visible = false;
+            self.shown = None;
+            return;
+        }
+        let w = ink.w + 22;
+        let h = 28;
+        let pill =
+            slot_ui::switch_style::rounded_face(w, h, 10.0, [8, 12, 18, 190], Some([255, 255, 255, 36]));
+        match self.pill_tex {
+            Some(id) => compositor.update_texture(id, pill.w, pill.h, &pill.rgba),
+            None => {
+                self.pill_tex = Some(compositor.create_texture(pill.w, pill.h, &pill.rgba));
+            }
+        }
+        self.pill_size = (pill.w, pill.h);
+        match self.text_tex {
+            Some(id) => compositor.update_texture(id, ink.w, ink.h, &ink.rgba),
+            None => {
+                self.text_tex = Some(compositor.create_texture(ink.w, ink.h, &ink.rgba));
+            }
+        }
+        self.text_size = (ink.w, ink.h);
+        self.shown = Some(text.to_string());
+        self.visible = true;
+    }
+
+    fn draw(&self, compositor: &mut Compositor, window: (u32, u32)) {
+        if !self.show || !self.visible {
+            return;
+        }
+        let (Some(pill), Some(text)) = (self.pill_tex, self.text_tex) else {
+            return;
+        };
+        let (pw, ph) = (self.pill_size.0 as f32, self.pill_size.1 as f32);
+        let (tw, th) = (self.text_size.0 as f32, self.text_size.1 as f32);
+        let x = slot_ui::out_w() as f32 - pw - 12.0;
+        let y = 12.0;
+        let draws = [
+            Draw::Tex {
+                x,
+                y,
+                w: pw,
+                h: ph,
+                tex: pill,
+                alpha: 1.0,
+            },
+            Draw::Tex {
+                x: x + (pw - tw) / 2.0,
+                y: y + (ph - th) / 2.0,
+                w: tw,
+                h: th,
+                tex: text,
+                alpha: 1.0,
+            },
+        ];
+        compositor.draw_overlay(window, &draws);
+    }
+}
+
 struct GameState {
     frontend: Frontend,
     compositor: Compositor,
+    fps_overlay: HostFpsOverlay,
     started: bool,
     began: Instant,
     pacer: Pacer,
@@ -1858,7 +2024,9 @@ struct GameState {
 
 #[derive(Debug, Clone, Copy)]
 enum GameAnim {
-    Entering { started: Instant },
+    /// 主机启动过渡。`primed` 为假表示还没画出第一帧：这一帧只画已经
+    /// 就位的启动卡/进度条，不推进核心，避免打开核心阻塞首帧。
+    Entering { started: Instant, primed: bool },
     Revealing { started: Instant },
     Playing,
     Exiting { started: Instant, cancel: bool },
@@ -2036,7 +2204,7 @@ fn sync_game_cpu(frontend: &mut Frontend, last: &mut Option<slot_store::CpuPerfo
     );
 }
 
-fn boot_game(root: &Path, surface: &FbdevSurface) -> Result<GameState, String> {
+fn boot_game(root: &Path, surface: &FbdevSurface, show_fps: bool) -> Result<GameState, String> {
     // Route linkSlot's audio sink to the H700 HDMI card and draw its UI in the
     // normal 720x480 wide canvas, stretched to fill the 1280x720 TV window.
     std::env::set_var(slot::audio::HDMI_ENV, "1");
@@ -2058,6 +2226,7 @@ fn boot_game(root: &Path, surface: &FbdevSurface) -> Result<GameState, String> {
     Ok(GameState {
         frontend,
         compositor,
+        fps_overlay: HostFpsOverlay::new(show_fps),
         started: false,
         began: Instant::now(),
         pacer: Pacer::new(),
@@ -2213,14 +2382,6 @@ fn push_cover_flight(
             1.0,
         );
     }
-}
-
-fn enter_progress(t: f32, ready: bool) -> f32 {
-    if ready {
-        return 1.0;
-    }
-    let load_t = (t - ENTER_CARD_S).max(0.0);
-    (0.08 + 0.84 * (1.0 - (-load_t / 0.85).exp())).min(0.92)
 }
 
 fn build_enter_draws(
@@ -2688,15 +2849,27 @@ fn accept_host_action(
 
 /// Streaming playback worker for the TV game-detail page's demo clip.
 ///
-/// Decoding runs on a helper thread (`intro_video::decode_stream_sized`) and
-/// feeds a two-frame channel so memory stays flat even with the 180-frame cap.
+/// Decoding runs on a helper thread (`intro_video::decode_stream_timed`) and
+/// feeds a two-frame channel so memory stays flat regardless of clip length.
 /// The UI thread pulls the first frame as the poster while idle, then advances
-/// one frame every `duration_ms` while X playback is active.
+/// at the source's 30 fps cadence using its timestamps.
+enum HostVideoEvent {
+    Frame {
+        rgba: Vec<u8>,
+        width: u32,
+        height: u32,
+        pts_ms: u64,
+        duration_ms: u32,
+    },
+    Done,
+}
+
 struct HostDetailVideo {
     path: PathBuf,
-    rx: Receiver<VideoEvent>,
+    rx: Receiver<HostVideoEvent>,
     total_ms: u64,
     elapsed_ms: u64,
+    origin_pts_ms: Option<u64>,
     delivered: bool,
     done: bool,
     failed: bool,
@@ -2705,33 +2878,35 @@ struct HostDetailVideo {
 
 impl HostDetailVideo {
     fn start(path: PathBuf) -> Self {
-        let (tx, rx) = sync_channel::<VideoEvent>(2);
+        let (tx, rx) = sync_channel::<HostVideoEvent>(2);
         let thread_path = path.clone();
         let total_ms = intro_video::duration_ms(&path).unwrap_or(0);
         let _ = std::thread::Builder::new()
             .name("host-detail-video".into())
             .spawn(move || {
-                intro_video::decode_stream_sized(
+                intro_video::decode_stream_timed(
                     &thread_path,
                     slot_host::ui::detail::VIDEO_MAX_W,
                     slot_host::ui::detail::VIDEO_MAX_H,
-                    |rgba, width, height, duration_ms| {
-                        tx.send(VideoEvent::Frame {
+                    |rgba, width, height, pts_ms, duration_ms| {
+                        tx.send(HostVideoEvent::Frame {
                             rgba,
                             width,
                             height,
-                            duration_ms,
+                            pts_ms,
+                            duration_ms: duration_ms.min(u64::from(u32::MAX)) as u32,
                         })
                         .is_ok()
                     },
                 );
-                let _ = tx.send(VideoEvent::Done);
+                let _ = tx.send(HostVideoEvent::Done);
             });
         Self {
             path,
             rx,
             total_ms,
             elapsed_ms: 0,
+            origin_pts_ms: None,
             delivered: false,
             done: false,
             failed: false,
@@ -2745,18 +2920,27 @@ impl HostDetailVideo {
             return false;
         }
         match self.rx.try_recv() {
-            Ok(VideoEvent::Frame {
+            Ok(HostVideoEvent::Frame {
                 rgba,
                 width,
                 height,
-                ..
+                pts_ms,
+                duration_ms,
             }) => {
                 self.delivered = true;
+                self.origin_pts_ms = Some(pts_ms);
+                self.elapsed_ms = 0;
                 ui.set_detail_video_frame(rgba, width, height);
                 ui.set_detail_video_progress(0, self.total_ms);
+                // When this start is a replay (playing is already true), keep
+                // the poster on screen for its own display duration before the
+                // next frame replaces it.
+                self.due = Some(
+                    Instant::now() + Duration::from_millis(u64::from(duration_ms.max(16))),
+                );
                 true
             }
-            Ok(VideoEvent::Done) => {
+            Ok(HostVideoEvent::Done) => {
                 self.done = true;
                 self.failed = true;
                 ui.fail_detail_video();
@@ -2784,20 +2968,31 @@ impl HostDetailVideo {
             return false;
         }
         match self.rx.try_recv() {
-            Ok(VideoEvent::Frame {
+            Ok(HostVideoEvent::Frame {
                 rgba,
                 width,
                 height,
+                pts_ms,
                 duration_ms,
             }) => {
                 self.delivered = true;
-                self.elapsed_ms = self.elapsed_ms.saturating_add(u64::from(duration_ms));
+                let origin = *self.origin_pts_ms.get_or_insert(pts_ms);
+                self.elapsed_ms = pts_ms.saturating_sub(origin);
                 ui.set_detail_video_frame(rgba, width, height);
                 ui.set_detail_video_progress(self.elapsed_ms, self.total_ms);
-                self.due = Some(now + Duration::from_millis(u64::from(duration_ms).max(20)));
+                let frame_ms = u64::from(duration_ms).max(16);
+                let frame_due = due + Duration::from_millis(frame_ms);
+                // Keep the source cadence when only the 8 ms poll loop jitters;
+                // if the UI fell further behind than one frame, re-anchor so
+                // rendering does not burst frames to catch up.
+                self.due = Some(if frame_due < now {
+                    now + Duration::from_millis(frame_ms)
+                } else {
+                    frame_due
+                });
                 true
             }
-            Ok(VideoEvent::Done) => {
+            Ok(HostVideoEvent::Done) => {
                 self.done = true;
                 self.due = None;
                 let total = self.total_ms.max(self.elapsed_ms);
@@ -2890,6 +3085,10 @@ fn run_host_loop(
     resume: Option<(HostPlatform, String)>,
 ) -> LoopExit {
     let window = surface.window_size();
+    let host_show_fps = slot::host_settings::show_fps(root);
+    if host_show_fps {
+        eprintln!("slot: host: FPS overlay enabled");
+    }
     let mut presenter = match HostPresenter::new(surface) {
         Ok(presenter) => presenter,
         Err(err) => {
@@ -2932,6 +3131,7 @@ let mut mode = if opts.ui == "testcard" {
     let mut shelf_fx = ShelfFx::default();
     let mut menu_fx = MenuFx::default();
     let mut grid_fx = GridFx::default();
+    let mut detail_fx = DetailFx::default();
     // True while the front buffer shows a GPU-composited shelf frame, so the
     // presenter's 1280x720 desktop texture does not yet match the screen.
     let mut desktop_from_gpu = false;
@@ -3099,6 +3299,7 @@ let mut mode = if opts.ui == "testcard" {
                 if let Some(request) = launch_request {
                     detail_video = None;
                     grid_fx.clear(&mut presenter);
+                    detail_fx.clear(&mut presenter);
                     // A GPU-composited shelf frame leaves the presenter's full
                     // desktop texture stale; sync it to the settled selection
                     // before the launch transition captures it as its backdrop.
@@ -3123,7 +3324,7 @@ let mut mode = if opts.ui == "testcard" {
                         // linkSlot's deferred HDMI sink opens the ALSA device.
                         cart_sfx = None;
                         std::thread::sleep(Duration::from_millis(80));
-                        match boot_game(root, surface) {
+                        match boot_game(root, surface, host_show_fps) {
                             Ok(state) => game = Some(state),
                             Err(err) => {
                                 eprintln!("slot: host: cannot boot game frontend: {err}");
@@ -3151,11 +3352,8 @@ let mut mode = if opts.ui == "testcard" {
                             .map(|ui| ui.selected_cover_rect())
                             .unwrap_or([64.0, 199.0, 304.0, 304.0]);
                         let shelf_tex = presenter.current_tex();
-                        let now = Instant::now();
                         g.started = false;
-                        g.began = now;
-                        g.pacer.reset();
-                        g.anim = GameAnim::Entering { started: now };
+                        g.anim = GameAnim::Playing;
                         g.last_clean_frame = None;
                         g.shelf_rect = shelf_rect;
                         g.shelf_tex = Some(shelf_tex);
@@ -3164,6 +3362,7 @@ let mut mode = if opts.ui == "testcard" {
                         }
                         game_cpu_mode = None;
                         if accept_host_action(&mut g.frontend, request) {
+                            g.fps_overlay.reset();
                             if let Some(assets) = assets {
                                 let game_size = canvas_size(Canvas::WIDE, window);
                                 g.tex = Some(TransitionTex::upload(
@@ -3171,8 +3370,17 @@ let mut mode = if opts.ui == "testcard" {
                                     assets,
                                     game_size,
                                 ));
-                            } else {
-                                g.anim = GameAnim::Playing;
+                                // The launch transition clock starts only after all
+                                // blocking preparation (arcade cabinet setup, DAT/
+                                // action work, texture upload) has finished, so the
+                                // first presented frame is always t = 0 of the card.
+                                let now = Instant::now();
+                                g.began = now;
+                                g.pacer.reset();
+                                g.anim = GameAnim::Entering {
+                                    started: now,
+                                    primed: false,
+                                };
                             }
                             mode = Mode::Game;
                             sync_game_cpu(&mut g.frontend, &mut game_cpu_mode);
@@ -3190,13 +3398,14 @@ let mut mode = if opts.ui == "testcard" {
                 }
                 if let Some(page) = settings_request {
                     grid_fx.clear(&mut presenter);
+                    detail_fx.clear(&mut presenter);
                     // Bluetooth / Controllers reuse linkSlot's existing full
                     // screen pages; boot the Frontend on demand the same way a
                     // launch does (and release the standalone cart-sfx PCM first).
                     if game.is_none() {
                         cart_sfx = None;
                         std::thread::sleep(Duration::from_millis(80));
-                        match boot_game(root, surface) {
+                        match boot_game(root, surface, host_show_fps) {
                             Ok(state) => game = Some(state),
                             Err(err) => eprintln!("slot: host: cannot boot settings frontend: {err}"),
                         }
@@ -3295,6 +3504,14 @@ let mut mode = if opts.ui == "testcard" {
                         && !gba.options_open()
                         && !gba.search_open()
                         && gba.shelf_game_count() > 0;
+                    let detail_view = gba.detail_open()
+                        && !gba.menu_open()
+                        && !gba.dialog_open()
+                        && !gba.options_open()
+                        && !gba.search_open();
+                    if !gba.detail_open() {
+                        detail_fx.clear(&mut presenter);
+                    }
                     if !want_render && grid_view && grid_fx.is_transitioning() {
                         // Keep the page-transition progress card animating and
                         // building the next page's tiles a few at a time.
@@ -3412,6 +3629,78 @@ let mut mode = if opts.ui == "testcard" {
                                             alpha: 1.0,
                                         },
                                     ];
+                                    presenter.cancel_fade();
+                                    presenter.draw_scene(surface, &draws);
+                                    if let Err(err) = surface.swap() {
+                                        eprintln!("slot: host: swap failed: {err}");
+                                        outcome = "swap_failed".into();
+                                        break 'outer;
+                                    }
+                                    if let Some(left) =
+                                        Duration::from_millis(16).checked_sub(began.elapsed())
+                                    {
+                                        std::thread::sleep(left);
+                                    }
+                                    desktop_from_gpu = true;
+                                    presented = true;
+                                }
+                            }
+                        }
+                        if !presented && detail_view {
+                            // Detail-page playback: cache the static page
+                            // (everything except the video card) once, render
+                            // only the ~515x304 logical video card per frame,
+                            // and let the GPU composite the two textures. This
+                            // avoids a full 1080p CPU redraw + whole-screen
+                            // upload on every 30 fps video frame.
+                            let began = Instant::now();
+                            let ctx = RenderContext {
+                                now_secs,
+                                target: host.target,
+                                external_power,
+                                output_height: host.host_output.1,
+                                input_connected: true,
+                            };
+                            let base_key = gba
+                                .detail_base_key(
+                                    now_secs,
+                                    external_power,
+                                    host.host_output.1,
+                                    host.target,
+                                )
+                                .unwrap_or_default();
+                            let base_changed = match detail_fx.base.as_ref() {
+                                Some((_, key)) => key != &base_key,
+                                None => true,
+                            };
+                            if base_changed {
+                                let base = gba.render_detail_base(&ctx);
+                                detail_fx.upload_base(&mut presenter, &base, base_key);
+                            }
+                            if let Some(layer) = gba.render_detail_video_layer() {
+                                detail_fx.upload_card(&mut presenter, &layer);
+                                if let (Some((base, _)), Some((card, _, _))) =
+                                    (detail_fx.base.as_ref(), detail_fx.card.as_ref())
+                                {
+                                    let draws = [
+                                        Draw::Tex {
+                                            x: 0.0,
+                                            y: 0.0,
+                                            w: HOST_W as f32,
+                                            h: HOST_H as f32,
+                                            tex: *base,
+                                            alpha: 1.0,
+                                        },
+                                        Draw::Tex {
+                                            x: layer.x,
+                                            y: layer.y,
+                                            w: layer.w,
+                                            h: layer.h,
+                                            tex: *card,
+                                            alpha: 1.0,
+                                        },
+                                    ];
+                                    menu_fx.clear(&mut presenter);
                                     presenter.cancel_fade();
                                     presenter.draw_scene(surface, &draws);
                                     if let Err(err) = surface.swap() {
@@ -3548,83 +3837,137 @@ let mut mode = if opts.ui == "testcard" {
                     continue;
                 };
                 match g.anim {
-                    GameAnim::Entering { started } => {
+                    GameAnim::Entering { started, primed } => {
                         if g.tex.is_none() {
                             g.anim = GameAnim::Playing;
                             continue 'outer;
                         }
+                        // First presented frame: draw the already-settled launch
+                        // card + loading bar immediately, and defer advance() (which
+                        // synchronously opens the core) to the next frame so a slow
+                        // dlopen/resume read can never block the first paint.
+                        let first_frame = !primed;
+                        if !first_frame && g.frontend.app().ons_install_view().is_some() {
+                            // ONS first launch: the Frontend owns the install
+                            // progress modal (with long-press B cancel), so show
+                            // its frame instead of the generic launch card until
+                            // extraction commits and insertion starts.
+                            g.pacer.wait();
+                            let began = Instant::now();
+                            g.frontend.advance(&mut input);
+                            sync_game_cpu(&mut g.frontend, &mut game_cpu_mode);
+                            if g.frontend.app().ons_install_view().is_some() {
+                                g.frontend.render(&mut g.compositor, window);
+                                let swap_started = Instant::now();
+                                if let Err(err) = surface.swap() {
+                                    eprintln!("slot: host game: ons install swap failed: {err}");
+                                    outcome = "swap_failed".into();
+                                    break 'outer;
+                                }
+                                g.pacer.swapped(
+                                    began.elapsed(),
+                                    swap_started.elapsed() > Duration::from_millis(1),
+                                );
+                                if let Some(left) = MIN_FRAME.checked_sub(began.elapsed()) {
+                                    std::thread::sleep(left);
+                                }
+                                continue 'outer;
+                            }
+                            continue 'outer;
+                        }
+                        let started = if first_frame {
+                            let now = Instant::now();
+                            g.anim = GameAnim::Entering {
+                                started: now,
+                                primed: true,
+                            };
+                            now
+                        } else {
+                            started
+                        };
                         g.pacer.wait();
                         let began = Instant::now();
-                        let inserting_now = matches!(
-                            g.frontend.app().phase(),
-                            slot::app::Phase::Inserting { .. }
-                        );
-                        let mut cancel_pressed = false;
-                        if inserting_now {
-                            let mut wrap = HostInput {
-                                inner: &mut input,
-                                cancel_b: false,
-                            };
-                            g.frontend.advance(&mut wrap);
-                            cancel_pressed = wrap.cancel_b;
-                        } else {
-                            g.frontend.advance(&mut EmptyInput);
-                        }
-                        sync_game_cpu(&mut g.frontend, &mut game_cpu_mode);
-
                         enum EnterStep {
                             Draw { elapsed: f32, ready: bool },
                             BeginExit,
                             Reveal,
                         }
-                        let step = match g.frontend.app().phase() {
-                            slot::app::Phase::Inserting { .. } => {
-                                if cancel_pressed && g.frontend.cancel_host_launch() {
-                                    eprintln!("slot: host game: launch cancelled by B");
-                                    EnterStep::BeginExit
-                                } else {
-                                    let _ = g.frontend.step_emulator(g.pacer.period, STEP_TIMEOUT);
-                                    EnterStep::Draw {
-                                        elapsed: started.elapsed().as_secs_f32(),
-                                        ready: false,
-                                    }
-                                }
+                        let step = if first_frame {
+                            EnterStep::Draw {
+                                elapsed: enter_frame_time(0.0),
+                                ready: false,
                             }
-                            slot::app::Phase::Playing { .. } => {
-                                if !g.started {
-                                    g.started = true;
-                                    eprintln!("slot: host game: started on HDMI display");
-                                }
-                                let need_frame =
-                                    g.tex.as_ref().is_some_and(|tex| tex.game.is_none());
-                                if need_frame {
-                                    // Compose one playable frame off-screen and keep it as
-                                    // the reveal snapshot; do not blit to the TV yet.
-                                    g.compositor.fit(window);
-                                    g.frontend.compose(&mut g.compositor);
-                                    let frame = g.compositor.read_frame();
-                                    let size = canvas_size(Canvas::WIDE, window);
-                                    if let Some(tex) = g.tex.as_mut() {
-                                        if frame.len() >= (size.0 * size.1 * 4) as usize {
-                                            tex.game_size = size;
-                                            tex.game = Some(presenter.upload_rgba(
-                                                size.0, size.1, &frame,
-                                            ));
+                        } else {
+                            let inserting_now = matches!(
+                                g.frontend.app().phase(),
+                                slot::app::Phase::Inserting { .. }
+                            );
+                            let mut cancel_pressed = false;
+                            if inserting_now {
+                                let mut wrap = HostInput {
+                                    inner: &mut input,
+                                    cancel_b: false,
+                                };
+                                g.frontend.advance(&mut wrap);
+                                cancel_pressed = wrap.cancel_b;
+                            } else {
+                                g.frontend.advance(&mut EmptyInput);
+                            }
+                            sync_game_cpu(&mut g.frontend, &mut game_cpu_mode);
+
+                            match g.frontend.app().phase() {
+                                slot::app::Phase::Inserting { .. } => {
+                                    if cancel_pressed && g.frontend.cancel_host_launch() {
+                                        eprintln!("slot: host game: launch cancelled by B");
+                                        EnterStep::BeginExit
+                                    } else {
+                                        let _ =
+                                            g.frontend.step_emulator(g.pacer.period, STEP_TIMEOUT);
+                                        EnterStep::Draw {
+                                            elapsed: enter_frame_time(
+                                                started.elapsed().as_secs_f32(),
+                                            ),
+                                            ready: false,
                                         }
                                     }
                                 }
-                                let elapsed = started.elapsed().as_secs_f32();
-                                if elapsed >= ENTER_CARD_S {
-                                    EnterStep::Reveal
-                                } else {
-                                    let _ = g.frontend.step_emulator(g.pacer.period, STEP_TIMEOUT);
-                                    EnterStep::Draw {
-                                        elapsed,
-                                        ready: true,
+                                slot::app::Phase::Playing { .. } => {
+                                    if !g.started {
+                                        g.started = true;
+                                        eprintln!("slot: host game: started on HDMI display");
+                                    }
+                                    let need_frame =
+                                        g.tex.as_ref().is_some_and(|tex| tex.game.is_none());
+                                    if need_frame {
+                                        // Compose one playable frame off-screen and keep it as
+                                        // the reveal snapshot; do not blit to the TV yet.
+                                        g.compositor.fit(window);
+                                        g.frontend.compose(&mut g.compositor);
+                                        let frame = g.compositor.read_frame();
+                                        let size = canvas_size(Canvas::WIDE, window);
+                                        if let Some(tex) = g.tex.as_mut() {
+                                            if frame.len() >= (size.0 * size.1 * 4) as usize {
+                                                tex.game_size = size;
+                                                tex.game = Some(presenter.upload_rgba(
+                                                    size.0, size.1, &frame,
+                                                ));
+                                            }
+                                        }
+                                    }
+                                    let elapsed = started.elapsed().as_secs_f32();
+                                    if enter_reveal_ready(elapsed) {
+                                        EnterStep::Reveal
+                                    } else {
+                                        let _ =
+                                            g.frontend.step_emulator(g.pacer.period, STEP_TIMEOUT);
+                                        EnterStep::Draw {
+                                            elapsed: enter_frame_time(elapsed),
+                                            ready: true,
+                                        }
                                     }
                                 }
+                                _ => EnterStep::BeginExit,
                             }
-                            _ => EnterStep::BeginExit,
                         };
                         match step {
                             EnterStep::Reveal => {
@@ -3784,10 +4127,17 @@ let mut mode = if opts.ui == "testcard" {
                             g.frontend.repair();
                         }
                         let _ = g.frontend.step_emulator(g.pacer.period, STEP_TIMEOUT);
+                        g.fps_overlay.update(
+                            &mut g.compositor,
+                            Instant::now(),
+                            g.frontend.frame_counters().0,
+                            still_playing,
+                        );
                         // In-game menus (including the M game menu) use the same
                         // handheld renderer as device mode; no host-side redraw or
                         // extra menu textures are allocated while a game runs.
                         g.frontend.render(&mut g.compositor, window);
+                        g.fps_overlay.draw(&mut g.compositor, window);
                         let swap_started = Instant::now();
                         if let Err(err) = surface.swap() {
                             eprintln!("slot: host game: swap failed: {err}");

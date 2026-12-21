@@ -84,6 +84,9 @@ struct InputContext {
     layouts_active: bool,
     /// SELECT+L2/R2 is the picture chord on the MD/SFC inside a game.
     display_chord_phase: bool,
+    /// Inside an ONS game SELECT is the core's mouse modifier, so it must
+    /// bypass the P1 shortcut/chord layer (including custom shortcuts).
+    ons_mouse: bool,
 }
 
 pub struct Session {
@@ -498,6 +501,7 @@ impl Session {
             layouts_active: self.playing() && !self.showing_polaroids(),
             display_chord_phase: matches!(self.app.platform(), Platform::Md | Platform::Sfc)
                 && matches!(self.app.phase(), Phase::Playing { .. }),
+            ons_mouse: self.app.platform() == Platform::Ons && self.app.in_game(),
         };
         self.ensure_builtin_source();
         self.app.set_select_held(self.p1_select_held());
@@ -612,6 +616,7 @@ impl Session {
             let Some(state) = self.inputs.get_mut(id) else {
                 continue;
             };
+            state.gestures.set_select_passthrough(ctx.ons_mouse);
             let mut ticked = state.gestures.tick(now);
             if menu_holders.len() > 1 && menu_holders.iter().next() != Some(id) {
                 ticked.retain(|action| !matches!(action, Action::Eject));
@@ -764,6 +769,7 @@ impl Session {
             actions.extend(self.feed_one(id, RawEvent::Up(btn), ctx, select_held));
         }
         if let Some(state) = self.inputs.get_mut(id) {
+            state.gestures.set_select_passthrough(ctx.ons_mouse);
             actions.extend(state.gestures.tick(ctx.now));
             // A latched fast-forward must not outlive the pad that armed it.
             actions.extend(state.gestures.drop_ff_latch());
@@ -876,6 +882,7 @@ impl Session {
         let Some(state) = self.inputs.get_mut(source) else {
             return actions;
         };
+        state.gestures.set_select_passthrough(ctx.ons_mouse);
         let slot = state.slot;
 
         // The MD six-button C/Z and the SFC's own L/R reach the game as plain
@@ -930,7 +937,7 @@ impl Session {
                 state.select_down = true;
             } else if btn == Btn::Menu {
                 state.menu_down = true;
-            } else if !was_held && slot == PlayerSlot::P1 {
+            } else if !was_held && slot == PlayerSlot::P1 && !(ctx.ons_mouse && state.select_down) {
                 if let Some(action) = shortcuts.and_then(|keys| {
                     custom_shortcut(
                         &keys,
@@ -2116,7 +2123,7 @@ impl Session {
     }
 
     fn spawn_core(&mut self, stem: &str, serial: &'static str) {
-        let Some((rom, platform)) = self
+        let Some((mut rom, platform)) = self
             .app
             .seated_cart()
             .filter(|c| c.stem == stem)
@@ -2124,8 +2131,34 @@ impl Session {
         else {
             return;
         };
+        let ons = platform == Platform::Ons;
         let recorded = slot_store::core_for(&self.root, stem);
         let core = slot_store::core_for_platform(&self.root, stem, platform);
+        if ons {
+            if !core.is_available(&self.root) {
+                eprintln!("slot: ons: core {} missing", core.as_str());
+                self.app.on_core_failed();
+                self.app.note_missing_core();
+                return;
+            }
+            match crate::ons::resolve_installed(&self.root, stem) {
+                Ok(resolved) => {
+                    if !crate::ons::check_writable(&resolved.dir) {
+                        eprintln!("slot: ons: game directory is not writable: {}", resolved.dir.display());
+                        self.app.on_core_failed();
+                        self.app.note_missing_core();
+                        return;
+                    }
+                    rom = resolved.script;
+                }
+                Err(error) => {
+                    eprintln!("slot: ons: cannot resolve {stem}: {error}");
+                    self.app.on_core_failed();
+                    self.app.note_missing_core();
+                    return;
+                }
+            }
+        }
         // Only a *recorded* core that no longer exists is worth a toast.  A
         // fresh card has no record at all, and `core_for` then answers with the
         // default core — which on an arcade/NeoGeo card is simply not installed,
@@ -2134,7 +2167,7 @@ impl Session {
         if has_record && recorded != core && !recorded.is_available(&self.root) {
             self.app.note_missing_core();
         }
-        let cheevos = if crate::cheevos::has_defs(&self.root, platform.dir_name()) {
+        let cheevos = if !ons && crate::cheevos::has_defs(&self.root, platform.dir_name()) {
             let sha256 = crate::rom_id::digest_hex(&self.app.cart_hash(stem, &rom));
             match crate::cheevos::load_for_game(&self.root, platform.dir_name(), &sha256, stem) {
                 Ok(set) => set,
@@ -2169,27 +2202,31 @@ impl Session {
         // 主机画面按 CRT 的 4:3 还是按源像素铺，也是开局读一次（Web 设置写的就是它）。
         self.app
             .set_console_aspect(crate::picture_aspect::read(&self.root));
-        let resume = (!self.app.starting_clean())
+        let resume = (!ons && !self.app.starting_clean())
             .then(|| persist::read_resume(&self.root, platform, core, stem))
             .flatten();
         launch("resume state read");
         crate::boot_time::mark("load resume.state");
         let player = self.app.link_player();
-        // mGBA's cable needs the player before load; armGBA's netpacket link
+        // mGBA's cable needs the player before load; arqGBA's netpacket link
         // needs Link Mode Separate and the port before load. gpSP needs
         // neither (its serial option is applied by `apply_core_options`).
-        let link = match core {
-            Core::Mgba => player.map(|player| LinkSetup::Mgba { player }),
-            Core::Nes if self.app.link_four_player() => Some(LinkSetup::FcFourPlayer),
-            Core::Armgba => self.app.armgba_link().map(|kind| LinkSetup::Armgba {
-                wireless: kind == LinkKind::Wireless,
-            }),
-            _ => None,
+        let link = if ons {
+            None
+        } else {
+            match core {
+                Core::Mgba => player.map(|player| LinkSetup::Mgba { player }),
+                Core::Nes if self.app.link_four_player() => Some(LinkSetup::FcFourPlayer),
+                Core::Arqgba => self.app.arqgba_link().map(|kind| LinkSetup::Arqgba {
+                    wireless: kind == LinkKind::Wireless,
+                }),
+                _ => None,
+            }
         };
         // What the app compares a later pick against: the cart's serial for
-        // gpSP, the netpacket port for armGBA, and the plain serial otherwise.
+        // gpSP, the netpacket port for arqGBA, and the plain serial otherwise.
         let loaded = match link {
-            Some(LinkSetup::Armgba { wireless }) => {
+            Some(LinkSetup::Arqgba { wireless }) => {
                 if wireless {
                     "wireless"
                 } else {
@@ -2208,26 +2245,53 @@ impl Session {
         self.app.set_palette_live(palette.is_some());
         // 街机的 BIOS 在 `BIOS/fbneo/`：用 `launch_plan` 算出的 system 目录覆盖
         // 默认的 `BIOS/`；其余机种拿到 `None`，行为与以前一致。
-        let system_dir = crate::arcade::launch_plan(&self.root, platform, stem, "").system_dir;
-        let mut opened = open_core_with_system_dir(
-            &self.root,
-            core,
-            platform,
-            serial,
-            self.app.colour_correction(),
-            palette,
-            link,
-            system_dir.as_deref(),
-        );
+        let system_dir = if ons {
+            None
+        } else {
+            crate::arcade::launch_plan(&self.root, platform, stem, "").system_dir
+        };
+        let mut opened = if ons {
+            crate::core::open_core_ons(&self.root, core, platform, serial, stem)
+        } else {
+            open_core_with_system_dir(
+                &self.root,
+                core,
+                platform,
+                serial,
+                self.app.colour_correction(),
+                palette,
+                link,
+                system_dir.as_deref(),
+            )
+        };
+        if ons && !opened.named {
+            eprintln!("slot: ons: failed to open a real core for {stem}");
+            self.app.on_core_failed();
+            self.app.note_missing_core();
+            return;
+        }
         // DIP switches have to be answered while `retro_load_game` runs, so the
         // stored value (if the board has one) goes in before the worker spawns.
-        if let Some(dips) = crate::service::read_records(&self.root).set(stem).dips {
-            opened.core.set_dips(&dips);
+        if !ons {
+            if let Some(dips) = crate::service::read_records(&self.root).set(stem).dips {
+                opened.core.set_dips(&dips);
+            }
         }
         self.app.set_named_core(opened.named);
         launch("core opened");
         crate::boot_time::mark("load core");
-        let sav = persist::read_sav(&self.root, platform, stem);
+        if ons {
+            eprintln!(
+                "slot: ons load: script={} core={} path_only=true",
+                rom.display(),
+                core.as_str()
+            );
+        }
+        let sav = if ons {
+            None
+        } else {
+            persist::read_sav(&self.root, platform, stem)
+        };
         launch("save read");
         let ring = self.sink.ring();
         crate::boot_time::mark("load rom");
@@ -2253,7 +2317,7 @@ impl Session {
         emu.set_driven(self.driven);
         self.app.set_snapshot(Box::new(emu.snapshot()));
         self.emu = Some(emu);
-        self.cheevos = cheevos;
+        self.cheevos = if ons { None } else { cheevos };
     }
 
     /// How the cable for the cart in the slot is shaped.
@@ -3649,8 +3713,8 @@ impl Session {
     }
     fn reload_for_link(&mut self, stem: &str, serial: &'static str) {
         eprintln!(
-            "slot: link: loading {stem} again with serial={serial} armgba={:?}",
-            self.app.armgba_link()
+            "slot: link: loading {stem} again with serial={serial} arqgba={:?}",
+            self.app.arqgba_link()
         );
         if self.emu.is_some() {
             self.app.flush_resume();

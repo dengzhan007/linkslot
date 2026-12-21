@@ -13,7 +13,7 @@ fn install_core(root: &Path, core: Core) {
     std::fs::write(
         dir.join(format!(
             "{}_libretro.{}",
-            core.as_str(),
+            core.spec().dylib,
             std::env::consts::DLL_EXTENSION
         )),
         b"",
@@ -226,7 +226,7 @@ fn the_picker_board_has_exactly_two_sockets() {
 
 #[test]
 fn every_core_we_ship_is_in_the_every_list() {
-    assert_eq!(Core::EVERY.len(), 9);
+    assert_eq!(Core::EVERY.len(), 10);
     assert_eq!(
         Core::EVERY,
         [
@@ -237,8 +237,9 @@ fn every_core_we_ship_is_in_the_every_list() {
             Core::Gpgx,
             Core::Snes9x,
             Core::Nestopia,
-            Core::Armgba,
-            Core::Fbneo
+            Core::Arqgba,
+            Core::Fbneo,
+            Core::Onsyuri
         ]
     );
     for core in Core::EVERY {
@@ -259,10 +260,15 @@ fn every_core_we_ship_is_in_the_every_list() {
     assert_eq!(Core::Gpgx.text(), "Genesis Plus GX");
     assert_eq!(Core::Gpgx.chip_text(), "GPGX");
     assert_eq!(Core::parse("genesis_plus_gx"), Some(Core::Gpgx));
-    assert_eq!(Core::Armgba.as_str(), "armgba");
-    assert_eq!(Core::Armgba.text(), "armGBA");
-    assert_eq!(Core::Armgba.chip_text(), "armGBA");
-    assert_eq!(Core::parse("armgba"), Some(Core::Armgba));
+    assert_eq!(Core::Arqgba.as_str(), "arqgba");
+    assert_eq!(Core::Arqgba.spec().dylib, "arq_gba");
+    assert_eq!(Core::Arqgba.text(), "arqGBA");
+    assert_eq!(Core::Arqgba.chip_text(), "arqGBA");
+    assert_eq!(Core::parse("arqgba"), Some(Core::Arqgba));
+    assert_eq!(Core::parse("arq_gba_libretro"), Some(Core::Arqgba));
+    // 旧扩展包留下的 selected_core.txt 仍能识别到新核心。
+    assert_eq!(Core::parse("armgba"), Some(Core::Arqgba));
+    assert_eq!(Core::parse("armgba_libretro"), Some(Core::Arqgba));
     assert_eq!(Core::Fbneo.as_str(), "fbneo");
     assert_eq!(Core::Fbneo.text(), "FBNeo");
     assert_eq!(Core::parse("fbneo"), Some(Core::Fbneo));
@@ -320,20 +326,20 @@ fn a_famicom_core_chosen_for_a_game_boy_cart_is_dropped() {
 }
 
 #[test]
-fn a_recorded_armgba_without_its_binary_falls_back_to_the_default() {
+fn a_recorded_arqgba_without_its_binary_falls_back_to_the_default() {
     let d = tempdir().unwrap();
     install_core(d.path(), Core::Mgba);
     install_core(d.path(), Core::Gpsp);
-    install_core(d.path(), Core::Armgba);
-    write_selected_core(d.path(), "Emerald", Core::Armgba).unwrap();
+    install_core(d.path(), Core::Arqgba);
+    write_selected_core(d.path(), "Emerald", Core::Arqgba).unwrap();
     assert_eq!(
         core_for_platform(d.path(), "Emerald", Platform::Gba),
-        Core::Armgba
+        Core::Arqgba
     );
 
     // Web uninstall deletes the pack's .so; the record stays, the launch
     // falls back to mGBA, and reinstalling makes the record usable again.
-    std::fs::remove_dir_all(d.path().join("System/linkSlot/cores/armgba")).unwrap();
+    std::fs::remove_dir_all(d.path().join("System/linkSlot/cores/arqgba")).unwrap();
     assert_eq!(
         core_for_platform(d.path(), "Emerald", Platform::Gba),
         Core::Mgba
@@ -341,11 +347,11 @@ fn a_recorded_armgba_without_its_binary_falls_back_to_the_default() {
     assert_eq!(
         available_options(d.path(), Platform::Gba),
         vec![Core::Mgba, Core::Gpsp],
-        "the picker still offered the removed armGBA"
+        "the picker still offered the removed arqGBA"
     );
     assert_eq!(
         read_selected_cores(d.path()).get("Emerald"),
-        Some(&Core::Armgba),
+        Some(&Core::Arqgba),
         "the card's saved choice should survive the uninstall"
     );
 }
@@ -385,10 +391,10 @@ fn the_picker_only_lists_cores_present_on_the_card() {
 }
 
 #[test]
-fn gba_lists_mgba_gpsp_and_the_optional_armgba() {
+fn gba_lists_mgba_gpsp_and_the_optional_arqgba() {
     assert_eq!(
         Core::options_for(Platform::Gba),
-        [Core::Mgba, Core::Gpsp, Core::Armgba]
+        [Core::Mgba, Core::Gpsp, Core::Arqgba]
     );
     let d = tempfile::tempdir().unwrap();
     install_core(d.path(), Core::Mgba);
@@ -396,25 +402,64 @@ fn gba_lists_mgba_gpsp_and_the_optional_armgba() {
     assert_eq!(
         available_options(d.path(), Platform::Gba),
         vec![Core::Mgba, Core::Gpsp],
-        "没有 armGBA 扩展包时选择器仍是两槽"
+        "没有 arqGBA 扩展包时选择器仍是两槽"
     );
-    install_core(d.path(), Core::Armgba);
+    install_core(d.path(), Core::Arqgba);
     assert_eq!(
         available_options(d.path(), Platform::Gba),
-        vec![Core::Mgba, Core::Gpsp, Core::Armgba],
+        vec![Core::Mgba, Core::Gpsp, Core::Arqgba],
         "装包后第三颗核心出现在托盘位"
     );
+    // arqGBA 的库文件用上游的 arq_gba 前缀，目录仍用核心 id arqgba。
+    assert!(d
+        .path()
+        .join(format!(
+            "System/linkSlot/cores/arqgba/arq_gba_libretro.{}",
+            std::env::consts::DLL_EXTENSION
+        ))
+        .is_file());
+    assert!(!d
+        .path()
+        .join("System/linkSlot/cores/armgba")
+        .exists());
+
+    // 旧配置里的 armgba 选中记录迁移到 arqGBA。
+    std::fs::create_dir_all(d.path().join("linkSlot/Config")).unwrap();
+    std::fs::write(
+        d.path().join("linkSlot/Config/selected_core.txt"),
+        "Emerald = armgba\n",
+    )
+    .unwrap();
+    assert_eq!(read_selected_cores(d.path()).get("Emerald"), Some(&Core::Arqgba));
+    assert_eq!(
+        core_for_platform(d.path(), "Emerald", Platform::Gba),
+        Core::Arqgba
+    );
+
+    // 旧 armGBA 目录里的旧库不再当作 arqGBA。
+    std::fs::remove_dir_all(d.path().join("System/linkSlot/cores/arqgba")).unwrap();
+    let legacy = d.path().join("System/linkSlot/cores/armgba");
+    std::fs::create_dir_all(&legacy).unwrap();
+    std::fs::write(
+        legacy.join(format!(
+            "armgba_libretro.{}",
+            std::env::consts::DLL_EXTENSION
+        )),
+        b"",
+    )
+    .unwrap();
+    assert!(!Core::Arqgba.is_available(d.path()));
 }
 
 #[test]
 fn the_hot_sockets_last_alternative_is_remembered_per_platform() {
     let d = tempdir().unwrap();
     assert_eq!(tray_alt(d.path(), Platform::Gba), None);
-    write_tray_alt(d.path(), Platform::Gba, Core::Armgba).unwrap();
+    write_tray_alt(d.path(), Platform::Gba, Core::Arqgba).unwrap();
     assert_eq!(
         tray_alt(d.path(), Platform::Gba),
-        Some(Core::Armgba),
-        "the last armGBA alternative was lost"
+        Some(Core::Arqgba),
+        "the last arqGBA alternative was lost"
     );
     write_tray_alt(d.path(), Platform::Gba, Core::Gpsp).unwrap();
     assert_eq!(tray_alt(d.path(), Platform::Gba), Some(Core::Gpsp));

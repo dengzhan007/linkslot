@@ -200,6 +200,19 @@ pub(crate) fn upload_finish(shared: &Shared, request: &Request) -> Response {
             .get("overwrite")
             .and_then(|value| value.as_bool())
             .unwrap_or(false);
+        let explicit_base = match value.get("base") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(raw)) => {
+                collection::normalize_import_base(raw).map_err(|error| Response::error(400, error))?
+            }
+            Some(_) => return Err(Response::error(400, "base 必须是字符串")),
+        };
+        let relative_path = value
+            .get("relative_path")
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
         let upload = shared
             .collection_upload
             .lock()
@@ -217,6 +230,36 @@ pub(crate) fn upload_finish(shared: &Shared, request: &Request) -> Response {
                 return Err(Response::error(400, "上传的不是有效 ZIP 合集"));
             }
         }
+        let platform = match collection::inspect_zip_platform(&upload.path) {
+            Ok(platform) => platform,
+            Err(error) => {
+                let _ = std::fs::remove_file(&upload.path);
+                return Err(Response::error(400, error));
+            }
+        };
+        let base = if let Some(base) = explicit_base {
+            if !platform.supports_collection_folders() {
+                let _ = std::fs::remove_file(&upload.path);
+                return Err(Response::error(
+                    400,
+                    format!(
+                        "{} 机种不支持子文件夹导入（仅支持 GBA/GB/GBC/FC/SFC/MD）",
+                        platform.dir_name()
+                    ),
+                ));
+            }
+            Some(base)
+        } else if let Some(relative_path) = relative_path {
+            match collection::base_from_relative_path(&relative_path, platform) {
+                Ok(base) => base,
+                Err(error) => {
+                    let _ = std::fs::remove_file(&upload.path);
+                    return Err(Response::error(400, error));
+                }
+            }
+        } else {
+            None
+        };
         if !shared.try_begin_busy() {
             return Err(Response::error(409, "设备正在同步或导入，请稍后再试"));
         }
@@ -234,7 +277,16 @@ pub(crate) fn upload_finish(shared: &Shared, request: &Request) -> Response {
             .name("slot-collection-import".into())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    collection::import_zip(&root, &path, overwrite, &status, &cancel)
+                    collection::import_zip_into(
+                        &root,
+                        &path,
+                        overwrite,
+                        &status,
+                        &cancel,
+                        base.as_deref(),
+                        None,
+                    )
+                    .map(|_| ())
                 }));
                 let _ = std::fs::remove_file(&path);
                 finish_worker(&panic_status, result, "导入完成");

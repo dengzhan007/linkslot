@@ -1,11 +1,20 @@
 # Changelog
 
+## v1.4.2（2026-12-20 构建）
+- **TV 主机模式支持全部八种平台**：补齐平台识别、货架与详情视图适配、过渡画面与主机切换逻辑（GBA / GB / GBC / FC / SFC / MD / Arcade / NeoGeo）。
+- **TV 主机详情预览视频 GPU 优化**：详情页视频预览改为 GPU 图层合成，以稳定 30 fps 播放，优化进入/退出过渡与背景合成，不再挤占主渲染节奏。
+
 ## v1.4.1（2026-12-20 构建）
+- **ONS 扩展包**：新增 `ons` 平台（`Games/ONS/`，支持已解压目录与 GBK 文件名 zip）和 `onsyuri` 核心（OnscripterYuri libretro，路径直通加载，不把大游戏读入内存）；新增 ONS 游戏扫描、安装配置 `linkSlot/Config/ons-games.json`、zip 首次启动安装进度页（检查/解压/校验/提交、可长按 B 取消、A 重试）、失败回滚与中断清理、详情页按 Y 切换脚本编码 GBK/UTF-8/SHIFTJIS、书架按 X 删除已解压文件并保留 zip 以便重装；ONS 不写 `Saves/`/`States/`，不支持即时存档、联机、金手指和成就；掌机新增书形卡带美术与 ONS 书架，主机模式新增 ONS 页签、专属详情页（开始游戏/安装并开始）及安装进度展示；`packs/ons/` 提供扩展包清单模板与打包说明（核心 `.so` 与 `.lsp` 由发布流程生成）。LinkPlay 协议表追加 ONS 平台与 onsyuri 核心编号（仅占位，ONS 不参与联机）。
+- **arqGBA 升级**：GBA 第三核心由 armGBA 升级为 arqGBA v2.5（核心 id `arqgba`，库文件 `arq_gba_libretro.so`，核心选项前缀 `arq_gba_*`，netpacket 协议 `arqGBA link 3`）；扩展包 `linkslot-pack-arqgba-v2.5.0.lsp` 使用上游官方 aarch64 预编译核心；核心选择器丝印与切换素材更新为 `arqGBA`；旧 `selected_core.txt` 中的 `armgba` 自动迁移为 `arqgba`，旧 armGBA 扩展包需卸载后安装新包，`.sav` 存档兼容、旧即时存档不保证兼容。
 - **TV 主机模式（linkDock 并入 linkslot）**：linkDock 的 TV 主机模式合并进单一 `linkslot` 二进制（`linkslot --host`），可在主机桌面直接启动游戏并保持桌面；手柄 Start 切换到核心选择、X 打开游戏搜索；货架封面优先使用 `BoxFronts` 盒绘；新增 M 菜单与 GPU 焦点滑动货架切换、原生 720p 游戏内快捷菜单、TV 风格进出游戏过渡与网格换页进度过渡；支持 FC / Arcade / NeoGeo 并跟随配置的 CPU 档位（桌面 Performance、游戏内 Max）；HDMI 交换锁定 vblank 减少撕裂，新增可选原生 1080p 输出（带 fb0 内存限制保护），顶栏显示实际 720p 渲染分辨率；新增 TV 游戏详情页；主机音频路由到 HDMI；退出主机模式可直接回到掌机 linkSlot。
 - **主机桌面细节**：首个进入主页后自动开启一次蓝牙；保留真实手柄名称；手柄映射设置保持打开不被关闭；桌面可直接选择启动模式；游戏内菜单改用手持端同款菜单的原生风格渲染。
 - **联机（LinkPlay）**：新增 `linkplay` / `linkplay-bridge` crate（V1 协议、锁步引擎、CoreHost、JSON-lines 桥），把房间/4P/2P 联机会话状态机与传输迁移到独立库；修复核心不匹配分类与满房拒绝、等待握手期间保持主机监听、握手提示、PC 联机测试中的 MD 失步误报 / gpSP 切换 / netpacket 可观测性等问题；新增 Windows 4P 自动化测试脚本与 PC 联机综合测试报告。
 - **Web / 设置**：升级包大小上限提升到 512 MiB 并改为流式校验；关于页显示运行中的 BaseOS 版本；新增「声音」设置页（BGM 上传与实时控制）；新增自动网络时间同步开关；掌机快捷菜单设置页按每页六行重新分组。
+- **主机模式 FPS 叠加**：Web「设置 → 主机模式」新增「显示主机模式 FPS」开关（默认关闭，保存至 `linkSlot/Config/host.toml`，下次进入主机模式生效）；开启后在主机模式游戏画面右上角以半透明胶囊显示模拟器实际出帧率（每 0.5 秒刷新一次，暂停/快捷菜单/退出时隐藏），关闭时不采样、不创建纹理，不影响掌机模式与 Windows 预览。
 - **蓝牙 / 输入 / 设备**：蓝牙静默连接失败重试与配对节流、SMP 电源循环校验并优先显示配对模式提示；断开已连接设备、忘记设备前先确认，忘记手柄时清除其控制器配置；先校验 evdev 节点再对外列出控制器；设备新增开发者模式（调试日志与 Web 文件）；长按 MENU 显示轻量退出状态；移除关于页长按 A 写调试日志的快捷键。
+- **合集子文件夹导入**：`GBA / GB / GBC / FC / SFC / MD` 导入合集时支持保留平台目录下的多层子文件夹（`/api/collection/upload/finish` 支持显式 `base` 与 Web 文件夹批量导入的 `relative_path` 推导，`/api/status` 新增 `collection_folders: true` 能力字段；`Arcade / NeoGeo / ONS` 仍拍平到平台根目录）；ROM 与 `metadata.rom` 路径同步落盘到子目录。
+- **整合包重复 ROM 补全**：导入游戏包/合集时，如果卡上已有相同 SHA-256 的 ROM（同文件名同目录或不同子目录），跳过重复 ROM 与已有材料，只补全缺失的封面/盒子封面/介绍/视频/攻略/金手指/前盖/成就等（不会覆盖已有文件），并合并元数据的空字段。
 - **修复**：伴随程序在后台同步时不再阻塞 UI；掌机/桌面多处布局与静态诊断清理。
 
 ## v1.3.15（2026-12-16 构建）

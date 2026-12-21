@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::ffi::{c_char, c_int, c_uint, c_void, CString};
 use std::marker::PhantomData;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -559,7 +559,24 @@ pub struct LibretroCore {
     six_button: bool,
     /// Turn the Famicom's third and fourth pads on after `load`.
     four_player: bool,
+    /// ONS style path-only loading: hand the core the path in `GameInfo.path`
+    /// without slurping the file/archive into memory.
+    path_only: bool,
+    /// A core whose `retro_serialize_size()` is 0 (ONS): report it once instead
+    /// of printing a line for every snapshot request.
+    no_state_warned: bool,
     _lib: Library,
+}
+
+/// Options used before `retro_init()`.  Most cores do not read options until
+/// after `load`, but ONScripterYuri reads `onsyuri_script_encoding` inside
+/// `retro_init` and requires it to exist there.
+#[derive(Clone, Debug, Default)]
+pub struct OpenOptions {
+    pub system_dir: Option<PathBuf>,
+    pub save_dir: Option<PathBuf>,
+    pub initial_options: Vec<(String, String)>,
+    pub path_only: bool,
 }
 
 fn cdir(path: &Path) -> Result<CString, CoreError> {
@@ -602,11 +619,32 @@ impl LibretroCore {
     }
 
     pub fn open_with(dylib: &Path, system_dir: &Path, save_dir: &Path) -> Result<Self, CoreError> {
+        Self::open_with_options(
+            dylib,
+            OpenOptions {
+                system_dir: Some(system_dir.to_path_buf()),
+                save_dir: Some(save_dir.to_path_buf()),
+                initial_options: Vec::new(),
+                path_only: false,
+            },
+        )
+    }
+
+    pub fn open_with_options(dylib: &Path, options: OpenOptions) -> Result<Self, CoreError> {
         if LIVE.swap(true, Ordering::SeqCst) {
             return Err(CoreError::Unsupported("a core is already open".into()));
         }
-        Self::open_inner(dylib, system_dir, save_dir)
-            .inspect_err(|_| LIVE.store(false, Ordering::SeqCst))
+        let dir = dylib.parent().unwrap_or(Path::new(".")).to_path_buf();
+        let system_dir = options.system_dir.unwrap_or_else(|| dir.clone());
+        let save_dir = options.save_dir.unwrap_or_else(|| dir.clone());
+        Self::open_inner(
+            dylib,
+            &system_dir,
+            &save_dir,
+            &options.initial_options,
+            options.path_only,
+        )
+        .inspect_err(|_| LIVE.store(false, Ordering::SeqCst))
     }
 
     pub fn reported_system_dir(&self) -> String {
@@ -717,7 +755,13 @@ impl LibretroCore {
             .map(|s| s.to_string())
     }
 
-    fn open_inner(dylib: &Path, system_dir: &Path, save_dir: &Path) -> Result<Self, CoreError> {
+    fn open_inner(
+        dylib: &Path,
+        system_dir: &Path,
+        save_dir: &Path,
+        initial_options: &[(String, String)],
+        path_only: bool,
+    ) -> Result<Self, CoreError> {
         let lib = unsafe { Library::new(dylib) }.map_err(|e| CoreError::Load(e.to_string()))?;
         let api = unsafe { Api::load(&lib) }?;
         let version = unsafe { (api.api_version)() };
@@ -741,7 +785,10 @@ impl LibretroCore {
             net: Link::default(),
             net_peer: None,
             audio_status: None,
-            options: std::collections::HashMap::new(),
+            options: initial_options
+                .iter()
+                .filter_map(|(k, v)| Some((k.clone(), CString::new(v.as_str()).ok()?)))
+                .collect(),
             options_dirty: false,
             declared: std::collections::HashMap::new(),
             dips: None,
@@ -774,6 +821,8 @@ impl LibretroCore {
             loaded: false,
             six_button: false,
             four_player: false,
+            path_only,
+            no_state_warned: false,
             _lib: lib,
         })
     }
@@ -901,8 +950,12 @@ impl RetroCore for LibretroCore {
         // device through `retro_set_controller_port_device` is deliberately
         // avoided — on this core it turned a working six-button pad into a
         // three-button one, so X/Y/Z went dead.
-        let mut bytes = read_rom_bytes(rom)?;
-        if self.six_button {
+        let mut bytes = if self.path_only {
+            Vec::new()
+        } else {
+            read_rom_bytes(rom)?
+        };
+        if self.six_button && !bytes.is_empty() {
             advertise_md_six_button(&mut bytes);
         }
         self.rom = bytes;
@@ -912,8 +965,12 @@ impl RetroCore for LibretroCore {
         );
         let info = GameInfo {
             path: self.rom_path.as_ref().map_or(ptr::null(), |p| p.as_ptr()),
-            data: self.rom.as_ptr() as *const c_void,
-            size: self.rom.len(),
+            data: if self.path_only {
+                ptr::null()
+            } else {
+                self.rom.as_ptr() as *const c_void
+            },
+            size: if self.path_only { 0 } else { self.rom.len() },
             meta: ptr::null(),
         };
         let ok = {
@@ -1017,12 +1074,15 @@ impl RetroCore for LibretroCore {
             unsafe { (self.api.serialize_size)() }
         };
         if size == 0 {
-            eprintln!(
-                "slot: core: serialize_size=0 loaded={} rom={:?} geom={:?}",
-                self.loaded,
-                self.rom_path.is_some(),
-                self.host.video_geom
-            );
+            if !self.no_state_warned {
+                self.no_state_warned = true;
+                eprintln!(
+                    "slot: core: serialize_size=0 (no save state; reported once) loaded={} rom={:?} geom={:?}",
+                    self.loaded,
+                    self.rom_path.is_some(),
+                    self.host.video_geom
+                );
+            }
             return Err(CoreError::State("core reports no state".into()));
         }
         self.serialize_at(size)

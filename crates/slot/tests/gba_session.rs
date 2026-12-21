@@ -80,21 +80,21 @@ fn only_a_cart_whose_core_can_link_is_announced() {
     assert!(plain.game_can_link(), "a cable cart on mGBA must be linkable");
     plain.set_core(slot_store::Core::Gpsp);
     assert!(!plain.game_can_link(), "a plain cart must not link on gpSP");
-    plain.set_core(slot_store::Core::Armgba);
+    plain.set_core(slot_store::Core::Arqgba);
     assert!(
         !plain.game_can_link(),
-        "a plain cart must not link on armGBA: it starts from gpSP's carried whitelist"
+        "a plain cart must not link on arqGBA: it starts from gpSP's carried whitelist"
     );
 
-    // A Pokémon card is a wireless cart: gpSP can carry it.  armGBA starts
+    // A Pokémon card is a wireless cart: gpSP can carry it.  arqGBA starts
     // from the same carried list, so this one is allowed on both.
     let mut wireless = common::app_playing_in(d.path(), "POKEMON Emerald");
     wireless.set_core(slot_store::Core::Gpsp);
     assert!(wireless.game_can_link(), "Pokémon cannot link on gpSP");
-    wireless.set_core(slot_store::Core::Armgba);
+    wireless.set_core(slot_store::Core::Arqgba);
     assert!(
         wireless.game_can_link(),
-        "a carried Pokémon cart must link on armGBA"
+        "a carried Pokémon cart must link on arqGBA"
     );
 }
 
@@ -125,16 +125,16 @@ fn following_a_cart_adopts_the_hosts_core() {
 }
 
 #[test]
-fn following_a_cart_adopts_armgba_when_the_host_uses_it() {
+fn following_a_cart_adopts_arqgba_when_the_host_uses_it() {
     let d = common::tmp_root_with_carts(&["Fusion", "Emerald"]);
     let mut a = common::app_playing_in(d.path(), "Fusion");
-    a.set_core(slot_store::Core::Armgba);
+    a.set_core(slot_store::Core::Arqgba);
     a.begin_link(0);
 
     a.ask_follow(
         "Emerald",
         "Emerald",
-        slot_store::Core::Armgba.index() as u8,
+        slot_store::Core::Arqgba.index() as u8,
     );
     a.apply(Action::GbaDown(Btn::A));
     assert_eq!(a.take_follow_answer(), Some(FollowAnswer::Accept));
@@ -149,8 +149,8 @@ fn following_a_cart_adopts_armgba_when_the_host_uses_it() {
     let chosen = slot_store::read_selected_cores(d.path());
     assert_eq!(
         chosen.get("Emerald"),
-        Some(&slot_store::Core::Armgba),
-        "the joiner did not adopt the host's armGBA core"
+        Some(&slot_store::Core::Arqgba),
+        "the joiner did not adopt the host's arqGBA core"
     );
 }
 

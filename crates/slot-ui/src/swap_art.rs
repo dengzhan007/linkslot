@@ -14,15 +14,15 @@ const GBA_MGBA_OFF: &[u8] = include_bytes!("../assets/swap/gba_mgba_off.png");
 const GBA_MGBA_ON: &[u8] = include_bytes!("../assets/swap/gba_mgba_on.png");
 const GBA_GPSP_OFF: &[u8] = include_bytes!("../assets/swap/gba_gpsp_off.png");
 const GBA_GPSP_ON: &[u8] = include_bytes!("../assets/swap/gba_gpsp_on.png");
-const GBA_ARMGBA_OFF: &[u8] = include_bytes!("../assets/swap/gba_armgba_off.png");
-const GBA_ARMGBA_ON: &[u8] = include_bytes!("../assets/swap/gba_armgba_on.png");
+const GBA_ARQGBA_OFF: &[u8] = include_bytes!("../assets/swap/gba_armgba_off.png");
+const GBA_ARQGBA_ON: &[u8] = include_bytes!("../assets/swap/gba_armgba_on.png");
 
 const GBC_MGBA_OFF: &[u8] = include_bytes!("../assets/swap/gbc_mgba_off.png");
 const GBC_MGBA_ON: &[u8] = include_bytes!("../assets/swap/gbc_mgba_on.png");
 const GBC_GPSP_OFF: &[u8] = include_bytes!("../assets/swap/gbc_gpsp_off.png");
 const GBC_GPSP_ON: &[u8] = include_bytes!("../assets/swap/gbc_gpsp_on.png");
-const GBC_ARMGBA_OFF: &[u8] = include_bytes!("../assets/swap/gbc_armgba_off.png");
-const GBC_ARMGBA_ON: &[u8] = include_bytes!("../assets/swap/gbc_armgba_on.png");
+const GBC_ARQGBA_OFF: &[u8] = include_bytes!("../assets/swap/gbc_armgba_off.png");
+const GBC_ARQGBA_ON: &[u8] = include_bytes!("../assets/swap/gbc_armgba_on.png");
 
 const SFC_SNES9X_OFF: &[u8] = include_bytes!("../assets/swap/sfc_snes9x_off.png");
 const SFC_SNES9X_ON: &[u8] = include_bytes!("../assets/swap/sfc_snes9x_on.png");
@@ -47,13 +47,13 @@ pub fn swap_chip(platform: Platform, core: Core) -> Option<(CartFace, CartFace)>
         Platform::Gba => match core {
             Core::Mgba => (GBA_MGBA_OFF, GBA_MGBA_ON),
             Core::Gpsp => (GBA_GPSP_OFF, GBA_GPSP_ON),
-            Core::Armgba => (GBA_ARMGBA_OFF, GBA_ARMGBA_ON),
+            Core::Arqgba => (GBA_ARQGBA_OFF, GBA_ARQGBA_ON),
             _ => return None,
         },
         Platform::Gb | Platform::Gbc => match core {
             Core::Mgba => (GBC_MGBA_OFF, GBC_MGBA_ON),
             Core::Gpsp => (GBC_GPSP_OFF, GBC_GPSP_ON),
-            Core::Armgba => (GBC_ARMGBA_OFF, GBC_ARMGBA_ON),
+            Core::Arqgba => (GBC_ARQGBA_OFF, GBC_ARQGBA_ON),
             _ => return None,
         },
         Platform::Sfc => match core {

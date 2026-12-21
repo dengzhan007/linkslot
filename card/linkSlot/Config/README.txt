@@ -18,6 +18,7 @@
 | `bootlogo.bmp` | 自定义开机图（可选） |
 | `config.toml` / `storages.toml` / `log_level.txt` | linkSlot 同步 CLI 的配置与日志级别 |
 | `web.toml` | 内置 Web 管理页设置 |
+| `host.toml` | TV 主机模式设置：游戏画面右上角是否显示 FPS（默认关闭，Web「设置 → 主机模式」开关） |
 | `core-options.txt` | 核心选项：FC 的 fceumm「无精灵限制」（Web 设置页开关） |
 | `cache/` / `work/` / `upgrade/` | 同步缓存、临时工作区、升级暂存 |
 

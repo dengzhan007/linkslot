@@ -30,7 +30,7 @@
   - [x] 标题空白基线：空 stem 与 `"MATCHA"` 不同，`TITLE_CENTER` 中心为绿色 PCB 底而非旧深蓝 ROM。
   - [x] 动态标题：空 vs `"MATCHA"`、`"MATCHA"` vs `"OOLONG"`、`"Pokemon Crystal"` 均验证明显变化量；改变像素全部位于胶囊 `x 520..830, y 1270..1340`；实心墨色等于 `MARK_INK=[239,231,212]`，且重复构建确定一致。
   - [x] 新几何：`EXTENSION_X > STAGE_X + STAGE_W`（含沟槽间距）；标签、选框、三角均落在各自应在的主卡/屏幕内；额外验证三种画布整组居中与提示行不越界。
-  - [x] 新增贴片尺寸/颜色/非空：mGBA/gpSP/armGBA `core_chip_face` 均 `248×112`，替代核心与 mGBA 及彼此不同且含 `CHIP_INK`；`extension_face()` `392×856`；armGBA `292×280`、gpSP/mGBA 待机 `284×280`；selection frame/caret 非透明且含白色墨。
+  - [x] 新增贴片尺寸/颜色/非空：mGBA/gpSP/arqGBA `core_chip_face` 均 `248×112`，替代核心与 mGBA 及彼此不同且含 `CHIP_INK`；`extension_face()` `392×856`；arqGBA `292×280`、gpSP/mGBA 待机 `284×280`；selection frame/caret 非透明且含白色墨。
 - [x] **`crates/slot-ui/tests/picker_shell_tint.rs`**：3 项全部通过。
   - [x] GBC 外壳取样改 `(700,250)`，红/蓝染成对应主色，另加绿色外壳主色断言；PCB `(700,500)` 仅改壳色时 RGBA 与照片逐字节一致且 alpha=255。
   - [x] 新增显式 `ShellFinish::Clear` 用例（中性色与带陈旧红色值两种）保持 `[198,196,194]` 附近灰白、低色差、无紫偏；PCB 完全不变。实机透明壳前盖也改用未染色原图正面，观感一致。
@@ -51,15 +51,15 @@
   - [x] 主芯片白色圆角括号：实测 `CORE_STROKE≈1.70`、`CORE_FRAME_PAD=3` 的 SVG 抗锯齿自然、软阴影可见；焦点在 gpSP 时括号移到下槽并让该模块提亮抬升，下指三角正确旋转为向右。640 宽与方形画布修复后与芯片严格对位。
   - [x] 胶囊动态标题：`MATCHA` 暖白、居中清晰；较大字模按暖白丝印覆盖，复核缩放后不溢出胶囊。
   - [x] `core_chip_face(Core::Mgba)`：mGBA 摄影标签在 720/640/方形均与底图自带的 mGBA 字模重合，无重影；640 宽首轮实拍发现偏移后已修复并新增自动回归。
-  - [x] 扩展板双核心（armGBA 上 / gpSP 下）与烘焙裁剪一致；只装 gpSP、只装 mGBA 的空槽实拍已核对（`06`、`07`）：空焊盘/丝印线来自干净橄榄绿底板，未见填充接缝或旧描边叠层。
+  - [x] 扩展板双核心（arqGBA 上 / gpSP 下）与烘焙裁剪一致；只装 gpSP、只装 mGBA 的空槽实拍已核对（`06`、`07`）：空焊盘/丝印线来自干净橄榄绿底板，未见填充接缝或旧描边叠层。
   - [x] 焦点移到扩展板待机核心：白色括号、右侧小箭头方向正常、完整在屏（`03-focus-on-gpSP-standby.png`）。
 - [x] **自定义壳色测试**
   - [x] 透明壳（参考图状态）：主卡开封面与顶盖均保持透明灰白实拍质感，无半透明紫偏（`01`）。
   - [x] 红色 `#c2332e solid` 实机截图 `02-custom-red-720x480.png`：顶盖、透明前盖风格件、侧边、底边均呈同一红色系；PCB 与金手指不被染。红/蓝/绿纯色主卡的壳体贴图另由 `picker_shell_tint` 自动验证；同一 `cart_face` 着色律用于顶盖。
   - [x] 仅壳色变化时 PCB RGBA 逐字节不变：`picker_shell_tint` 对红/蓝正式断言，Clear 对 `[149,175,127,255]` 原像素断言。
 - [x] **非 mGBA 主核心测试**
-  - [x] gpSP 实机为主（`04-active-gpSP-mGBA-standby.png`）与 armGBA 实机为主（`05-active-armGBA-stamped-standbys.png`）：左侧芯片分别重绘 `gpSP` / `armGBA`，原有 mGBA 摄影字完全消失；长名自动缩小但清晰可读，无残影或越出芯片。
-  - [x] 边缘场景：gpSP 或 armGBA 升为主后 mGBA 落到副板；`04` 实机可见下槽 `mGBA` 已清掉原 gpSP 字；`05` 上槽改烤 gpSP、下槽改烤 mGBA，放大检查无明显旧字残影/色块接缝。
+  - [x] gpSP 实机为主（`04-active-gpSP-mGBA-standby.png`）与 arqGBA 实机为主（`05-active-arqGBA-stamped-standbys.png`）：左侧芯片分别重绘 `gpSP` / `arqGBA`，原有 mGBA 摄影字完全消失；长名自动缩小但清晰可读，无残影或越出芯片。
+  - [x] 边缘场景：gpSP 或 arqGBA 升为主后 mGBA 落到副板；`04` 实机可见下槽 `mGBA` 已清掉原 gpSP 字；`05` 上槽改烤 gpSP、下槽改烤 mGBA，放大检查无明显旧字残影/色块接缝。
 
 ---
 
@@ -68,7 +68,7 @@
 - [x] `stage.png` 无损重编码：5,113,513 → 3,447,419 字节（约 −32.6%）；RGBA、尺寸、alpha 与不透明内部像素保持，只优化 zlib/PNG 自适应 filter，经验证不改观感。原始及最终解码像素哈希校验已做。
 - [x] 深色底 `#1B1B1E` 边缘检查并处理：880 个半透明轮廓像素原本为白底混色（alpha 150、RGB 偏亮暖白），会造成细奶油色描边。按白底反解前景色并保留覆盖 alpha，去除白底贡献；放大复查圆角、顶部、右侧、底边均无白线/明显锯齿，仅保留自然塑料高光。运行时 PNG 重编码与上述清理一并生效。
 - [x] `extension.png` 空槽 footprint：检查原图、mGBA 单核心与 gpSP 单待机两状态；两片 QFP 焊位/丝印与橄榄绿渐变自然融合，透明圆角干净，无 Coons 填充线或接缝。
-- [x] `chip_label_blank.png` / `ext_gpsp_blank.png` 去字区域：gpSP、armGBA、mGBA 三种运行时标签及放大图检查；环氧底噪点连续，无明显残影、硬色块或旧字透出。
+- [x] `chip_label_blank.png` / `ext_gpsp_blank.png` 去字区域：gpSP、arqGBA、mGBA 三种运行时标签及放大图检查；环氧底噪点连续，无明显残影、硬色块或旧字透出。
 - [x] `selection_frame_face()` / `selection_caret_face()`：实拍检查 720/640/方形下白线平滑、外阴影柔和、三角比例适中；`CORE_STROKE` / `CORE_FRAME_PAD` 现有值无需再调。
 
 ---
@@ -87,13 +87,13 @@
 ## P3 文档与提交
 
 - [x] `CHANGELOG.md`：在现有 `v1.3.10` 下增加 GBC 摄影实拍化、动态标题、核心重烤、透明/自定义壳色、跨画布对位与 PNG/边缘/许可维护条目；未升版本。
-- [x] `README-ZH-CN.md`：更新 2.3 核心选择（GBC 独立副板、gpSP/armGBA 待机与晋升）、5.5 按键、12.3 GBC Clear 与自定义色规则。
+- [x] `README-ZH-CN.md`：更新 2.3 核心选择（GBC 独立副板、gpSP/arqGBA 待机与晋升）、5.5 按键、12.3 GBC Clear 与自定义色规则。
 - [ ] 最终验证命令全部通过：GBC 相关新增/回归与手动走查全部通过，但全仓仍有以下**本次改动之前即存在、与 GBC 无关**的基线问题，未越权改无关基线：
   - [ ] `cargo fmt --all -- --check`：基线未格式化文件很多（如 collection_plate.rs、conflict.rs、visual_shelves.rs 及其它模块）；本次改动文件单独 rustfmt 检查通过，未对全仓运行写入式 `cargo fmt --all`。
   - [ ] `cargo test -p slot-ui`：库内测试及大多数集成测试通过，唯一看到的是 `golden::the_wide_faces_match_the_golden_hashes` 的 `about` 摘要过期；`about_face` 直接嵌入 `CARGO_PKG_VERSION`，当前包已是 `1.3.10` 而 golden 未重签，本次未改版本或 about；GBC 相关测试均通过。之后单独复跑 `board/cart/gb_picker_art/gbc_picker_art/picker_shell_tint/render_board/render_core_boards` 全绿。
   - [ ] `cargo test -p slot`：完整运行到 `gpsp` 集成测试时仅 `a_game_boy_carts_gpsp_line_is_dropped_and_it_runs_on_the_platform_default` 失败；日志显示 GB 现在实际走 gpsp，这是既有 GB 副核心语义变更留下的旧断言，本次未改 GB 选择逻辑。GBC app 5/5、picker_motion 5/5 定向复跑全绿。
   - [x] 可选 `cargo clippy -p slot-ui -p slot --lib`：命令正常完成，存在其它模块既有风格告警 27+105 条，本次改动文件无新增诊断；未做无关全仓清理。
-- [x] 手动启动应用走查 GBC 核心选择器：透明壳、红色自定义壳、焦点移到待机、gpSP 主核心、armGBA 主核心、仅 mGBA、单 gpSP 待机、640×480、720×720 共 9 组实拍，详见 `doc/gbc-photo-runtime/README.md`。
+- [x] 手动启动应用走查 GBC 核心选择器：透明壳、红色自定义壳、焦点移到待机、gpSP 主核心、arqGBA 主核心、仅 mGBA、单 gpSP 待机、640×480、720×720 共 9 组实拍，详见 `doc/gbc-photo-runtime/README.md`。
 - [x] 最终运行截图已存档到 `doc/gbc-photo-runtime/`（忽略目录，不污染产品提交）。
 - [x] 提交 git commit：建议信息 `feat(gbc): restyle picker PCB with photographic board and cart-shell tint`；只提交本地，不执行 `git push`，不打标签、不构建发行包。
 

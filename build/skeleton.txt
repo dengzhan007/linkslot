@@ -47,6 +47,12 @@ States/SFC
 States/MD
 Wallpapers
 BGM
+BGM/GBA
+BGM/GB
+BGM/GBC
+BGM/FC
+BGM/SFC
+BGM/MD
 linkSlot
 linkSlot/Achievements
 linkSlot/Config

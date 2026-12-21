@@ -92,12 +92,7 @@ fn make_library(root: &std::path::Path, empty: bool) {
 }
 
 fn install_core(root: &std::path::Path, id: &str) {
-    let path = root
-        .join(library::CORES_DIR_REL)
-        .join(id)
-        .join(format!("{id}_libretro.so"));
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, b"fake").unwrap();
+    library::install_core_artifact(root, id);
 }
 
 fn ctx(now: u64) -> RenderContext<'static> {
@@ -277,6 +272,115 @@ fn detail_page_renders_rich_and_empty_frames_with_embedded_font() {
 }
 
 #[test]
+fn detail_gpu_layers_composite_to_the_full_page_render() {
+    let tmp = TempRoot::new("detail-layer");
+    make_library(&tmp.0, false);
+    let info = tmp.0.join("Info/GBA");
+    fs::create_dir_all(&info).unwrap();
+    fs::write(info.join("ct.mp4"), b"placeholder").unwrap();
+    let now = 1_700_000_000;
+    for (res, page_w, page_h, scale) in [
+        (HostResolution::P720, 1280u32, 720u32, 1.0f32),
+        (HostResolution::P1080, 1920u32, 1080u32, 1.5f32),
+    ] {
+        let mut s = HostSession::load_with_resolution(&tmp.0, res).unwrap();
+        assert_eq!(s.handle_button(Button::Confirm), UiEffect::Redraw);
+        assert_eq!(s.handle_button(Button::Search), UiEffect::Redraw);
+        let (fw, fh) = (320u32, 180u32);
+        let mut frame = Vec::with_capacity((fw * fh * 4) as usize);
+        for y in 0..fh {
+            for x in 0..fw {
+                frame.extend_from_slice(&[(x * 3) as u8, (y * 5) as u8, 120, 255]);
+            }
+        }
+        s.set_detail_video_frame(frame, fw, fh);
+        s.set_detail_video_progress(2_200, 8_800);
+        let ctx = RenderContext {
+            output_height: res.fb_size().1,
+            ..ctx(now)
+        };
+        let full = s.render(&ctx);
+        let base = s.render_detail_base(&ctx);
+        let layer = s.render_detail_video_layer().expect("detail layer");
+        let page_bytes = (page_w * page_h * 4) as usize;
+        assert_eq!(full.len(), page_bytes);
+        assert_eq!(base.len(), page_bytes);
+        assert_eq!(layer.pixel_w, (layer.w * scale).round() as u32);
+        assert_eq!(layer.pixel_h, (layer.h * scale).round() as u32);
+        assert_eq!(layer.rgba.len(), (layer.pixel_w * layer.pixel_h * 4) as usize);
+        assert!(
+            layer.pixel_w * layer.pixel_h < page_w * page_h / 4,
+            "video card layer should be much smaller than the full {page_w}x{page_h} page"
+        );
+        // The GPU quad maps 1:1 onto physical pixels.
+        let ox = layer.x * scale;
+        let oy = layer.y * scale;
+        assert!((ox - ox.round()).abs() < 0.001 && (oy - oy.round()).abs() < 0.001);
+        let key = s
+            .detail_base_key(now, true, res.fb_size().1, "rgsp")
+            .expect("detail base key");
+        let key_again = s
+            .detail_base_key(now + 1, true, res.fb_size().1, "rgsp")
+            .unwrap();
+        assert_eq!(key, key_again, "video progress must not invalidate base");
+        assert_ne!(
+            key,
+            s.detail_base_key(now + 60, true, res.fb_size().1, "rgsp")
+                .unwrap()
+        );
+
+        let mut composite = base.clone();
+        let ox = ox.round() as i64;
+        let oy = oy.round() as i64;
+        for ly in 0..layer.pixel_h as i64 {
+            for lx in 0..layer.pixel_w as i64 {
+                let dx = ox + lx;
+                let dy = oy + ly;
+                if dx < 0 || dy < 0 || dx >= page_w as i64 || dy >= page_h as i64 {
+                    continue;
+                }
+                let si = ((ly as u32 * layer.pixel_w + lx as u32) * 4) as usize;
+                let di = ((dy as u32 * page_w + dx as u32) * 4) as usize;
+                let a = layer.rgba[si + 3];
+                if a == 0 {
+                    continue;
+                }
+                if a == 255 {
+                    composite[di..di + 4].copy_from_slice(&layer.rgba[si..si + 4]);
+                    continue;
+                }
+                let inv = 255 - u32::from(a);
+                for ch in 0..3 {
+                    composite[di + ch] = ((u32::from(layer.rgba[si + ch]) * u32::from(a)
+                        + u32::from(composite[di + ch]) * inv)
+                        / 255) as u8;
+                }
+                composite[di + 3] = 255;
+            }
+        }
+        let mut max_diff = 0i32;
+        let mut big_pixels = 0usize;
+        for (a, b) in full.chunks_exact(4).zip(composite.chunks_exact(4)) {
+            let diff = (0..3)
+                .map(|ch| (i32::from(a[ch]) - i32::from(b[ch])).abs())
+                .max()
+                .unwrap_or(0);
+            max_diff = max_diff.max(diff);
+            // Straight-alpha layer compositing rounds once per translucent
+            // primitive, so soft shadows/glows can drift a few levels from
+            // direct opaque drawing without any visible difference.
+            if diff > 16 {
+                big_pixels += 1;
+            }
+        }
+        assert!(
+            big_pixels < 50,
+            "{page_w}x{page_h}: GPU layer composite drifted from full render: max_diff={max_diff}, big_pixels={big_pixels}"
+        );
+    }
+}
+
+#[test]
 fn renders_main_dialog_and_empty_frames_at_1280x720() {
     let tmp = TempRoot::new("frames");
     make_library(&tmp.0, false);
@@ -346,7 +450,7 @@ fn placeholder_cover_and_navigation_render_without_panicking() {
 fn options_page_renders_all_literals_and_moved_selection() {
     let tmp = TempRoot::new("options-frame");
     make_library(&tmp.0, false);
-    for id in ["mgba", "gpsp", "armgba"] {
+    for id in ["mgba", "gpsp", "arqgba"] {
         install_core(&tmp.0, id);
     }
     let config = tmp.0.join("linkSlot/Config");
@@ -524,31 +628,54 @@ fn grid_view_renders_compact_cards_pages_and_partial_last_page() {
 }
 
 #[test]
-fn platform_tabs_render_fc_arcade_and_empty_neogeo_frames() {
+fn platform_tabs_render_all_handheld_platforms_and_empty_states() {
     let tmp = TempRoot::new("platform-frames");
     make_library(&tmp.0, false);
+    {
+        let db = library::database_path(&tmp.0);
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "INSERT INTO carts VALUES ('Roms/GB/tetris.gb','GB','tetris','俄罗斯方块',NULL);
+             INSERT INTO carts VALUES ('Roms/GBC/crystal.gbc','GBC','crystal','宝可梦 水晶',NULL);
+             INSERT INTO carts VALUES ('Roms/SFC/smw.sfc','SFC','smw','超级马里奥世界',NULL);
+             INSERT INTO carts VALUES ('Roms/MD/sonic.md','MD','sonic','索尼克',NULL);",
+        )
+        .unwrap();
+    }
     let mut s = HostSession::load(&tmp.0).unwrap();
+    let mut frames = Vec::new();
     let gba = s.render(&ctx(1_700_000_000));
+    frames.push(gba);
 
-    assert_eq!(s.handle_button(Button::NextPlatform), UiEffect::Redraw);
-    assert_eq!(s.platform(), HostPlatform::Fc);
-    let fc = s.render(&ctx(1_700_000_000));
-    assert_eq!(fc.len(), (WIDTH * HEIGHT * 4) as usize);
-    assert_ne!(fc, gba, "FC tab replaces the GBA shelf");
-
-    assert_eq!(s.handle_button(Button::NextPlatform), UiEffect::Redraw);
-    assert_eq!(s.platform(), HostPlatform::Arcade);
-    let arcade = s.render(&ctx(1_700_000_000));
-    assert_ne!(arcade, fc, "Arcade tab replaces the FC shelf");
+    for (platform, stem) in [
+        (HostPlatform::Gb, "tetris"),
+        (HostPlatform::Gbc, "crystal"),
+        (HostPlatform::Fc, "mario"),
+        (HostPlatform::Sfc, "smw"),
+        (HostPlatform::Md, "sonic"),
+        (HostPlatform::Arcade, "sf2"),
+    ] {
+        assert_eq!(s.handle_button(Button::NextPlatform), UiEffect::Redraw);
+        assert_eq!(s.platform(), platform);
+        assert_eq!(s.current_stem(), Some(stem));
+        let frame = s.render(&ctx(1_700_000_000));
+        assert_eq!(frame.len(), (WIDTH * HEIGHT * 4) as usize);
+        assert_ne!(
+            frame,
+            *frames.last().unwrap(),
+            "{platform:?} tab must replace the previous shelf"
+        );
+        frames.push(frame);
+    }
 
     assert_eq!(s.handle_button(Button::NextPlatform), UiEffect::Redraw);
     assert_eq!(s.platform(), HostPlatform::Neogeo);
     assert!(s.library.is_empty());
     let empty = s.render(&ctx(1_700_000_000));
     assert_eq!(empty.len(), (WIDTH * HEIGHT * 4) as usize);
-    assert_ne!(empty, arcade, "NeoGeo empty state is its own frame");
+    assert_ne!(empty, *frames.last().unwrap(), "NeoGeo empty state is its own frame");
 
-    let literals = "GBAFC街机NEO切换机种还没有游戏平台包请先在掌机模式通过启用并导入再重新进入主机模式";
+    let literals = "GBAGBGBCFCSFCMD街机NEO切换机种还没有游戏平台包请先在掌机模式通过启用并导入再重新进入主机模式";
     for ch in literals.chars().filter(|ch| !ch.is_whitespace()) {
         assert!(s.text.has_glyph(ch), "embedded UI font lacks glyph {ch:?}");
     }

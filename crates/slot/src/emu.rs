@@ -451,7 +451,7 @@ impl EmuHandle {
         self.shared.linked.load(Ordering::Relaxed)
     }
 
-    /// `(received, sent)`: game bytes the netpacket link (gpSP/armGBA) carried
+    /// `(received, sent)`: game bytes the netpacket link (gpSP/arqGBA) carried
     /// since it opened.  Zero on the lockstep cable, which keeps its own
     /// counters elsewhere.
     pub fn link_bytes(&self) -> (u64, u64) {

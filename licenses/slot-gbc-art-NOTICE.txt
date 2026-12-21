@@ -21,12 +21,12 @@ Shipped files:
                         shell pixels for per-cart tinting; PCB pixels excluded.
   extension.png         392x856 RGBA sage-olive companion PCB with two bare QFP
                         footprints.
-  ext_armgba.png        292x280 RGBA populated armGBA module crop (upper bay).
+  ext_armgba.png        292x280 RGBA populated arqGBA module crop (upper bay).
   ext_gpsp.png          284x280 RGBA populated gpSP module crop (lower bay).
   ext_gpsp_blank.png    284x280 RGBA cleaned lower module for rare stamped labels.
   chip_label_mgba.png   248x112 RGBA photographed mGBA label patch.
   chip_label_blank.png  248x112 RGBA cleaned epoxy patch for alternate active
-                        core labels (gpSP / armGBA) stamped at runtime.
+                        core labels (gpSP / arqGBA) stamped at runtime.
 
 At runtime `crates/slot-ui/src/gbc_picker.rs` composites these textures, dyes the
 masked clear shell for custom coloured cartridges while keeping Clear shells

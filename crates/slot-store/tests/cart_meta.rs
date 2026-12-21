@@ -94,16 +94,16 @@ fn a_core_without_its_own_cheats_uses_the_default_cores_folder() {
     std::fs::create_dir_all(mgba.parent().unwrap()).unwrap();
     std::fs::write(&mgba, b"cheat0_code=00").unwrap();
     assert_eq!(
-        cart_meta::cheat_path(root, &cart, "armgba"),
+        cart_meta::cheat_path(root, &cart, "arqgba"),
         Some(mgba.clone()),
-        "armGBA should inherit the GBA default core's cheat file"
+        "arqGBA should inherit the GBA default core's cheat file"
     );
 
-    let own = root.join("Cheats/GBA/armgba/Game.cht");
+    let own = root.join("Cheats/GBA/arqgba/Game.cht");
     std::fs::create_dir_all(own.parent().unwrap()).unwrap();
     std::fs::write(&own, b"cheat0_code=11").unwrap();
     assert_eq!(
-        cart_meta::cheat_path(root, &cart, "armgba"),
+        cart_meta::cheat_path(root, &cart, "arqgba"),
         Some(own),
         "a core's own cheat file must win over the fallback"
     );
