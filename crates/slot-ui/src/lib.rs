@@ -55,6 +55,8 @@ mod polaroids;
 mod power_menu;
 mod quick_menu;
 mod rebuild;
+mod shader_panel;
+pub use shader_panel::shader_panel_face;
 mod refusal;
 pub mod search;
 pub mod service_dialog;

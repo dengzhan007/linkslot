@@ -790,6 +790,10 @@
     "device.app.core_picker.title": "Core Picker",
     "device.app.sync.direction_upload": "Upload",
     "device.app.sync.direction_download": "Download",
-    "device.app.menu.cpu_perf": "Performance Mode"
+    "device.app.menu.cpu_perf": "Performance Mode",
+    "device.app.shader_panel.shader": "Shader",
+    "device.app.shader_panel.blending": "Frame Blend",
+    "device.app.shader_panel.back": "Back",
+    "device.app.shader_panel.adjust": "Adjust"
   }
 }

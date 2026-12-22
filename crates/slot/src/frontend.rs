@@ -165,6 +165,9 @@ struct PrebakedBootFaces {
 pub struct Frontend {
     prebaked_boot: Option<PrebakedBootFaces>,
     utility_tex: Option<TexId>,
+    /// 游戏内「着色器 / 帧混合」黑框浮层贴图与上次绘制时的状态。
+    shader_panel_tex: Option<TexId>,
+    shader_panel_shown: Option<(usize, &'static str, &'static str, Language)>,
     notice_tex: Option<TexId>,
     notice_shown: Option<(String, String, Option<u64>, Language)>,
     /// The last HUD toast that was painted; a change logs `slot: toast: …` so a
@@ -504,6 +507,7 @@ impl Frontend {
         Frontend {
             prebaked_boot: None,
             utility_tex: None, toast_logged: None,
+            shader_panel_tex: None, shader_panel_shown: None,
             freeze_signature: 0, freeze_frames: 0, freeze_logged: false, source_hash: 0, utility_shown: None,
             notice_tex: None, notice_shown: None,
             guide_tex: None, guide_shown: None,
@@ -3775,6 +3779,12 @@ impl Frontend {
             // 「反射」现在由独立的 GlowPass 实现，基础画面保持干净的原图。
             slot_store::Shader::Reflective => ScreenEffect::None,
         });
+        compositor.set_frame_blend(match self.session.app().blending() {
+            slot_store::Blending::Off => slot_gfx::FrameBlend::Off,
+            slot_store::Blending::Mix => slot_gfx::FrameBlend::Mix,
+            slot_store::Blending::Ghosting => slot_gfx::FrameBlend::Ghosting,
+        });
+        compositor.set_frame_lcd(self.session.app().blending_lcd());
         compositor.set_shake(self.session.app().screen_shake());
         compositor.set_screen_power(self.session.app().screen_power());
         compositor.set_frame_lift(self.session.app().frame_lift());
@@ -4316,6 +4326,7 @@ impl Frontend {
                 }
             }
         }
+        self.draw_shader_panel(compositor);
         self.draw_notice(compositor);
         self.draw_sync_small();
         self.draw_toast();
@@ -4373,7 +4384,33 @@ impl Frontend {
     })
 }
 
-fn draw_notice(&mut self, compositor: &mut Compositor) {
+    /// 游戏内「着色器 / 帧混合」半透明黑框：叠在最新游戏帧上，状态不变时复用贴图。
+    fn draw_shader_panel(&mut self, compositor: &mut Compositor) {
+        let lang = self.session.app().language();
+        let Some((selected, shader, blending)) = self.session.app().shader_panel_view(lang)
+        else {
+            self.shader_panel_shown = None;
+            return;
+        };
+        let key = (selected, shader, blending, lang);
+        if self.shader_panel_shown != Some(key) {
+            let face = slot_ui::shader_panel_face(selected, shader, blending, lang);
+            upload(compositor, &mut self.shader_panel_tex, face);
+            self.shader_panel_shown = Some(key);
+        }
+        if let Some(tex) = self.shader_panel_tex {
+            self.draws.push(Draw::Tex {
+                x: 0.0,
+                y: 0.0,
+                w: slot_ui::out_w() as f32,
+                h: slot_ui::out_h() as f32,
+                tex,
+                alpha: 1.0,
+            });
+        }
+    }
+
+    fn draw_notice(&mut self, compositor: &mut Compositor) {
         let Some((title, detail, shown)) = self.session.app().notice_view() else {
             self.notice_shown = None;
             return;
