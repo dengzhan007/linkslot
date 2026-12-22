@@ -13,8 +13,23 @@ fn hash(f: &slot_ui::UndoFace) -> u64 {
     h
 }
 
+/// 不透明区域（面板底板 + 文字）的左右边界。
+fn ink_span(f: &slot_ui::UndoFace) -> (u32, u32) {
+    let mut lo = u32::MAX;
+    let mut hi = 0;
+    for y in 0..f.h {
+        for x in 0..f.w {
+            if alpha_at(f, x, y) > 0 {
+                lo = lo.min(x);
+                hi = hi.max(x);
+            }
+        }
+    }
+    (lo, hi)
+}
+
 #[test]
-fn the_shader_panel_is_a_transparent_overlay_with_a_dark_panel_at_the_bottom_right() {
+fn the_shader_panel_is_centered_wide_and_semi_transparent() {
     for canvas in Canvas::ALL {
         with_canvas(canvas, || {
             let f = shader_panel_face(0, "网格", "关闭", Language::ZhCn);
@@ -24,19 +39,52 @@ fn the_shader_panel_is_a_transparent_overlay_with_a_dark_panel_at_the_bottom_rig
             for (x, y) in [(0, 0), (f.w / 2, 0), (0, f.h - 1), (f.w / 2, f.h / 4)] {
                 assert_eq!(alpha_at(&f, x, y), 0, "{canvas:?} ({x},{y}) should be clear");
             }
-            // 面板内：右下区域是半透明黑底，能透出游戏画面（不是不透明黑块）。
-            let a = alpha_at(&f, f.w - 40, f.h - 40);
+            // 水平居中：不透明区域左右留白相等；参考图的黑框接近整屏宽。
+            let (lo, hi) = ink_span(&f);
+            let left_margin = lo;
+            let right_margin = f.w - 1 - hi;
             assert!(
-                (110..=180).contains(&a),
-                "{canvas:?}: panel alpha {a} should be semi-transparent black"
+                left_margin.abs_diff(right_margin) <= 1,
+                "{canvas:?}: panel is not centered (left {left_margin}, right {right_margin})"
             );
-            let px = ((f.h as usize - 40) * f.w as usize + (f.w as usize - 40)) * 4;
-            let max_rgb = f.rgba[px..px + 3].iter().copied().max().unwrap();
+            let width = hi - lo + 1;
             assert!(
-                max_rgb <= 48,
-                "{canvas:?}: panel base rgb {max_rgb} should be near black"
+                width * 100 >= f.w * 80,
+                "{canvas:?}: panel width {width}/{} should be near full width",
+                f.w
             );
-            // 只覆盖右下角，不会铺满全屏。
+            // 底部留白存在但不贴底。
+            let mut bottom = 0;
+            for y in (0..f.h).rev() {
+                if (0..f.w).any(|x| alpha_at(&f, x, y) > 0) {
+                    bottom = y;
+                    break;
+                }
+            }
+            let bottom_margin = f.h - 1 - bottom;
+            assert!(
+                (8..=80).contains(&bottom_margin),
+                "{canvas:?}: panel bottom margin {bottom_margin} out of range"
+            );
+            // 面板内：存在半透明黑的底板像素（能透出游戏画面，不是不透明黑块）。
+            let mut base = 0usize;
+            for y in (0..f.h).rev() {
+                for x in 0..f.w {
+                    let a = alpha_at(&f, x, y);
+                    if (110..=180).contains(&a) {
+                        let at = ((y * f.w + x) * 4) as usize;
+                        let max_rgb = f.rgba[at..at + 3].iter().copied().max().unwrap();
+                        if max_rgb <= 48 {
+                            base += 1;
+                        }
+                    }
+                }
+            }
+            assert!(
+                base > (f.w as usize * f.h as usize) / 20,
+                "{canvas:?}: panel base is missing or opaque (only {base} translucent-dark pixels)"
+            );
+            // 只覆盖底部一条，不会铺满全屏。
             let opaque = f.rgba.chunks_exact(4).filter(|p| p[3] > 0).count();
             assert!(
                 opaque < (f.w as usize * f.h as usize) * 2 / 5,
@@ -66,19 +114,41 @@ fn the_shader_panel_face_reflects_selection_values_and_language() {
         let zh_blend = slot_i18n::t(Language::ZhCn, "device.app.shader_panel.blending");
         let en_shader = slot_i18n::t(Language::EnUs, "device.app.shader_panel.shader");
         assert_ne!(zh_shader, en_shader);
-        assert_ne!(zh_blend, slot_i18n::t(Language::EnUs, "device.app.shader_panel.blending"));
+        assert_ne!(
+            zh_blend,
+            slot_i18n::t(Language::EnUs, "device.app.shader_panel.blending")
+        );
     });
 }
 
 #[test]
-fn the_panel_keeps_its_bottom_right_corner_across_canvas_sizes() {
-    // 不同画布下，底色 alpha 与半透明黑底保持一致，不因缩放丢失。
+fn the_panel_stays_centered_above_the_bottom_edge_for_every_canvas() {
     for canvas in Canvas::ALL {
         with_canvas(canvas, || {
             let f = shader_panel_face(1, "点阵", "混合", Language::ZhCn);
-            let a = alpha_at(&f, f.w - 40, f.h - 40);
-            assert!(a >= 110, "{canvas:?}: panel missing at bottom-right (alpha {a})");
-            assert_eq!(alpha_at(&f, 0, 0), 0, "{canvas:?}: top-left should stay clear");
+            let (lo, hi) = ink_span(&f);
+            let left = lo;
+            let right = f.w - 1 - hi;
+            assert!(
+                left.abs_diff(right) <= 1,
+                "{canvas:?}: panel drifted off center (left {left}, right {right})"
+            );
+            assert_eq!(
+                alpha_at(&f, 0, 0),
+                0,
+                "{canvas:?}: top-left should stay clear"
+            );
+            let mut bottom = 0;
+            for y in (0..f.h).rev() {
+                if (0..f.w).any(|x| alpha_at(&f, x, y) > 0) {
+                    bottom = y;
+                    break;
+                }
+            }
+            assert!(
+                f.h - 1 - bottom >= 8,
+                "{canvas:?}: panel touches the bottom edge"
+            );
         });
     }
 }
