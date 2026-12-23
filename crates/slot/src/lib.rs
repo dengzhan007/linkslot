@@ -59,6 +59,7 @@ pub mod link_start;
 pub mod link_wifi;
 pub mod link_state;
 pub mod linkcfg;
+pub mod library_followup;
 pub mod linkdock;
 pub mod packs;
 #[cfg(test)] mod packs_qa;

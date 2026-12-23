@@ -1,5 +1,14 @@
 # Changelog
 
+## 未发布（M2 多游戏库 cache-first：快照先出首屏，首帧后核对卡片变化）
+- **目标与依据**：承接 [借鉴上游快启详细设计 §6](doc/paperplane-fast-boot-design.md)。M1 改善可见首屏；M2 才缩短真实完整书架 T_ui。此前正常启动即使缓存有效也要在 `App::boot` 前遍历 Games/Labels 验证签名；627 游戏日志中完整扫描线程要约 2.0 秒。
+- **快照优先**：`slot-store::scan::load_boot_snapshot(root)` 只读结构/版本合法的非空 `library.cache`，不遍历 Games/Labels、不触碰 SQLite；空库、缺失、损坏或旧版本缓存返回 `None`，继续原有同步 cache-aware 扫描，不拿空列表冒充可用书架。
+- **启动通道**：`App::prefetch_scan_async` 新通道先交付快照，`take_prefetched_scan` 不再等待签名校验；命中快照时写内存缓冲 mark `scan: cache snapshot (signature deferred)` 与 `scan: list from snapshot`，首帧前不落额外卡日志。Fast-Resume 与旧 `prefetch_boot_async` 路径不变。
+- **首帧后对账**：新增 `crates/slot/src/library_followup.rs`。首帧完成后主循环调用 `App::poll_background_library_update()` 才启动一次低优先级 `slot-lib-verify` worker（先让出 800 ms供首帧后即时 UI/卡带外观）；worker 调用既有 `scan_cached` 核对签名，如离线增删/移动 ROM 导致变化则重新扫描，复用 `assign_missing` 补新卡初始颜色、`ensure_all` 补元数据行，把新列表交回主线程。
+- **安全应用**：`App::reload_shelves` 抽取 `apply_scanned_library`，后台变化只在正常书架 `Phase::Shelf`、非文件夹视图、无电源/开机动画、非关机时应用；游戏/自动菜单/其它阶段不被打断，结果保留到回到普通书架再重建。复用既有 `resync_after_library_change` 保留各架当前 `(platform, stem)` 光标、失效并重建卡带 face、刷新目录/机台信息；不修改存档或游戏文件。签名相同或仅元数据缓存变化时不重建 UI。
+- **用户体验取舍（优先真实首帧速度）**：离线增删/移动 ROM 后首次开机，可能先短暂看到上次的货架，约 0.8 s 后后台开始核对，确有变化才自动刷新；已删除游戏若在刷新前被尝试启动，仍依赖既有启动前文件存在性检查/错误回退，不能运行不存在的 ROM。无缓存首次安装、空库与缓存损坏场景不采用陈旧首屏。
+- **验证（未整包构建/未真机）**：`slot-store` 缓存单测7项通过（含 `boot_snapshot_returns_stale_nonempty_cache_without_validation`、空/损坏/版本拒绝）；`library_followup` 2项通过（离线新增 ROM 后旧快照→后台转新列表、未变时 Unchanged、不同 root 不误消费）；`slot` 全量 lib 测试 **1122 passed / 0 failed / 2 ignored**；宿主 `cargo check -p slot` 与全工作区检查待最终复跑。真机 T_ui/T_interactive、后台 vfat 对首帧后交互影响、离线增删/快速启动竞态仍待日志与实测，不宣称达到 2.5 秒目标。
+
 ## 未发布（M1 快启：独立 `slot-quickboot` + fb0→KMS 首次提交交接）
 - **依据**：[借鉴上游快启详细设计](doc/paperplane-fast-boot-design.md)。上游首帧前零读卡、极小静态程序直接写屏；当前 linkSlot 在 627 游戏日志中到首 UI 帧为 3350.4 ms / uptime 4.62s。M1 先改善可见首屏，完整货架 T_ui 仍由后续 M2 与真机日志验证。
 - **新 helper**：`crates/slot-quickboot`，仅依赖 libc，无 SQLite/EGL/TTF/PNG/ALSA/输入，不写卡、不改背光/网络/电源。构建期把现有 `bootlogo.bmp` 烘焙成 320×240 RGB565 RLE（11,848 B）编进二进制；运行时软件解码，整数等比放大于 fb0（RG34XX 720×480 时居中 640×480），支持真实 stride 和 16/24/32 bpp；不支持的分辨率/格式直接成功退出，不拖累启动。宿主 Windows quickboot profile 153,088 B；交叉链接的 arm64 musl 静态二进制 **405,840 B**，满足 ≤512 KiB 体积预算（真机 RSS/CPU 仍未测）。

@@ -35,6 +35,24 @@ use crate::audio::Sfx;
 /// Cartridge scan started while the GL context is still being created.
 static PREFETCH_SCAN: OnceLock<Mutex<Option<(PathBuf, std::thread::JoinHandle<Vec<Cart>>)>>> =
     OnceLock::new();
+enum BootScanDelivery {
+    /// Non-empty `library.cache` served before walking Games/Labels.
+    Snapshot(Vec<Cart>),
+    /// No usable snapshot: the ordinary cache-aware scan already finished.
+    Full(Vec<Cart>),
+}
+/// Normal boot's cache-first delivery.  The worker's first message is either
+/// the raw snapshot (fast) or the fully scanned fallback; a snapshot is
+/// reconciled by `library_followup` only after the first frame.
+static PREFETCH_SNAPSHOT: OnceLock<
+    Mutex<
+        Option<(
+            PathBuf,
+            std::sync::mpsc::Receiver<BootScanDelivery>,
+            std::thread::JoinHandle<()>,
+        )>,
+    >,
+> = OnceLock::new();
 use crate::boot_mods::{BootJob, BootSchedule};
 use crate::cart_transfer::{Stage as TransferStage, Transfer, TransferMode};
 use crate::core_picker::{
@@ -4190,26 +4208,35 @@ impl App {
     }
 
     /// Start the cartridge scan while the EGL context is still coming up.
-    /// The cache-aware scan is the slowest disk walk of the boot path; a warm
-    /// cache avoids the thousands of directory entries, but it still needs the
-    /// card root, so the check can run underneath the compositor setup.
+    /// Normal boot is cache-first: a non-empty saved shelf is delivered
+    /// without walking Games/Labels or opening SQLite.  Signature validation
+    /// and any changed rebuild run after the first frame.  With no usable
+    /// snapshot, the worker runs the ordinary cache-aware scan before replying.
     pub fn prefetch_scan_async(root: PathBuf) {
-        let cell = PREFETCH_SCAN.get_or_init(|| Mutex::new(None));
+        let cell = PREFETCH_SNAPSHOT.get_or_init(|| Mutex::new(None));
         let mut slot = cell.lock().unwrap_or_else(|error| error.into_inner());
         if slot.is_some() {
             return;
         }
         let key = root.clone();
         let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (deliver, delivered) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("slot-boot-scan".into())
             .spawn(move || {
                 crate::boot_time::mark("scan thread start");
                 let _ = started_tx.send(());
-                scan_cached(&root).unwrap_or_default()
+                let delivery = match slot_store::load_boot_snapshot(&root) {
+                    Some(snapshot) => {
+                        crate::boot_time::mark("scan: cache snapshot (signature deferred)");
+                        BootScanDelivery::Snapshot(snapshot)
+                    }
+                    None => BootScanDelivery::Full(scan_cached(&root).unwrap_or_default()),
+                };
+                let _ = deliver.send(delivery);
             });
         if let Ok(handle) = spawned {
-            *slot = Some((key, handle));
+            *slot = Some((key, delivered, handle));
             crate::boot_time::mark("scan spawned");
             // Ensure the worker finishes thread/TLS init before `EglLibs::load`
             // holds glibc's `_dl_load_lock` for ~400 ms.
@@ -4270,6 +4297,31 @@ impl App {
 
     /// Take (and join) the prefetched scan, if it was for this root.
     fn take_prefetched_scan(root: &Path) -> Option<Vec<Cart>> {
+        let snapshot_cell = PREFETCH_SNAPSHOT.get_or_init(|| Mutex::new(None));
+        let pending = {
+            let mut slot = snapshot_cell
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            slot.take()
+        };
+        if let Some((scanned_root, delivered, handle)) = pending {
+            let delivery = delivered.recv().ok();
+            let _ = handle.join();
+            if scanned_root != root {
+                return None;
+            }
+            if let Some(delivery) = delivery {
+                return match delivery {
+                    BootScanDelivery::Snapshot(carts) => {
+                        crate::boot_time::mark("scan: list from snapshot");
+                        crate::library_followup::arm(root.to_path_buf(), carts.clone());
+                        Some(carts)
+                    }
+                    BootScanDelivery::Full(carts) => Some(carts),
+                };
+            }
+            return None;
+        }
         let cell = PREFETCH_SCAN.get_or_init(|| Mutex::new(None));
         let pending = {
             let mut slot = cell.lock().unwrap_or_else(|error| error.into_inner());
@@ -16186,7 +16238,14 @@ impl App {
         };
         // Cards added or moved by the Web page may not have metadata rows yet.
         let _ = slot_store::cart_meta::ensure_all(&root, &carts);
-        let folder_catalog = FolderCatalog::build(&root, &carts);
+        self.apply_scanned_library(&root, carts);
+    }
+
+    /// Apply an already scanned list on the main thread, preserving the
+    /// current rack/cart selection and rebuilding folders/faces through the
+    /// same production path as a Web-triggered refresh.
+    fn apply_scanned_library(&mut self, root: &Path, carts: Vec<Cart>) {
+        let folder_catalog = FolderCatalog::build(root, &carts);
 
         let current = self.shelves[self.shelf_at].0.key();
         let selected = self.shelf().carts.get(self.shelf().index).cloned();
@@ -16262,6 +16321,36 @@ impl App {
             let platform = screen.platform;
             self.reload_arcade_catalog(platform);
             self.refresh_arcade_boards();
+        }
+    }
+
+    /// Called by the device loop after the first frame.  The first call starts
+    /// one background signature check for a cache-first snapshot; when that
+    /// check finds a different library, apply it only while the normal lazy
+    /// bookshelf is active.  Games, auto menu, power, folder view and other
+    /// phases keep their state and wait for a later idle shelf frame.
+    pub fn poll_background_library_update(&mut self) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        if !matches!(self.phase, Phase::Shelf)
+            || self.folder_mode
+            || self.power_menu.is_some()
+            || self.game_intro.is_some()
+            || self.shutting_down()
+        {
+            // The check may already be armed; only result consumption/apply is
+            // postponed, so the background I/O still overlaps the user's game.
+            return;
+        }
+        if let crate::library_followup::Poll::Updated(carts) =
+            crate::library_followup::poll(&root)
+        {
+            if carts == self.library {
+                return;
+            }
+            self.apply_scanned_library(&root, carts);
+            eprintln!("slot: library refresh: cache-first shelf updated after background validation");
         }
     }
 

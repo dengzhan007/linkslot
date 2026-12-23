@@ -182,6 +182,16 @@ pub fn scan_cached(root: &Path) -> Result<Vec<Cart>, StoreError> {
     scan_cached_deferred(root, METADATA_REFRESH_DELAY)
 }
 
+/// Cache-first boot candidate: return the last resolved non-empty list
+/// without walking Games/Labels and without touching SQLite.  The caller must
+/// run [`scan_cached`] in the background and reconcile any difference after
+/// the first frame.  Missing, corrupt, old-version and empty caches return
+/// `None`, so those boots keep the full synchronous scan fallback.
+pub fn load_boot_snapshot(root: &Path) -> Option<Vec<Cart>> {
+    let cache = load_cache_entry(root, false)?;
+    (!cache.carts.is_empty()).then_some(cache.carts)
+}
+
 fn scan_cached_deferred(root: &Path, refresh_delay: Duration) -> Result<Vec<Cart>, StoreError> {
     let forced = rescan_requested(root);
     if forced {
@@ -1069,5 +1079,47 @@ mod cache_tests {
             next[0].shell.is_some(),
             "the next boot did not receive the refreshed metadata from cache"
         );
+    }
+
+    #[test]
+    fn boot_snapshot_returns_stale_nonempty_cache_without_validation() {
+        let dir = root();
+        rom(dir.path(), "one.gba");
+        assert!(load_boot_snapshot(dir.path()).is_none(), "no cache yet");
+        let first = scan(dir.path()).unwrap();
+        assert_eq!(first.len(), 1);
+        save_cache_entry(
+            dir.path(),
+            library_signature(dir.path()),
+            None,
+            &first,
+        )
+        .unwrap();
+        // Adding a ROM invalidates the directory signature.  A validated load
+        // rejects the cache, but the cache-first boot candidate still returns
+        // the old shelf immediately for background reconciliation.
+        rom(dir.path(), "two.gba");
+        assert!(load_cache_entry(dir.path(), true).is_none());
+        let snapshot = load_boot_snapshot(dir.path()).expect("non-empty candidate");
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(snapshot[0].stem, "one");
+    }
+
+    #[test]
+    fn boot_snapshot_skips_empty_corrupt_and_wrong_version_caches() {
+        let dir = root();
+        assert!(scan_cached(dir.path()).unwrap().is_empty());
+        assert!(load_boot_snapshot(dir.path()).is_none(), "empty shelf uses normal path");
+        let cache = cache_path(dir.path());
+        std::fs::write(&cache, b"not json").unwrap();
+        assert!(load_boot_snapshot(dir.path()).is_none());
+        let wrong = LibraryCache {
+            version: CACHE_VERSION + 1,
+            signature: 1,
+            metadata_stamp: None,
+            carts: Vec::new(),
+        };
+        std::fs::write(&cache, serde_json::to_vec(&wrong).unwrap()).unwrap();
+        assert!(load_boot_snapshot(dir.path()).is_none());
     }
 }
