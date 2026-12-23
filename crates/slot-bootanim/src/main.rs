@@ -306,7 +306,7 @@ mod unix_play {
             fb.blit(&pixels, fx, fy, fw, fh);
             if !marked_played && matches!(fb.bpp, 16 | 24 | 32) {
                 marked_played = true;
-                mark_bootanim_played();
+                crate::mark_bootanim_played();
             }
             let target = start + period * (index as u32 + 1);
             if let Some(left) = target.checked_duration_since(Instant::now()) {
