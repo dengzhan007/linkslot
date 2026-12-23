@@ -1,5 +1,12 @@
 # Changelog
 
+## 未发布（RG34XX 第七次重打：2026-12-23 22:39，基于 `25b11e0`）
+- **构建内容（DEV 不升版本，仍 1.4.6）**：在 `70d1d84` 可用基线之上整合退出熄屏 `9c190e6`、多游戏库冷扫描/元数据优化 `da124ad`、M1 `slot-quickboot` `758b468`、M2 cache-first `0a7cabb`，以及正式 arm64 编译发现的两个 Unix 接线修复 `3d73650`（Frontend 对账入口）与 `25b11e0`（bootanim 标记调用）。
+- **正式 arm64 编译（rust:1.96-bullseye，固定1.96.1工具链，SLOT_GIT_HASH=25b11e0 SLOT_GIT_DIRTY=0）**：`linkslot` **45,851,456 B** SHA-256 `07043877dfde64424bd506f5bea1aa3221e674757cf1c27183e5835922f18211`（arm64 容器 `--init-root` 实际输出 `linkslot 1.4.6 (25b11e0)`，含 quickboot/cache snapshot 标记）；`slot-bootanim` **541,368 B** SHA `33712406ce54a30ccbd77bb59fc88313e0a9269374388cb841a8f317a3094381`；`slot-quickboot`（arm64 GNU quickboot profile）**336,480 B** SHA `c6fa4ba1fd7caa2b896695d779bd723141c69e698fc6de2d9c83856520a3431c`，均在 arm64 容器实际运行 `--info` 正常。
+- **RG34XX 新镜像**：`artifacts/paperplane-linkslot-rg34xx-0.1.0.img.xz`，**217,391,260 B**，SHA-256 `80085cf970f288499501319fca27cae1facbd36c4a06d85fbb19a851522fe3c3`；`.sha256` 使用相对路径。19:18 旧镜像备份到忽略目录 `target/pp-image-out/rg34xx-1918-before-m1.img.xz`，不交付。
+- **校验**：`sha256sum -c`、`xz -t` 通过；解包镜像822,083,584 B，与官方基础镜像相同；`extlinux` 为 `frontend=linkslot pp_screen=720x480`。rootfs `/frontend/linkslot/start.sh` 0755/7,593 B SHA `f314e29f…1b600` 与源码逐字节一致；`/frontend/linkslot/bin/slot-quickboot` 0755/336,480 B 与 arm64产物一致；BOOT `/linkslot` 内 linkslot、slot-bootanim、slot-quickboot、launch.sh 均与构建产物/源码逐字节一致（验证脚本输出 `VERIFY_RG34XX_OK`）。
+- **交付边界**：仅完成 arm64 构建、镜像注入与离线分区校验；**未真机刷写/未测开机耗时与视觉/资源回归**。需使用新 SHA 镜像，记录见被忽略的 `doc/paperplane-acceptance/image-build.md` §11。未推送。
+
 ## 未发布（M2 多游戏库 cache-first：快照先出首屏，首帧后核对卡片变化）
 - **目标与依据**：承接 [借鉴上游快启详细设计 §6](doc/paperplane-fast-boot-design.md)。M1 改善可见首屏；M2 才缩短真实完整书架 T_ui。此前正常启动即使缓存有效也要在 `App::boot` 前遍历 Games/Labels 验证签名；627 游戏日志中完整扫描线程要约 2.0 秒。
 - **快照优先**：`slot-store::scan::load_boot_snapshot(root)` 只读结构/版本合法的非空 `library.cache`，不遍历 Games/Labels、不触碰 SQLite；空库、缺失、损坏或旧版本缓存返回 `None`，继续原有同步 cache-aware 扫描，不拿空列表冒充可用书架。
