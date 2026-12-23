@@ -1,5 +1,11 @@
 # Changelog
 
+## 未发布（RG34XX 第六次重打：2026-12-23 19:18，基于 `70d1d84`）
+- **修复内容**：以已推送提交 `70d1d84` 重新编译，包含 `start.sh` 不再覆盖 PaperPlane `uptime_now` 的 `rc=2` 修复；同时完整保留此前 `faaff7d`（默认系统开机记录、`startup.log` uptime、H700 内置手柄专用映射）与 `7dc12d9`（空游戏库命中缓存跳过元数据数据库）。
+- **新产物**：`linkslot` 45,797,512 B（`sha256 a317f8a5ee5e71f7ed63decbe43e9ad13681470c64bc34910958a868804e002b`，在 arm64 trixie/glibc 2.41 运行 `--init-root` 输出 `linkslot 1.4.6 (70d1d84)`）；`slot-bootanim` 544,416 B（`sha256 08b7cccf…06ce`）；`launch.sh` `aad38dc7…e8b6`。
+- **RG34XX 可刷写镜像**：`artifacts/paperplane-linkslot-rg34xx-0.1.0.img.xz`，217,098,052 字节，SHA-256 `6191697c448cc5b5d1ac1aaeb4f703cdd8b79d044d93f9855775b735fce87b94`。该包替换了 18:07 含 `rc=2` 回归的镜像；其余 4 机型未动。
+- **校验**：`sha256sum -c`、`xz -t` 通过；解包核对 extlinux `frontend=linkslot`/`pp_screen=720x480`、rootfs `/frontend/linkslot/start.sh` 为 0755 且 SHA-256 与工作树一致（含 `UPTIME_NOW`、无同名 `uptime_now()` 定义、含 `diag`/`boot_log.off`）；BOOT 内 `linkslot`/`slot-bootanim`/`launch.sh`/配置 README 逐字节与工作树一致。已在 Alpine BusyBox ash 对同一 `start.sh` 实跑：旧写法可复现 `rc=2`，修复版正常/关闭开机记录路径均 `rc=0`。未真机复测。
+
 ## 未发布（紧急修复：18:07 RG34XX 镜像启动 `rc=2` 回归）
 - **真机反馈**：刷入 `faaff7d` + `7dc12d9` 的 18:07 RG34XX 镜像后，失败屏显示 `Frontend 'linkslot' failed 3 times, last rc=2.`。
 - **根因（上一轮改动引入）**：`paperplane/frontend/overlay/frontend/linkslot/start.sh` 在 source `/lib/paperplane/common.sh` 后重定义了同名 `uptime_now()`，只设置局部变量 `up`，覆盖了原函数对全局 `UPTIME_NOW` 的填充。随后 `mount_games()` 调 `mark t_games_start`，在 `set -u` 下展开未定义的 `UPTIME_NOW`，BusyBox ash 立即以状态 **2** 退出；PaperPlane 因此重试 3 次并停在失败屏。已在 Alpine BusyBox ash 复现：旧覆盖写法 `sh: UPTIME_NOW: parameter not set`、退出码 2；并非二进制崩溃或新包刷写损坏。
