@@ -162,17 +162,24 @@ impl DevicePlatform {
         }
     }
 
-    /// Hand a power request (`poweroff` / `reboot`) to PaperPlane: sync the
-    /// card, release the log fds and write the request file; the boot script
-    /// performs the action after the frontend exits.  Never returns.
-    fn paperplane_request(&self, command: &str) -> ! {
+    /// Hand a power request (`poweroff` / `reboot`) to PaperPlane: blank the
+    /// panel, sync the card, release the log fds and write the request file;
+    /// the boot script performs the action after the frontend exits.  Never
+    /// returns.
+    ///
+    /// `process::exit` below skips KMS/EGL destructors.  Without blanking the
+    /// backlight here, the last rendered frame stays visible for the ~1.6 s
+    /// PaperPlane takes to stop Wi-Fi and unmount GAMES, which looks like the
+    /// frontend froze on its menu even though it has already exited cleanly.
+    fn paperplane_request(&mut self, command: &str) -> ! {
         let path = self
             .paperplane_request
-            .as_ref()
+            .clone()
             .expect("paperplane_request called without a request file");
+        self.set_backlight(0);
         let _ = Command::new("sync").status();
         release_logs();
-        match slot_device::paperplane::write_request(path, command) {
+        match slot_device::paperplane::write_request(&path, command) {
             Ok(()) => eprintln!(
                 "slot: {command}: PaperPlane request written to {}",
                 path.display()

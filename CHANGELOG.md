@@ -1,5 +1,10 @@
 # Changelog
 
+## 未发布（修复 PaperPlane 退出后仍显示最后一帧、看似卡在菜单页）
+- **真机反馈**：启动过网络服务器后再退出，画面停在菜单页，但实际前端已经退出。核对 `PaperPlane/logs/system-00002.txt`：`frontend exits 14.32 0`，`pp_shutdown: poweroff start uptime=14.34`，`game partition unmount: clean` at 15.96，`action=poweroff`；`ags-shutdown-trace.log` 也有 `poweroff: handing poweroff to PaperPlane`。Web 服务没有阻塞退出，进程已正常退出并交给 PaperPlane 关机。
+- **根因**：PaperPlane 分支的 `DevicePlatform::paperplane_request()` 写完电源请求后直接 `std::process::exit(0)`，跳过 `KmsSurface::drop()`（解除 EGL/DRM、清 framebuffer）和 `console_graphics(false)`。PaperPlane 还需要约 1.6 秒停 Wi-Fi、卸载 GAMES 才真正断电，期间面板继续扫描最后画面，所以视觉上像卡住。
+- **修复**：`crates/slot-power/src/device.rs` 的 `paperplane_request()` 在同步/写请求/退出前调用 `set_backlight(0)`，先熄灭背光再做 PaperPlane 关机或重启交接（退出页的 250 ms 状态提示仍先正常渲染）。BaseOS 分支不变。**体验影响**：PaperPlane 上关机/重启会在系统真正断电/复位前先黑屏，避免保留最后一帧；可能让用户更早以为已关机，但实际关机仍以电源灯灭/系统断电为准。未真机验证，需重新构建镜像后确认。
+
 ## 未发布（RG34XX 第六次重打：2026-12-23 19:18，基于 `70d1d84`）
 - **修复内容**：以已推送提交 `70d1d84` 重新编译，包含 `start.sh` 不再覆盖 PaperPlane `uptime_now` 的 `rc=2` 修复；同时完整保留此前 `faaff7d`（默认系统开机记录、`startup.log` uptime、H700 内置手柄专用映射）与 `7dc12d9`（空游戏库命中缓存跳过元数据数据库）。
 - **新产物**：`linkslot` 45,797,512 B（`sha256 a317f8a5ee5e71f7ed63decbe43e9ad13681470c64bc34910958a868804e002b`，在 arm64 trixie/glibc 2.41 运行 `--init-root` 输出 `linkslot 1.4.6 (70d1d84)`）；`slot-bootanim` 544,416 B（`sha256 08b7cccf…06ce`）；`launch.sh` `aad38dc7…e8b6`。

@@ -38,7 +38,8 @@ python3 -I tools/build_image.py --device rg34xx \
 ## 运行时行为（与 BaseOS 的差异）
 
 - **关机/重启**：不执行 `poweroff`/`reboot`，写 `$PAPERPLANE_REQUEST`（`poweroff` / `reboot`）后退出；
-  PaperPlane 的 `boot.sh` 负责卸载 GAMES、停服务并执行。
+  PaperPlane 的 `boot.sh` 负责卸载 GAMES、停服务并执行。交接前先 `set_backlight(0)` 熄灭背光：`paperplane_request()`
+  以 `process::exit(0)` 结束，不会运行 KMS/EGL 析构，不熄屏会让最后一帧在 PaperPlane 停 Wi‑Fi、卸载分区的约 1.6 秒内继续显示，看起来像卡在菜单页。
 - **启动**：`launch.sh` 检测到 `PAPERPLANE_RUN`/`PAPERPLANE_REQUEST`/`SLOT_PLATFORM` 后走 PaperPlane 分支：
   直接 `exec linkslot`（退出码就是 linkSlot 的退出码）、不轮询 `SLOT_BOOT_MARKER`、不启动 BaseOS 的
   `led.sh`/`lid.sh` 守护；二进制预读由“整文件 `dd`”改为“头 1 MiB + 尾 4 MiB”。
