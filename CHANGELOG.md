@@ -1,5 +1,10 @@
 # Changelog
 
+## 未发布（开机优化：空游戏库命中缓存时跳过元数据数据库）
+- **实测瓶颈**：真机成功启动日志（RG34XX，0 游戏，`slot.log`）显示 linkSlot 进程启动到首帧 3.877s，其中 `scan: cache hit (0 games, 2697.6 ms)`，`refresh_metadata()` 的 SQLite/封面索引阶段独占 **2435.9 ms**（首帧前耗时的 62.8%）；真正的方向键/画面初始化此前均正常。
+- **优化**：`crates/slot-store/src/scan.rs` 的 `refresh_metadata()` 在 `carts.is_empty()` 时立即返回，不再为空库打开/创建 vfat 上的 `library.db`、读取全部元数据或加载 `FrontIndex`；扫描缓存签名校验、`slot-library.log` 报告和空库返回值保持不变。有游戏时仍完整刷新封面、外壳、机种与自定义前面板元数据，不改变显示结果。
+- **预期与验证**：该场景消掉 2435.9 ms 关键路径后，理论首帧约从 3.88s 降到 1.4s 量级（内核 uptime 约 5.15s → 2.7s 量级；未真机复测，实际以新镜像日志为准）。新增 `an_empty_cache_hit_does_not_open_or_create_the_metadata_database` 单测；`slot-store` 扫描单测与集成测试通过。**未构建**（等用户明确说构建）。
+
 ## 未发布（开机记录默认开启 + PaperPlane H700 内置手柄按键修复）
 - **真机反馈**：成功启动后 Web/卡内日志没有系统侧开机记录，且按键错乱、方向键等失效。核对确认：普通健康启动默认不写 `PaperPlane/logs`；linkSlot 把 PaperPlane 主线 `gpio-keys-gamepad` 当 BaseOS 旧厂商手柄，用错了 `Vendor` 解码表。
 - **开机记录**：`paperplane/frontend/overlay/frontend/linkslot/start.sh` 在挂载 GAMES 后默认写入 `$PAPERPLANE_RUN/diag`，打开 PaperPlane 自带 Diagnostic logs。系统 logger 在首帧后（约 10 秒 settled 时及关机时）写出 `GAMES/PaperPlane/logs/system-<n>.txt/.csv`，包含 pp_boot/loader stages/t1–t3 等完整启动时间线；Web 导出原有 `PaperPlane/logs/**` 与 `PaperPlane/run/**` 采集即可带到。卡上存在 `linkSlot/Config/boot_log.off` 时不启用，供无插桩性能对比；`startup.log` 每行增加 `uptime=<秒>`，便于与 `slot-startup-r2.log`、`slot.log` 对齐。**体验影响**：每次启动在首帧之后多一次系统日志采集与 vfat 写入（上游默认保留最近 20 份），不阻塞首帧但可能带来少量后续 I/O/CPU 开销，尚未真机量化；正式计时可关闭后复测。

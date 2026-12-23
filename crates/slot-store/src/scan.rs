@@ -316,6 +316,13 @@ fn load_cache_any(root: &Path) -> Option<Vec<Cart>> {
 /// shell and custom-front edits made while the device was off must be picked
 /// up here without forcing a full directory walk.
 fn refresh_metadata(root: &Path, carts: &mut [Cart]) {
+    // Opening the SQLite metadata database on the vfat card is expensive
+    // (~2.4 s in the 0-game PaperPlane boot trace).  With no carts there is no
+    // cover, shell, model or front to refresh, so skip both metadata reads
+    // entirely; an empty library must not pay for a database it cannot use.
+    if carts.is_empty() {
+        return;
+    }
     let cached = crate::cart_meta::read_all(root);
     let mut index = crate::fronts::FrontIndex::load(root);
     let mut changed = false;
@@ -863,5 +870,32 @@ mod cache_tests {
             "the one-shot marker survived a successful scan"
         );
         assert!(load_cache(dir.path(), true).is_some());
+    }
+
+    #[test]
+    fn an_empty_cache_hit_does_not_open_or_create_the_metadata_database() {
+        let dir = root();
+
+        // Cache miss: a full scan of an empty library saves an empty cache.
+        assert!(scan_cached(dir.path()).unwrap().is_empty());
+        assert!(cache_path(dir.path()).is_file());
+        let db = dir.path().join(crate::cart_meta::DB_FILE);
+        // Other parts of the full scan may initialize the database.  Remove
+        // it so the cache-hit call can prove it neither opens nor recreates it.
+        let _ = std::fs::remove_file(&db);
+        assert!(!db.exists());
+
+        // Cache hit: on PaperPlane the vfat SQLite open in refresh_metadata
+        // took ~2.4 s even with nothing to refresh.  The empty list must skip
+        // it (and must not create the database as a side effect).
+        assert!(scan_cached(dir.path()).unwrap().is_empty());
+        assert!(
+            !db.exists(),
+            "an empty cache hit opened/created the metadata database"
+        );
+        assert!(
+            dir.path().join("linkSlot/Logs/slot-library.log").is_file(),
+            "the human-readable scan report must still be refreshed"
+        );
     }
 }
