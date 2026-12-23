@@ -19,6 +19,8 @@ use slot_bootanim::{
 
 struct Args {
     root: PathBuf,
+    /// Framebuffer node used by the Unix player; parsed on every platform.
+    #[cfg_attr(not(unix), allow(dead_code))]
     fb: String,
     info: bool,
 }
