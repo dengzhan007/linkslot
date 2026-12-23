@@ -60,3 +60,14 @@ lto = "fat"
 codegen-units = 1
 strip = "symbols"
 panic = "abort"
+
+# Tiny display-only PaperPlane first-frame helper.  Size and libc-only
+# dependencies are deliberate: it must load from the read-only rootfs before
+# linkSlot's EGL/font/library startup is allowed to matter.
+[profile.quickboot]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

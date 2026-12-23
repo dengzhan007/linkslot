@@ -78,11 +78,35 @@ impl Pacer {
 /// cause to `$PAPERPLANE_RUN/frontend_reason` and exit 78 so the failure
 /// screen names it and does not retry a broken display setup.
 fn fatal(reason: &str) -> ! {
+    // Let the display-only startup layer release fb0 before PaperPlane paints
+    // its text failure screen.  A missing helper is a no-op.
+    slot::quickboot::notify_failed(reason);
     if slot_device::paperplane::is_paperplane() {
         slot_device::paperplane::cannot_start(reason)
     }
     eprintln!("slot: {reason}");
     std::process::exit(1)
+}
+
+/// The first successful swap changed the scanout to linkSlot.  Publish that
+/// only after the present returned success; diagnostic output stays after the
+/// buffered `first ui frame` mark and never delays the frame itself.
+fn note_first_present(
+    quickboot: Option<&slot::quickboot::QuickBoot>,
+    published: &mut bool,
+    ui: bool,
+) {
+    if *published {
+        return;
+    }
+    *published = true;
+    let Some(qb) = quickboot else {
+        return;
+    };
+    match qb.commit_first_present(ui) {
+        Ok(note) => eprintln!("slot: quickboot: {note}"),
+        Err(error) => eprintln!("slot: quickboot: commit report failed: {error}"),
+    }
 }
 
 /// Open the display surface, reusing the GPU libraries the worker loaded.
@@ -142,6 +166,8 @@ pub fn run() {
     let root = slot_model::resolve_root(None, std::env::var_os("SLOT_ROOT").map(PathBuf::from));
     let fast_resume_target = slot::boot_intro::fast_resume_target(&root);
     let fast_resume = fast_resume_target.is_some();
+    let quickboot = slot::quickboot::QuickBoot::from_env();
+    let mut quickboot_published = false;
     let mut deferred: Option<PathBuf> = None;
     slot::boot_time::mark("root resolved");
     // 扫描是最长的一条卡 I/O，必须在 `slot-egl-libs` 的 `dlopen` 之前拉起并跑起来，
@@ -269,9 +295,12 @@ pub fn run() {
         && !boot_intro_active
         && draw_boot_splash(&mut compositor, &root, window)
     {
-        let _ = surface.swap();
+        let splash_presented = surface.swap().is_ok();
         drawn = true;
         slot::boot_time::mark("first frame");
+        if splash_presented {
+            note_first_present(quickboot.as_ref(), &mut quickboot_published, false);
+        }
         if let Some(path) = &boot_marker {
             let _ = std::fs::write(path, b"zh-lcd4-r2 first frame\n");
         }
@@ -495,6 +524,11 @@ pub fn run() {
             ui_frame = true;
             boot_boost_until = Some(Instant::now() + BOOT_BOOST_CAP);
             slot::boot_time::mark("first ui frame");
+            note_first_present(
+                quickboot.as_ref(),
+                &mut quickboot_published,
+                !fast_resume,
+            );
         }
         // 菜单/联机/收藏页才用得到的贴图留到首帧之后补齐：它们的光栅化
         // 和上传以前卡在书架首帧前面（~250 ms）。

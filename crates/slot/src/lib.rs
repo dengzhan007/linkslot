@@ -71,6 +71,7 @@ pub mod persist;
 pub mod picture_aspect;
 pub mod playtime;
 pub mod prefetch;
+pub mod quickboot;
 pub mod resample;
 pub mod rewind;
 pub mod room;

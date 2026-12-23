@@ -209,6 +209,8 @@ cargo_build --release --target-dir "$BUILD" -p slot --no-default-features --feat
 # PaperPlane 的 GBA BIOS 开机动画播放器（独立小二进制，BaseOS 不用）
 cargo_build --release --target-dir "$BUILD" -p slot-bootanim
 [ "$DRY" = 1 ] || [ -f "$BUILD/release/slot-bootanim" ] || die "缺少 $BUILD/release/slot-bootanim"
+cargo_build --profile quickboot --target-dir "$BUILD" -p slot-quickboot
+[ "$DRY" = 1 ] || [ -f "$BUILD/quickboot/slot-quickboot" ] || die "缺少 $BUILD/quickboot/slot-quickboot"
 
 say "2/6 准备 linkSlot CLI（LinkSave）"
 # 二进制来源（阶段 A）：
@@ -276,6 +278,7 @@ if [ "$DRY" = 0 ]; then
 fi
 run cp "$BUILD/release/slot" "$OUT/System/linkSlot/bin/linkslot"
 run cp "$BUILD/release/slot-bootanim" "$OUT/System/linkSlot/bin/slot-bootanim"
+run cp "$BUILD/quickboot/slot-quickboot" "$OUT/System/linkSlot/bin/slot-quickboot"
 run cp "$SYNC_BIN" "$OUT/System/linkSlot/bin/linksave"
 run cp "$BUILD/linkslot/linksave-ext" "$OUT/System/linkSlot/bin/linksave_ext"
 # Host mode is built into linkslot (`linkslot --host`); drop any stale binary

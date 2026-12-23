@@ -85,6 +85,20 @@ fi
 # from SLOT_DEVICE when the image was built for one device; no forks here.
 mkdir -p "$AGS_RUN" 2>/dev/null || true
 
+# M1 fast-boot control directory.  It lives only on tmpfs: the small startup
+# layer never writes the card.  Clear only this dedicated subdirectory (the
+# same run directory also holds linkdock state).  Export the path before the
+# optional GBA BIOS animation: when that animation really draws, it leaves
+# bootanim.played here and we do not layer the quick splash over its tail.
+QB_RUN=/run/linkslot/quickboot
+if [ -n "${PAPERPLANE_RUN:-}" ]; then
+	rm -rf "$QB_RUN" 2>/dev/null || true
+	if mkdir -p "$QB_RUN" 2>/dev/null; then
+		SLOT_QUICKBOOT_DIR="$QB_RUN"
+		export SLOT_QUICKBOOT_DIR
+	fi
+fi
+
 # First boot on an image whose BOOT partition carries the linkSlot card
 # payload (linkslot/System, linkslot/linkSlot): GAMES is new and empty, so
 # copy the payload over once.  Normal builds already have launch.sh on GAMES
@@ -127,6 +141,23 @@ BOOTANIM="$SLOT_ROOT/System/linkSlot/bin/slot-bootanim"
 if [ -x "$BOOTANIM" ] && [ -r "$SLOT_ROOT/linkSlot/Config/boot_intro.conf" ]; then
 	log "running slot-bootanim"
 	"$BOOTANIM" --root "$SLOT_ROOT" </dev/null >/dev/null 2>&1 || log "slot-bootanim exited $?"
+fi
+
+# M1 display-only fast splash: prefer the tiny binary on the read-only rootfs;
+# the card-side path is a development/older-image fallback.  Launch it beside
+# the binary warm-up and full frontend, never wait for it to paint.  Missing or
+# unsupported fb0 is harmless: linkslot simply starts without a helper.
+# Keep the GBA BIOS tail intact and honor both runtime rollback switches.
+QUICKBOOT=/frontend/linkslot/bin/slot-quickboot
+[ -x "$QUICKBOOT" ] || QUICKBOOT="$SLOT_ROOT/System/linkSlot/bin/slot-quickboot"
+if [ -n "${PAPERPLANE_RUN:-}" ] &&
+	[ "${SLOT_QUICKBOOT:-1}" != 0 ] &&
+	[ ! -e "$SLOT_ROOT/linkSlot/Config/fastboot.off" ] &&
+	[ ! -e "$QB_RUN/bootanim.played" ] &&
+	[ -d "$QB_RUN" ] &&
+	[ -x "$QUICKBOOT" ]; then
+	"$QUICKBOOT" --root "$SLOT_ROOT" --run-dir "$QB_RUN" --protocol 1 \
+		</dev/null >/dev/null 2>&1 &
 fi
 
 log "handing over to launch.sh"

@@ -1,0 +1,13 @@
+[package]
+name = "slot-quickboot"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Tiny framebuffer boot splash and handover helper for PaperPlane"
+
+[dependencies]
+libc = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

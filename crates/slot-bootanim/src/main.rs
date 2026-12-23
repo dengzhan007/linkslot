@@ -101,6 +101,24 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Tell start.sh that this boot really put the BIOS animation on fb0, so it
+/// must not layer slot-quickboot over the held final frame.  Disabled,
+/// missing-resource and failed-fb runs return before this is ever called.
+#[cfg(unix)]
+fn mark_bootanim_played() {
+    let Some(dir) = std::env::var_os("SLOT_QUICKBOOT_DIR") else {
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    if !dir.is_absolute() || !dir.is_dir() {
+        return;
+    }
+    let _ = std::fs::write(
+        dir.join("bootanim.played"),
+        format!("v=1 pid={}\n", std::process::id()),
+    );
+}
+
 #[cfg(unix)]
 mod unix_play {
     use std::ffi::{c_int, c_uint, c_void, CString};
@@ -277,6 +295,7 @@ mod unix_play {
         let period = Duration::from_micros(1_000_000 / fps);
         let start = Instant::now();
         let mut pixels = Vec::new();
+        let mut marked_played = false;
         for (index, &(a, b)) in anim.frames.iter().enumerate() {
             let Some(rle) = anim_data.get(a..b) else {
                 break;
@@ -285,6 +304,10 @@ mod unix_play {
                 break;
             }
             fb.blit(&pixels, fx, fy, fw, fh);
+            if !marked_played && matches!(fb.bpp, 16 | 24 | 32) {
+                marked_played = true;
+                mark_bootanim_played();
+            }
             let target = start + period * (index as u32 + 1);
             if let Some(left) = target.checked_duration_since(Instant::now()) {
                 std::thread::sleep(left);

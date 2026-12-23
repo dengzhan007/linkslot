@@ -1,5 +1,13 @@
 # Changelog
 
+## 未发布（M1 快启：独立 `slot-quickboot` + fb0→KMS 首次提交交接）
+- **依据**：[借鉴上游快启详细设计](doc/paperplane-fast-boot-design.md)。上游首帧前零读卡、极小静态程序直接写屏；当前 linkSlot 在 627 游戏日志中到首 UI 帧为 3350.4 ms / uptime 4.62s。M1 先改善可见首屏，完整货架 T_ui 仍由后续 M2 与真机日志验证。
+- **新 helper**：`crates/slot-quickboot`，仅依赖 libc，无 SQLite/EGL/TTF/PNG/ALSA/输入，不写卡、不改背光/网络/电源。构建期把现有 `bootlogo.bmp` 烘焙成 320×240 RGB565 RLE（11,848 B）编进二进制；运行时软件解码，整数等比放大于 fb0（RG34XX 720×480 时居中 640×480），支持真实 stride 和 16/24/32 bpp；不支持的分辨率/格式直接成功退出，不拖累启动。宿主 Windows quickboot profile 153,088 B；交叉链接的 arm64 musl 静态二进制 **405,840 B**，满足 ≤512 KiB 体积预算（真机 RSS/CPU 仍未测）。
+- **交接**：start.sh 在 PaperPlane 路径准备 tmpfs `/run/linkslot/quickboot`，与 warm_binary/linkslot 并行后台启动 helper；helper 画完写 `ready`（含 uptime/自身毫秒）后每 20 ms 低频检查 `committed/failed`，默认 12 s 租约，父 launcher 退出由 `PR_SET_PDEATHSIG(SIGTERM)` 兜底。linkSlot 在**第一次成功的 `surface.swap()` 之后**写 `committed`，不等待 helper，首帧后只输出 `slot: quickboot: ...` 诊断行；`fatal()` 写 `failed` 让失败屏尽快显示。现有 KMS 初始化不 SETCRTC，第一次 present 才接管，设计上可用完整 GL 帧直接替换 fb0 启动帧。
+- **回退与兼容**：缺失/不可执行/不支持的 helper 全部安全退化旧启动；卡上 `linkSlot/Config/fastboot.off` 或环境 `SLOT_QUICKBOOT=0` 禁用。GBA BIOS 动画实际写出首帧后由 `slot-bootanim` 写 `bootanim.played`，start.sh 本次不叠加 quickboot；Fast-Resume 无实际动画时可在游戏首帧提交前显示启动层，尚未真机回归。
+- **构建**：新增 Cargo `quickboot` profile（opt-level=z、LTO、strip、panic=abort）；`build/aarch64-linux.sh` 与 `build/dist.sh` 编译并收录卡侧 `System/linkSlot/bin/slot-quickboot`；`paperplane/scripts/inject-official-image.sh` 可选第五参数写入 rootfs `/frontend/linkslot/bin/slot-quickboot`（历史四参数仍可启动但提示缺少 rootfs 快启层），`manifest/package.toml` 同步。
+- **验证（未整包构建/未真机）**：`slot-quickboot` 8 项 lib +3项CLI测试通过（内嵌帧/比例/stride/16/24/32bpp/协议/租约/不可用fb0退化）；`slot` 5项协议单测、`slot-bootanim` 现有测试、`card/test-paperplane-launch.sh`、shell语法通过；`cargo check --workspace --all-targets`通过；`cargo check -p slot-quickboot --target aarch64-unknown-linux-gnu`通过；musl arm64 静态链接成功。**整包、实际开机首帧、黑屏闪烁、RSS/CPU、Fast-Resume/GBA动画均待真机日志和高速摄像确认，不宣称已达到 1 秒。**
+
 ## 未发布（开机优化二：多游戏库首帧不再等待 SQLite 元数据）
 - **最新真机依据（627 游戏，新 19:18 镜像）**：`slot.log` 为 `linkslot 1.4.6 (70d1d84)`，两次均 `cache miss; full scan`；最新首帧 3350.4 ms（内核 uptime 4.62s），旧基线 3877.4 ms（5.15s），只快约 0.53s。`collect 1731.4 ms` + 缓存写回使扫描线程约 2.0s；用户体感“差不多”属实。新版第 4 次启动因上次强制断电触发 FAT 修复 1510 ms，uptime 首帧更达 6.70s；第 5 次无修复。
 - **优化**：`crates/slot-store/src/scan.rs` 把启动扫描的元数据叠加改为可延迟：

@@ -30,6 +30,16 @@ grep -q 'boot_log.off' "$START" ||
 	fail "start.sh must keep the opt-out for timing runs without boot logging"
 grep -q 'UPTIME_NOW' "$START" ||
 	fail "start.sh startup.log must carry PaperPlane's kernel UPTIME_NOW"
+grep -q 'slot-quickboot' "$START" ||
+	fail "start.sh must launch the display-only immediate splash helper"
+grep -q 'bootanim.played' "$START" ||
+	fail "start.sh must not layer quickboot over a really played GBA animation"
+grep -q 'fastboot.off' "$START" ||
+	fail "start.sh must keep the card-side rollback switch for quickboot"
+grep -q 'SLOT_QUICKBOOT_DIR' "$START" ||
+	fail "start.sh must export the tmpfs quickboot control directory"
+grep -q 'SLOT_QUICKBOOT:-1' "$START" ||
+	fail "start.sh must keep the environment rollback switch for quickboot"
 if grep -Eq '^[[:space:]]*uptime_now[[:space:]]*\(\)' "$START"; then
 	fail "start.sh must not redefine common.sh's uptime_now (mount_games mark exits rc=2 under set -u)"
 fi

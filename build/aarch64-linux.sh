@@ -281,8 +281,12 @@ say "构建 Slot 前端（release profile：不用 fat LTO）"
 # 不带 fat LTO 的构建；这里的 release profile 与它一致。
 cargo_build --release --target-dir "$BUILD" -p slot --no-default-features --features device
 cargo_build --release --target-dir "$BUILD" -p slot-bootanim
+cargo_build --profile quickboot --target-dir "$BUILD" -p slot-quickboot
 if [ "$DRY" = 0 ] && [ ! -f "$BUILD/release/slot" ]; then
 	die "构建后缺少 $BUILD/release/slot"
+fi
+if [ "$DRY" = 0 ] && [ ! -f "$BUILD/quickboot/slot-quickboot" ]; then
+	die "构建后缺少 $BUILD/quickboot/slot-quickboot"
 fi
 
 say "准备 linkSlot CLI（LinkSave）"
@@ -390,6 +394,7 @@ run "$BUILD/release/slot" --init-root "$OUT"
 
 run cp "$BUILD/release/slot" "$OUT/System/linkSlot/bin/linkslot"
 [ -f "$BUILD/release/slot-bootanim" ] && run cp "$BUILD/release/slot-bootanim" "$OUT/System/linkSlot/bin/slot-bootanim"
+[ -f "$BUILD/quickboot/slot-quickboot" ] && run cp "$BUILD/quickboot/slot-quickboot" "$OUT/System/linkSlot/bin/slot-quickboot"
 run cp "$SYNC_BIN" "$OUT/System/linkSlot/bin/linksave"
 run cp "$BUILD/linkslot/linksave-ext" "$OUT/System/linkSlot/bin/linksave_ext"
 # Host mode is built into linkslot (`linkslot --host`); no separate linkdock
