@@ -1,5 +1,9 @@
 # Changelog
 
+## 未发布（RG34XX 重新构建：2026-12-23 18:07，基于 `7dc12d9`）
+- 按用户要求只重新构建 RG34XX 镜像，包含 `faaff7d`（默认开启 PaperPlane 完整开机记录 + `startup.log` uptime + H700 内置手柄 `PadMap::PaperPlane` 修复）、`7dc12d9`（空游戏库缓存命中跳过元数据数据库，去掉真机首帧前 2435.9 ms 瓶颈）以及此前的 EGL 配置精确匹配、失败原因落盘/`sync`、KMS 分步打点。
+- 产物：`linkslot` 45,797,720 B（`sha256 9f9cf983…40d3`，`linkslot 1.4.6 (7dc12d9)`）；`slot-bootanim` 544,416 B（`sha256 08b7cccf…06ce`）；`artifacts/paperplane-linkslot-rg34xx-0.1.0.img.xz` 217,097,680 字节，SHA-256 `ce57e4752f13d6a50cfc0e5f02445d5b447c8200a2bc8a6c04ef9f76171b5981`；解包校验 `frontend=linkslot`、`/frontend/linkslot/start.sh`（含 `diag`/`boot_log.off`/`uptime=`/`sync`）、BOOT 内 `linkslot`/`slot-bootanim`/`launch.sh` 哈希与 payload 一致；glibc 2.41 容器 `--init-root` 与 `slot-bootanim --info` 通过。其余 4 机型镜像未重打（仍为 13:58 构建）。
+
 ## 未发布（开机优化：空游戏库命中缓存时跳过元数据数据库）
 - **实测瓶颈**：真机成功启动日志（RG34XX，0 游戏，`slot.log`）显示 linkSlot 进程启动到首帧 3.877s，其中 `scan: cache hit (0 games, 2697.6 ms)`，`refresh_metadata()` 的 SQLite/封面索引阶段独占 **2435.9 ms**（首帧前耗时的 62.8%）；真正的方向键/画面初始化此前均正常。
 - **优化**：`crates/slot-store/src/scan.rs` 的 `refresh_metadata()` 在 `carts.is_empty()` 时立即返回，不再为空库打开/创建 vfat 上的 `library.db`、读取全部元数据或加载 `FrontIndex`；扫描缓存签名校验、`slot-library.log` 报告和空库返回值保持不变。有游戏时仍完整刷新封面、外壳、机种与自定义前面板元数据，不改变显示结果。
