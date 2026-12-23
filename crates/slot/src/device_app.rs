@@ -533,7 +533,7 @@ pub fn run() {
         // M2 cache-first reconciliation: starts only after the first frame and
         // only consumes a changed list while the normal lazy shelf is idle.
         // This path is never armed for cache miss/full-scan boots.
-        frontend.app_mut().poll_background_library_update();
+        frontend.poll_background_library_update();
         // 菜单/联机/收藏页才用得到的贴图留到首帧之后补齐：它们的光栅化
         // 和上传以前卡在书架首帧前面（~250 ms）。
         if !deferred_faces {

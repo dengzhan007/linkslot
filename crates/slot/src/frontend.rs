@@ -5489,6 +5489,13 @@ impl Frontend {
         self.session.app()
     }
 
+    /// M2 cache-first reconciliation, called once per presented frame after
+    /// the first UI frame.  It starts one background validation and applies a
+    /// changed list only while App is on its normal idle shelf.
+    pub fn poll_background_library_update(&mut self) {
+        self.session.app_mut().poll_background_library_update();
+    }
+
     /// 快进是否真正生效（按住 R2 且游戏在运行），用于 CPU 性能档位临时切 Max。
     pub fn fast_forwarding(&self) -> bool {
         self.session.fast_forwarding()
