@@ -42,6 +42,14 @@ python3 -I tools/build_image.py --device rg34xx \
 - **启动**：`launch.sh` 检测到 `PAPERPLANE_RUN`/`PAPERPLANE_REQUEST`/`SLOT_PLATFORM` 后走 PaperPlane 分支：
   直接 `exec linkslot`（退出码就是 linkSlot 的退出码）、不轮询 `SLOT_BOOT_MARKER`、不启动 BaseOS 的
   `led.sh`/`lid.sh` 守护；二进制预读由“整文件 `dd`”改为“头 1 MiB + 尾 4 MiB”。
+- **开机日志**：`start.sh` 默认写入 `$PAPERPLANE_RUN/diag`，打开 PaperPlane 自带的 Diagnostic logs，使每次启动在
+  首帧后由系统 logger 写出 `GAMES/PaperPlane/logs/system-<n>.txt` 与 `.csv`（含 U-Boot/内核启动标记和
+  `/run/paperplane` 各阶段 uptime），Web 一键导出会连同 `PaperPlane/run/**` 一起打包。需做无插桩的正式性能对比时，
+  在卡上创建空文件 `linkSlot/Config/boot_log.off` 即可关闭系统记录（该次启动会在 `startup.log` 留一行说明）。
+  `startup.log` 自身每行也带 `/proc/uptime`，可与 `slot-startup-r2.log`、`slot.log` 对齐。
+- **内置手柄（H700 主线）**：`gpio-keys-gamepad`（以及带摇杆机型的 `H700 Gamepad`）发射 Linux `BTN_*` 码，
+  但 A/B/X/Y 等以机壳上的印刷标签为准（例如 A=305、B=304、X=308、Y=307、方向键=544–547）。
+  linkSlot 使用独立的 `PadMap::PaperPlane` 表解码；BaseOS 内置手柄仍走 `Vendor`，外置 USB/蓝牙手柄仍走 `Standard`。
 - **显示**：PaperPlane 上使用 DRM/KMS + GBM + Mesa 的 `KmsSurface`（`eglGetPlatformDisplay(EGL_PLATFORM_GBM_KHR)`、
   页翻转等待 vblank）；BaseOS 仍走 `FbdevSurface`（vendor fbdev EGL）。可用 `SLOT_DISPLAY=kms|fbdev` 强制。
 - **TV 主机模式**：PaperPlane 上走 DRM 路径（`session::begin_host_drm` + `NativeSurface::new_kms_hdmi`），

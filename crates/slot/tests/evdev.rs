@@ -431,6 +431,112 @@ fn the_standard_map_uses_linux_west_and_north_for_x_and_y() {
 }
 
 #[test]
+fn the_paperplane_h700_builtin_map_follows_the_printed_labels() {
+    use slot::input::evdev::{to_raw_map, Ev, PadMap, EV_KEY};
+    use slot_input::{Btn, RawEvent};
+
+    // PaperPlane's H700 mainline device tree and the official menu's
+    // PP_KEY_MAP: the printed labels, not the old vendor or Xbox positions.
+    let map = [
+        (544, Btn::Up),
+        (545, Btn::Down),
+        (546, Btn::Left),
+        (547, Btn::Right),
+        (305, Btn::A),
+        (304, Btn::B),
+        (308, Btn::X),
+        (307, Btn::Y),
+        (310, Btn::L1),
+        (311, Btn::R1),
+        (312, Btn::L2),
+        (313, Btn::R2),
+        (314, Btn::Select),
+        (315, Btn::Start),
+        (316, Btn::Menu),
+        (115, Btn::VolUp),
+        (114, Btn::VolDown),
+        (116, Btn::Power),
+    ];
+    for (code, btn) in map {
+        let raw = |value| {
+            to_raw_map(
+                Ev {
+                    kind: EV_KEY,
+                    code,
+                    value,
+                },
+                PadMap::PaperPlane,
+            )
+        };
+        assert_eq!(raw(1), Some(RawEvent::Down(btn)), "code {code} press");
+        assert_eq!(raw(0), Some(RawEvent::Up(btn)), "code {code} release");
+        assert_eq!(raw(2), None, "code {code} autorepeat");
+    }
+
+    // The old vendor layout has no direction keys at all and different
+    // meanings for most face/shoulder keys.  It must never be selected for
+    // PaperPlane's built-in gamepad.
+    assert_eq!(
+        to_raw_map(
+            Ev {
+                kind: EV_KEY,
+                code: 0x220,
+                value: 1,
+            },
+            PadMap::Vendor
+        ),
+        None
+    );
+    assert_eq!(
+        to_raw_map(
+            Ev {
+                kind: EV_KEY,
+                code: 308,
+                value: 1,
+            },
+            PadMap::PaperPlane
+        ),
+        Some(RawEvent::Down(Btn::X))
+    );
+}
+
+#[test]
+fn paperplane_builtin_nodes_use_the_new_map_but_external_pads_stay_standard() {
+    use slot::input::evdev::{node_map_for, PadMap};
+
+    let d = tempfile::tempdir().unwrap();
+    let (dev, sys) = (d.path().join("dev/input"), d.path().join("sys/class/input"));
+    write(&dev.join("event0"), "");
+    write(&sys.join("event0/device/name"), "gpio-keys-gamepad\n");
+    write(&dev.join("event1"), "");
+    write(
+        &sys.join("event1/device/name"),
+        "Xbox Wireless Controller\n",
+    );
+    write(&sys.join("event1/device/uniq"), "aa:bb:cc:dd:ee:ff\n");
+
+    let builtin = dev.join("event0");
+    let external = dev.join("event1");
+    assert_eq!(
+        node_map_for(&sys, &builtin, true),
+        PadMap::PaperPlane,
+        "PaperPlane's mainline built-in gamepad still received the BaseOS vendor table"
+    );
+    assert_eq!(
+        node_map_for(&sys, &builtin, false),
+        PadMap::Vendor,
+        "BaseOS's internal gamepad mapping changed"
+    );
+    for paperplane in [false, true] {
+        assert_eq!(
+            node_map_for(&sys, &external, paperplane),
+            PadMap::Standard,
+            "an external HID pad must keep the standard table"
+        );
+    }
+}
+
+#[test]
 fn the_node_carrying_only_the_power_key_is_opened() {
     let d = tempfile::tempdir().unwrap();
     let (dev, sys) = (d.path().join("dev/input"), d.path().join("sys/class/input"));

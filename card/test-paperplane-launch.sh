@@ -24,6 +24,12 @@ grep -q 'frontend_reason' "$START" || fail "start.sh must write the cannot-start
 grep -q 'SLOT_PLATFORM=paperplane' "$START" || fail "start.sh must export SLOT_PLATFORM"
 grep -q 'exec /bin/sh "\$SLOT_ROOT/System/linkSlot/shell/launch.sh"' "$START" ||
 	fail "start.sh must exec the card-side launcher"
+grep -q 'PAPERPLANE_RUN/diag' "$START" ||
+	fail "start.sh must request PaperPlane's full boot record"
+grep -q 'boot_log.off' "$START" ||
+	fail "start.sh must keep the opt-out for timing runs without boot logging"
+grep -q 'uptime_now' "$START" ||
+	fail "start.sh startup.log must carry the kernel uptime"
 [ -x "$START" ] || fail "start.sh is not executable"
 grep -q '"wifi_sleep_hook": true' "$SPEC" || fail "wifi_sleep_hook must be true"
 

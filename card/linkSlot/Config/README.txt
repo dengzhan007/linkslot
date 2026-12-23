@@ -16,6 +16,7 @@
 | `video_mode.txt` | 视频模式 |
 | `wallpaper.deck` | 壁纸卡组 |
 | `bootlogo.bmp` | 自定义开机图（可选） |
+| `boot_log.off` | 可选空文件：存在时不请求 PaperPlane 系统侧完整开机记录（默认记录，供开机耗时分析；创建后下次启动生效） |
 | `config.toml` / `storages.toml` / `log_level.txt` | linkSlot 同步 CLI 的配置与日志级别 |
 | `web.toml` | 内置 Web 管理页设置 |
 | `host.toml` | TV 主机模式设置：游戏画面右上角是否显示 FPS（默认关闭，Web「设置 → 主机模式」开关） |

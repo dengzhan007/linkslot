@@ -389,14 +389,16 @@ pub fn decode(bytes: &[u8]) -> Option<Ev> {
 
 /// Which key table a node uses.
 ///
-/// The handheld's built-in pad has a vendor layout where 0x132/0x133 are Y/X;
-/// every standard HID pad (Xbox, DualShock, Switch Pro, 8BitDo) uses the Linux
-/// `BTN_WEST`/`BTN_NORTH` meanings, which are X/Y.  A transport-based choice
-/// keeps the built-in pad byte-identical while letting Bluetooth pads in.
+/// BaseOS's built-in pad uses a vendor layout where 0x132/0x133 are Y/X.  Every
+/// external HID pad (Xbox, DualShock, Switch Pro, 8BitDo) uses the standard
+/// Linux gamepad table.  PaperPlane's mainline H700 driver is built-in too,
+/// but follows the Linux `BTN_*` names with the buttons as printed on an
+/// Anbernic shell, so it needs a table of its own.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PadMap {
     Vendor,
     Standard,
+    PaperPlane,
 }
 
 pub fn to_raw(ev: Ev) -> Option<RawEvent> {
@@ -408,6 +410,7 @@ pub fn to_raw_map(ev: Ev, map: PadMap) -> Option<RawEvent> {
         EV_KEY => match map {
             PadMap::Vendor => code_to_btn(ev.code)?,
             PadMap::Standard => code_to_btn_standard(ev.code)?,
+            PadMap::PaperPlane => code_to_btn_paperplane(ev.code)?,
         },
         EV_SW if ev.code == SW_LID => Btn::Lid,
         _ => return None,
@@ -432,6 +435,40 @@ pub fn code_to_btn(code: u16) -> Option<Btn> {
         0x138 => Btn::Menu,
         0x13a => Btn::L2,
         0x13b => Btn::R2,
+        115 => Btn::VolUp,
+        114 => Btn::VolDown,
+        116 => Btn::Power,
+        _ => return None,
+    })
+}
+
+/// PaperPlane's built-in H700 gamepad (`gpio-keys-gamepad`, or ROCKNIX's
+/// single-ADC `H700 Gamepad` on the stick models).  The mainline device tree
+/// sends Linux `BTN_*` codes; A/B/X/Y here follow the labels printed on the
+/// shell, as PaperPlane's own menu does (`PP_KEY_MAP` in
+/// `paperplane-menu/src/chip/h700/kernel_h700_mainline.h`).
+///
+/// In particular the printed A sends `BTN_EAST` (305), B sends `BTN_SOUTH`
+/// (304), X sends `BTN_WEST` (308) and Y sends `BTN_NORTH` (307).  That is
+/// not the BaseOS vendor table, nor the Xbox-style `code_to_btn_standard`
+/// table, and all three must stay separate.
+pub fn code_to_btn_paperplane(code: u16) -> Option<Btn> {
+    Some(match code {
+        0x220 => Btn::Up,
+        0x221 => Btn::Down,
+        0x222 => Btn::Left,
+        0x223 => Btn::Right,
+        0x131 => Btn::A,
+        0x130 => Btn::B,
+        0x134 => Btn::X,
+        0x133 => Btn::Y,
+        0x136 => Btn::L1,
+        0x137 => Btn::R1,
+        0x138 => Btn::L2,
+        0x139 => Btn::R2,
+        0x13a => Btn::Select,
+        0x13b => Btn::Start,
+        0x13c => Btn::Menu,
         115 => Btn::VolUp,
         114 => Btn::VolDown,
         116 => Btn::Power,
@@ -543,17 +580,26 @@ fn wanted_node(device: &Path) -> bool {
     WANTED.iter().any(|bit| has_bit(&keys, *bit))
 }
 
-/// Which key table the node needs, based on the transport that created it.
-pub fn node_map(sys: &Path, node: &Path) -> PadMap {
+/// Which key table the node needs, based on the transport that created it and
+/// the platform.  External HID pads always use the standard table; on
+/// PaperPlane the remaining nodes are the handheld's mainline built-in keys,
+/// while BaseOS keeps its vendor table.
+pub fn node_map_for(sys: &Path, node: &Path, paperplane: bool) -> PadMap {
     let external = node
         .file_name()
         .map(|name| is_external_pad(&sys.join(name).join("device")))
         .unwrap_or(false);
     if external {
         PadMap::Standard
+    } else if paperplane {
+        PadMap::PaperPlane
     } else {
         PadMap::Vendor
     }
+}
+
+pub fn node_map(sys: &Path, node: &Path) -> PadMap {
+    node_map_for(sys, node, slot_device::paperplane::is_paperplane())
 }
 
 /// Pick the stick-axis layout for one node from its sysfs capabilities.

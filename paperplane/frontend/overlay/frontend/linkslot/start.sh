@@ -16,15 +16,25 @@
 # Every log linkSlot writes lives under <GAMES>/linkSlot/Logs (this script's
 # startup.log, the launcher's slot.log/slot-session.log/slot-startup-r2.log,
 # the app's linkSlot.log and the shell helpers' logs).
+#
+# PaperPlane's own full boot record (GAMES/PaperPlane/logs/system-*.txt/csv)
+# is requested through its supported Diagnostic logs switch, unless the card
+# carries linkSlot/Config/boot_log.off for an uninstrumented timing run.
 set -u
 
 . /lib/paperplane/common.sh
 
 LOG_DIR="${PAPERPLANE_GAMES:-}/linkSlot/Logs"
 
+uptime_now() {
+	up=
+	read -r up _ < /proc/uptime 2>/dev/null || true
+	printf '%s' "${up:-0}"
+}
+
 log() {
 	mkdir -p "$LOG_DIR" 2>/dev/null || return 0
-	printf '%s start.sh: %s\n' "$(date '+%F %T')" "$*" >> "$LOG_DIR/startup.log" 2>/dev/null || true
+	printf '%s uptime=%s start.sh: %s\n' "$(date '+%F %T')" "$(uptime_now)" "$*" >> "$LOG_DIR/startup.log" 2>/dev/null || true
 }
 
 # GAMES is /dev/mmcblk0p3, normally mounted at /mnt/games.  A failure is a
@@ -56,6 +66,23 @@ export AGS_RUN=/run/linkslot
 export AGS_CARD="$PAPERPLANE_GAMES"
 export SLOT_PLATFORM=paperplane
 export PAPERPLANE_REQUEST PAPERPLANE_RUN PAPERPLANE_BUILD_ID
+
+# PaperPlane's logger treats $PAPERPLANE_RUN/diag as the "Diagnostic logs"
+# setting and writes a full startup record after the first frame.  linkSlot
+# replaces the system menu that normally creates it, so request the record
+# here: every normal boot then leaves PaperPlane/logs/system-<n>.txt and .csv
+# on GAMES for the Web export.  A persistent marker keeps an opt-out for
+# production timing runs, where even the post-first-frame logger work is
+# unwanted.
+if [ -n "${PAPERPLANE_RUN:-}" ] && [ -d "$PAPERPLANE_RUN" ]; then
+	if [ -e "$SLOT_ROOT/linkSlot/Config/boot_log.off" ]; then
+		log "PaperPlane boot record disabled by linkSlot/Config/boot_log.off"
+	elif : > "$PAPERPLANE_RUN/diag" 2>/dev/null; then
+		log "PaperPlane boot record requested ($PAPERPLANE_RUN/diag)"
+	else
+		log "PaperPlane boot record request failed: cannot create $PAPERPLANE_RUN/diag"
+	fi
+fi
 
 # The device target comes from /etc/paperplane-device (read by slot-device) or
 # from SLOT_DEVICE when the image was built for one device; no forks here.
