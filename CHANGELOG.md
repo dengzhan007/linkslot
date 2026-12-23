@@ -1,5 +1,11 @@
 # Changelog
 
+## 未发布（紧急修复：18:07 RG34XX 镜像启动 `rc=2` 回归）
+- **真机反馈**：刷入 `faaff7d` + `7dc12d9` 的 18:07 RG34XX 镜像后，失败屏显示 `Frontend 'linkslot' failed 3 times, last rc=2.`。
+- **根因（上一轮改动引入）**：`paperplane/frontend/overlay/frontend/linkslot/start.sh` 在 source `/lib/paperplane/common.sh` 后重定义了同名 `uptime_now()`，只设置局部变量 `up`，覆盖了原函数对全局 `UPTIME_NOW` 的填充。随后 `mount_games()` 调 `mark t_games_start`，在 `set -u` 下展开未定义的 `UPTIME_NOW`，BusyBox ash 立即以状态 **2** 退出；PaperPlane 因此重试 3 次并停在失败屏。已在 Alpine BusyBox ash 复现：旧覆盖写法 `sh: UPTIME_NOW: parameter not set`、退出码 2；并非二进制崩溃或新包刷写损坏。
+- **修复**：删除 start.sh 中的 `uptime_now()` 定义，`log()` 直接调用 `common.sh` 原生 `uptime_now` 并读取 `UPTIME_NOW`。`card/test-paperplane-launch.sh` 新增“禁止重定义 uptime_now、必须使用 UPTIME_NOW”的回归检查。Alpine BusyBox ash 实跑修复后的 start.sh：正常路径和 `boot_log.off` 退出路径均 `rc=0`，能执行到参数完整的 launch.sh，`t_games_start` 正常写入，`diag` 默认创建且关闭时不创建。
+- **处置**：**18:07 的 RG34XX 镜像包含该回归，不要交付/继续测试**；修复仅在工作区，**未构建**，需要重新打包 RG34XX 镜像后复测启动、日志记录与按键。
+
 ## 未发布（RG34XX 重新构建：2026-12-23 18:07，基于 `7dc12d9`）
 - 按用户要求只重新构建 RG34XX 镜像，包含 `faaff7d`（默认开启 PaperPlane 完整开机记录 + `startup.log` uptime + H700 内置手柄 `PadMap::PaperPlane` 修复）、`7dc12d9`（空游戏库缓存命中跳过元数据数据库，去掉真机首帧前 2435.9 ms 瓶颈）以及此前的 EGL 配置精确匹配、失败原因落盘/`sync`、KMS 分步打点。
 - 产物：`linkslot` 45,797,720 B（`sha256 9f9cf983…40d3`，`linkslot 1.4.6 (7dc12d9)`）；`slot-bootanim` 544,416 B（`sha256 08b7cccf…06ce`）；`artifacts/paperplane-linkslot-rg34xx-0.1.0.img.xz` 217,097,680 字节，SHA-256 `ce57e4752f13d6a50cfc0e5f02445d5b447c8200a2bc8a6c04ef9f76171b5981`；解包校验 `frontend=linkslot`、`/frontend/linkslot/start.sh`（含 `diag`/`boot_log.off`/`uptime=`/`sync`）、BOOT 内 `linkslot`/`slot-bootanim`/`launch.sh` 哈希与 payload 一致；glibc 2.41 容器 `--init-root` 与 `slot-bootanim --info` 通过。其余 4 机型镜像未重打（仍为 13:58 构建）。

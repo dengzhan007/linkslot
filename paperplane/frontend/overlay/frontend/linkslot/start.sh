@@ -26,15 +26,12 @@ set -u
 
 LOG_DIR="${PAPERPLANE_GAMES:-}/linkSlot/Logs"
 
-uptime_now() {
-	up=
-	read -r up _ < /proc/uptime 2>/dev/null || true
-	printf '%s' "${up:-0}"
-}
-
 log() {
+	# common.sh owns uptime_now and stores the value in UPTIME_NOW.  Never
+	# shadow it: mount_games calls mark, which reads UPTIME_NOW under set -u.
+	uptime_now
 	mkdir -p "$LOG_DIR" 2>/dev/null || return 0
-	printf '%s uptime=%s start.sh: %s\n' "$(date '+%F %T')" "$(uptime_now)" "$*" >> "$LOG_DIR/startup.log" 2>/dev/null || true
+	printf '%s uptime=%s start.sh: %s\n' "$(date '+%F %T')" "${UPTIME_NOW:-0}" "$*" >> "$LOG_DIR/startup.log" 2>/dev/null || true
 }
 
 # GAMES is /dev/mmcblk0p3, normally mounted at /mnt/games.  A failure is a
@@ -71,7 +68,7 @@ export PAPERPLANE_REQUEST PAPERPLANE_RUN PAPERPLANE_BUILD_ID
 # setting and writes a full startup record after the first frame.  linkSlot
 # replaces the system menu that normally creates it, so request the record
 # here: every normal boot then leaves PaperPlane/logs/system-<n>.txt and .csv
-# on GAMES for the Web export.  A persistent marker keeps an opt-out for
+# on GAMES for the Web export.  A persistent marker provides an opt-out for
 # production timing runs, where even the post-first-frame logger work is
 # unwanted.
 if [ -n "${PAPERPLANE_RUN:-}" ] && [ -d "$PAPERPLANE_RUN" ]; then

@@ -28,8 +28,11 @@ grep -q 'PAPERPLANE_RUN/diag' "$START" ||
 	fail "start.sh must request PaperPlane's full boot record"
 grep -q 'boot_log.off' "$START" ||
 	fail "start.sh must keep the opt-out for timing runs without boot logging"
-grep -q 'uptime_now' "$START" ||
-	fail "start.sh startup.log must carry the kernel uptime"
+grep -q 'UPTIME_NOW' "$START" ||
+	fail "start.sh startup.log must carry PaperPlane's kernel UPTIME_NOW"
+if grep -Eq '^[[:space:]]*uptime_now[[:space:]]*\(\)' "$START"; then
+	fail "start.sh must not redefine common.sh's uptime_now (mount_games mark exits rc=2 under set -u)"
+fi
 [ -x "$START" ] || fail "start.sh is not executable"
 grep -q '"wifi_sleep_hook": true' "$SPEC" || fail "wifi_sleep_hook must be true"
 
