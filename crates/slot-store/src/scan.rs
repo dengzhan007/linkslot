@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::gba::header_title_code;
 use crate::Platform;
@@ -71,8 +71,18 @@ impl From<std::io::Error> for StoreError {
 }
 
 pub fn scan(root: &Path) -> Result<Vec<Cart>, StoreError> {
+    scan_with_metadata(root, true)
+}
+
+/// Full directory scan for the boot path: it deliberately skips the SQLite
+/// metadata overlay so a first boot after adding games never waits on it.
+fn scan_boot(root: &Path) -> Result<Vec<Cart>, StoreError> {
+    scan_with_metadata(root, false)
+}
+
+fn scan_with_metadata(root: &Path, include_metadata: bool) -> Result<Vec<Cart>, StoreError> {
     let started = Instant::now();
-    let carts = collect(root)?;
+    let carts = collect(root, include_metadata)?;
     let collected = started.elapsed();
     eprintln!(
         "slot: scan: {} games under {}",
@@ -143,17 +153,24 @@ fn write_library_report(root: &Path, carts: &[Cart]) -> Result<(), StoreError> {
 /// because someone opened the page.  The cartridge and label rules stay shared
 /// with [`scan`] through [`collect`].
 pub fn scan_quiet(root: &Path) -> Result<Vec<Cart>, StoreError> {
-    collect(root)
+    collect(root, true)
 }
 
 const CACHE_VERSION: u32 = 2;
 const CACHE_FILE: &str = "linkSlot/Metadata/library.cache";
 const RESCAN_FILE: &str = "linkSlot/Metadata/library.rescan";
+/// Let the first frame, cart faces and initial UI get ahead before refreshing
+/// edited metadata in the background.  The result is stored for the next boot.
+const METADATA_REFRESH_DELAY: Duration = Duration::from_secs(5);
 
 #[derive(Serialize, Deserialize)]
 struct LibraryCache {
     version: u32,
     signature: u64,
+    /// File stamps of the metadata sources the cached carts were resolved
+    /// against.  Old caches omit it and simply schedule one background refresh.
+    #[serde(default)]
+    metadata_stamp: Option<u64>,
     carts: Vec<Cart>,
 }
 
@@ -162,6 +179,10 @@ struct LibraryCache {
 /// system menu or a restart path) forces the full scan even on a matching
 /// cache.
 pub fn scan_cached(root: &Path) -> Result<Vec<Cart>, StoreError> {
+    scan_cached_deferred(root, METADATA_REFRESH_DELAY)
+}
+
+fn scan_cached_deferred(root: &Path, refresh_delay: Duration) -> Result<Vec<Cart>, StoreError> {
     let forced = rescan_requested(root);
     if forced {
         eprintln!("slot: scan: full rescan requested");
@@ -175,13 +196,26 @@ pub fn scan_cached(root: &Path) -> Result<Vec<Cart>, StoreError> {
         }
     } else {
         let started = Instant::now();
-        if let Some(mut cached) = load_cache(root, true) {
+        if let Some(cache) = load_cache_entry(root, true) {
             let loaded = started.elapsed();
-            refresh_metadata(root, &mut cached);
+            if !cache.carts.is_empty() {
+                // Never open the SQLite metadata database on the first-frame
+                // path for a non-empty cache hit.  The cached carts are already
+                // resolved; only changed metadata is refreshed, in the
+                // background, and saved for the next boot.
+                let stamp = metadata_stamp(root);
+                if cache.metadata_stamp != Some(stamp) {
+                    schedule_metadata_refresh(
+                        root,
+                        &cache.carts,
+                        refresh_delay,
+                    );
+                }
+            }
             let ready = started.elapsed();
             eprintln!(
                 "slot: scan: cache hit ({} games, {:.1} ms)",
-                cached.len(),
+                cache.carts.len(),
                 ready.as_secs_f64() * 1e3
             );
             eprintln!(
@@ -190,24 +224,37 @@ pub fn scan_cached(root: &Path) -> Result<Vec<Cart>, StoreError> {
                 (ready - loaded).as_secs_f64() * 1e3
             );
             let report_started = Instant::now();
-            if let Err(error) = write_library_report(root, &cached) {
+            if let Err(error) = write_library_report(root, &cache.carts) {
                 eprintln!("slot: library report: {error}");
             }
             eprintln!(
                 "slot: scan: report {:.1} ms",
                 report_started.elapsed().as_secs_f64() * 1e3
             );
-            return Ok(cached);
+            return Ok(cache.carts);
         }
         eprintln!("slot: scan: cache miss; full scan");
     }
 
-    match scan(root) {
+    match scan_boot(root) {
         Ok(carts) => {
-            match save_cache(root, &carts) {
+            // A non-empty base scan has no SQLite overlay yet.  Save the base
+            // list immediately (still far faster than blocking on the DB) and
+            // let the next cache-hit boot refresh it in the background.  An
+            // empty list has nothing to resolve and is complete right away.
+            let stamp = carts.is_empty().then(|| metadata_stamp(root));
+            let signature = library_signature(root);
+            match save_cache_entry(root, signature, stamp, &carts) {
                 Ok(()) => {
                     if forced {
                         clear_rescan(root);
+                    }
+                    if !carts.is_empty() {
+                        schedule_metadata_refresh(
+                            root,
+                            &carts,
+                            refresh_delay,
+                        );
                     }
                 }
                 Err(error) => eprintln!("slot: library cache: {error}"),
@@ -216,8 +263,7 @@ pub fn scan_cached(root: &Path) -> Result<Vec<Cart>, StoreError> {
         }
         Err(error) => {
             if forced {
-                if let Some(mut cached) = load_cache_any(root) {
-                    refresh_metadata(root, &mut cached);
+                if let Some(cached) = load_cache_any(root) {
                     eprintln!(
                         "slot: scan: forced scan failed ({error}); using the cached list"
                     );
@@ -293,7 +339,7 @@ fn cache_path(root: &Path) -> PathBuf {
     root.join(CACHE_FILE)
 }
 
-fn load_cache(root: &Path, require_signature: bool) -> Option<Vec<Cart>> {
+fn load_cache_entry(root: &Path, require_signature: bool) -> Option<LibraryCache> {
     let bytes = std::fs::read(cache_path(root)).ok()?;
     let cache: LibraryCache = serde_json::from_slice(&bytes).ok()?;
     if cache.version != CACHE_VERSION {
@@ -302,7 +348,11 @@ fn load_cache(root: &Path, require_signature: bool) -> Option<Vec<Cart>> {
     if require_signature && cache.signature != library_signature(root) {
         return None;
     }
-    Some(cache.carts)
+    Some(cache)
+}
+
+fn load_cache(root: &Path, require_signature: bool) -> Option<Vec<Cart>> {
+    load_cache_entry(root, require_signature).map(|cache| cache.carts)
 }
 
 fn load_cache_any(root: &Path) -> Option<Vec<Cart>> {
@@ -351,10 +401,72 @@ fn refresh_metadata(root: &Path, carts: &mut [Cart]) {
     }
 }
 
-fn save_cache(root: &Path, carts: &[Cart]) -> Result<(), StoreError> {
+/// Stamp of the UI-relevant metadata sources.  `-shm` is deliberately absent:
+/// opening SQLite can update the shared-memory index without changing any
+/// metadata.  `-wal` is included because uncheckpointed writes live only there.
+fn metadata_stamp(root: &Path) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for file in [
+        crate::cart_meta::DB_FILE,
+        "linkSlot/Metadata/library.db-wal",
+        "linkSlot/Metadata/fronts.cache.json",
+    ] {
+        file.hash(&mut hasher);
+        hash_file_stamp(root, file, &mut hasher);
+    }
+    hasher.finish()
+}
+
+/// Resolve changed metadata after the UI has settled and save the result for
+/// the next boot.  This boot keeps rendering the cached snapshot, so a vfat
+/// SQLite stall never delays the first frame.
+fn schedule_metadata_refresh(root: &Path, carts: &[Cart], delay: Duration) {
+    let root = root.to_path_buf();
+    let mut refreshed = carts.to_vec();
+    let spawned = std::thread::Builder::new()
+        .name("slot-meta-refresh".into())
+        .spawn(move || {
+            if !delay.is_zero() {
+                std::thread::sleep(delay);
+            }
+            // The process may have exited/rebooted or the card been removed
+            // while the worker waited.  Never recreate directories after that.
+            if !root.join("Games").is_dir() {
+                return;
+            }
+            // Refresh the directory signature too: the first boot after adding
+            // carts assigns their initial colours just after the scan, which
+            // changes `cart_color.txt` and used to invalidate the saved cache
+            // on the very next boot.  Saving here makes that next boot a hit.
+            let signature = library_signature(&root);
+            let stamp = metadata_stamp(&root);
+            refresh_metadata(&root, &mut refreshed);
+            match save_cache_entry(&root, signature, Some(stamp), &refreshed) {
+                Ok(()) => eprintln!(
+                    "slot: scan: metadata refresh saved for next boot ({} games)",
+                    refreshed.len()
+                ),
+                Err(error) => eprintln!("slot: library cache: {error}"),
+            }
+        });
+    match spawned {
+        Ok(_) => eprintln!("slot: scan: metadata refresh deferred to background"),
+        Err(error) => eprintln!("slot: scan: metadata refresh not scheduled: {error}"),
+    }
+}
+
+fn save_cache_entry(
+    root: &Path,
+    signature: u64,
+    metadata_stamp: Option<u64>,
+    carts: &[Cart],
+) -> Result<(), StoreError> {
     let cache = LibraryCache {
         version: CACHE_VERSION,
-        signature: library_signature(root),
+        signature,
+        metadata_stamp,
         carts: carts.to_vec(),
     };
     let bytes = serde_json::to_vec(&cache)
@@ -465,14 +577,18 @@ fn hash_stamp(meta: &std::fs::Metadata, hasher: &mut impl std::hash::Hasher) {
     }
 }
 
-fn collect(root: &Path) -> Result<Vec<Cart>, StoreError> {
+fn collect(root: &Path, include_metadata: bool) -> Result<Vec<Cart>, StoreError> {
     let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap_or_default();
     let shells = crate::cart_shell::layered(
         &read(crate::CART_SHELL_FILE),
         &read(crate::LABELS_SHELL_FILE),
     );
     let colours = crate::cart_color::read(root);
-    let cached = crate::cart_meta::read_all(root);
+    let cached = if include_metadata {
+        crate::cart_meta::read_all(root)
+    } else {
+        HashMap::new()
+    };
     let mut carts = Vec::new();
     let mut nested_listings: HashMap<PathBuf, HashMap<String, String>> = HashMap::new();
     // 平台包的激活门就在这里：`available_platforms` 只在内置六台之外多出
@@ -896,6 +1012,62 @@ mod cache_tests {
         assert!(
             dir.path().join("linkSlot/Logs/slot-library.log").is_file(),
             "the human-readable scan report must still be refreshed"
+        );
+    }
+
+    #[test]
+    fn changed_metadata_refreshes_in_background_and_is_ready_next_boot() {
+        let dir = root();
+        rom(dir.path(), "one.gba");
+        let first = scan_cached(dir.path()).unwrap();
+        assert_eq!(first.len(), 1);
+        assert!(first[0].shell.is_none());
+        let stamp = metadata_stamp(dir.path());
+        assert_eq!(
+            load_cache_entry(dir.path(), true).unwrap().metadata_stamp,
+            None,
+            "a base boot scan must not touch or claim SQLite metadata"
+        );
+
+        let cart = first[0].clone();
+        crate::cart_meta::ensure(dir.path(), &cart).unwrap();
+        crate::cart_meta::update(dir.path(), &cart, |meta| {
+            meta.color = Some("#010203".into());
+        })
+        .unwrap();
+        assert_ne!(
+            metadata_stamp(dir.path()),
+            stamp,
+            "a metadata edit must invalidate the cached resolution"
+        );
+
+        // The cache-hit boot returns immediately with its already-resolved
+        // snapshot; it must not touch SQLite synchronously.
+        let stale = scan_cached_deferred(dir.path(), Duration::ZERO).unwrap();
+        assert!(
+            stale[0].shell.is_none(),
+            "the cache-hit boot unexpectedly blocked on the changed metadata"
+        );
+
+        // The background worker resolves the edit and persists it for the next
+        // boot.  Poll rather than assuming when that thread is scheduled.
+        let mut persisted = false;
+        for _ in 0..200 {
+            if load_cache(dir.path(), true)
+                .and_then(|carts| carts.into_iter().next())
+                .is_some_and(|cart| cart.shell.is_some())
+            {
+                persisted = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(persisted, "background metadata refresh did not update the cache");
+
+        let next = scan_cached_deferred(dir.path(), Duration::ZERO).unwrap();
+        assert!(
+            next[0].shell.is_some(),
+            "the next boot did not receive the refreshed metadata from cache"
         );
     }
 }

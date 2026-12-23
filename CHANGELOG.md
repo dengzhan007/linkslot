@@ -1,5 +1,13 @@
 # Changelog
 
+## 未发布（开机优化二：多游戏库首帧不再等待 SQLite 元数据）
+- **最新真机依据（627 游戏，新 19:18 镜像）**：`slot.log` 为 `linkslot 1.4.6 (70d1d84)`，两次均 `cache miss; full scan`；最新首帧 3350.4 ms（内核 uptime 4.62s），旧基线 3877.4 ms（5.15s），只快约 0.53s。`collect 1731.4 ms` + 缓存写回使扫描线程约 2.0s；用户体感“差不多”属实。新版第 4 次启动因上次强制断电触发 FAT 修复 1510 ms，uptime 首帧更达 6.70s；第 5 次无修复。
+- **优化**：`crates/slot-store/src/scan.rs` 把启动扫描的元数据叠加改为可延迟：
+  - **缓存未命中**：`scan_boot()` 走纯目录扫描，不再在 `collect` 中同步打开 `library.db`；返回按目录/Labels/颜色配置得到的可用游戏列表与封面，随后后台线程等 5 秒再读 SQLite，解析封面覆盖、外壳/机种、自定义前面板并写回缓存（同时重算目录签名，避免首次分配卡带颜色后下一次启动又判缓存失效）。
+  - **缓存命中且非空**：已解析的 `library.cache` 直接返回；以 `library.db`、`library.db-wal`、`fronts.cache.json` 的文件戳判断是否需要刷新。旧缓存缺戳或元数据变化时仅在后台刷新并保存到下一次启动，不再在主线程/首帧前同步打开 SQLite。空库仍直接跳过全部元数据。
+  - **取舍（用户明确开机速度优先）**：离线改动的数据库封面/外壳/机种/自定义前面板等覆盖元数据，最多延后一两次启动才在界面体现；目录文件名、内置 Labels 封面、用户直接编辑的配置与游戏列表/存档不受影响。后台刷新安排在启动 5 秒后，若期间直接断电未完成，下次启动仍即时用旧快照并重新安排刷新；已存缓存先写临时文件再改名，不会留下半份新缓存。
+- **测试**：`slot-store` 全量通过（89 个 lib 单测 + 各集成套件；含新增 `changed_metadata_refreshes_in_background_and_is_ready_next_boot`：首次冷扫不触碰 SQLite，缓存命中不等待新元数据，后台结果供下一次启动使用）；`cargo check --workspace --all-targets` 通过。**未构建、未真机复测**。
+
 ## 未发布（修复 PaperPlane 退出后仍显示最后一帧、看似卡在菜单页）
 - **真机反馈**：启动过网络服务器后再退出，画面停在菜单页，但实际前端已经退出。核对 `PaperPlane/logs/system-00002.txt`：`frontend exits 14.32 0`，`pp_shutdown: poweroff start uptime=14.34`，`game partition unmount: clean` at 15.96，`action=poweroff`；`ags-shutdown-trace.log` 也有 `poweroff: handing poweroff to PaperPlane`。Web 服务没有阻塞退出，进程已正常退出并交给 PaperPlane 关机。
 - **根因**：PaperPlane 分支的 `DevicePlatform::paperplane_request()` 写完电源请求后直接 `std::process::exit(0)`，跳过 `KmsSurface::drop()`（解除 EGL/DRM、清 framebuffer）和 `console_graphics(false)`。PaperPlane 还需要约 1.6 秒停 Wi-Fi、卸载 GAMES 才真正断电，期间面板继续扫描最后画面，所以视觉上像卡住。
