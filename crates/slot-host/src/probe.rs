@@ -11,6 +11,8 @@ use serde::Serialize;
 pub mod reason {
     pub const NOT_H700: &str = "not_h700";
     pub const UNSUPPORTED_TARGET: &str = "unsupported_target";
+    /// Legacy reason kept for wire/UI compatibility. Every known H700
+    /// profile is now unlocked, so `evaluate` no longer emits this.
     pub const PROFILE_NOT_CALIBRATED: &str = "profile_not_calibrated";
     pub const HDMI_DISCONNECTED: &str = "hdmi_disconnected";
     pub const HDMI_UNKNOWN: &str = "hdmi_unknown";
@@ -171,13 +173,11 @@ pub fn evaluate(
     let backlight: Option<BacklightHandle> = dev.detect_backlight();
 
     let mut reasons = Vec::new();
-    match (&target, profile) {
-        (Some(_), Some(p)) => {
-            if !p.is_calibrated() {
-                reasons.push(reason::PROFILE_NOT_CALIBRATED.to_string());
-            }
-        }
-        _ => reasons.push(reason::UNSUPPORTED_TARGET.to_string()),
+    // All known H700 profiles are allowed to enter host mode. Calibration is
+    // reported through `profile_status` for diagnostics only; an unknown
+    // target has no panel/display profile and is still rejected.
+    if profile.is_none() {
+        reasons.push(reason::UNSUPPORTED_TARGET.to_string());
     }
     if !holding_lock && state::probe_lock_busy(&paths.lock) {
         reasons.push(reason::BUSY.to_string());
@@ -362,5 +362,149 @@ mod tests {
         );
         assert_eq!(value["reasons"], serde_json::json!([]));
         assert!(value.get("message").is_none());
+    }
+
+    /// Healthy H700 fake used to exercise the profile gate without touching
+    /// real sysfs nodes or the display stack.
+    struct HealthyH700 {
+        target: &'static str,
+    }
+
+    impl HealthyH700 {
+        fn paths(tag: &str) -> Paths {
+            let dir =
+                std::env::temp_dir().join(format!("slot-host-probe-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            Paths::new(dir)
+        }
+    }
+
+    impl Device for HealthyH700 {
+        fn platform(&self) -> String {
+            "h700".into()
+        }
+        fn target(&self) -> Option<String> {
+            Some(self.target.into())
+        }
+        fn hdmi_connected(&mut self) -> Option<bool> {
+            Some(true)
+        }
+        fn output_is_hdmi(&mut self) -> Option<bool> {
+            Some(false)
+        }
+        fn external_power(&mut self) -> bool {
+            true
+        }
+        fn debugfs_ready(&mut self) -> bool {
+            true
+        }
+        fn fb0_ready(&mut self) -> bool {
+            true
+        }
+        fn disp_ready(&mut self) -> bool {
+            true
+        }
+        fn detect_backlight(&mut self) -> Option<BacklightHandle> {
+            Some(BacklightHandle {
+                kind: "class".into(),
+                path: None,
+                label: "class:test".into(),
+                raw: "255".into(),
+            })
+        }
+        fn backlight_value(&mut self, _handle: &BacklightHandle) -> Option<String> {
+            Some("255".into())
+        }
+        fn fb_geometry(&mut self) -> Option<(u32, u32)> {
+            Some((1280, 720))
+        }
+        fn fb_screen_info(&mut self) -> Option<crate::hw::FbScreenInfo> {
+            None
+        }
+        fn fb_blank(&mut self) -> Option<u32> {
+            Some(0)
+        }
+        fn set_fb_blank(&mut self, _value: u32) -> crate::hw::HwResult<()> {
+            Ok(())
+        }
+        fn clear_framebuffer(&mut self) -> crate::hw::HwResult<()> {
+            Ok(())
+        }
+        fn switch_disp0(&mut self, _param: &str) -> crate::hw::HwResult<()> {
+            Ok(())
+        }
+        fn set_fb_geometry(&mut self, _w: u32, _h: u32) -> crate::hw::HwResult<()> {
+            Ok(())
+        }
+        fn commit_layer(
+            &mut self,
+            _fb_w: u32,
+            _fb_h: u32,
+            _out_w: u32,
+            _out_h: u32,
+        ) -> crate::hw::HwResult<()> {
+            Ok(())
+        }
+        fn write_fb(&mut self, _offset: u64, _bytes: &[u8]) -> crate::hw::HwResult<()> {
+            Ok(())
+        }
+        fn pan_fb(&mut self, _yoffset: u32) -> crate::hw::HwResult<()> {
+            Ok(())
+        }
+        fn set_backlight(&mut self, _value: &str) -> crate::hw::HwResult<()> {
+            Ok(())
+        }
+        fn sleep_ms(&mut self, _ms: u64) {}
+        fn now_ms(&mut self) -> u64 {
+            0
+        }
+        fn pid(&self) -> u32 {
+            std::process::id()
+        }
+        fn process_alive(&mut self, _pid: u32) -> bool {
+            true
+        }
+        fn terminate(&mut self, _pid: u32) {}
+    }
+
+    #[test]
+    fn every_known_profile_enters_host_mode_including_former_candidates() {
+        for target in [
+            "rgsp",
+            "rg34xx",
+            "rg34xxsp",
+            "rg35xxplus",
+            "rg35xxh",
+            "rg35xxpro",
+            "rg35xxsp",
+            "rg40xxh",
+            "rg40xxv",
+            "rgcubexx",
+            "rg28xx",
+        ] {
+            let paths = HealthyH700::paths(target);
+            let report = evaluate(&mut HealthyH700 { target }, &paths, false, false);
+            assert!(report.ready, "{target}: {:?}", report.reasons);
+            assert!(report.reasons.is_empty(), "{target}: {:?}", report.reasons);
+            assert_eq!(report.target.as_deref(), Some(target));
+            let expected_status = profile::lookup(target).unwrap().calibration.as_str();
+            assert_eq!(report.profile_status, expected_status, "{target}");
+            assert!(
+                !report
+                    .reasons
+                    .iter()
+                    .any(|r| r == reason::PROFILE_NOT_CALIBRATED),
+                "{target} must not be blocked on calibration"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_targets_remain_rejected_without_a_profile() {
+        let paths = HealthyH700::paths("unknown");
+        let report = evaluate(&mut HealthyH700 { target: "rg3566" }, &paths, false, false);
+        assert!(!report.ready);
+        assert_eq!(report.profile_status, "unknown");
+        assert_eq!(report.reasons, vec![reason::UNSUPPORTED_TARGET.to_string()]);
     }
 }

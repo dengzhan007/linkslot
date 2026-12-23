@@ -1,9 +1,11 @@
 //! H700 device profiles and the display-engine parameters shared by v0.1.
 //!
-//! Every known `BASEOS_TARGET` has an entry; only entries marked
-//! [`Calibration::Calibrated`] let `probe` report ready.  The values were
-//! ported from the RG SP reference implementation and are kept in one place
-//! so a per-model calibration only has to touch the table.
+//! Every known `BASEOS_TARGET` has an entry and every listed profile is
+//! allowed to enter host mode.  [`Calibration`] only records whether the
+//! model passed the original on-device acceptance checklist and is reported
+//! as informational status; it no longer blocks the host-mode probe.  The
+//! values were ported from the RG SP reference implementation and are kept
+//! in one place so a per-model fix only has to touch the table.
 
 /// Host-mode framebuffer geometry (panel-independent).
 pub const HOST_FB: (u32, u32) = (1280, 720);
@@ -71,12 +73,6 @@ pub struct DeviceProfile {
     pub calibration: Calibration,
 }
 
-impl DeviceProfile {
-    pub fn is_calibrated(&self) -> bool {
-        self.calibration == Calibration::Calibrated
-    }
-}
-
 const fn profile(
     target: &'static str,
     panel: (u32, u32),
@@ -94,9 +90,9 @@ const fn profile(
     }
 }
 
-/// All H700 targets.  `rgsp` and `rg34xx` are open for on-device testing
-/// (both share the validated 720x480 panel path); the rest keep their panel
-/// size as candidates until they pass the on-device acceptance checklist.
+/// All H700 targets.  The calibration flag is historical acceptance status
+/// only: every known target is unlocked for host mode, and the table supplies
+/// the panel geometry each model needs to restore the handheld display.
 pub static PROFILES: &[DeviceProfile] = &[
     profile("rgsp", (720, 480), Calibration::Calibrated),
     profile("rg34xx", (720, 480), Calibration::Calibrated),
@@ -159,18 +155,38 @@ mod tests {
     }
 
     #[test]
-    fn rgsp_and_rg34xx_are_calibrated_for_testing() {
+    fn known_targets_record_their_original_acceptance_status() {
         let calibrated: Vec<&str> = PROFILES
             .iter()
-            .filter(|p| p.is_calibrated())
+            .filter(|p| p.calibration == Calibration::Calibrated)
             .map(|p| p.target)
             .collect();
         assert_eq!(calibrated, ["rgsp", "rg34xx"]);
         for p in PROFILES {
             if !matches!(p.target, "rgsp" | "rg34xx") {
                 assert_eq!(p.calibration, Calibration::Candidate, "{}", p.target);
-                assert!(!p.is_calibrated());
             }
+        }
+    }
+
+    #[test]
+    fn every_known_h700_target_is_unlocked_for_host_mode() {
+        for target in [
+            "rgsp",
+            "rg34xx",
+            "rg34xxsp",
+            "rg35xxplus",
+            "rg35xxh",
+            "rg35xxpro",
+            "rg35xxsp",
+            "rg40xxh",
+            "rg40xxv",
+            "rgcubexx",
+            "rg28xx",
+        ] {
+            let profile = lookup(target).unwrap_or_else(|| panic!("missing profile for {target}"));
+            assert_ne!(profile.panel.0, 0, "{target}");
+            assert_ne!(profile.panel.1, 0, "{target}");
         }
     }
 
