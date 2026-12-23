@@ -19273,6 +19273,7 @@ impl App {
         self.web_starting = None;
         let cancelled = std::mem::take(&mut self.web_cancel);
         if cancelled {
+            eprintln!("slot: web: start result discarded after cancel");
             if let Ok(mut server) = result {
                 server.stop();
             }
@@ -19281,12 +19282,16 @@ impl App {
         match result {
             Ok(server) => {
                 let url = server.url().to_string();
+                eprintln!("slot: web: started url={url}");
                 server.set_writable(self.web_writable());
                 server.set_developer_mode(self.developer_mode);
                 self.web = Some(server);
                 self.web_popup = Some(WebPopup::Started { url });
             }
-            Err(message) => self.web_popup = Some(WebPopup::Failed { message }),
+            Err(message) => {
+                eprintln!("slot: web: start failed: {message}");
+                self.web_popup = Some(WebPopup::Failed { message });
+            }
         }
     }
 
@@ -19333,20 +19338,30 @@ impl App {
     }
 
     fn web_popup_input(&mut self, action: Action) {
+        let dismiss = matches!(
+            action,
+            Action::GbaDown(Btn::B)
+                | Action::GbaUp(Btn::B)
+                | Action::GbaDown(Btn::A)
+                | Action::QuickMenu
+        );
+        if dismiss {
+            let state = match &self.web_popup {
+                Some(WebPopup::Starting) => "starting",
+                Some(WebPopup::Started { .. }) => "started",
+                Some(WebPopup::Failed { .. }) => "failed",
+                None => "none",
+            };
+            eprintln!("slot: web: dismiss input={action:?} state={state}");
+        }
         if matches!(&self.web_popup, Some(WebPopup::Starting)) {
-            if matches!(
-                action,
-                Action::GbaDown(Btn::B) | Action::GbaDown(Btn::A) | Action::QuickMenu
-            ) {
+            if dismiss {
                 self.web_cancel = true;
                 self.web_popup = None;
             }
             return;
         }
-        if matches!(
-            action,
-            Action::GbaDown(Btn::B) | Action::GbaDown(Btn::A) | Action::QuickMenu
-        ) {
+        if dismiss {
             self.stop_web();
         }
     }
@@ -19364,7 +19379,23 @@ impl App {
         self.web_cancel = false;
         self.web_popup = None;
         if let Some(mut server) = self.web.take() {
-            server.stop();
+            // Stopping joins the accept thread.  It is normally immediate, but
+            // the device UI must never remain on the address dialog if a join
+            // or a socket wake stalls: the dialog is already cleared above and
+            // the expensive shutdown runs on its own short-lived thread.
+            let started = std::time::Instant::now();
+            let spawned = std::thread::Builder::new()
+                .name("slot-web-stop".into())
+                .spawn(move || {
+                    server.stop();
+                    eprintln!(
+                        "slot: web: stop finished in {:.1} ms",
+                        started.elapsed().as_secs_f64() * 1e3
+                    );
+                });
+            if let Err(error) = spawned {
+                eprintln!("slot: web: background stop thread failed: {error}");
+            }
         }
         self.wifi_activity_finished();
         self.invalidate_shelf_playtime();

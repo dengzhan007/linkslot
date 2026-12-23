@@ -1,5 +1,19 @@
 # Changelog
 
+## 未发布（12/24 真机日志修复：空库仍同步开 SQLite、Web 地址弹窗关闭健壮性）
+- **新镜像实际开机数据（`rg34xx_20261224074901_log.zip`，运行 `25b11e0`，0 个游戏）**：
+  - 正常启动样本（`slot.log.1`）：快启层 `first_present_uptime=0.960s`、自身绘制 `8.8 ms`；完整 UI `first ui frame` 进程内 **2902.8 ms / uptime 4.17s**。旧空库基线 3877.4 ms / uptime 5.15s，完整货架约快 **0.98s**。
+  - 最新样本（`slot.log`）：上次强制断电后 PaperPlane 修 FAT 脏标记 **780 ms**（`fat_repair_GAMES.log`；system-00005 日志被截断），`t3_handoff` 从正常 0.55–0.56s 变 1.44s，快启首屏 1.760s、完整 UI 3004.8ms / uptime **5.07s**。该次比正常启动多约0.9s，不能作为代码回归结论。
+  - 新镜像首次启动有一次 `games setup 2980 ms`（格式化/初始化 GAMES）；后续正常启动 t3=0.55s。
+  - **M2 未被真机覆盖**：库为 0 个游戏，`load_boot_snapshot` 按设计拒绝空缓存，日志仍是普通 `cache hit (0 games, 220.9ms)`，没有 `cache snapshot (signature deferred)`，需有游戏且产生非空缓存后再验。
+- **根因 1：空库仍在 `App::boot` 同步打开 SQLite**。`da124ad` 只让 `refresh_metadata` 空库返回；`slot-store::cart_meta::ensure_all(root, &[])` 仍无条件 `open(root)`，vfat 上在 `scan:list` 后卡到 `scan` mark **约 1.30 秒**（boot log.1: 425→1721ms）。修复：`ensure_all` 对空 `carts` 直接 `Ok(0)` 不打开/创建数据库；新增集成测试 `ensure_all_with_no_carts_does_not_open_or_create_the_database`。按旧日志分段预计可去掉约1.3s，**未构建/未真机确认，不先宣称最终时间**。
+- **根因 2（问题1）：Web 地址弹窗关闭**。代码正常路径支持 B/A/QuickMenu 关闭；主机新增真实 `WebServer` 启停回归 `b_closes_a_started_web_address_popup_and_returns_promptly` 通过，`stop_web` 约0.8ms。但原实现主线程同步 `server.stop()` 会 `join` accept线程，若设备上唤醒连接/join停滞，弹窗清空后无法重绘，屏幕会停在地址页；并且整个 Web 操作没有日志无法判定 B 是否送达。修复：
+  - `App::stop_web` 先清弹窗/停止状态，再把 `WebServer` 移到 `slot-web-stop` 线程执行 `stop`，主循环立即返回可重绘；原 `WebServer::stop` 对直接调用者语义不变。
+  - 弹窗处理同时接受 `GbaDown(B)`、`GbaUp(B)`、`GbaDown(A)`、`QuickMenu`。
+  - 增加低频日志：`slot: web: started url=…`、`slot: web: dismiss input=… state=…`、`slot: web: stop finished in … ms`、启动失败/取消原因。下次真机若仍卡，可由日志区分“B 未送达主循环”还是“已请求停止但后台未完成”。
+  - **未在真机复现阻塞点**：现有日志没有 key-probe/web 行；修复可保证即使停止 join 卡住也不再阻塞界面，但不能在无真机数据时断言一定是 join 导致。
+- **验证**：新 `ensure_all` 空库回归与 cart_meta 套件10项通过；Web 弹窗真实启停回归通过并记录 started/dismiss/stop 0.8ms；待最终全工作区检查。需重新构建新镜像才能获得此修复；DEV不升版本，未推送。
+
 ## 未发布（RG34XX 第七次重打：2026-12-23 22:39，基于 `25b11e0`）
 - **构建内容（DEV 不升版本，仍 1.4.6）**：在 `70d1d84` 可用基线之上整合退出熄屏 `9c190e6`、多游戏库冷扫描/元数据优化 `da124ad`、M1 `slot-quickboot` `758b468`、M2 cache-first `0a7cabb`，以及正式 arm64 编译发现的两个 Unix 接线修复 `3d73650`（Frontend 对账入口）与 `25b11e0`（bootanim 标记调用）。
 - **正式 arm64 编译（rust:1.96-bullseye，固定1.96.1工具链，SLOT_GIT_HASH=25b11e0 SLOT_GIT_DIRTY=0）**：`linkslot` **45,851,456 B** SHA-256 `07043877dfde64424bd506f5bea1aa3221e674757cf1c27183e5835922f18211`（arm64 容器 `--init-root` 实际输出 `linkslot 1.4.6 (25b11e0)`，含 quickboot/cache snapshot 标记）；`slot-bootanim` **541,368 B** SHA `33712406ce54a30ccbd77bb59fc88313e0a9269374388cb841a8f317a3094381`；`slot-quickboot`（arm64 GNU quickboot profile）**336,480 B** SHA `c6fa4ba1fd7caa2b896695d779bd723141c69e698fc6de2d9c83856520a3431c`，均在 arm64 容器实际运行 `--info` 正常。

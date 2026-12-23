@@ -592,6 +592,13 @@ pub fn ensure(root: &Path, cart: &Cart) -> std::io::Result<bool> {
 }
 
 pub fn ensure_all(root: &Path, carts: &[Cart]) -> std::io::Result<usize> {
+    // With no carts there are no rows to ensure.  Opening SQLite on vfat just
+    // to read an empty `carts` table cost ~1.3 s on the empty-library boot
+    // path (2026-12-24 real-device log), after the scan had already skipped
+    // metadata for the same reason.
+    if carts.is_empty() {
+        return Ok(0);
+    }
     let mut conn = open(root).map_err(io_from_sql)?;
     let mut existing = HashSet::new();
     {

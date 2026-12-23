@@ -328,3 +328,16 @@ fn read_all_returns_the_database_rows_once() {
     let all = cart_meta::read_all(root);
     assert_eq!(all["Games/GBA/Sub/Game.gba"].color.as_deref(), Some("#010203"));
 }
+
+#[test]
+fn ensure_all_with_no_carts_does_not_open_or_create_the_database() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let db = root.join(cart_meta::DB_FILE);
+    assert!(!db.exists());
+    assert_eq!(cart_meta::ensure_all(root, &[]).unwrap(), 0);
+    assert!(
+        !db.exists(),
+        "an empty library must not pay the vfat SQLite open on the boot path"
+    );
+}
