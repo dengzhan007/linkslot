@@ -5535,6 +5535,10 @@ impl Frontend {
         self.session.app_mut().poweroff();
     }
 
+    pub fn prepare_suspend(&mut self) {
+        self.session.app_mut().prepare_suspend();
+    }
+
     pub fn hostmode_requested(&self) -> bool {
         self.session.app().hostmode_requested()
     }

@@ -14677,6 +14677,14 @@ impl App {
         }
     }
 
+    /// Flush saves/state before a suspend-to-RAM (design §4.4).  The process
+    /// stays alive; after the wake the main loop keeps rendering.
+    pub fn prepare_suspend(&mut self) {
+        self.flush_playtime_now();
+        self.flush_state();
+        self.settle_saves();
+    }
+
     fn sync_fast_resume_bootlogo(&self) {
         let Some(root) = &self.root else {
             return;

@@ -27,6 +27,9 @@ CTRL_DIR="${AGS_CTRL_DIR:-/var/run/wpa_supplicant}"
 RESOLV_CONF="${AGS_RESOLV_CONF:-$RUN/resolv.conf}"
 WLAN="${AGS_LINKSLOT_WLAN:-wlan0}"
 
+# PaperPlane adapter (doc §4.6): ppwifi owns wpa_supplicant/udhcpc.
+. "$(dirname "$0")/slot-paperplane.sh"
+
 SSID="${AGS_LINKSLOT_SSID:-${LINKSLOT_WIFI_SSID:-}}"
 PSK="${AGS_LINKSLOT_PSK:-${LINKSLOT_WIFI_PSK:-}}"
 TIMEOUT="${AGS_LINKSLOT_TIMEOUT:-${LINKSLOT_WIFI_TIMEOUT:-45}}"
@@ -447,6 +450,44 @@ do_up() {
 	log "网络已连接：ip=$ip"
 	return 0
 }
+
+if slot_pp_is_paperplane; then
+	case "${1:-}" in
+	status)
+		if [ "$(slot_pp_wifi_state)" != on ]; then
+			log "Wi-Fi 未连接（ppwifi 未开启）"
+			exit 1
+		fi
+		ws=$(slot_pp_wifi_field wpa_state)
+		ip=$(slot_pp_wifi_field ip)
+		if [ "$ws" = COMPLETED ] && [ -n "$ip" ]; then
+			log "已连接：ssid=$(slot_pp_wifi_field ssid) ip=$ip"
+			exit 0
+		fi
+		log "Wi-Fi 未关联（wpa_state=${ws:-unknown}）"
+		exit 1
+		;;
+	up)
+		if [ -n "$SSID" ]; then
+			if slot_pp_wifi_connect "$SSID" "$PSK"; then
+				log "网络已连接：ip=$(slot_pp_wifi_field ip)"
+				exit 0
+			fi
+			log "连接 Wi-Fi 失败：$SSID"
+			exit 1
+		fi
+		if slot_pp_wifi_radio_on; then
+			exit 0
+		fi
+		log "开启 Wi-Fi 失败（ppwifi）"
+		exit 1
+		;;
+	*)
+		echo "usage: linkslot-net.sh status|up" >&2
+		exit 2
+		;;
+	esac
+fi
 
 case "${1:-}" in
 status) do_status ;;

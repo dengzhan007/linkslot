@@ -46,6 +46,7 @@ mod save_upload;
 mod shots;
 pub(crate) mod settings;
 mod upgrade;
+mod system_update;
 pub(crate) mod util;
 mod zip_import;
 mod tianma;

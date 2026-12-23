@@ -27,7 +27,7 @@ use slot::frontend::Frontend;
 use slot::host_fps::HostFpsMeter;
 use slot::intro_video;
 use slot::input::DeviceInput;
-use slot_gfx::{canvas_size, Canvas, Class, Compositor, Draw, FbdevSurface, Surface, TexId};
+use slot_gfx::{canvas_size, Canvas, Class, Compositor, Draw, NativeSurface, Surface, TexId};
 use slot_host::audio::CartSfxPlayer;
 use slot_host::cli::CliReporter;
 use slot_host::hw::sys::SystemDevice;
@@ -228,6 +228,7 @@ pub fn run_host(args: &[String]) -> i32 {
         paths.run_dir.display()
     );
     install_signals();
+    let paperplane = slot_device::paperplane::is_paperplane();
     slot::boot_time::mark("host start");
     slot_gfx::set_program_cache(root.join("linkSlot/Metadata/glcache"));
     // Load EGL while begin_host_app performs the slow display switch/sleep.
@@ -238,7 +239,16 @@ pub fn run_host(args: &[String]) -> i32 {
 
     let mut dev = SystemDevice::new(paths.clone());
     let mut reporter = CliReporter::new(false);
-    let mut host = match session::begin_host_app(&mut dev, &paths, &mut reporter) {
+    let entered = if paperplane {
+        // PaperPlane has no vendor disp0/fb0 layer stack: the session only
+        // checks the TV/power preconditions and the KMS surface below drives
+        // the HDMI connector directly.
+        let target = slot_device::DeviceInfo::current().target().to_string();
+        session::begin_host_drm(&mut dev, &paths, &mut reporter, &target)
+    } else {
+        session::begin_host_app(&mut dev, &paths, &mut reporter)
+    };
+    let mut host = match entered {
         Ok(host) => host,
         Err(code) => {
             eprintln!("slot: host: enter failed with code {code}");
@@ -263,7 +273,8 @@ pub fn run_host(args: &[String]) -> i32 {
     // for 720P), so FBIOPUT_VSCREENINFO may accept 1080p but EGL and fb writes
     // fail afterwards (EGL_BAD_ALLOC / ENOSPC). Check the reservation first
     // and keep the resolution choice out of the menu when it cannot work.
-    let native_1080p_supported = dev
+    let native_1080p_supported = !paperplane
+        && dev
         .fb_screen_info()
         .map(|info| {
             let (w, h) = HostResolution::P1080.fb_size();
@@ -271,7 +282,7 @@ pub fn run_host(args: &[String]) -> i32 {
         })
         .unwrap_or(false);
     let mut persisted_resolution = load_saved_resolution(&root);
-    let mut resolution = if opts.ui == "testcard" {
+    let mut resolution = if opts.ui == "testcard" || paperplane {
         HostResolution::P720
     } else {
         persisted_resolution
@@ -283,7 +294,7 @@ pub fn run_host(args: &[String]) -> i32 {
         );
         resolution = HostResolution::P720;
     }
-    if resolution != HostResolution::P720 {
+    if !paperplane && resolution != HostResolution::P720 {
         let target = resolution.fb_size();
         if let Err(err) = host.set_host_fb(&mut dev, &paths, &mut reporter, target) {
             eprintln!(
@@ -297,7 +308,7 @@ pub fn run_host(args: &[String]) -> i32 {
     let mut resume: Option<(HostPlatform, String)> = None;
     let mut pending_egl = egl_libs;
     let outcome = loop {
-        let mut surface = match open_surface(pending_egl.take()) {
+        let mut surface = match open_surface(pending_egl.take(), resolution.fb_size(), paperplane) {
             Ok(surface) => surface,
             Err(err) => {
                 // Never lose host mode because a higher resolution failed to
@@ -417,17 +428,30 @@ pub fn run_host(args: &[String]) -> i32 {
 
 fn open_surface(
     egl_libs: Option<std::thread::JoinHandle<Result<slot_gfx::EglLibs, slot_gfx::GfxError>>>,
-) -> Result<FbdevSurface, String> {
+    size: (u32, u32),
+    paperplane: bool,
+) -> Result<NativeSurface, String> {
     if let Some(handle) = egl_libs {
         match handle.join() {
             Ok(Ok(libs)) => {
-                return FbdevSurface::new_with_libs(libs).map_err(|e| e.to_string());
+                let surface = if paperplane {
+                    // PaperPlane: mainline DRM/KMS on the HDMI connector.
+                    NativeSurface::new_kms_hdmi(libs, size)
+                } else {
+                    NativeSurface::new_with_libs(libs)
+                };
+                return surface.map_err(|e| e.to_string());
             }
             Ok(Err(e)) => eprintln!("slot: host: egl libs: {e}"),
             Err(_) => eprintln!("slot: host: egl libs worker panicked"),
         }
     }
-    FbdevSurface::new().map_err(|e| e.to_string())
+    if paperplane {
+        NativeSurface::new_kms_hdmi(slot_gfx::EglLibs::load().map_err(|e| e.to_string())?, size)
+            .map_err(|e| e.to_string())
+    } else {
+        NativeSurface::new().map_err(|e| e.to_string())
+    }
 }
 
 /// `linkslot --host-restore` — clean stale state and bring the LCD back.
@@ -525,7 +549,7 @@ struct HostPresenter {
 }
 
 impl HostPresenter {
-    fn new(surface: &FbdevSurface) -> Result<Self, String> {
+    fn new(surface: &NativeSurface) -> Result<Self, String> {
         let window = surface.window_size();
         let scale = window.0 as f32 / HOST_W as f32;
         // The presenter's compositor canvas matches the physical fb0 so the
@@ -610,7 +634,7 @@ impl HostPresenter {
 
     /// Draw a caller-composed layer list (used by the enter/exit transition
     /// scenes) through the presenter's own compositor.
-    fn draw_scene(&mut self, surface: &mut FbdevSurface, draws: &[Draw]) {
+    fn draw_scene(&mut self, surface: &mut NativeSurface, draws: &[Draw]) {
         let window = surface.window_size();
         let mapped: Vec<Draw> = draws
             .iter()
@@ -621,7 +645,7 @@ impl HostPresenter {
         self.comp.end_frame(window);
     }
 
-    fn draw(&mut self, surface: &mut FbdevSurface) {
+    fn draw(&mut self, surface: &mut NativeSurface) {
         let window = surface.window_size();
         let now = Instant::now();
         let (from, alpha) = match &self.fade {
@@ -2204,7 +2228,7 @@ fn sync_game_cpu(frontend: &mut Frontend, last: &mut Option<slot_store::CpuPerfo
     );
 }
 
-fn boot_game(root: &Path, surface: &FbdevSurface, show_fps: bool) -> Result<GameState, String> {
+fn boot_game(root: &Path, surface: &NativeSurface, show_fps: bool) -> Result<GameState, String> {
     // Route linkSlot's audio sink to the H700 HDMI card and draw its UI in the
     // normal 720x480 wide canvas, stretched to fill the 1280x720 TV window.
     std::env::set_var(slot::audio::HDMI_ENV, "1");
@@ -3077,7 +3101,7 @@ fn run_host_loop(
     host: &ActiveHostSession,
     dev: &mut SystemDevice,
     paths: &Paths,
-    surface: &mut FbdevSurface,
+    surface: &mut NativeSurface,
     root: &Path,
     opts: &HostOptions,
     resolution: HostResolution,

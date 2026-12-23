@@ -1,8 +1,18 @@
-//! `GET /api/logs/export`: one stored zip with the card's logs, so a crash can
-//! be handed over in a single file. The name carries the machine and the local
-//! time, e.g. `rg34xx_20261029223000_log.zip`.
+//! `GET /api/logs/export`: one stored zip with every log the device has, so a
+//! crash or a failed boot can be handed over in a single file. The name
+//! carries the machine and the local time, e.g. `rg34xx_20261029223000_log.zip`.
+//!
+//! The archive holds:
+//! * `linkSlot/Logs/**` — all linkSlot logs (the one log directory);
+//! * `linkSlot/version.json` — the version manifest (which build reported it);
+//! * `PaperPlane/logs/**` — PaperPlane's own boot records on GAMES (system
+//!   owned, written by `/lib/paperplane/logger.sh` / `boot-record.sh`);
+//! * `PaperPlane/run/**` — PaperPlane's per-boot runtime files from
+//!   `$PAPERPLANE_RUN` (`/run/paperplane`: `frontend.log`, `frontend_reason`,
+//!   `*.err`, ...), which live in tmpfs and would otherwise be lost on power
+//!   off.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
@@ -15,7 +25,25 @@ const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 /// Whole-archive cap; the browser has to hold this in memory.
 const MAX_TOTAL_BYTES: u64 = 32 * 1024 * 1024;
 
+/// PaperPlane's per-boot runtime directory (`PAPERPLANE_RUN`, `/run/paperplane`
+/// on the handheld).  The frontend exports `PAPERPLANE_RUN`; without it, use
+/// the standard mount point when it exists.
+fn paperplane_run_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("PAPERPLANE_RUN") {
+        let path = PathBuf::from(dir);
+        if !path.as_os_str().is_empty() {
+            return Some(path);
+        }
+    }
+    let default = PathBuf::from("/run/paperplane");
+    default.is_dir().then_some(default)
+}
+
 pub(crate) fn export(shared: &Shared) -> Response {
+    export_with(shared, paperplane_run_dir().as_deref())
+}
+
+fn export_with(shared: &Shared, paperplane_run: Option<&Path>) -> Response {
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let mut total = 0u64;
     collect(&shared.root.join("linkSlot/Logs"), "linkSlot/Logs", &mut files, &mut total);
@@ -24,6 +52,17 @@ pub(crate) fn export(shared: &Shared) -> Response {
         if bytes.len() as u64 <= MAX_FILE_BYTES {
             files.push(("linkSlot/version.json".to_string(), bytes));
         }
+    }
+    // PaperPlane's own boot records on GAMES (system owned).
+    collect(
+        &shared.root.join("PaperPlane/logs"),
+        "PaperPlane/logs",
+        &mut files,
+        &mut total,
+    );
+    // PaperPlane's per-boot runtime logs in tmpfs (`/run/paperplane`).
+    if let Some(run) = paperplane_run {
+        collect(run, "PaperPlane/run", &mut files, &mut total);
     }
     if files.is_empty() {
         return Response::error(404, "没有可导出的日志");
@@ -227,7 +266,8 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("linkSlot")).unwrap();
         std::fs::write(dir.path().join("linkSlot/version.json"), b"{\"version\":\"0.1.25\"}").unwrap();
         let shared = test_shared(dir.path().to_path_buf());
-        let response = super::export(&shared);
+        // No PaperPlane directories here: only linkSlot logs and the manifest.
+        let response = super::export_with(&shared, None);
         assert_eq!(response.status, 200);
 
         let mut archive = zip::ZipArchive::new(std::io::Cursor::new(response.body))
@@ -266,7 +306,7 @@ mod tests {
         std::fs::write(dir.path().join("linkSlot/Config/config.toml"), b"secret").unwrap();
         let shared = test_shared(dir.path().to_path_buf());
 
-        let response = super::export(&shared);
+        let response = super::export_with(&shared, None);
         assert_eq!(response.status, 200);
         assert_eq!(&response.body[..4], b"PK\x03\x04", "not a zip");
         let disposition = response
@@ -307,6 +347,70 @@ mod tests {
         ]);
         assert_eq!(entries, 3, "unexpected entry count");
         let _ = request(Method::Get, "/api/logs/export", "");
+    }
+
+    #[test]
+    fn the_export_includes_paperplane_boot_records_and_runtime_logs() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("linkSlot/Logs")).unwrap();
+        std::fs::write(dir.path().join("linkSlot/Logs/slot.log"), b"slot line\n").unwrap();
+        // PaperPlane's boot record on GAMES (system owned).
+        std::fs::create_dir_all(dir.path().join("PaperPlane/logs")).unwrap();
+        std::fs::write(dir.path().join("PaperPlane/logs/boot-1.txt"), b"boot record\n").unwrap();
+        // PaperPlane's per-boot runtime files (tmpfs /run/paperplane).
+        let run = tempfile::tempdir().unwrap();
+        std::fs::write(run.path().join("frontend.log"), b"frontend out\n").unwrap();
+        std::fs::write(run.path().join("frontend_reason"), b"display: failed\n").unwrap();
+        std::fs::write(run.path().join("modules.err"), b"insmod: failed\n").unwrap();
+        std::fs::create_dir_all(run.path().join("readers")).unwrap();
+        std::fs::write(run.path().join("readers/1"), b"reader\n").unwrap();
+        let shared = test_shared(dir.path().to_path_buf());
+
+        let response = super::export_with(&shared, Some(run.path()));
+        assert_eq!(response.status, 200);
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(response.body))
+            .expect("the log archive is not a valid zip");
+        let mut names: Vec<String> = (0..archive.len())
+            .map(|index| archive.by_index(index).unwrap().name().to_string())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            vec![
+                "PaperPlane/logs/boot-1.txt".to_string(),
+                "PaperPlane/run/frontend.log".to_string(),
+                "PaperPlane/run/frontend_reason".to_string(),
+                "PaperPlane/run/modules.err".to_string(),
+                "PaperPlane/run/readers/1".to_string(),
+                "linkSlot/Logs/slot.log".to_string(),
+            ]
+        );
+        let mut boot = String::new();
+        use std::io::Read;
+        archive
+            .by_name("PaperPlane/logs/boot-1.txt")
+            .unwrap()
+            .read_to_string(&mut boot)
+            .unwrap();
+        assert_eq!(boot, "boot record\n");
+        let mut reason = String::new();
+        archive
+            .by_name("PaperPlane/run/frontend_reason")
+            .unwrap()
+            .read_to_string(&mut reason)
+            .unwrap();
+        assert_eq!(reason, "display: failed\n");
+    }
+
+    #[test]
+    fn an_export_with_only_paperplane_logs_is_not_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("PaperPlane/logs")).unwrap();
+        std::fs::write(dir.path().join("PaperPlane/logs/boot.txt"), b"only\n").unwrap();
+        let shared = test_shared(dir.path().to_path_buf());
+        let response = super::export_with(&shared, None);
+        assert_eq!(response.status, 200);
+        assert_eq!(&response.body[..4], b"PK\x03\x04", "not a zip");
     }
 
     #[test]

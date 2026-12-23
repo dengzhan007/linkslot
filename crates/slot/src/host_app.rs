@@ -31,14 +31,21 @@ fn probe_input(event: &WindowEvent) {
     let Some(root) = std::env::var_os("SLOT_ROOT") else {
         return;
     };
-    let path = std::path::PathBuf::from(root).join("input_probe.log");
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    {
+    if let Some(mut file) = open_card_log(&std::path::PathBuf::from(root), "input-probe.log") {
         let _ = writeln!(file, "{line}");
     }
+}
+
+/// Open (creating) one log file under `<root>/linkSlot/Logs/`, the single log
+/// directory shared by the launcher, the app and these host-mode probes.
+fn open_card_log(root: &std::path::Path, name: &str) -> Option<std::fs::File> {
+    let dir = root.join("linkSlot/Logs");
+    let _ = std::fs::create_dir_all(&dir);
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(name))
+        .ok()
 }
 
 const FRAME: Duration = Duration::from_micros(16_667);
@@ -238,12 +245,7 @@ impl Slot {
             self.rebuilds,
             window
         );
-        let path = std::path::PathBuf::from(root).join("host_trace.log");
-        if let Ok(mut file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-        {
+        if let Some(mut file) = open_card_log(&std::path::PathBuf::from(root), "host-trace.log") {
             let _ = writeln!(file, "{line}");
         }
     }

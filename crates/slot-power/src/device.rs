@@ -106,6 +106,10 @@ pub struct DevicePlatform {
     motor: Option<Motor>,
     led: Option<Led>,
     cpufreq: CpuFreq,
+    /// PaperPlane's `PAPERPLANE_REQUEST` file: when set, poweroff/reboot are
+    /// requested from the PaperPlane boot script instead of running the
+    /// `poweroff`/`reboot` commands ourselves.
+    paperplane_request: Option<PathBuf>,
 }
 
 impl DevicePlatform {
@@ -154,7 +158,28 @@ impl DevicePlatform {
             motor,
             led,
             cpufreq: CpuFreq::probe(sysfs),
+            paperplane_request: slot_device::paperplane::request_path(),
         }
+    }
+
+    /// Hand a power request (`poweroff` / `reboot`) to PaperPlane: sync the
+    /// card, release the log fds and write the request file; the boot script
+    /// performs the action after the frontend exits.  Never returns.
+    fn paperplane_request(&self, command: &str) -> ! {
+        let path = self
+            .paperplane_request
+            .as_ref()
+            .expect("paperplane_request called without a request file");
+        let _ = Command::new("sync").status();
+        release_logs();
+        match slot_device::paperplane::write_request(path, command) {
+            Ok(()) => eprintln!(
+                "slot: {command}: PaperPlane request written to {}",
+                path.display()
+            ),
+            Err(e) => eprintln!("slot: {command}: PaperPlane request failed: {e}"),
+        }
+        std::process::exit(0)
     }
 
     fn breadcrumb_inner(&self, line: &str, sync: bool) {
@@ -505,6 +530,14 @@ impl Platform for DevicePlatform {
     }
 
     fn card_log(&self) -> Option<PathBuf> {
+        // All linkSlot logs live in one directory: `<card>/linkSlot/Logs`.
+        // BaseOS had a writable `/data` partition for this; PaperPlane does
+        // not, so the card log goes next to the others on GAMES.
+        if slot_device::paperplane::is_paperplane() {
+            let dir = self.root.join("linkSlot/Logs");
+            let _ = fs::create_dir_all(&dir);
+            return Some(dir.join("slot-card.log"));
+        }
         Some(PathBuf::from(CARD_LOG))
     }
 
@@ -579,6 +612,10 @@ impl Platform for DevicePlatform {
     }
 
     fn restart(&mut self) -> ! {
+        if self.paperplane_request.is_some() {
+            self.breadcrumb("restart: handing reboot to PaperPlane");
+            self.paperplane_request("reboot");
+        }
         self.breadcrumb("restart: reached slot, syncing before the WiFi driver unloads");
         let _ = Command::new("sync").status();
         unload_wifi();
@@ -615,6 +652,11 @@ impl Platform for DevicePlatform {
     }
 
     fn repair_card(&mut self) -> ! {
+        if self.paperplane_request.is_some() {
+            // PaperPlane has no BaseOS repair splash or fsk helper; the card
+            // repair flow stays BaseOS-only for now and turns into a restart.
+            self.restart()
+        }
         let mount = fs::read_to_string("/proc/mounts")
             .ok()
             .and_then(|m| card_mount_in(&m, &self.root));
@@ -648,6 +690,10 @@ impl Platform for DevicePlatform {
     }
 
     fn poweroff(&mut self) -> ! {
+        if self.paperplane_request.is_some() {
+            self.breadcrumb("poweroff: handing poweroff to PaperPlane");
+            self.paperplane_request("poweroff");
+        }
         self.breadcrumb("poweroff: reached slot, syncing before the WiFi driver unloads");
         let _ = Command::new("sync").status();
         unload_wifi();

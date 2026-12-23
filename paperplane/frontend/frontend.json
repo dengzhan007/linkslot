@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "name": "linkslot",
+  "build_prefix": "ls",
+  "overlay": "overlay",
+  "logo": "on",
+  "game_partition_dirs": [
+    "System",
+    "System/linkSlot",
+    "linkSlot",
+    "linkSlot/Config",
+    "linkSlot/Metadata",
+    "linkSlot/Logs",
+    "Games",
+    "Games/GBA",
+    "Games/GB",
+    "Games/GBC",
+    "Games/FC",
+    "Games/SFC",
+    "Games/MD"
+  ],
+  "wifi_sleep_hook": true
+}

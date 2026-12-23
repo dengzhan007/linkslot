@@ -27,19 +27,68 @@ const RELEASE_AFTER: Duration = Duration::from_secs(15);
 
 const DEVICES: [&str; 4] = ["plug:default", "default", "plughw:0,0", "hw:0,0"];
 
-/// The H700's HDMI sound card, tried first while the picture is on a TV.
+/// The H700's HDMI sound card on BaseOS, tried first while the picture is on
+/// a TV.  Mainline kernels (PaperPlane) name the card differently, so
+/// `/proc/asound/cards` is consulted first and these stay as fallbacks.
 const HDMI_DEVICES: [&str; 2] = ["plughw:CARD=ahubhdmi,DEV=0", "plughw:ahubhdmi"];
 
 /// Set when linkSlot is launched for a host-mode game on HDMI; the process
 /// then tries the HDMI card before falling back to the normal device chain.
 pub const HDMI_ENV: &str = "SLOT_AUDIO_HDMI";
 
-fn fallback_devices(hdmi: bool) -> Vec<&'static str> {
-    let mut names = Vec::with_capacity(DEVICES.len() + HDMI_DEVICES.len());
-    if hdmi {
-        names.extend_from_slice(&HDMI_DEVICES);
+/// Card ids whose id or description mentions HDMI in `/proc/asound/cards`.
+///
+/// The file's card lines look like ` 1 [sun50ihdmi     ]: simple-card - ...`:
+/// the number precedes the bracketed id, and the description follows the
+/// colon after the closing bracket.
+pub fn hdmi_cards_from_proc(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let Some(open) = line.find('[') else {
+            continue;
+        };
+        let Some(close) = line[open..].find(']') else {
+            continue;
+        };
+        let before = line[..open].trim();
+        if before.is_empty() || !before.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let id = line[open + 1..open + close].trim().to_string();
+        if id.is_empty() {
+            continue;
+        }
+        let rest = line[open + close + 1..]
+            .trim_start()
+            .trim_start_matches(':')
+            .trim();
+        let hay = format!("{id} {rest}").to_ascii_lowercase();
+        if hay.contains("hdmi") && !out.contains(&id) {
+            out.push(id);
+        }
     }
-    names.extend_from_slice(&DEVICES);
+    out
+}
+
+fn hdmi_devices() -> Vec<String> {
+    let text = std::fs::read_to_string("/proc/asound/cards").unwrap_or_default();
+    let mut names = Vec::new();
+    for id in hdmi_cards_from_proc(&text) {
+        names.push(format!("plughw:CARD={id},DEV=0"));
+        names.push(format!("plughw:{id}"));
+    }
+    for fixed in HDMI_DEVICES {
+        names.push(fixed.to_string());
+    }
+    names
+}
+
+fn fallback_devices(hdmi: bool) -> Vec<String> {
+    let mut names = Vec::new();
+    if hdmi {
+        names.extend(hdmi_devices());
+    }
+    names.extend(DEVICES.iter().map(|s| s.to_string()));
     names
 }
 
@@ -119,7 +168,7 @@ impl Alsa {
         let mut last = AudioError::NoDevice;
         let hdmi = std::env::var_os(HDMI_ENV).is_some();
         for name in fallback_devices(hdmi) {
-            let Ok(cname) = CString::new(name) else {
+            let Ok(cname) = CString::new(name.as_str()) else {
                 continue;
             };
             let mut pcm: *mut c_void = std::ptr::null_mut();
@@ -340,11 +389,42 @@ mod tests {
 
     #[test]
     fn host_mode_prefers_hdmi_before_the_default_devices() {
+        let strings = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let normal = fallback_devices(false);
-        assert_eq!(normal, DEVICES);
+        assert_eq!(normal, strings(&DEVICES));
 
         let host = fallback_devices(true);
-        assert_eq!(&host[..HDMI_DEVICES.len()], &HDMI_DEVICES);
-        assert_eq!(&host[HDMI_DEVICES.len()..], &DEVICES);
+        let defaults = strings(&DEVICES);
+        let static_hdmi = strings(&HDMI_DEVICES);
+        let split = host.len() - defaults.len();
+        assert_eq!(&host[split..], &defaults[..]);
+        let hdmi_prefix = &host[..split];
+        assert!(
+            hdmi_prefix.len() >= static_hdmi.len(),
+            "HDMI prefix {hdmi_prefix:?} misses the static fallbacks"
+        );
+        assert_eq!(
+            &hdmi_prefix[hdmi_prefix.len() - static_hdmi.len()..],
+            &static_hdmi[..],
+            "the static BaseOS HDMI names must precede the defaults"
+        );
+    }
+
+    #[test]
+    fn hdmi_cards_are_discovered_from_proc_asound_cards() {
+        // BaseOS names the card ahubhdmi; mainline uses the DT name.
+        let baseos = " 0 [ahubhdmi        ]: simple-card - HDMI\n                       \n";
+        assert_eq!(hdmi_cards_from_proc(baseos), vec!["ahubhdmi"]);
+        let mainline = " 0 [sun50iaudio     ]: simple-card - sun50i-audio\n 1 [sun50ihdmi      ]: simple-card - HDMI\n";
+        assert_eq!(hdmi_cards_from_proc(mainline), vec!["sun50ihdmi"]);
+        let none = " 0 [sun50iaudio     ]: simple-card - sun50i-audio\n";
+        assert!(hdmi_cards_from_proc(none).is_empty());
+        assert!(hdmi_cards_from_proc("").is_empty());
+        // Description-only matches count too.
+        let described = " 2 [audiocodec      ]: simple-card - H700 HDMI audio\n";
+        assert_eq!(hdmi_cards_from_proc(described), vec!["audiocodec"]);
+        // Continuation lines without a card number are ignored.
+        let cont = "                      HDMI something\n";
+        assert!(hdmi_cards_from_proc(cont).is_empty());
     }
 }

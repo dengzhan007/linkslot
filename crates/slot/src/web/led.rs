@@ -23,7 +23,7 @@ pub fn info(shared: &Shared, _request: &Request) -> Response {
     Response::json(
         200,
         json!({
-            "available": led::baseos_led_available(),
+            "available": led::led_available(),
             "config": config,
             "defaults": LedConfig::default(),
             "runtime": runtime,

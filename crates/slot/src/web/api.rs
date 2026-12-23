@@ -209,6 +209,11 @@ pub const ROUTES: &[Route] = &[
     route!(Post, "/api/packs/install", super::packs::install),
     route!(Post, "/api/packs/remove", super::packs::remove),
     route!(Get, "/api/upgrade/status", w_upgrade_status),
+    route!(Get, "/api/system-update", w_system_update_info),
+    route!(Post, "/api/system-update/check", w_system_update_check),
+    route!(Post, "/api/system-update/download", w_system_update_download),
+    route!(Post, "/api/system-update/install", w_system_update_install),
+    route!(Post, "/api/suspend", w_suspend),
     route!(Post, "/api/tianma/start", super::tianma::start),
     route!(Get, "/api/tianma/status", w_tianma_status),
     route!(Post, "/api/tianma/cancel", w_tianma_cancel),
@@ -275,6 +280,44 @@ fn w_mods_list(shared: &Shared, _r: &Request) -> Response {
 }
 fn w_upgrade_status(shared: &Shared, _r: &Request) -> Response {
     super::upgrade::status(shared)
+}
+fn w_suspend(shared: &Shared, request: &Request) -> Response {
+    let handled = (|| -> Result<Response, Response> {
+        guard_write(shared, request)?;
+        let env = crate::suspend::SuspendEnv::current();
+        if !crate::suspend::supported(&env) {
+            return Err(Response::error(409, "内核不支持 suspend-to-RAM（/sys/power/state 没有 mem）"));
+        }
+        match crate::suspend::request(&crate::suspend::run_dir()) {
+            Ok(()) => Ok(Response::json(200, json!({ "ok": true, "queued": true }))),
+            Err(e) => Err(Response::error(500, format!("无法写入休眠请求：{e}"))),
+        }
+    })();
+    handled.unwrap_or_else(|response| response)
+}
+fn w_system_update_info(shared: &Shared, _r: &Request) -> Response {
+    super::system_update::info(shared)
+}
+fn w_system_update_check(shared: &Shared, request: &Request) -> Response {
+    let handled = (|| -> Result<Response, Response> {
+        guard_write(shared, request)?;
+        Ok(super::system_update::check(shared))
+    })();
+    handled.unwrap_or_else(|response| response)
+}
+fn w_system_update_download(shared: &Shared, request: &Request) -> Response {
+    let handled = (|| -> Result<Response, Response> {
+        guard_write(shared, request)?;
+        Ok(super::system_update::download(shared, request))
+    })();
+    handled.unwrap_or_else(|response| response)
+}
+fn w_system_update_install(shared: &Shared, request: &Request) -> Response {
+    let handled = (|| -> Result<Response, Response> {
+        guard_write(shared, request)?;
+        Ok(super::system_update::install(shared, request))
+    })();
+    handled.unwrap_or_else(|response| response)
 }
 fn w_tianma_status(shared: &Shared, _r: &Request) -> Response {
     super::tianma::status(shared)
@@ -370,6 +413,8 @@ fn status(shared: &Shared) -> Response {
             "slot": slot_ui::PROJECT_VERSION,
             "linkslot": linkslot,
             "baseos_version": baseos_version,
+            "platform": slot_device::paperplane::platform_name(),
+            "paperplane_build": slot_device::paperplane::build_id(),
             "engine": engine,
             "device": crate::linkcfg::read_device_name(&shared.root),
             "theme": slot_store::Theme::read(&shared.root).preset.as_str(),

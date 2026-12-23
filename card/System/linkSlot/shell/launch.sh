@@ -11,15 +11,25 @@ LOADER="${LINKS_LOADER:-/lib/ld-linux-aarch64.so.1}"
 REQUEST="$RUN/linkdock.request"
 LINK_STATE="$LINKDOCK_RUN_DIR/state.json"
 HOSTMODE_EXIT=75
+
+# PaperPlane runs this script from /frontend/linkslot/start.sh with
+# PAPERPLANE_RUN / PAPERPLANE_REQUEST in the environment; the BaseOS launcher
+# sets neither.  On PaperPlane the system owns poweroff/reboot (the frontend
+# writes $PAPERPLANE_REQUEST and exits) and supervises our exit status.
+PAPERPLANE=0
+case "${PAPERPLANE_RUN:-}" in ?*) PAPERPLANE=1 ;; esac
+[ -n "${PAPERPLANE_REQUEST:-}" ] && PAPERPLANE=1
+[ "${SLOT_PLATFORM:-}" = "paperplane" ] && PAPERPLANE=1
+if [ "$PAPERPLANE" = 1 ]; then
+	export SLOT_PLATFORM=paperplane PAPERPLANE_RUN PAPERPLANE_REQUEST PAPERPLANE_BUILD_ID
+fi
+
 export SLOT_ROOT="$SD"
 export LINKDOCK_RUN_DIR LINKDOCK_ACTIVE
 export HOME="$SD/linkSlot"
-mkdir -p "$HOME" 2>/dev/null || true
+mkdir -p "$HOME" "$RUN" "$LOGS" 2>/dev/null || true
 read -r BOOT_START_UP _ < /proc/uptime 2>/dev/null || BOOT_START_UP=0
 
-
-
-mkdir -p "$LOGS" 2>/dev/null
 for f in slot.log slot.log.1 slot-session.log slot-session.log.1 slot-card.log slot-startup-r2.log slot-library.log ags-shutdown-trace.log input-trace.log; do
 	[ -f "$SD/$f" ] && mv -f "$SD/$f" "$LOGS/$f"
 done
@@ -29,16 +39,51 @@ boot_trace() {
     read -r up _ < /proc/uptime 2>/dev/null || up=0
     printf '%s uptime=%s launcher: %s\n' "$(date '+%F %T')" "$up" "$*" >> "$DIAG"
 }
-boot_trace "start (captured uptime=$BOOT_START_UP)"
+boot_trace "start (captured uptime=$BOOT_START_UP paperplane=$PAPERPLANE)"
 boot_trace "log move done"
 
+# Size in bytes of a file via `ls -l`; PaperPlane's BusyBox has no `wc`.
+# Prints 0 when the file or the field is missing or not a number.
+file_size() {
+	line=$(ls -l "$1" 2>/dev/null) || { echo 0; return; }
+	set -- $line
+	shift 4
+	size="${1:-0}"
+	case $size in
+	'' | *[!0-9]*) size=0 ;;
+	esac
+	echo "$size"
+}
 
-[ $(wc -c < "$LOGS/slot-session.log" 2>/dev/null || echo 0) -gt "$SESSION_MAX" ] \
-	&& mv -f "$LOGS/slot-session.log" "$LOGS/slot-session.log.1"
+size=$(file_size "$LOGS/slot-session.log")
+[ "$size" -gt "$SESSION_MAX" ] && mv -f "$LOGS/slot-session.log" "$LOGS/slot-session.log.1"
 boot_trace "log rotation done"
 
 log() {
 	echo "$(date '+%F %T') $*" >> "$LOGS/slot-session.log" 2>/dev/null
+}
+
+# Warm the pages the dynamic loader needs instead of reading the whole binary.
+#
+# A full sequential `dd` of the now ~45 MB binary cost ~1.9 s on the H700
+# (23.5 MB/s exFAT, measured in the v1.3.15 startup trace) before ld-linux even
+# started.  The loader only needs the ELF header/program headers at the front
+# and the `.got`/`.data` tail for relocations at exec time, so read those two
+# bounded ranges and let the rest fault in lazily.
+warm_binary() {
+	boot_trace "pre-read binary start"
+	[ -f "$SLOT_BIN" ] || { boot_trace "pre-read binary missing"; return 0; }
+	size=$(file_size "$SLOT_BIN")
+	if [ "$size" -gt 0 ]; then
+		dd if="$SLOT_BIN" of=/dev/null bs=1048576 count=1 2>/dev/null
+		if [ "$size" -gt 5242880 ]; then
+			blocks=$(( (size + 1048575) / 1048576 ))
+			skip=$(( blocks - 4 ))
+			[ "$skip" -lt 1 ] && skip=1
+			dd if="$SLOT_BIN" of=/dev/null bs=1048576 skip="$skip" count=4 2>/dev/null
+		fi
+	fi
+	boot_trace "pre-read binary done"
 }
 
 run_slot() {
@@ -50,6 +95,84 @@ req_val() {
     sed -n "s/^$1=//p" "$REQUEST" 2>/dev/null | tail -n 1
 }
 
+# ---------------------------------------------------------------- PaperPlane --
+# One exec, no marker polling: PaperPlane's boot.sh supervises the frontend's
+# exit status itself.  The LED/lid helper loops are BaseOS-only (they talk to
+# the vendor power-supply node) and are not started here.
+if [ "$PAPERPLANE" = 1 ]; then
+	if [ -f "$RUN/slotlink.session" ]; then
+		boot_trace "slotlink down start"
+		sh "$SYS/shell/linkslot-link.sh" link down > /dev/null 2>&1
+		boot_trace "slotlink down done"
+	fi
+	[ -f "$LOGS/slot.log" ] && mv -f "$LOGS/slot.log" "$LOGS/slot.log.1"
+	log "exec $SLOT_BIN (paperplane)"
+	boot_trace "log files prepared"
+	{
+		echo "slot zh-lcd4-r2 launcher (paperplane)"
+		date
+		echo "root=$SD"
+		uname -a
+		ls -l "$SLOT_BIN" 2>/dev/null
+		echo "build=${PAPERPLANE_BUILD_ID:-unknown} cpus=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null)"
+	} >> "$DIAG" 2>&1
+	while :; do
+		echo "r2 launcher: starting linkSlot on PaperPlane; details in Logs/slot-startup-r2.log" > "$LOGS/slot.log"
+		warm_binary
+		# The exit code is linkSlot's own: 0 normal, 78 cannot run, anything
+		# else makes PaperPlane restart and fall back to its failure screen.
+		# 75 with a request file is the TV host-mode handoff: run `--host` on
+		# the HDMI DRM output, then relaunch the handheld frontend.
+		status=0
+		"$SLOT_BIN" "$@" >> "$LOGS/slot.log" 2>&1 || status=$?
+		if [ "$status" -eq 0 ] && [ -n "${PAPERPLANE_REQUEST:-}" ]; then
+			# Exit 0 means "done": PaperPlane expects poweroff/reboot (or the
+			# menu request) in the request file.  A clean exit without one is
+			# a bug on our side; say so with 78 + reason instead of letting
+			# PaperPlane loop three times and print a bare "last rc=0".
+			request="$(cat "$PAPERPLANE_REQUEST" 2>/dev/null)"
+			case "$request" in
+			poweroff | reboot | menu) ;;
+			*)
+				msg="linkslot exited 0 without a poweroff/reboot request"
+				log "$msg; reporting cannot-start"
+				printf '%s\n' "$msg" >> "$LOGS/slot.log" 2>/dev/null
+				printf '%s\n' "$msg" > "${PAPERPLANE_RUN:-/run/paperplane}/frontend_reason" 2>/dev/null
+				status=78
+				;;
+			esac
+		fi
+		if [ "$status" -eq "$HOSTMODE_EXIT" ] && [ -f "$REQUEST" ]; then
+			ui="$(req_val ui)"
+			case "$ui" in auto | gba | testcard) ;; *) ui="auto" ;; esac
+			hold="$(req_val hold_seconds)"
+			case "$hold" in '' | *[!0-9]*) hold="" ;; esac
+			root="$(req_val root)"
+			[ -n "$root" ] || root="$SD"
+			log "hostmode handoff ui=$ui root=$root (paperplane)"
+			rm -f "$REQUEST"
+			if [ "$ui" = "testcard" ]; then
+				[ -n "$hold" ] || hold=15
+				"$SLOT_BIN" --host --ui testcard --hold "$hold" --root "$root" --json >> "$LOGS/slot.log" 2>&1 || true
+			else
+				"$SLOT_BIN" --host --ui "$ui" --root "$root" --json >> "$LOGS/slot.log" 2>&1 || true
+			fi
+			log "hostmode finished; relaunching handheld linkSlot (paperplane)"
+			[ -f "$LOGS/slot.log" ] && mv -f "$LOGS/slot.log" "$LOGS/slot.log.1"
+			continue
+		fi
+		if [ "$status" -ne 0 ]; then
+			printf '%s launcher: linkslot exit=%s\n' "$(date '+%F %T')" "$status" >> "$LOGS/slot.log" 2>/dev/null
+			# GAMES is vfat mounted without sync: flush the log tail before
+			# PaperPlane shows its failure screen (testers switch off within
+			# seconds, otherwise the tail is lost with the page cache).
+			sync 2>/dev/null || true
+		fi
+		exit "$status"
+	done
+fi
+
+# -------------------------------------------------------------------- BaseOS --
 # Relaunch the handheld frontend inside this launcher after host mode exits.
 # Exiting and waiting for BaseOS to respawn the frontend can leave the restored
 # LCD blank for up to ~2 minutes; keeping the launcher alive returns to the
@@ -110,12 +233,7 @@ export SLOT_BOOT_MARKER="$MARKER"
     echo "cpus=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null) online=$(cat /sys/devices/system/cpu/online 2>/dev/null) allowed=$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status 2>/dev/null)"
 } >> "$DIAG" 2>&1
 echo "r2 launcher: starting modified Slot; details in Logs/slot-startup-r2.log" > "$LOGS/slot.log"
-boot_trace "pre-read binary start"
-# Sequentially warm the 24 MB binary into the page cache before ld-linux runs
-# so cold boot avoids random 4 KB page faults on exFAT/TF cards; skip sync &
-# here so dirty-page writeback does not contend with the read.
-dd if="$SLOT_BIN" of=/dev/null bs=1M 2>/dev/null
-boot_trace "pre-read binary done"
+warm_binary
 # ALSA reads $HOME/.asoundrc; keep the Bluetooth route on the card instead of
 # the read-only system partition, and let slot-bt.sh write the same file.
 "$LOADER" "$SLOT_BIN" >> "$LOGS/slot.log" 2>&1 &

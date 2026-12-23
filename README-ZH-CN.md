@@ -1695,9 +1695,12 @@ Web 游戏详情 → 操作 → **在浏览器游玩**，新标签打开
 | `linkSlot/Logs/input-trace.log` | 输入追踪（调试用） |
 | `linkSlot/Logs/crash/` | 核心崩溃记录，最多保留最近 5 份 |
 
-- Web → 设置 → 维护 → **一键导出日志**：把 `Logs/`（含 `crash/`）和
-  `version.json` 打成 ZIP，文件名带设备型号与日期；
-- **一键清理日志**：清空 `Logs/` 下全部日志（含 crash），不可恢复；
+- Web → 设置 → 维护 → **一键导出日志**：把 `linkSlot/Logs/` 全部文件（含
+  `crash/`）、`linkSlot/version.json`，以及 PaperPlane 系统侧日志
+  `PaperPlane/logs/`（开机记录）和 `/run/paperplane/`（`frontend.log`、
+  `frontend_reason`、`*.err` 等，包内路径 `PaperPlane/run/`）一并打成 ZIP，
+  文件名带设备型号与日期；
+- **一键清理日志**：清空 `linkSlot/Logs/` 下全部日志（含 crash），不可恢复（不影响 PaperPlane 系统日志）；
 - 日志级别：错误 / 警告 / 信息 / 调试；调试会记录 WiFi 扫描、关联、DHCP 等细节；
 - 排查启动慢时，可同时提供 `slot-startup-r2.log` 与 `slot.log`，区分启动脚本、
   SD 卡扫描、封面、壁纸各占多久。

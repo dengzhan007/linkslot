@@ -1,0 +1,86 @@
+# linkSlot on PaperPlane
+
+PaperPlane 底座接入配置。设计见 [`doc/paperplane-port-design.md`](../doc/paperplane-port-design.md)。
+
+## 组成
+
+| 路径 | 作用 |
+|---|---|
+| `frontend/frontend.json` | PaperPlane frontend 描述（`name=linkslot`，overlay，GAMES 目录骨架） |
+| `frontend/overlay/frontend/linkslot/start.sh` | rootfs 里唯一的文件：挂载 GAMES、导出环境、exec 卡上的 `System/linkSlot/shell/launch.sh` |
+| `scripts/frontend.sh` | PaperPlane 前端仓库入口（`build quick\|full\|none`、`verify FOLDER`、`check IMAGE ROOTFS`） |
+| `tests/check_frontend.py` | 校验前端目录；给了 PaperPlane checkout 时直接跑它的 `load_frontend` / `check_game_dirs` |
+
+应用本体仍在 GAMES 卡上（`System/linkSlot/**`、`Games/**`、`linkSlot/**`），首期不搬进只读 rootfs，
+现有 zip 覆盖升级继续可用。
+
+> 提交到 git 时保留 `paperplane/frontend/overlay/frontend/linkslot/start.sh` 的可执行位
+> （`git update-index --chmod=+x paperplane/frontend/overlay/frontend/linkslot/start.sh`），
+> PaperPlane 镜像构建器按源文件权限把 overlay 拷进只读 rootfs。
+
+## 构建镜像
+
+PaperPlane 官方要求 macOS Apple silicon + Docker。在 PaperPlane 仓库里：
+
+```sh
+# 1) 准备卡内容：把现有 linkSlot 发布包（linkslot-vX.Y.Z-h700.zip）解压到 GAMES 根
+# 2) 组镜像：rootfs 只加 /frontend/linkslot/start.sh
+python3 -I tools/build_image.py --device rg34xx \
+    --frontend /path/to/linkslot/paperplane/frontend
+```
+
+或在 PaperPlane fork 的 `tools/make_image.sh` 里把 `linkslot` 映射到
+`paperplane/scripts/frontend.sh`（返回 `FRONTEND_DIR=...`）。
+
+设备识别：`/etc/paperplane-device` 的 `PP_DEVICE_NAME`（`Anbernic RG34XX` 等）由
+`slot-device` 读取并映射到 linkSlot 的 target；`start.sh` 也透传 `SLOT_DEVICE`。
+
+## 运行时行为（与 BaseOS 的差异）
+
+- **关机/重启**：不执行 `poweroff`/`reboot`，写 `$PAPERPLANE_REQUEST`（`poweroff` / `reboot`）后退出；
+  PaperPlane 的 `boot.sh` 负责卸载 GAMES、停服务并执行。
+- **启动**：`launch.sh` 检测到 `PAPERPLANE_RUN`/`PAPERPLANE_REQUEST`/`SLOT_PLATFORM` 后走 PaperPlane 分支：
+  直接 `exec linkslot`（退出码就是 linkSlot 的退出码）、不轮询 `SLOT_BOOT_MARKER`、不启动 BaseOS 的
+  `led.sh`/`lid.sh` 守护；二进制预读由“整文件 `dd`”改为“头 1 MiB + 尾 4 MiB”。
+- **显示**：PaperPlane 上使用 DRM/KMS + GBM + Mesa 的 `KmsSurface`（`eglGetPlatformDisplay(EGL_PLATFORM_GBM_KHR)`、
+  页翻转等待 vblank）；BaseOS 仍走 `FbdevSurface`（vendor fbdev EGL）。可用 `SLOT_DISPLAY=kms|fbdev` 强制。
+- **TV 主机模式**：PaperPlane 上走 DRM 路径（`session::begin_host_drm` + `NativeSurface::new_kms_hdmi`），
+  由 DRM 选 HDMI connector 与 host 模式（优先 1280x720，其次 1920x1080），不碰 vendor `/dev/disp`；
+  自检读 `/sys/class/drm/card*-HDMI-A-*/status` 与外接电源。launch.sh 的 PaperPlane 分支处理退出码 75：
+  运行 `--host` 后自动回到手持前端。
+- **Wi-Fi 休眠钩子**：linkSlot 不做 suspend-to-RAM，因此 `frontend.json` 声明 `wifi_sleep_hook: true`（条件为空成立，
+  `ppwifi` 允许打开 Wi-Fi）。**如果以后实现休眠，必须在进入/退出休眠前后调用 `ppwifi suspend` / `ppwifi resume`**。
+- **Wi-Fi**：`slot-wifi.sh` / `linkslot-net.sh` 通过 `slot-paperplane.sh` 调用 `ppwifi`（`status/on/off/scan/
+  scan_results/connect_hex`），用 ppwifi 的 `/run/ppwifi/wpa` 控制口与 `/usr/sbin/wpa_cli`；不再自起 supplicant/udhcpc。
+  **热点/P2P（`linkslot-link.sh link host|join`）**：PaperPlane 的 wpa_supplicant 不含 AP/P2P，host 模式改用
+  **随卡携带的 `hostapd 2.10`**（`paperplane/hostapd/`，构建时复制到 `System/linkSlot/hostapd/{sbin,lib}`，含
+  libnl/OpenSSL 共享库，以 `LD_LIBRARY_PATH` 运行，不改 rootfs；见 `HOSTAPD.md`）在 wlan0 起 5 GHz AP，
+  join 走 ppwifi 关联 + 静态 10.42.0.x/24；`link down` 清理并恢复 ppwifi。
+- **休眠（§4.4）**：`POST /api/suspend`（或 `linkslot --suspend`）写 `$AGS_RUN/suspend.request`，主循环 flush 存档后
+  执行 `ppwifi suspend` → `ppbt suspend` → 写 `/sys/power/state` 的 `mem`（阻塞到唤醒）→ `ppbt resume` → `ppwifi resume`，
+  再重新 `make_current` 继续渲染；`frontend.json` 的 `wifi_sleep_hook: true` 对应这套真实钩子。
+- **蓝牙**：`slot-bt.sh` 通过 `slot-paperplane.sh` 调 `ppbt` 开关/等待状态，`bluetoothctl`/`hciconfig` 用
+  PaperPlane rootfs 的 Debian 版并走 ppbt 的私有系统总线（`DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/dbus/system_bus_socket`）；
+  A2DP 路由写 ppbt 的 relay 回环卡（`run/ppbt/summary` 的 `audio_card=N`）。
+- **LED**：`led.rs` 在无 `baseos-led` 时退回 sysfs LED 类（按名字 `work/green`、`lowpwr/red`、`chg/charge/orange`
+  发现），`SysfsPwm` 以 10 ms 软件 PWM 实现 BlinkSlow/BlinkFast/Breathe 与 BGM 律动亮度（2.2 伽马，绿/红/交替）；
+  `/dev/mem` 的 BGM PWM 引脚探测仍仅在 BaseOS（`baseos-led` 存在）路径使用。
+- **系统更新**：`system_update.rs` 封装 `/usr/sbin/ppupdate`（`check/online/download/install`）并解析行协议；
+  Web 端提供 `GET /api/system-update`、`POST /api/system-update/{check,download,install}`（install 只接受
+  `GAMES/Update/*.update`）。应用层 zip 升级（`/api/upgrade`）不变。
+- **开机画面**：`scripts/make-kernel-logo.py` 把 `bootlogo.bmp` 转成内核 CLUT224 PPM（6×6×6 调色板 ≤224 色）并可
+  改写 PaperPlane 的 logo 补丁；**GBA BIOS 开机动画**由独立播放器 `System/linkSlot/bin/slot-bootanim`
+  （`crates/slot-bootanim`）在 `start.sh` 里先于前端播放（SBAN 帧写 fb0 + WAV 走 ALSA，遵守 `fast_resume_only`/音量），
+  禁用或缺文件时立即返回、不阻塞启动。
+
+## 校验
+
+```sh
+python3 paperplane/tests/check_frontend.py                 # 结构自检（不需要 PaperPlane 仓库）
+python3 paperplane/tests/check_frontend.py ../paperplane   # 用 PaperPlane 的 load_frontend 校验
+sh card/test-paperplane-launch.sh                          # launch.sh 的 PaperPlane 分支（含 host 交接）
+sh card/test-paperplane-wireless.sh                        # WiFi/BT 适配层（mock ppwifi/ppbt）
+python3 paperplane/scripts/make-kernel-logo.py --height 200 --out /tmp/logo.ppm
+sh paperplane/scripts/frontend.sh build quick              # 打印 FRONTEND_DIR=...
+sh tools/probe-paperplane.sh > probe.txt                   # 真机 /sys 清单（开放问题 §9）
+```

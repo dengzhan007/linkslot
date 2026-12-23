@@ -53,6 +53,21 @@ TMP_CTRL="${AGS_SLOT_WIFI_CTRL:-/run/slot-wifi}"
 TMP_CONF="${AGS_SLOT_WIFI_CONF:-$TMP_CTRL/wpa.conf}"
 NET_SCRIPT="${AGS_SLOT_WIFI_NET_SCRIPT:-$ROOT/System/linkSlot/shell/linkslot-net.sh}"
 
+# PaperPlane adapter (doc/paperplane-port-design.md §4.6): ppwifi owns
+# wpa_supplicant there (ctrl_interface /run/ppwifi/wpa, wpa_cli in /usr/sbin,
+# config GAMES/PaperPlane/wifi/wpa_supplicant.conf).  Radio on/off and connect
+# go through ppwifi; status/scan use the same wpa_cli control socket.
+. "$ROOT/System/linkSlot/shell/slot-paperplane.sh"
+PAPERPLANE=0
+slot_pp_is_paperplane && PAPERPLANE=1
+if [ "$PAPERPLANE" = 1 ]; then
+	CTRL_DIR="${AGS_CTRL_DIR:-$SLOT_PPWIFI_CTRL}"
+	if [ -z "${AGS_WPA_CLI:-}" ] && [ -x "$SLOT_PPWIFI_WPA_CLI" ]; then
+		WPA_CLI="$SLOT_PPWIFI_WPA_CLI"
+	fi
+	WLAN="${AGS_LINKSLOT_WLAN:-$(slot_pp_wifi_iface)}"
+fi
+
 SCAN_WAIT="${AGS_SLOT_WIFI_SCAN_WAIT_S:-40}"
 case "$SCAN_WAIT" in
 '' | *[!0-9]*) SCAN_WAIT=40 ;;
@@ -81,6 +96,10 @@ sleep_short() {
 # 未 blocked → on。rfkill 不存在/不识别 wifi 类型时退化为 `ip link show`
 # 是否存在且处于 UP（无网卡则 off）。
 radio_state() {
+	if [ "$PAPERPLANE" = 1 ]; then
+		[ "$(slot_pp_wifi_state)" = on ]
+		return
+	fi
 	if command -v "$RFKILL" >/dev/null 2>&1; then
 		rfkill_out=$("$RFKILL" list wifi 2>/dev/null) || rfkill_out=
 		if [ -n "$rfkill_out" ]; then
@@ -109,6 +128,15 @@ do_radio_status() {
 
 do_radio_on() {
 	debug "radio on: before rfkill/link state"
+	if [ "$PAPERPLANE" = 1 ]; then
+		if slot_pp_wifi_radio_on; then
+			printf 'radio=on\n'
+			log "Wi-Fi 无线电已开启（ppwifi）"
+			return 0
+		fi
+		log "开启 WiFi 失败（ppwifi 未就绪）"
+		return 1
+	fi
 	if command -v "$RFKILL" >/dev/null 2>&1; then
 		"$RFKILL" unblock wifi >/dev/null 2>&1 || true
 	fi
@@ -130,6 +158,15 @@ do_radio_on() {
 
 do_radio_off() {
 	debug "radio off: before rfkill/link state"
+	if [ "$PAPERPLANE" = 1 ]; then
+		if slot_pp_wifi_radio_off; then
+			printf 'radio=off\n'
+			log "Wi-Fi 无线电已关闭（ppwifi）"
+			return 0
+		fi
+		log "关闭 WiFi 失败（ppwifi 未就绪）"
+		return 1
+	fi
 	"$IP" link set "$WLAN" down >/dev/null 2>&1 || true
 	"$WPA_CLI" -p "$CTRL_DIR" -i "$WLAN" terminate >/dev/null 2>&1 || true
 	if command -v "$RFKILL" >/dev/null 2>&1; then
@@ -310,12 +347,56 @@ parse_scan_results() {
 	fi
 }
 
+# PaperPlane scan: ppwifi runs the scan and returns wpa_cli-shaped rows
+# (bssid<TAB>freq<TAB>signal<TAB>flags<TAB>ssid).  Parsed with awk only:
+# PaperPlane's BusyBox has no `sort`/`mktemp`.
+parse_pp_scan_results() {
+	awk -F '\t' '
+		NF >= 5 && $1 != "bssid" && $5 != "" {
+			ssid = $5
+			gsub(/\t/, " ", ssid)
+			sig = $3 + 0
+			sec = ($4 ~ /WPA|RSN|WEP|SAE|OWE|EAP|802\.1X/) ? 1 : 0
+			if (!(ssid in best)) { n++; names[n] = ssid; best[ssid] = sig; secv[ssid] = sec }
+			else if (sig > best[ssid]) { best[ssid] = sig; secv[ssid] = sec }
+		}
+		END {
+			for (i = 1; i <= n; i++)
+				for (j = i + 1; j <= n; j++)
+					if (best[names[j]] > best[names[i]]) { t = names[i]; names[i] = names[j]; names[j] = t }
+			for (i = 1; i <= n; i++) printf "%s\t%d\t%d\n", names[i], best[names[i]], secv[names[i]]
+		}'
+}
+
 do_scan() {
 	SCAN_TEMP=0
 	# 无线电关闭时没必要（也不应该）启动临时 supplicant。
 	if ! radio_state; then
 		log "WiFi 已关闭，无法扫描网络"
 		return 1
+	fi
+	if [ "$PAPERPLANE" = 1 ]; then
+		"$SLOT_PPWIFI" scan >/dev/null 2>&1 || true
+		results=
+		i=0
+		while :; do
+			if results=$("$SLOT_PPWIFI" scan_results 2>/dev/null); then
+				if printf '%s\n' "$results" | sed -n '2p' | grep -q '[^[:space:]]'; then
+					break
+				fi
+			fi
+			[ "$i" -ge "$SCAN_WAIT" ] && break
+			sleep_short
+			i=$((i + 1))
+		done
+		if [ -z "$results" ]; then
+			log "读取 Wi-Fi 扫描结果失败"
+			return 1
+		fi
+		parse_pp_scan_results <<CTRL
+$results
+CTRL
+		return $?
 	fi
 	debug "scan: radio on ctrl=$CTRL_DIR"
 	ctrl="$CTRL_DIR"
@@ -364,6 +445,15 @@ do_connect() {
 	if [ -z "$ssid" ]; then
 		log "用法：slot-wifi.sh connect SSID [PSK]"
 		return 2
+	fi
+	if [ "$PAPERPLANE" = 1 ]; then
+		log "正在连接 Wi-Fi：$ssid（ppwifi）"
+		if slot_pp_wifi_connect "$ssid" "$psk"; then
+			log "Wi-Fi 已连接：$ssid"
+			return 0
+		fi
+		log "连接 Wi-Fi 失败：$ssid"
+		return 1
 	fi
 	if [ ! -f "$NET_SCRIPT" ]; then
 		log "缺少联网脚本 $NET_SCRIPT，无法连接 Wi-Fi"

@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use slot::frontend::Frontend;
 use slot::input::DeviceInput;
-use slot_gfx::{Compositor, Draw, FbdevSurface, Surface};
+use slot_gfx::{Compositor, Draw, NativeSurface, Surface};
 use slot_power::{trace_first_frame, DevicePlatform};
 
 const MIN_FRAME: Duration = Duration::from_millis(12);
@@ -72,37 +72,71 @@ impl Pacer {
     }
 }
 
-/// Open the framebuffer surface, reusing the GPU libraries the worker loaded.
+/// A failure the app cannot recover from.  On PaperPlane a plain `return`
+/// from `run()` exits the process with status 0, which PaperPlane counts as a
+/// failed start without any reason ("failed 3 times, last rc=0"); write the
+/// cause to `$PAPERPLANE_RUN/frontend_reason` and exit 78 so the failure
+/// screen names it and does not retry a broken display setup.
+fn fatal(reason: &str) -> ! {
+    if slot_device::paperplane::is_paperplane() {
+        slot_device::paperplane::cannot_start(reason)
+    }
+    eprintln!("slot: {reason}");
+    std::process::exit(1)
+}
+
+/// Open the display surface, reusing the GPU libraries the worker loaded.
 /// A failed worker falls back to loading on the main thread so a dlopen hiccup
-/// never costs the boot.
+/// never costs the boot.  On PaperPlane the display gets a few short retries:
+/// the first attempt can run while Panfrost's render node or a DRM master
+/// release is still settling.
 fn open_surface(
     egl_libs: Option<std::thread::JoinHandle<Result<slot_gfx::EglLibs, slot_gfx::GfxError>>>,
-) -> Option<FbdevSurface> {
+) -> Result<NativeSurface, slot_gfx::GfxError> {
+    let mut last: Option<slot_gfx::GfxError> = None;
     if let Some(handle) = egl_libs {
         match handle.join() {
-            Ok(Ok(libs)) => match FbdevSurface::new_with_libs(libs) {
-                Ok(surface) => return Some(surface),
+            Ok(Ok(libs)) => match NativeSurface::new_with_libs(libs) {
+                Ok(surface) => return Ok(surface),
                 Err(e) => {
                     eprintln!("slot: {e}");
-                    return None;
+                    last = Some(e);
                 }
             },
             Ok(Err(e)) => eprintln!("slot: egl libs: {e}"),
             Err(_) => eprintln!("slot: egl libs: worker panicked"),
         }
     }
-    match FbdevSurface::new() {
-        Ok(surface) => Some(surface),
-        Err(e) => {
-            eprintln!("slot: {e}");
-            None
+    let attempts = if slot_device::paperplane::is_paperplane() {
+        3
+    } else {
+        1
+    };
+    for attempt in 0..attempts {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(400 * attempt as u64));
+        }
+        match NativeSurface::new() {
+            Ok(surface) => return Ok(surface),
+            Err(e) => {
+                eprintln!("slot: {e}");
+                last = Some(e);
+            }
         }
     }
+    Err(last.unwrap_or_else(|| slot_gfx::GfxError::Context("no display backend".into())))
 }
 
 pub fn run() {
     slot_gfx::set_boot_hook(slot::boot_time::mark);
     slot::boot_time::mark("start");
+    let paperplane = slot_device::paperplane::is_paperplane();
+    if paperplane {
+        eprintln!(
+            "slot: platform paperplane (build {})",
+            slot_device::paperplane::build_id().unwrap_or_else(|| "unknown".into())
+        );
+    }
     // Fast-Resume（检测到有正在运行的卡带）把字体、bootlogo、日志同步和菜单
     // 贴图推迟到游戏首帧之后；普通启动仍走完整的开机优化流程。
     let root = slot_model::resolve_root(None, std::env::var_os("SLOT_ROOT").map(PathBuf::from));
@@ -146,11 +180,15 @@ pub fn run() {
     // Remember whether BaseOS played the GBA BIOS boot animation BEFORE waiting
     // for the lock to disappear, so we never flash the old static bootlogo.bmp
     // between the final white BIOS frame and the shelf UI.
+    // PaperPlane has no BaseOS boot-animation player (`baseos-boot-anim`);
+    // the GBA BIOS intro is a BaseOS-only feature until a PaperPlane player
+    // exists, so never wait for it or hold frames for it here.
     let intro_cfg = slot::boot_intro::read_config(&root);
-    let boot_intro_active = slot::boot_intro::is_anim_running()
-        || (intro_cfg.mode == slot::boot_intro::BootIntroMode::GbaBios
-            && (!intro_cfg.fast_resume_only || fast_resume)
-            && slot::boot_intro::cache_ready(&root));
+    let boot_intro_active = !paperplane
+        && (slot::boot_intro::is_anim_running()
+            || (intro_cfg.mode == slot::boot_intro::BootIntroMode::GbaBios
+                && (!intro_cfg.fast_resume_only || fast_resume)
+                && slot::boot_intro::cache_ready(&root)));
     // Platform, Session/App, and input do not touch /dev/fb0 or OpenGL, so
     // build them while EGL dlopen and BaseOS's framebuffer boot animation are
     // still running; only surface/compositor/texture upload wait for fb0.
@@ -169,7 +207,7 @@ pub fn run() {
     // - Fast-Resume: enable driven mode and spawn the libretro core + ROM
     //   decompression + resume.state restore on the worker thread (pausing at
     //   frame 0 until the main loop calls step_emulator()).
-    let pre_panel = FbdevSurface::probe_panel_size();
+    let pre_panel = NativeSurface::probe_panel_size();
     let pre_window = if pre_panel.0 < pre_panel.1 {
         (pre_panel.1, pre_panel.0)
     } else {
@@ -187,9 +225,11 @@ pub fn run() {
     // claims /dev/fb0; scan, fonts, dlopen, SD warm-up, app boot, and CPU
     // texture pre-baking already ran in parallel.
     slot::boot_intro::wait_video_done(Duration::from_secs(7));
-    let Some(mut surface) = open_surface(egl_libs) else {
-        return;
+    let mut surface = match open_surface(egl_libs) {
+        Ok(surface) => surface,
+        Err(e) => fatal(&format!("display: {e}")),
     };
+    eprintln!("slot: display backend {}", surface.backend_name());
     slot::boot_time::mark("surface");
     let panel = surface.window_size();
     // 转屏面板（fb 报竖着）要先摆正再选画布：一块 640×480 的面板会报 480×640，
@@ -200,10 +240,7 @@ pub fn run() {
     slot_ui::set_canvas(canvas);
     let mut compositor = match Compositor::new(&surface, canvas) {
         Ok(c) => c,
-        Err(e) => {
-            eprintln!("slot: {e}");
-            return;
-        }
+        Err(e) => fatal(&format!("compositor: {e}")),
     };
     slot::boot_time::mark("compositor");
     let ccw = std::env::var("SLOT_ROTATE")
@@ -219,8 +256,7 @@ pub fn run() {
     );
     if turned {
         if let Err(e) = compositor.set_panel_turn(panel, ccw) {
-            eprintln!("slot: {e}");
-            return;
+            fatal(&format!("panel turn: {e}"));
         }
     }
     // 主菜单 / 未运行游戏保持省电；进游戏与快进由主循环按状态热切换。
@@ -377,6 +413,21 @@ pub fn run() {
             frontend.shutdown();
             return;
         }
+        // Suspend-to-RAM requested from the Web UI (POST /api/suspend): flush
+        // saves, run PaperPlane's ppwifi/ppbt suspend hooks, write `mem`
+        // (blocks until wake), then resume hooks and re-acquire the display.
+        if frame_no % 15 == 0 && slot::suspend::take_request(&slot::suspend::run_dir()) {
+            frontend.prepare_suspend();
+            let env = slot::suspend::SuspendEnv::current();
+            slot::boot_time::mark("suspend");
+            match slot::suspend::enter(&env) {
+                Ok(()) => {
+                    let _ = surface.make_current();
+                    slot::boot_time::mark("resumed");
+                }
+                Err(err) => eprintln!("slot: suspend: {err}"),
+            }
+        }
         let stepped = frontend.step_emulator(pacer.period, STEP_TIMEOUT);
         if stepped && !game_marked {
             game_marked = true;
@@ -438,7 +489,7 @@ pub fn run() {
         if let Err(e) = surface.swap() {
             eprintln!("slot: {e}");
             frontend.shutdown();
-            return;
+            fatal(&format!("swap: {e}"));
         }
         if !ui_frame {
             ui_frame = true;
@@ -455,10 +506,9 @@ pub fn run() {
             if !fast_resume {
                 frontend.upload_deferred_faces(&mut compositor);
                 let card = root.clone();
-                let warm_core = slot_store::Core::parse(
-                    frontend.app().platform().machine().default_core,
-                )
-                .unwrap_or_default();
+                let warm_core =
+                    slot_store::Core::parse(frontend.app().platform().machine().default_core)
+                        .unwrap_or_default();
                 let _ = std::thread::Builder::new()
                     .name("slot-bootlogo".into())
                     .spawn(move || {
@@ -563,7 +613,11 @@ fn sync_log_writes() {
 /// Paint the boot logo (the same bitmap the firmware shows) over the whole
 /// panel.  Returns false when no decodable logo exists: in that case the
 /// bootloader's own splash is a better picture than a black frame.
-fn draw_boot_splash(compositor: &mut Compositor, root: &std::path::Path, window: (u32, u32)) -> bool {
+fn draw_boot_splash(
+    compositor: &mut Compositor,
+    root: &std::path::Path,
+    window: (u32, u32),
+) -> bool {
     let mut logo = None;
     for name in [slot::bootlogo::USER_LOGO, slot::bootlogo::CARD_LOGO] {
         let Ok(bytes) = std::fs::read(root.join(name)) else {

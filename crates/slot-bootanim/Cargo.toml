@@ -1,0 +1,14 @@
+[package]
+name = "slot-bootanim"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "GBA BIOS boot animation player for PaperPlane (design §4.9)"
+
+[dependencies]
+libc = { workspace = true }
+libloading = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

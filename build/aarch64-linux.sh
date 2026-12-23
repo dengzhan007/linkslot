@@ -280,6 +280,7 @@ say "构建 Slot 前端（release profile：不用 fat LTO）"
 # 启动/菜单代码（v0.8.0 首次出包因此卡在开机画面）。v0.7.x 的正常包也是
 # 不带 fat LTO 的构建；这里的 release profile 与它一致。
 cargo_build --release --target-dir "$BUILD" -p slot --no-default-features --features device
+cargo_build --release --target-dir "$BUILD" -p slot-bootanim
 if [ "$DRY" = 0 ] && [ ! -f "$BUILD/release/slot" ]; then
 	die "构建后缺少 $BUILD/release/slot"
 fi
@@ -388,12 +389,18 @@ run mkdir -p "$OUT"
 run "$BUILD/release/slot" --init-root "$OUT"
 
 run cp "$BUILD/release/slot" "$OUT/System/linkSlot/bin/linkslot"
+[ -f "$BUILD/release/slot-bootanim" ] && run cp "$BUILD/release/slot-bootanim" "$OUT/System/linkSlot/bin/slot-bootanim"
 run cp "$SYNC_BIN" "$OUT/System/linkSlot/bin/linksave"
 run cp "$BUILD/linkslot/linksave-ext" "$OUT/System/linkSlot/bin/linksave_ext"
 # Host mode is built into linkslot (`linkslot --host`); no separate linkdock
 # binary is shipped anymore.  Remove a stale copy if --out reused an old dir.
 run rm -f "$OUT/System/linkSlot/bin/linkdock"
 run cp -R "$ROOT/card/System/." "$OUT/System/"
+if [ -d "$ROOT/paperplane/hostapd" ]; then
+	run mkdir -p "$OUT/System/linkSlot/hostapd"
+	run cp -R "$ROOT/paperplane/hostapd/." "$OUT/System/linkSlot/hostapd/"
+	run chmod +x "$OUT/System/linkSlot/hostapd/sbin/hostapd"
+fi
 run mkdir -p "$OUT/System/linkSlot/assets/carts"
 # 完整字体只在首帧之后由前端从卡上按需解析，开机只解析内嵌的子集。
 run mkdir -p "$OUT/System/linkSlot/assets/fonts"

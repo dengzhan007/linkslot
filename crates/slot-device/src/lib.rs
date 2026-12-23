@@ -1,12 +1,15 @@
-//! The actual BaseOS hardware identity.
+//! The actual hardware identity, on BaseOS or on PaperPlane.
 //!
-//! linkSlot used to call every machine `rg34xx-*`.  BaseOS already publishes
-//! the exact `BASEOS_TARGET` and the human `BASEOS_MODEL` in
-//! `/etc/baseos-release`; this small crate is shared by the Slot frontend and
-//! the linkSlot CLI so both use the same model id.
+//! linkSlot used to call every machine `rg34xx-*`.  BaseOS publishes the exact
+//! `BASEOS_TARGET` and the human `BASEOS_MODEL` in `/etc/baseos-release`;
+//! PaperPlane publishes `PP_DEVICE_NAME='Anbernic RG34XX'` in
+//! `/etc/paperplane-device`.  This small crate is shared by the Slot frontend
+//! and the linkSlot CLI so both use the same model id.
 
 use std::path::Path;
 use std::sync::OnceLock;
+
+pub mod paperplane;
 
 const RELEASE_PATH: &str = "/etc/baseos-release";
 const CONF_PATH: &str = "/run/baseos.conf";
@@ -22,6 +25,8 @@ pub struct DeviceInfo {
     target: String,
     model: String,
     baseos_version: Option<String>,
+    /// `PAPERPLANE_BUILD_ID` when running as a PaperPlane frontend.
+    paperplane_build: Option<String>,
 }
 
 impl DeviceInfo {
@@ -37,7 +42,18 @@ impl DeviceInfo {
             target,
             model,
             baseos_version: None,
+            paperplane_build: None,
         }
+    }
+
+    pub(crate) fn set_paperplane_build(&mut self, build: Option<String>) {
+        self.paperplane_build = build.filter(|b| !b.trim().is_empty());
+    }
+
+    /// PaperPlane image build id (`PAPERPLANE_BUILD_ID`), for the About page
+    /// and the Web status when running on PaperPlane instead of BaseOS.
+    pub fn paperplane_build(&self) -> Option<&str> {
+        self.paperplane_build.as_deref()
     }
 
     /// Exact machine target, e.g. `rg34xxsp`.
@@ -120,9 +136,26 @@ fn read_current() -> DeviceInfo {
         let model = env_model.unwrap_or_else(|| target.clone());
         return DeviceInfo::new(target, model);
     }
+    // `start.sh` exports SLOT_DEVICE from the PaperPlane image (the device is
+    // fixed at build time), which is more specific than the facts file.
+    if let Some(word) = std::env::var(paperplane::ENV_DEVICE).ok() {
+        if let Some(target) = paperplane::normalize_target(&word) {
+            let model = paperplane::model_for_target(target).unwrap_or(target);
+            let mut info = DeviceInfo::new(target, model);
+            info.set_paperplane_build(paperplane::build_id());
+            return info;
+        }
+    }
     if let Ok(text) = std::fs::read_to_string(RELEASE_PATH) {
         if !text.trim().is_empty() {
             return DeviceInfo::from_release_text(&text);
+        }
+    }
+    if let Ok(text) = std::fs::read_to_string(paperplane::DEVICE_FACTS_PATH) {
+        if let Some(info) =
+            paperplane::device_info_from_facts(&text, paperplane::build_id().as_deref())
+        {
+            return info;
         }
     }
     if let Some(hostname) = read_hostname() {

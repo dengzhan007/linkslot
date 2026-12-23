@@ -27,6 +27,10 @@ IP="${AGS_IP:-ip}"
 UPTIME="${AGS_UPTIME:-/proc/uptime}"
 CTRL_DIR="${AGS_CTRL_DIR:-/var/run/wpa_supplicant}"
 
+# PaperPlane bridge (doc §4.6): ppwifi owns the radio; hotspot mode uses
+# hostapd on wlan0 because PaperPlane's wpa_supplicant is built without AP/P2P.
+. "$(dirname "$0")/slot-paperplane.sh"
+
 trace() {
 	[ -n "$LINK_TRACE" ] || return 0
 	printf '%s [debug] [link] slotlink %s\n' \
@@ -335,11 +339,139 @@ link_warm() {
 	trace "warm: end wlan0=$(addr_of wlan0) wlan1=$(addr_of wlan1)"
 }
 
+# --- PaperPlane hotspot / link mode --------------------------------------
+# PaperPlane's wpa_supplicant has no CONFIG_AP / CONFIG_P2P, and the mainline
+# driver exposes one netdev (wlan0).  Hosting therefore uses hostapd on wlan0
+# while ppwifi keeps the chip modules loaded; joining uses ppwifi's STA path
+# and a static peer IP (the hotspot has no DHCP server on either platform).
+PP_HOSTAPD_PID="$RUN/slotlink-hostapd.pid"
+PP_HOSTAPD_CONF="$RUN/slotlink-hostapd.conf"
+
+paperplane_hostapd() {
+	if [ -n "${AGS_HOSTAPD:-}" ] && [ -x "${AGS_HOSTAPD}" ]; then
+		printf '%s\n' "$AGS_HOSTAPD"
+		return 0
+	fi
+	if command -v hostapd >/dev/null 2>&1; then
+		command -v hostapd
+		return 0
+	fi
+	for p in /usr/sbin/hostapd "$LINK_ROOT/System/linkSlot/hostapd/sbin/hostapd" "$LINK_ROOT/System/linkSlot/bin/hostapd"; do
+		if [ -x "$p" ]; then
+			printf '%s\n' "$p"
+			return 0
+		fi
+	done
+	return 1
+}
+
+paperplane_link_host() {
+	echo "$$" > "$LINK_MARK"
+	trace "host(pp): asked"
+	if ! slot_pp_wifi_radio_on; then
+		trace "host(pp): ppwifi radio on failed"
+		return 1
+	fi
+	if [ "$(slot_pp_wifi_field enabled)" = 1 ]; then
+		: > "$LINK_WIFI_PAUSED"
+	fi
+	K="${AGS_KILLALL:-killall}"
+	"$K" wpa_supplicant >/dev/null 2>&1 || true
+	"$K" udhcpc >/dev/null 2>&1 || true
+	sleep 0.5 2>/dev/null || sleep 1
+	hostapd=$(paperplane_hostapd) || {
+		printf 'slotlink: PaperPlane 热点需要 hostapd：请把 hostapd 加入 PaperPlane 镜像（或放到 System/linkSlot/bin/hostapd）\n' >&2
+		trace "host(pp): hostapd missing"
+		return 1
+	}
+	mkdir -p "$RUN/hostapd" 2>/dev/null || true
+	{
+		echo "interface=wlan0"
+		echo "driver=nl80211"
+		echo "ctrl_interface=$RUN/hostapd"
+		echo "ssid=$LINK_SSID"
+		echo "hw_mode=a"
+		echo "channel=149"
+		echo "wpa=2"
+		echo "wpa_passphrase=$LINK_PSK"
+		echo "wpa_key_mgmt=WPA-PSK"
+		echo "rsn_pairwise=CCMP"
+	} > "$PP_HOSTAPD_CONF"
+	"$IP" link set wlan0 up 2>/dev/null || true
+	rm -f "$PP_HOSTAPD_PID" 2>/dev/null || true
+	# The card bundle under System/linkSlot/hostapd carries its own libnl and
+	# OpenSSL shared libraries, so the read-only PaperPlane rootfs needs no
+	# hostapd package; prefer that lib/ dir whenever it is present.
+	hostapd_lib="$LINK_ROOT/System/linkSlot/hostapd/lib"
+	if [ -d "$hostapd_lib" ]; then
+		LD_LIBRARY_PATH="$hostapd_lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+			"$hostapd" -B -P "$PP_HOSTAPD_PID" "$PP_HOSTAPD_CONF" >/dev/null 2>&1
+	else
+		"$hostapd" -B -P "$PP_HOSTAPD_PID" "$PP_HOSTAPD_CONF" >/dev/null 2>&1
+	fi
+	rc=$?
+	if [ "$rc" -ne 0 ]; then
+		trace "host(pp): hostapd exit=$rc"
+		return 1
+	fi
+	sleep 0.5 2>/dev/null || sleep 1
+	pid=$(cat "$PP_HOSTAPD_PID" 2>/dev/null || true)
+	if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
+		trace "host(pp): hostapd not running pid=${pid:-none}"
+		return 1
+	fi
+	"$IP" addr add "$LINK_HOST_IP" dev wlan0 2>/dev/null || true
+	trace "host(pp): ready iface=wlan0 pid=$pid"
+	return 0
+}
+
+paperplane_link_join() {
+	echo "$$" > "$LINK_MARK"
+	trace "join(pp): asked"
+	if ! slot_pp_wifi_associate "$LINK_SSID" "$LINK_PSK"; then
+		trace "join(pp): associate failed state=$(slot_pp_wifi_state)"
+		return 3
+	fi
+	K="${AGS_KILLALL:-killall}"
+	"$K" udhcpc >/dev/null 2>&1 || true
+	peer_ip=$(link_peer_ip)
+	"$IP" addr flush dev wlan0 2>/dev/null || true
+	"$IP" addr add "$peer_ip" dev wlan0 2>/dev/null || true
+	trace "join(pp): ready ip=$peer_ip"
+	return 0
+}
+
+paperplane_link_down() {
+	trace "down(pp): begin"
+	link_clear
+	if [ -f "$PP_HOSTAPD_PID" ]; then
+		pid=$(cat "$PP_HOSTAPD_PID" 2>/dev/null || true)
+		[ -n "$pid" ] && kill "$pid" 2>/dev/null || true
+		rm -f "$PP_HOSTAPD_PID" 2>/dev/null || true
+	fi
+	"$IP" addr flush dev wlan0 2>/dev/null || true
+	"$IP" link set wlan0 down 2>/dev/null || true
+	if [ "$(slot_pp_wifi_state)" != off ]; then
+		slot_pp_wifi_radio_off || true
+	fi
+	if [ -f "$LINK_WIFI_PAUSED" ] || [ "$(slot_pp_wifi_field enabled)" = 1 ]; then
+		slot_pp_wifi_radio_on || true
+	fi
+	rm -f "$LINK_WIFI_PAUSED" 2>/dev/null || true
+	rm -f "$LINK_MARK" 2>/dev/null || true
+	trace "down(pp): end"
+	return 0
+}
+
+paperplane_link_warm() {
+	slot_pp_wifi_radio_on
+}
+
 case "${1:-} ${2:-}" in
-"link host") link_host ;;
-"link join") link_join ;;
-"link down") link_down ;;
-"link warm") link_warm ;;
+"link host") if slot_pp_is_paperplane; then paperplane_link_host; else link_host; fi ;;
+"link join") if slot_pp_is_paperplane; then paperplane_link_join; else link_join; fi ;;
+"link down") if slot_pp_is_paperplane; then paperplane_link_down; else link_down; fi ;;
+"link warm") if slot_pp_is_paperplane; then paperplane_link_warm; else link_warm; fi ;;
 "link cool") exit 0 ;;
 *)
 	echo "usage: slotlink.sh link [host|join|down|warm|cool]" >&2

@@ -98,7 +98,13 @@ mod imp {
                     }
                 }
             }
-            known_unplugged.then_some(false)
+            if known_unplugged {
+                Some(false)
+            } else {
+                // Mainline kernels (PaperPlane) have no extcon HDMI node: fall
+                // back to the DRM connector class.
+                crate::hw::drm::hdmi_connected()
+            }
         }
 
         fn output_is_hdmi(&mut self) -> Option<bool> {

@@ -2153,6 +2153,9 @@ pub struct ActiveHostSession {
     pub panel: (u32, u32),
     pub host_fb: (u32, u32),
     pub host_output: (u32, u32),
+    /// True when the session was started by [`begin_host_drm`]: DRM/KMS owns
+    /// the output switch, so restore only clears the session files.
+    drm: bool,
 }
 
 impl ActiveHostSession {
@@ -2164,6 +2167,23 @@ impl ActiveHostSession {
     ) -> Result<(), String> {
         if self.lock.is_none() {
             return Ok(());
+        }
+        if self.drm {
+            reporter.log("host: restoring handheld display (DRM)");
+            self.state.phase = Phase::Done;
+            let removed = state::remove_state(&paths.state)
+                .map_err(|err| format!("cannot remove state file: {err}"));
+            state::remove_active(&paths.active);
+            state::remove_leave_marker(&paths.leave_request);
+            self.lock.take();
+            match &removed {
+                Ok(()) => reporter.log(&format!(
+                    "host: restored handheld mode (panel {}x{})",
+                    self.panel.0, self.panel.1
+                )),
+                Err(message) => reporter.log(&format!("host: restore failed: {message}")),
+            }
+            return removed;
         }
         reporter.log("host: restoring handheld display");
         let result = complete_restore(dev, paths, &mut self.state, reporter);
@@ -2190,6 +2210,9 @@ impl ActiveHostSession {
     ) -> Result<(), String> {
         if fb == self.host_fb {
             return Ok(());
+        }
+        if self.drm {
+            return Err("DRM host mode keeps the HDMI mode chosen at start".into());
         }
         let old = self.host_fb;
         let output = self.host_output;
@@ -2443,6 +2466,7 @@ pub fn begin_host_app(
                 panel: profile.panel,
                 host_fb: profile.host_fb,
                 host_output: profile.host_output,
+                drm: false,
             })
         }
         Err((code, message)) => {
@@ -2464,6 +2488,105 @@ pub fn begin_host_app(
             }
         }
     }
+}
+
+/// Enter host mode on PaperPlane, where the mainline kernel has no vendor
+/// `disp0`/fb0 layer stack: DRM/KMS switches the output instead.  The caller
+/// opens a KMS surface on the HDMI connector (1280x720, or 1920x1080 when the
+/// TV has no 720p mode) and draws the TV desktop through the shared
+/// compositor.  The session lock, state file and active marker follow the
+/// same protocol as the BaseOS path; only cleanup differs (no vendor display
+/// state to restore).
+pub fn begin_host_drm(
+    dev: &mut dyn Device,
+    paths: &Paths,
+    reporter: &mut dyn Reporter,
+    target: &str,
+) -> Result<ActiveHostSession, i32> {
+    reporter.log("host: starting DRM host mode (PaperPlane)");
+    if let Err(err) = paths.ensure_run_dir() {
+        reporter.log(&format!(
+            "host: error: cannot create run directory {}: {err}",
+            paths.run_dir.display()
+        ));
+        return Err(EXIT_BUSY);
+    }
+    let lock = match state::LockFile::acquire(&paths.lock) {
+        Ok(lock) => lock,
+        Err(state::LockError::Busy) => {
+            reporter.log("host: another host-mode session is active");
+            return Err(EXIT_BUSY);
+        }
+        Err(state::LockError::Io(err)) => {
+            reporter.log(&format!("host: cannot acquire session lock: {err}"));
+            return Err(EXIT_BUSY);
+        }
+    };
+    ui::remove_action(&paths.action);
+    // A crashed DRM host session leaves no vendor display state behind:
+    // drop stale files before starting fresh.
+    let _ = state::remove_state(&paths.state);
+    state::remove_active(&paths.active);
+    state::remove_leave_marker(&paths.leave_request);
+
+    let Some(profile) = profile::lookup(target) else {
+        reporter.log(&format!("host: target profile {target:?} not found"));
+        drop(lock);
+        return Err(EXIT_PRECONDITION);
+    };
+    if crate::hw::drm::hdmi_connected() != Some(true) {
+        reporter.log("host: no HDMI output connected (DRM)");
+        drop(lock);
+        return Err(EXIT_PRECONDITION);
+    }
+    if !dev.external_power() {
+        reporter.log("host: external power is required for host mode");
+        drop(lock);
+        return Err(EXIT_PRECONDITION);
+    }
+    if let Some(mode) = crate::hw::drm::hdmi_host_mode() {
+        reporter.log(&format!("host: HDMI mode {}x{}", mode.0, mode.1));
+    }
+    let state = State {
+        schema: crate::PROTOCOL_SCHEMA,
+        phase: Phase::Host,
+        target: profile.target.to_string(),
+        owner_pid: dev.pid(),
+        started_at: dev.now_ms() / 1000,
+        panel: Size::new(profile.panel.0, profile.panel.1),
+        host_fb: Size::new(profile.host_fb.0, profile.host_fb.1),
+        host_output: Size::new(profile.host_output.0, profile.host_output.1),
+        backlight: None,
+        last_error: None,
+    };
+    if let Err(err) = state::save_state_atomic(&paths.state, &state) {
+        reporter.log(&format!("host: cannot write initial state: {err}"));
+        drop(lock);
+        return Err(EXIT_PRECONDITION);
+    }
+    if let Err(err) = state::touch_active(&paths.active) {
+        reporter.log(&format!("host: cannot write active marker: {err}"));
+        let _ = state::remove_state(&paths.state);
+        drop(lock);
+        return Err(EXIT_PRECONDITION);
+    }
+    reporter.log(&format!(
+        "host: ready ({}, DRM fb {}x{} -> output {}x{})",
+        profile.target,
+        profile.host_fb.0,
+        profile.host_fb.1,
+        profile.host_output.0,
+        profile.host_output.1
+    ));
+    Ok(ActiveHostSession {
+        lock: Some(lock),
+        state,
+        target: profile.target,
+        panel: profile.panel,
+        host_fb: profile.host_fb,
+        host_output: profile.host_output,
+        drm: true,
+    })
 }
 
 #[cfg(test)]

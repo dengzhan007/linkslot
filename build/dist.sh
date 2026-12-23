@@ -206,6 +206,9 @@ cargo_build() {
 say "1/6 构建前端（release，不用 fat LTO）"
 cargo_build --release --target-dir "$BUILD" -p slot --no-default-features --features device
 [ "$DRY" = 1 ] || [ -f "$BUILD/release/slot" ] || die "缺少 $BUILD/release/slot"
+# PaperPlane 的 GBA BIOS 开机动画播放器（独立小二进制，BaseOS 不用）
+cargo_build --release --target-dir "$BUILD" -p slot-bootanim
+[ "$DRY" = 1 ] || [ -f "$BUILD/release/slot-bootanim" ] || die "缺少 $BUILD/release/slot-bootanim"
 
 say "2/6 准备 linkSlot CLI（LinkSave）"
 # 二进制来源（阶段 A）：
@@ -272,12 +275,19 @@ if [ "$DRY" = 0 ]; then
 		done
 fi
 run cp "$BUILD/release/slot" "$OUT/System/linkSlot/bin/linkslot"
+run cp "$BUILD/release/slot-bootanim" "$OUT/System/linkSlot/bin/slot-bootanim"
 run cp "$SYNC_BIN" "$OUT/System/linkSlot/bin/linksave"
 run cp "$BUILD/linkslot/linksave-ext" "$OUT/System/linkSlot/bin/linksave_ext"
 # Host mode is built into linkslot (`linkslot --host`); drop any stale binary
 # left in an old output directory.
 run rm -f "$OUT/System/linkSlot/bin/linkdock"
 run cp -R "$ROOT/card/System/." "$OUT/System/"
+# Bundled hostapd + libs for PaperPlane hotspot mode (card-side; rootfs unchanged).
+if [ -d "$ROOT/paperplane/hostapd" ]; then
+	run mkdir -p "$OUT/System/linkSlot/hostapd"
+	run cp -R "$ROOT/paperplane/hostapd/." "$OUT/System/linkSlot/hostapd/"
+	run chmod +x "$OUT/System/linkSlot/hostapd/sbin/hostapd"
+fi
 # 完整字体只在首帧之后由前端从卡上按需解析，开机只解析内嵌的 2.1 MB 子集。
 run mkdir -p "$OUT/System/linkSlot/assets/fonts"
 run cp "$ROOT/crates/slot-ui/assets/SlotSimplifiedChinese.ttf" \

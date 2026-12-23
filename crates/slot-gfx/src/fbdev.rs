@@ -1,59 +1,17 @@
-use std::ffi::{c_char, c_void, CString};
+use std::ffi::{c_void, CString};
 
 use libloading::Library;
 
-use crate::panel::{egl_error, panel_mode, panel_size};
+use crate::egl::{
+    choose_window_config, query_size, Egl, EglLibs, Ptr, EGL_CONTEXT_CLIENT_VERSION, EGL_NONE,
+    EGL_OPENGL_ES_API,
+};
+use crate::panel::{panel_mode, panel_size};
 use crate::surface::{GfxError, Surface};
 
 const FALLBACK_PANEL: (u32, u32) = (720, 480);
 
 const FB0: &str = "/sys/class/graphics/fb0";
-
-const EGL_NONE: i32 = 0x3038;
-const EGL_ALPHA_SIZE: i32 = 0x3021;
-const EGL_BLUE_SIZE: i32 = 0x3022;
-const EGL_GREEN_SIZE: i32 = 0x3023;
-const EGL_RED_SIZE: i32 = 0x3024;
-const EGL_SURFACE_TYPE: i32 = 0x3033;
-const EGL_HEIGHT: i32 = 0x3056;
-const EGL_WIDTH: i32 = 0x3057;
-const EGL_RENDERABLE_TYPE: i32 = 0x3040;
-const EGL_CONTEXT_CLIENT_VERSION: i32 = 0x3098;
-const EGL_OPENGL_ES_API: u32 = 0x30A0;
-const EGL_WINDOW_BIT: i32 = 0x0004;
-const EGL_OPENGL_ES2_BIT: i32 = 0x0004;
-
-type Ptr = *mut c_void;
-type GetDisplay = unsafe extern "C" fn(Ptr) -> Ptr;
-type Initialize = unsafe extern "C" fn(Ptr, *mut i32, *mut i32) -> u32;
-type BindApi = unsafe extern "C" fn(u32) -> u32;
-type ChooseConfig = unsafe extern "C" fn(Ptr, *const i32, *mut Ptr, i32, *mut i32) -> u32;
-type CreateWindowSurface = unsafe extern "C" fn(Ptr, Ptr, Ptr, *const i32) -> Ptr;
-type CreateContext = unsafe extern "C" fn(Ptr, Ptr, Ptr, *const i32) -> Ptr;
-type MakeCurrent = unsafe extern "C" fn(Ptr, Ptr, Ptr, Ptr) -> u32;
-type QuerySurface = unsafe extern "C" fn(Ptr, Ptr, i32, *mut i32) -> u32;
-type SwapBuffers = unsafe extern "C" fn(Ptr, Ptr) -> u32;
-type SwapInterval = unsafe extern "C" fn(Ptr, i32) -> u32;
-type GetProcAddress = unsafe extern "C" fn(*const c_char) -> *const c_void;
-type GetError = unsafe extern "C" fn() -> i32;
-type Terminate = unsafe extern "C" fn(Ptr) -> u32;
-
-struct Egl {
-    get_display: GetDisplay,
-    initialize: Initialize,
-    bind_api: BindApi,
-    choose_config: ChooseConfig,
-    create_window_surface: CreateWindowSurface,
-    create_context: CreateContext,
-    make_current: MakeCurrent,
-    query_surface: QuerySurface,
-    swap_buffers: SwapBuffers,
-    swap_interval: SwapInterval,
-    get_proc_address: GetProcAddress,
-    get_error: GetError,
-    terminate: Terminate,
-    _lib: Library,
-}
 
 #[repr(C)]
 struct FbdevWindow {
@@ -89,63 +47,6 @@ fn visible_size() -> Option<(u32, u32)> {
     let mut info = [0u32; 40];
     let rc = unsafe { ioctl(fb.as_raw_fd(), FBIOGET_VSCREENINFO, info.as_mut_ptr()) };
     (rc == 0 && info[0] > 0 && info[1] > 0).then_some((info[0], info[1]))
-}
-
-fn open(name: &str) -> Result<Library, GfxError> {
-    unsafe { Library::new(name) }.map_err(|e| GfxError::Context(format!("{name}: {e}")))
-}
-
-unsafe fn sym<T: Copy>(lib: &Library, name: &str) -> Result<T, GfxError> {
-    lib.get::<T>(name.as_bytes())
-        .map(|s| *s)
-        .map_err(|e| GfxError::Context(format!("{name}: {e}")))
-}
-
-impl Egl {
-    fn load() -> Result<Self, GfxError> {
-        let lib = open("libEGL.so.1").or_else(|_| open("libEGL.so"))?;
-        unsafe {
-            Ok(Egl {
-                get_display: sym(&lib, "eglGetDisplay")?,
-                initialize: sym(&lib, "eglInitialize")?,
-                bind_api: sym(&lib, "eglBindAPI")?,
-                choose_config: sym(&lib, "eglChooseConfig")?,
-                create_window_surface: sym(&lib, "eglCreateWindowSurface")?,
-                create_context: sym(&lib, "eglCreateContext")?,
-                make_current: sym(&lib, "eglMakeCurrent")?,
-                query_surface: sym(&lib, "eglQuerySurface")?,
-                swap_buffers: sym(&lib, "eglSwapBuffers")?,
-                swap_interval: sym(&lib, "eglSwapInterval")?,
-                get_proc_address: sym(&lib, "eglGetProcAddress")?,
-                get_error: sym(&lib, "eglGetError")?,
-                terminate: sym(&lib, "eglTerminate")?,
-                _lib: lib,
-            })
-        }
-    }
-
-    fn fail(&self, what: &str) -> GfxError {
-        egl_error(what, unsafe { (self.get_error)() })
-    }
-}
-
-/// The GPU user-space libraries, loaded ahead of the surface.
-///
-/// `dlopen`ing the Mali blobs costs ~0.8 s on the H700.  They can be loaded on
-/// a worker while the card is still being read, then handed to the main thread;
-/// only the EGL display/surface/context are created there.
-pub struct EglLibs {
-    egl: Egl,
-    gles: Library,
-}
-
-impl EglLibs {
-    pub fn load() -> Result<Self, GfxError> {
-        let egl = Egl::load()?;
-        let gles = open("libGLESv2.so.2").or_else(|_| open("libGLESv2.so"))?;
-        crate::boot_mark::mark("egl libs");
-        Ok(EglLibs { egl, gles })
-    }
 }
 
 impl FbdevSurface {
@@ -190,32 +91,7 @@ impl FbdevSurface {
             if (egl.bind_api)(EGL_OPENGL_ES_API) == 0 {
                 return Err(egl.fail("eglBindAPI"));
             }
-            let attrs = [
-                EGL_SURFACE_TYPE,
-                EGL_WINDOW_BIT,
-                EGL_RED_SIZE,
-                8,
-                EGL_GREEN_SIZE,
-                8,
-                EGL_BLUE_SIZE,
-                8,
-                EGL_ALPHA_SIZE,
-                0,
-                EGL_RENDERABLE_TYPE,
-                EGL_OPENGL_ES2_BIT,
-                EGL_NONE,
-            ];
-            let mut config: Ptr = std::ptr::null_mut();
-            let mut found = 0;
-            if (egl.choose_config)(display, attrs.as_ptr(), &mut config, 1, &mut found) == 0 {
-                return Err(egl.fail("eglChooseConfig"));
-            }
-            if found == 0 {
-                return Err(GfxError::Context(
-                    "eglChooseConfig: no es2 window config with 8/8/8 colour".into(),
-                ));
-            }
-            crate::boot_mark::mark("egl choose config");
+            let config = choose_window_config(&egl, display)?;
             let mut window = Box::new(FbdevWindow {
                 width: hint.0 as u16,
                 height: hint.1 as u16,
@@ -320,18 +196,6 @@ impl FbdevSurface {
             return;
         }
     }
-}
-
-fn query_size(egl: &Egl, display: Ptr, surface: Ptr) -> Option<(u32, u32)> {
-    let (mut w, mut h) = (0, 0);
-    unsafe {
-        if (egl.query_surface)(display, surface, EGL_WIDTH, &mut w) == 0
-            || (egl.query_surface)(display, surface, EGL_HEIGHT, &mut h) == 0
-        {
-            return None;
-        }
-    }
-    (w > 0 && h > 0).then_some((w as u32, h as u32))
 }
 
 impl Surface for FbdevSurface {

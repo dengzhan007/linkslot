@@ -207,6 +207,24 @@ pub fn probe_result(report: &slot_host::probe::ProbeReport) -> HostModeProbe {
 
 #[cfg(unix)]
 pub fn probe(_root: &Path) -> HostModeProbe {
+    // PaperPlane: no vendor disp0/fb0/debugfs nodes; the TV is the DRM HDMI
+    // connector and host mode runs on a KMS surface (begin_host_drm).
+    if slot_device::paperplane::is_paperplane() {
+        use slot_host::hw::Device as _;
+        let paths = slot_host::state::Paths::new(run_dir());
+        let mut dev = slot_host::hw::sys::SystemDevice::new(paths);
+        if slot_host::hw::drm::hdmi_connected() != Some(true) {
+            return HostModeProbe::NotReady {
+                code: "no_hdmi".into(),
+            };
+        }
+        if !dev.external_power() {
+            return HostModeProbe::NotReady {
+                code: "no_power".into(),
+            };
+        }
+        return HostModeProbe::Ready;
+    }
     // The host-mode core now lives in this process (slot-host crate): probe
     // hardware/sysfs directly instead of spawning a separate linkdock binary.
     let paths = slot_host::state::Paths::new(run_dir());

@@ -1,0 +1,1174 @@
+//! DRM/KMS + GBM display surface for mainline kernels (PaperPlane).
+//!
+//! BaseOS drives the panel through the vendor Mali fbdev EGL (`fbdev.rs`):
+//! `/dev/fb0` plus `eglGetDisplay(EGL_DEFAULT_DISPLAY)`.  PaperPlane runs a
+//! mainline kernel with Mesa (Panfrost) and no vendor EGL platform, so the
+//! display is owned the way any KMS client does it:
+//!
+//! * open `/dev/dri/card0` and pick a connected connector + CRTC (`libdrm`);
+//! * create a GBM surface for the connector's mode;
+//! * create the EGL display with `eglGetPlatformDisplay(EGL_PLATFORM_GBM_KHR)`
+//!   and the window surface from the GBM surface;
+//! * on every swap, lock the front buffer, wrap it in a DRM framebuffer and
+//!   present it with a page flip, waiting for the flip-complete event.  The
+//!   flip wait replaces the vendor `FBIO_WAITFORVSYNC` and blocks until vblank.
+//!
+//! `libdrm`, `libgbm`, `libEGL` and `libGLESv2` are all loaded with
+//! `dlopen`, so the binary keeps no new link-time dependency and still runs on
+//! BaseOS builds.
+
+use std::ffi::{c_int, c_uint, c_ulong, c_void, CString};
+use std::os::unix::io::AsRawFd;
+use std::time::{Duration, Instant};
+
+use libloading::Library;
+
+use crate::egl::{
+    choose_window_config, query_size, Egl, EglLibs, Ptr, EGL_CONTEXT_CLIENT_VERSION, EGL_NONE,
+    EGL_OPENGL_ES_API, EGL_PLATFORM_GBM_KHR,
+};
+use crate::panel::{lowest_bit, panel_from_cmdline};
+use crate::surface::{GfxError, Surface};
+
+const FALLBACK_PANEL: (u32, u32) = (720, 480);
+const CARD_PATH: &str = "/dev/dri/card0";
+const CMDLINE_PATH: &str = "/proc/cmdline";
+
+const DRM_MODE_CONNECTED: u32 = 1;
+const DRM_MODE_TYPE_PREFERRED: u32 = 8;
+const DRM_MODE_CONNECTOR_HDMIA: u32 = 11;
+const DRM_EVENT_FLIP_COMPLETE: u32 = 2;
+const DRM_MODE_PAGE_FLIP_EVENT: u32 = 1;
+
+/// DRM_FORMAT_XRGB8888 (little-endian fourcc `XR24`).
+const DRM_FORMAT_XRGB8888: u32 = 0x3432_5258;
+const GBM_BO_USE_SCANOUT: u32 = 1 << 0;
+const GBM_BO_USE_RENDERING: u32 = 1 << 2;
+
+const POLLIN: i16 = 0x0001;
+
+/// Which DRM connector a surface drives: the handheld panel or the HDMI TV.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KmsTarget {
+    Panel,
+    Hdmi,
+}
+const KDSETMODE: c_ulong = 0x4B3A;
+const KD_GRAPHICS: c_int = 1;
+const KD_TEXT: c_int = 0;
+
+extern "C" {
+    fn poll(fds: *mut PollFd, nfds: c_ulong, timeout: c_int) -> c_int;
+    fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
+}
+
+#[repr(C)]
+struct PollFd {
+    fd: c_int,
+    events: i16,
+    revents: i16,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct DrmModeModeInfo {
+    clock: u32,
+    hdisplay: u16,
+    hsync_start: u16,
+    hsync_end: u16,
+    htotal: u16,
+    hskew: u16,
+    vdisplay: u16,
+    vsync_start: u16,
+    vsync_end: u16,
+    vtotal: u16,
+    vscan: u16,
+    vrefresh: u32,
+    flags: u32,
+    kind: u32,
+    name: [u8; 32],
+}
+
+#[repr(C)]
+struct DrmModeRes {
+    count_fbs: c_int,
+    fbs: *mut u32,
+    count_crtcs: c_int,
+    crtcs: *mut u32,
+    count_connectors: c_int,
+    connectors: *mut u32,
+    count_encoders: c_int,
+    encoders: *mut u32,
+    min_width: c_int,
+    max_width: c_int,
+    min_height: c_int,
+    max_height: c_int,
+}
+
+#[repr(C)]
+struct DrmModeProperty {
+    _opaque: [u8; 0],
+}
+
+/// Must match `struct _drmModeConnector` in libdrm's `xf86drmMode.h` field for
+/// field (the field order is what the C ABI lays out; `count_modes` comes
+/// BEFORE `modes`, and `prop_values` is a plain pointer).
+#[repr(C)]
+struct DrmModeConnector {
+    connector_id: u32,
+    encoder_id: u32,
+    connector_type: u32,
+    connector_type_id: u32,
+    connection: u32,
+    mm_width: u32,
+    mm_height: u32,
+    subpixel: u32,
+    count_modes: c_int,
+    modes: *mut DrmModeModeInfo,
+    count_props: c_int,
+    props: *mut *mut DrmModeProperty,
+    prop_values: *mut u64,
+    count_encoders: c_int,
+    encoders: *mut u32,
+}
+
+#[repr(C)]
+struct DrmModeEncoder {
+    encoder_id: u32,
+    encoder_type: u32,
+    crtc_id: u32,
+    possible_crtcs: u32,
+    possible_clones: u32,
+}
+
+#[repr(C)]
+struct DrmEvent {
+    event_type: u32,
+    length: u32,
+}
+
+#[repr(C)]
+struct DrmEventVblank {
+    base: DrmEvent,
+    user_data: u64,
+    _time: [i32; 2],
+    _sequence: u32,
+    _crtc_id: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+union GbmBoHandle {
+    _ptr: *mut c_void,
+    u32_: u32,
+    _s32: i32,
+    _u64: u64,
+    _s64: i64,
+}
+
+type GetResources = unsafe extern "C" fn(c_int) -> *mut DrmModeRes;
+type FreeResources = unsafe extern "C" fn(*mut DrmModeRes);
+type GetConnector = unsafe extern "C" fn(c_int, u32) -> *mut DrmModeConnector;
+type FreeConnector = unsafe extern "C" fn(*mut DrmModeConnector);
+type GetEncoder = unsafe extern "C" fn(c_int, u32) -> *mut DrmModeEncoder;
+type FreeEncoder = unsafe extern "C" fn(*mut DrmModeEncoder);
+type SetCrtc = unsafe extern "C" fn(
+    c_int,
+    u32,
+    u32,
+    c_int,
+    c_int,
+    *mut u32,
+    c_int,
+    *mut DrmModeModeInfo,
+) -> c_int;
+type AddFb = unsafe extern "C" fn(c_int, u32, u32, u32, u32, u32, u32, *mut u32) -> c_int;
+type RmFb = unsafe extern "C" fn(c_int, u32) -> c_int;
+type PageFlip = unsafe extern "C" fn(c_int, u32, u32, c_uint, *mut c_void) -> c_int;
+
+type GbmCreateDevice = unsafe extern "C" fn(c_int) -> *mut c_void;
+type GbmDestroyDevice = unsafe extern "C" fn(*mut c_void);
+type GbmSurfaceCreate = unsafe extern "C" fn(*mut c_void, u32, u32, u32, u32) -> *mut c_void;
+type GbmSurfaceDestroy = unsafe extern "C" fn(*mut c_void);
+type GbmLockFrontBuffer = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
+type GbmReleaseBuffer = unsafe extern "C" fn(*mut c_void, *mut c_void);
+type GbmBoU32 = unsafe extern "C" fn(*mut c_void) -> u32;
+type GbmBoHandleFn = unsafe extern "C" fn(*mut c_void) -> GbmBoHandle;
+
+fn open_lib(names: &[&str]) -> Result<Library, GfxError> {
+    let mut last = String::new();
+    for name in names {
+        match unsafe { Library::new(name) } {
+            Ok(lib) => return Ok(lib),
+            Err(e) => last = format!("{name}: {e}"),
+        }
+    }
+    Err(GfxError::Context(last))
+}
+
+unsafe fn sym<T: Copy>(lib: &Library, name: &str) -> Result<T, GfxError> {
+    lib.get::<T>(name.as_bytes())
+        .map(|s| *s)
+        .map_err(|e| GfxError::Context(format!("{name}: {e}")))
+}
+
+/// Shared DRM + GBM library handles.  Loaded once per surface open.
+struct KmsLib {
+    get_resources: GetResources,
+    free_resources: FreeResources,
+    get_connector: GetConnector,
+    free_connector: FreeConnector,
+    get_encoder: GetEncoder,
+    free_encoder: FreeEncoder,
+    set_crtc: SetCrtc,
+    add_fb: AddFb,
+    rm_fb: RmFb,
+    page_flip: PageFlip,
+
+    create_device: GbmCreateDevice,
+    destroy_device: GbmDestroyDevice,
+    surface_create: GbmSurfaceCreate,
+    surface_destroy: GbmSurfaceDestroy,
+    lock_front_buffer: GbmLockFrontBuffer,
+    release_buffer: GbmReleaseBuffer,
+    bo_width: GbmBoU32,
+    bo_height: GbmBoU32,
+    bo_stride: GbmBoU32,
+    bo_handle: GbmBoHandleFn,
+
+    _drm: Library,
+    _gbm: Library,
+}
+
+impl KmsLib {
+    fn load() -> Result<Self, GfxError> {
+        let drm = open_lib(&["libdrm.so.2", "libdrm.so"])?;
+        let gbm = open_lib(&["libgbm.so.1", "libgbm.so"])?;
+        unsafe {
+            Ok(KmsLib {
+                get_resources: sym(&drm, "drmModeGetResources")?,
+                free_resources: sym(&drm, "drmModeFreeResources")?,
+                get_connector: sym(&drm, "drmModeGetConnector")?,
+                free_connector: sym(&drm, "drmModeFreeConnector")?,
+                get_encoder: sym(&drm, "drmModeGetEncoder")?,
+                free_encoder: sym(&drm, "drmModeFreeEncoder")?,
+                set_crtc: sym(&drm, "drmModeSetCrtc")?,
+                add_fb: sym(&drm, "drmModeAddFB")?,
+                rm_fb: sym(&drm, "drmModeRmFB")?,
+                page_flip: sym(&drm, "drmModePageFlip")?,
+                create_device: sym(&gbm, "gbm_create_device")?,
+                destroy_device: sym(&gbm, "gbm_device_destroy")?,
+                surface_create: sym(&gbm, "gbm_surface_create")?,
+                surface_destroy: sym(&gbm, "gbm_surface_destroy")?,
+                lock_front_buffer: sym(&gbm, "gbm_surface_lock_front_buffer")?,
+                release_buffer: sym(&gbm, "gbm_surface_release_buffer")?,
+                bo_width: sym(&gbm, "gbm_bo_get_width")?,
+                bo_height: sym(&gbm, "gbm_bo_get_height")?,
+                bo_stride: sym(&gbm, "gbm_bo_get_stride")?,
+                bo_handle: sym(&gbm, "gbm_bo_get_handle")?,
+                _drm: drm,
+                _gbm: gbm,
+            })
+        }
+    }
+}
+
+struct Output {
+    connector_id: u32,
+    crtc_id: u32,
+    mode: DrmModeModeInfo,
+}
+
+/// `slice::from_raw_parts` needs a non-null aligned pointer even for an empty
+/// slice; libdrm returns NULL for empty connector/CRTC tables.
+unsafe fn drm_slice<'a, T>(ptr: *const T, len: c_int) -> &'a [T] {
+    if len <= 0 || ptr.is_null() {
+        &[]
+    } else {
+        std::slice::from_raw_parts(ptr, len as usize)
+    }
+}
+
+fn connector_type_name(connector_type: u32) -> &'static str {
+    match connector_type {
+        1 => "VGA",
+        2 => "DVI-I",
+        3 => "DVI-D",
+        4 => "DVI-A",
+        5 => "Composite",
+        6 => "SVIDEO",
+        7 => "LVDS",
+        8 => "Component",
+        9 => "9PinDIN",
+        10 => "DisplayPort",
+        11 => "HDMI-A",
+        12 => "HDMI-B",
+        13 => "TV",
+        14 => "eDP",
+        15 => "Virtual",
+        16 => "DSI",
+        17 => "DPI",
+        18 => "Writeback",
+        19 => "SPI",
+        _ => "type?",
+    }
+}
+
+/// Pick a connected output with modes.  The handheld panel is preferred over
+/// HDMI (the kernel argument `video=HDMI-A-1:d` usually keeps HDMI off during
+/// handheld boot); when `hint` is given, a mode of that size is preferred.
+fn pick_output(
+    lib: &KmsLib,
+    fd: c_int,
+    target: KmsTarget,
+    hint: Option<(u32, u32)>,
+) -> Result<Output, GfxError> {
+    unsafe {
+        let res = (lib.get_resources)(fd);
+        if res.is_null() {
+            return Err(GfxError::Context(format!(
+                "drmModeGetResources: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        let mut best: Option<(i32, Output)> = None;
+        let mut diag: Vec<String> = Vec::new();
+        let ids = drm_slice((*res).connectors, (*res).count_connectors);
+        let crtcs = drm_slice((*res).crtcs, (*res).count_crtcs);
+        for &id in ids {
+            let conn = (lib.get_connector)(fd, id);
+            if conn.is_null() {
+                continue;
+            }
+            let ty = (*conn).connector_type;
+            let is_hdmi = ty == DRM_MODE_CONNECTOR_HDMIA;
+            let count_modes = (*conn).count_modes.max(0);
+            let encoders = drm_slice((*conn).encoders, (*conn).count_encoders);
+            diag.push(format!(
+                "{}-{}(type={ty},status={},modes={count_modes},encoder={},encoders=[{}])",
+                connector_type_name(ty),
+                (*conn).connector_type_id,
+                (*conn).connection,
+                (*conn).encoder_id,
+                encoders
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ));
+            if (*conn).connection == DRM_MODE_CONNECTED
+                && count_modes > 0
+                && ((target == KmsTarget::Hdmi) == is_hdmi)
+            {
+                let modes = drm_slice((*conn).modes, count_modes);
+                if modes.is_empty() {
+                    (lib.free_connector)(conn);
+                    continue;
+                }
+                let mode = select_mode(modes, hint, target);
+                let hdmi_penalty = 0;
+                let hint_penalty = match hint {
+                    Some((w, h)) if mode.hdisplay as u32 == w && mode.vdisplay as u32 == h => 0,
+                    Some(_) => 4,
+                    None => 0,
+                };
+                let score = hdmi_penalty + hint_penalty;
+                // Resolve an encoder and its CRTC before accepting the output.
+                let mut encoder_id = (*conn).encoder_id;
+                if encoder_id == 0 {
+                    encoder_id = encoders.first().copied().unwrap_or(0);
+                }
+                if encoder_id != 0 && best.as_ref().is_none_or(|(s, _)| score < *s) {
+                    let enc = (lib.get_encoder)(fd, encoder_id);
+                    if !enc.is_null() {
+                        let mask = (*enc).possible_crtcs;
+                        (lib.free_encoder)(enc);
+                        if let Some(idx) = lowest_bit(mask).filter(|i| *i < crtcs.len()) {
+                            best = Some((
+                                score,
+                                Output {
+                                    connector_id: id,
+                                    crtc_id: crtcs[idx],
+                                    mode,
+                                },
+                            ));
+                        }
+                    }
+                }
+            }
+            (lib.free_connector)(conn);
+        }
+        (lib.free_resources)(res);
+        best.map(|(_, o)| o).ok_or_else(|| {
+            GfxError::Context(format!(
+                "no connected DRM output with a usable CRTC and mode (target={}, hint={:?}, connectors: [{}])",
+                if target == KmsTarget::Hdmi { "hdmi" } else { "panel" },
+                hint,
+                diag.join(", ")
+            ))
+        })
+    }
+}
+
+fn select_mode(
+    modes: &[DrmModeModeInfo],
+    hint: Option<(u32, u32)>,
+    target: KmsTarget,
+) -> DrmModeModeInfo {
+    let find = |w: u32, h: u32| {
+        modes
+            .iter()
+            .find(|m| m.hdisplay as u32 == w && m.vdisplay as u32 == h)
+            .copied()
+    };
+    if let Some((w, h)) = hint {
+        if let Some(m) = find(w, h) {
+            return m;
+        }
+    }
+    if target == KmsTarget::Hdmi {
+        // Host mode renders at 1280x720; prefer that mode, then 1080p.
+        if let Some(m) = find(1280, 720).or_else(|| find(1920, 1080)) {
+            return m;
+        }
+    }
+    modes
+        .iter()
+        .find(|m| m.flags & DRM_MODE_TYPE_PREFERRED != 0)
+        .copied()
+        .unwrap_or(modes[0])
+}
+
+fn cmdline_panel() -> Option<(u32, u32)> {
+    std::fs::read_to_string(CMDLINE_PATH)
+        .ok()
+        .and_then(|text| panel_from_cmdline(&text))
+}
+
+/// Render nodes present under `/dev/dri` (`renderD128`, ...).  PaperPlane's
+/// mainline kernel only creates one once `panfrost.ko` is loaded.
+fn render_nodes() -> Vec<String> {
+    let Ok(dir) = std::fs::read_dir("/dev/dri") else {
+        return Vec::new();
+    };
+    let mut nodes: Vec<String> = dir
+        .filter_map(|e| e.ok())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.starts_with("renderD"))
+        .collect();
+    nodes.sort();
+    nodes
+}
+
+fn run_quiet(prog: &str, args: &[&str]) -> Option<std::process::ExitStatus> {
+    if !std::path::Path::new(prog).is_file() {
+        return None;
+    }
+    std::process::Command::new(prog)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .ok()
+}
+
+fn kernel_release() -> Option<String> {
+    std::fs::read_to_string("/proc/sys/kernel/osrelease")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// GPU modules currently loaded, for the boot log (`/proc/modules` column 1).
+fn loaded_gpu_modules() -> String {
+    let Ok(text) = std::fs::read_to_string("/proc/modules") else {
+        return String::new();
+    };
+    let mut names: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .filter(|name| {
+            *name == "panfrost"
+                || *name == "drm"
+                || name.starts_with("gpu-sched")
+                || name.starts_with("drm_shmem_helper")
+        })
+        .collect();
+    names.sort_unstable();
+    names.join(",")
+}
+
+/// Fallback when BusyBox's `modprobe` is missing or fails: read the running
+/// kernel's `modules.dep` and `insmod` panfrost's dependencies first, then
+/// panfrost itself.  Names are relative to `/lib/modules/<release>`.
+fn insmod_panfrost_from_dep_map() -> bool {
+    let Some(release) = kernel_release() else {
+        return false;
+    };
+    let root = format!("/lib/modules/{release}");
+    let Ok(text) = std::fs::read_to_string(format!("{root}/modules.dep")) else {
+        return false;
+    };
+    let map: Vec<(String, Vec<String>)> = text
+        .lines()
+        .filter_map(|line| {
+            let (path, deps) = line.split_once(':')?;
+            Some((
+                path.trim().to_string(),
+                deps.split_whitespace().map(str::to_string).collect(),
+            ))
+        })
+        .collect();
+    fn load(
+        rel: &str,
+        root: &str,
+        map: &[(String, Vec<String>)],
+        done: &mut Vec<String>,
+    ) -> bool {
+        if done.iter().any(|d| d == rel) {
+            return true;
+        }
+        let Some((_, deps)) = map.iter().find(|(p, _)| p == rel) else {
+            return false;
+        };
+        for dep in deps {
+            if !load(dep, root, map, done) {
+                return false;
+            }
+        }
+        let full = format!("{root}/{rel}");
+        let ok = run_quiet("/bin/busybox", &["insmod", &full])
+            .or_else(|| run_quiet("/bin/insmod", &[&full]))
+            .or_else(|| run_quiet("/sbin/insmod", &[&full]))
+            .is_some_and(|status| status.success());
+        if ok {
+            done.push(rel.to_string());
+        }
+        ok
+    }
+    let Some(panfrost) = map
+        .iter()
+        .find(|(path, _)| path.ends_with("panfrost.ko"))
+        .map(|(path, _)| path.clone())
+    else {
+        return false;
+    };
+    let mut done = Vec::new();
+    load(&panfrost, &root, &map, &mut done)
+}
+
+/// Load mainline's Panfrost GPU module when it is not loaded yet.
+///
+/// PaperPlane's mainline kernel builds `panfrost` as a module and nothing
+/// loads it at boot (`/etc/paperplane-modules` is empty; PaperPlane's own menu
+/// runs `/bin/busybox modprobe panfrost` itself before its first frame).
+/// EGL/GBM on the display-only `sun4i-drm` card uses Mesa's kmsro, which
+/// renders through the panfrost render node (`/dev/dri/renderD128`); without
+/// the module EGL initialization fails.
+fn ensure_panfrost_module() {
+    if !render_nodes().is_empty() {
+        return;
+    }
+    if !std::path::Path::new("/lib/modules").is_dir() {
+        return;
+    }
+    let via_modprobe = [
+        ("/bin/busybox", &["modprobe", "panfrost"][..]),
+        ("/sbin/modprobe", &["panfrost"][..]),
+        ("/bin/modprobe", &["panfrost"][..]),
+    ]
+    .iter()
+    .any(|(prog, args)| run_quiet(prog, args).is_some_and(|status| status.success()));
+    if !via_modprobe || render_nodes().is_empty() {
+        let _ = insmod_panfrost_from_dep_map();
+    }
+    for _ in 0..80 {
+        if !render_nodes().is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    eprintln!(
+        "slot: kms panfrost modprobe={via_modprobe} loaded=[{}] render=[{}]",
+        loaded_gpu_modules(),
+        render_nodes().join(",")
+    );
+}
+
+/// One-line state of `/dev/dri` (cards with their drivers, render nodes),
+/// appended to display errors so the log answers whether Panfrost, its render
+/// node and which KMS card existed when the display failed to open.
+fn dri_snapshot() -> String {
+    let cards: Vec<String> = std::fs::read_dir("/dev/dri")
+        .map(|dir| {
+            dir.filter_map(|e| e.ok())
+                .filter_map(|e| e.file_name().into_string().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut cards = cards;
+    cards.sort();
+    if cards.is_empty() {
+        return "/dev/dri empty".to_string();
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for name in cards {
+        if let Some(num) = name.strip_prefix("card") {
+            if num.chars().all(|c| c.is_ascii_digit()) {
+                let driver = card_driver_name(&name).unwrap_or_else(|| "?".into());
+                parts.push(format!("{name}:{driver}"));
+                continue;
+            }
+        }
+        parts.push(name);
+    }
+    format!("/dev/dri [{}] loaded=[{}]", parts.join(" "), loaded_gpu_modules())
+}
+
+fn with_dri(err: GfxError) -> GfxError {
+    GfxError::Context(format!("{err}; {}", dri_snapshot()))
+}
+
+/// DRM driver name from `/sys/class/drm/cardN/device/uevent`
+/// (`DRIVER=sun4i-drm` on the H700 display, `panfrost` on the GPU card).
+fn card_driver_name(card: &str) -> Option<String> {
+    let text = std::fs::read_to_string(format!("/sys/class/drm/{card}/device/uevent")).ok()?;
+    text.lines()
+        .find_map(|line| line.strip_prefix("DRIVER=").map(|v| v.trim().to_string()))
+}
+
+/// Open the KMS display card.  H700 mainline has two DRM devices once
+/// Panfrost is loaded: card0 is `sun4i-drm` (KMS) and card1 is `panfrost`
+/// (render only).  Pick the display card by driver name, never assuming the
+/// number; fall back to any non-panfrost card, then `/dev/dri/card0`.
+fn open_display_card() -> Result<(std::fs::File, String), GfxError> {
+    let mut fallback: Option<(std::fs::File, String)> = None;
+    for i in 0..8 {
+        let path = format!("/dev/dri/card{i}");
+        let Ok(file) = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+        else {
+            continue;
+        };
+        let driver = card_driver_name(&format!("card{i}")).unwrap_or_default();
+        if driver == "sun4i-drm" {
+            return Ok((file, path));
+        }
+        if driver != "panfrost" && fallback.is_none() {
+            fallback = Some((file, path));
+        }
+    }
+    if let Some(found) = fallback {
+        return Ok(found);
+    }
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(CARD_PATH)
+        .map(|f| (f, CARD_PATH.to_string()))
+        .map_err(|e| GfxError::Context(format!("{CARD_PATH}: {e}")))
+}
+
+fn drm_panel_size() -> Option<(u32, u32)> {
+    let lib = KmsLib::load().ok()?;
+    let (fd, _) = open_display_card().ok()?;
+    let out = pick_output(&lib, fd.as_raw_fd(), KmsTarget::Panel, cmdline_panel()).ok()?;
+    Some((out.mode.hdisplay as u32, out.mode.vdisplay as u32))
+}
+
+/// Probe the HDMI output's host mode (1280x720 preferred, then 1920x1080).
+pub fn probe_hdmi_size() -> Option<(u32, u32)> {
+    ensure_panfrost_module();
+    let lib = KmsLib::load().ok()?;
+    let (fd, _) = open_display_card().ok()?;
+    let out = pick_output(&lib, fd.as_raw_fd(), KmsTarget::Hdmi, Some((1280, 720))).ok()?;
+    Some((out.mode.hdisplay as u32, out.mode.vdisplay as u32))
+}
+
+/// Read-only panel probe: `pp_screen` on the kernel command line, then the
+/// connected DRM output's mode, then the 720×480 fallback.
+pub fn probe_panel_size() -> (u32, u32) {
+    cmdline_panel()
+        .or_else(drm_panel_size)
+        .unwrap_or(FALLBACK_PANEL)
+}
+
+/// Ask the virtual console to stop (or resume) drawing over the DRM output.
+fn console_graphics(on: bool) {
+    let Ok(tty) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty1")
+    else {
+        return;
+    };
+    let mode = if on { KD_GRAPHICS } else { KD_TEXT };
+    let rc = unsafe { ioctl(tty.as_raw_fd(), KDSETMODE, mode) };
+    if rc != 0 {
+        eprintln!(
+            "slot: KDSETMODE {} failed: {}",
+            if on { "graphics" } else { "text" },
+            std::io::Error::last_os_error()
+        );
+    }
+}
+
+pub struct KmsSurface {
+    kms: KmsLib,
+    drm_fd: std::fs::File,
+    gbm_device: *mut c_void,
+    gbm_surface: *mut c_void,
+    egl: Egl,
+    gles: Library,
+    display: Ptr,
+    surface: Ptr,
+    context: Ptr,
+    size: (u32, u32),
+    output: Output,
+    current_fb: Option<u32>,
+    current_bo: *mut c_void,
+    presented: bool,
+    flip_timeout_logged: bool,
+}
+
+impl KmsSurface {
+    pub fn probe_panel_size() -> (u32, u32) {
+        probe_panel_size()
+    }
+
+    pub fn new() -> Result<Self, GfxError> {
+        KmsSurface::new_with_libs(EglLibs::load()?)
+    }
+
+    pub fn new_with_libs(libs: EglLibs) -> Result<Self, GfxError> {
+        let hint = probe_panel_size();
+        eprintln!("slot: kms hint {}x{}", hint.0, hint.1);
+        KmsSurface::open(KmsTarget::Panel, hint, libs)
+    }
+
+    /// Open a surface on a specific connector (`Panel` or `Hdmi`), used by TV
+    /// host mode on PaperPlane where DRM/KMS replaces the vendor disp ioctls.
+    pub fn new_on(target: KmsTarget, hint: (u32, u32), libs: EglLibs) -> Result<Self, GfxError> {
+        eprintln!(
+            "slot: kms target {} hint {}x{}",
+            if target == KmsTarget::Hdmi { "hdmi" } else { "panel" },
+            hint.0,
+            hint.1
+        );
+        KmsSurface::open(target, hint, libs)
+    }
+
+    fn open(target: KmsTarget, hint: (u32, u32), libs: EglLibs) -> Result<Self, GfxError> {
+        // mainline: Panfrost is a module nobody loads at boot; kmsro needs it.
+        ensure_panfrost_module();
+        let EglLibs { egl, gles } = libs;
+        let kms = KmsLib::load()?;
+        let (drm_fd, card) = open_display_card().map_err(with_dri)?;
+        eprintln!("slot: kms card {card} ({})", dri_snapshot());
+        let output = pick_output(&kms, drm_fd.as_raw_fd(), target, Some(hint)).map_err(with_dri)?;
+        let (w, h) = (output.mode.hdisplay as u32, output.mode.vdisplay as u32);
+        eprintln!(
+            "slot: kms output connector={} crtc={} mode {}x{}@{}",
+            output.connector_id, output.crtc_id, w, h, output.mode.vrefresh
+        );
+
+        let gbm_device = unsafe { (kms.create_device)(drm_fd.as_raw_fd()) };
+        if gbm_device.is_null() {
+            return Err(with_dri(GfxError::Context(
+                "gbm_create_device failed".into(),
+            )));
+        }
+        eprintln!("slot: kms gbm device ok");
+        let gbm_surface = unsafe {
+            (kms.surface_create)(
+                gbm_device,
+                w,
+                h,
+                DRM_FORMAT_XRGB8888,
+                GBM_BO_USE_SCANOUT | GBM_BO_USE_RENDERING,
+            )
+        };
+        if gbm_surface.is_null() {
+            unsafe { (kms.destroy_device)(gbm_device) };
+            return Err(with_dri(GfxError::Context(
+                "gbm_surface_create failed".into(),
+            )));
+        }
+        eprintln!("slot: kms gbm surface {w}x{h} ok");
+
+        let cleanup = |gbm_surface: *mut c_void, gbm_device: *mut c_void| unsafe {
+            (kms.surface_destroy)(gbm_surface);
+            (kms.destroy_device)(gbm_device);
+        };
+
+        unsafe {
+            let display = egl.platform_display(EGL_PLATFORM_GBM_KHR, gbm_device);
+            if display.is_null() {
+                cleanup(gbm_surface, gbm_device);
+                return Err(with_dri(GfxError::Context(
+                    "eglGetPlatformDisplay(EGL_PLATFORM_GBM_KHR) failed: no GBM EGL platform"
+                        .into(),
+                )));
+            }
+            if (egl.initialize)(display, std::ptr::null_mut(), std::ptr::null_mut()) == 0 {
+                let err = egl.fail("eglInitialize");
+                cleanup(gbm_surface, gbm_device);
+                return Err(with_dri(err));
+            }
+            crate::boot_mark::mark("egl initialize");
+            eprintln!("slot: kms egl initialized");
+            // From here the EGL display owns the GBM device: on failure end
+            // the display before destroying the GBM objects it still uses.
+            let init = (|| -> Result<(Ptr, Ptr, Ptr, (u32, u32)), GfxError> {
+                if (egl.bind_api)(EGL_OPENGL_ES_API) == 0 {
+                    return Err(egl.fail("eglBindAPI"));
+                }
+                let config = choose_window_config(&egl, display)?;
+                let surface =
+                    (egl.create_window_surface)(display, config, gbm_surface, std::ptr::null());
+                if surface.is_null() {
+                    return Err(egl.fail("eglCreateWindowSurface"));
+                }
+                crate::boot_mark::mark("egl window surface");
+                let context_attrs = [EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE];
+                let context = (egl.create_context)(
+                    display,
+                    config,
+                    std::ptr::null_mut(),
+                    context_attrs.as_ptr(),
+                );
+                if context.is_null() {
+                    return Err(egl.fail("eglCreateContext"));
+                }
+                if (egl.make_current)(display, surface, surface, context) == 0 {
+                    return Err(egl.fail("eglMakeCurrent"));
+                }
+                // Pacing comes from waiting for the page-flip completion in
+                // `swap`; a blocking eglSwapBuffers would wait a second time.
+                (egl.swap_interval)(display, 0);
+                crate::boot_mark::mark("egl make current");
+                let size = query_size(&egl, display, surface).unwrap_or((w, h));
+                eprintln!("slot: kms egl context ready");
+                Ok((surface, context, display, size))
+            })();
+            let (surface, context, _display, size) = match init {
+                Ok(v) => v,
+                Err(e) => {
+                    (egl.terminate)(display);
+                    cleanup(gbm_surface, gbm_device);
+                    return Err(with_dri(e));
+                }
+            };
+            // Only now stop fbcon from painting over the KMS output: when the
+            // setup above fails the console must stay usable for PaperPlane's
+            // text failure screen (KD_GRAPHICS would hide it).
+            console_graphics(true);
+            Ok(KmsSurface {
+                kms,
+                drm_fd,
+                gbm_device,
+                gbm_surface,
+                egl,
+                gles,
+                display,
+                surface,
+                context,
+                size,
+                output,
+                current_fb: None,
+                current_bo: std::ptr::null_mut(),
+                presented: false,
+                flip_timeout_logged: false,
+            })
+        }
+    }
+
+    /// Present one GBM front buffer through DRM.  Returns after the page flip
+    /// completed (or, on the very first frame, after `drmModeSetCrtc`).
+    unsafe fn present_current(&mut self) -> Result<(), GfxError> {
+        let fd = self.drm_fd.as_raw_fd();
+        let bo = (self.kms.lock_front_buffer)(self.gbm_surface);
+        if bo.is_null() {
+            return Err(GfxError::Context(
+                "gbm_surface_lock_front_buffer returned null".into(),
+            ));
+        }
+        let w = (self.kms.bo_width)(bo);
+        let h = (self.kms.bo_height)(bo);
+        let stride = (self.kms.bo_stride)(bo);
+        let handle = (self.kms.bo_handle)(bo).u32_;
+        let mut fb: u32 = 0;
+        let rc = (self.kms.add_fb)(fd, w, h, 24, 32, stride, handle, &mut fb);
+        if rc != 0 {
+            let err = std::io::Error::last_os_error();
+            (self.kms.release_buffer)(self.gbm_surface, bo);
+            return Err(GfxError::Context(format!("drmModeAddFB: {err}")));
+        }
+
+        if !self.presented {
+            let mut connector = self.output.connector_id;
+            let mut mode = self.output.mode;
+            let rc = (self.kms.set_crtc)(
+                fd,
+                self.output.crtc_id,
+                fb,
+                0,
+                0,
+                &mut connector,
+                1,
+                &mut mode,
+            );
+            if rc != 0 {
+                let err = std::io::Error::last_os_error();
+                (self.kms.rm_fb)(fd, fb);
+                (self.kms.release_buffer)(self.gbm_surface, bo);
+                return Err(GfxError::Context(format!("drmModeSetCrtc: {err}")));
+            }
+            self.presented = true;
+        } else {
+            let cookie = fb as usize as *mut c_void;
+            let rc = (self.kms.page_flip)(
+                fd,
+                self.output.crtc_id,
+                fb,
+                DRM_MODE_PAGE_FLIP_EVENT,
+                cookie,
+            );
+            if rc != 0 {
+                // Some drivers refuse page flips on a just-programmed CRTC;
+                // fall back to an immediate modeset instead of dropping frames.
+                let mut connector = self.output.connector_id;
+                let mut mode = self.output.mode;
+                let rc = (self.kms.set_crtc)(
+                    fd,
+                    self.output.crtc_id,
+                    fb,
+                    0,
+                    0,
+                    &mut connector,
+                    1,
+                    &mut mode,
+                );
+                if rc != 0 {
+                    let err = std::io::Error::last_os_error();
+                    (self.kms.rm_fb)(fd, fb);
+                    (self.kms.release_buffer)(self.gbm_surface, bo);
+                    return Err(GfxError::Context(format!("drmModePageFlip/SetCrtc: {err}")));
+                }
+            } else {
+                self.wait_flip(fb as u64);
+            }
+        }
+
+        if let Some(old) = self.current_fb.replace(fb) {
+            (self.kms.rm_fb)(fd, old);
+        }
+        if !self.current_bo.is_null() {
+            (self.kms.release_buffer)(self.gbm_surface, self.current_bo);
+        }
+        self.current_bo = bo;
+        Ok(())
+    }
+
+    /// Wait for the flip-complete event of the page flip we just queued.
+    unsafe fn wait_flip(&mut self, cookie: u64) {
+        let fd = self.drm_fd.as_raw_fd();
+        let deadline = Instant::now() + Duration::from_millis(500);
+        let mut buf = [0u8; 1024];
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                if !self.flip_timeout_logged {
+                    self.flip_timeout_logged = true;
+                    eprintln!(
+                        "slot: kms page flip event timed out; continuing without vblank wait"
+                    );
+                }
+                return;
+            }
+            let mut pfd = PollFd {
+                fd,
+                events: POLLIN,
+                revents: 0,
+            };
+            let rc = poll(&mut pfd, 1, left.as_millis().min(50) as c_int + 1);
+            if rc < 0 {
+                if std::io::Error::last_os_error().raw_os_error() == Some(4) {
+                    continue;
+                }
+                return;
+            }
+            if rc == 0 || pfd.revents & POLLIN == 0 {
+                continue;
+            }
+            let n = read_fd(fd, &mut buf);
+            if n < 8 {
+                continue;
+            }
+            let mut off = 0usize;
+            while off + 8 <= n {
+                let event = (buf.as_ptr().add(off) as *const DrmEvent).read_unaligned();
+                let len = event.length as usize;
+                if len < 8 || off + len > n {
+                    break;
+                }
+                if event.event_type == DRM_EVENT_FLIP_COMPLETE
+                    && len >= std::mem::size_of::<DrmEventVblank>()
+                {
+                    let vblank = (buf.as_ptr().add(off) as *const DrmEventVblank).read_unaligned();
+                    if vblank.user_data == cookie {
+                        return;
+                    }
+                }
+                off += len;
+            }
+        }
+    }
+}
+
+unsafe fn read_fd(fd: c_int, buf: &mut [u8]) -> usize {
+    extern "C" {
+        fn read(fd: c_int, buf: *mut c_void, count: usize) -> isize;
+    }
+    let n = read(fd, buf.as_mut_ptr() as *mut c_void, buf.len());
+    if n > 0 {
+        n as usize
+    } else {
+        0
+    }
+}
+
+impl Surface for KmsSurface {
+    fn make_current(&mut self) -> Result<(), GfxError> {
+        let ok = unsafe {
+            (self.egl.make_current)(self.display, self.surface, self.surface, self.context)
+        };
+        match ok {
+            0 => Err(self.egl.fail("eglMakeCurrent")),
+            _ => Ok(()),
+        }
+    }
+
+    fn window_size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    fn swap(&mut self) -> Result<(), GfxError> {
+        if unsafe { (self.egl.swap_buffers)(self.display, self.surface) } == 0 {
+            return Err(self.egl.fail("eglSwapBuffers"));
+        }
+        unsafe { self.present_current() }
+    }
+
+    fn proc_address(&self, name: &str) -> *const c_void {
+        let Ok(c) = CString::new(name) else {
+            return std::ptr::null();
+        };
+        let exported = unsafe { self.gles.get::<unsafe extern "C" fn()>(name.as_bytes()) };
+        match exported {
+            Ok(f) => *f as *const c_void,
+            Err(_) => unsafe { (self.egl.get_proc_address)(c.as_ptr()) },
+        }
+    }
+}
+
+impl Drop for KmsSurface {
+    fn drop(&mut self) {
+        unsafe {
+            (self.egl.make_current)(
+                self.display,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            );
+            if let Some(fb) = self.current_fb.take() {
+                (self.kms.rm_fb)(self.drm_fd.as_raw_fd(), fb);
+            }
+            if !self.current_bo.is_null() {
+                (self.kms.release_buffer)(self.gbm_surface, self.current_bo);
+                self.current_bo = std::ptr::null_mut();
+            }
+            (self.kms.surface_destroy)(self.gbm_surface);
+            if !self.gbm_device.is_null() {
+                (self.kms.destroy_device)(self.gbm_device);
+            }
+            (self.egl.terminate)(self.display);
+            console_graphics(false);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::mem::{offset_of, size_of};
+
+    /// The C ABI layouts from libdrm's `xf86drmMode.h`.  A field-order slip
+    /// here makes `count_modes` read a pointer (the first H700 boot failed
+    /// with "no connected DRM output" because of exactly that).
+    #[test]
+    fn drm_ffi_structs_match_the_libdrm_c_layout() {
+        assert_eq!(offset_of!(DrmModeConnector, connector_id), 0);
+        assert_eq!(offset_of!(DrmModeConnector, encoder_id), 4);
+        assert_eq!(offset_of!(DrmModeConnector, connector_type), 8);
+        assert_eq!(offset_of!(DrmModeConnector, connector_type_id), 12);
+        assert_eq!(offset_of!(DrmModeConnector, connection), 16);
+        assert_eq!(offset_of!(DrmModeConnector, mm_width), 20);
+        assert_eq!(offset_of!(DrmModeConnector, mm_height), 24);
+        assert_eq!(offset_of!(DrmModeConnector, subpixel), 28);
+        assert_eq!(offset_of!(DrmModeConnector, count_modes), 32);
+        assert_eq!(offset_of!(DrmModeConnector, modes), 40);
+        assert_eq!(offset_of!(DrmModeConnector, count_props), 48);
+        assert_eq!(offset_of!(DrmModeConnector, props), 56);
+        assert_eq!(offset_of!(DrmModeConnector, prop_values), 64);
+        assert_eq!(offset_of!(DrmModeConnector, count_encoders), 72);
+        assert_eq!(offset_of!(DrmModeConnector, encoders), 80);
+
+        assert_eq!(offset_of!(DrmModeRes, count_fbs), 0);
+        assert_eq!(offset_of!(DrmModeRes, fbs), 8);
+        assert_eq!(offset_of!(DrmModeRes, count_crtcs), 16);
+        assert_eq!(offset_of!(DrmModeRes, crtcs), 24);
+        assert_eq!(offset_of!(DrmModeRes, count_connectors), 32);
+        assert_eq!(offset_of!(DrmModeRes, connectors), 40);
+        assert_eq!(offset_of!(DrmModeRes, count_encoders), 48);
+        assert_eq!(offset_of!(DrmModeRes, encoders), 56);
+        assert_eq!(offset_of!(DrmModeRes, min_width), 64);
+        assert_eq!(offset_of!(DrmModeRes, max_height), 76);
+
+        assert_eq!(offset_of!(DrmModeEncoder, encoder_id), 0);
+        assert_eq!(offset_of!(DrmModeEncoder, possible_crtcs), 12);
+        assert_eq!(offset_of!(DrmModeEncoder, possible_clones), 16);
+
+        assert_eq!(offset_of!(DrmModeModeInfo, clock), 0);
+        assert_eq!(offset_of!(DrmModeModeInfo, hdisplay), 4);
+        assert_eq!(offset_of!(DrmModeModeInfo, vscan), 22);
+        assert_eq!(offset_of!(DrmModeModeInfo, vrefresh), 24);
+        assert_eq!(offset_of!(DrmModeModeInfo, flags), 28);
+        assert_eq!(offset_of!(DrmModeModeInfo, kind), 32);
+        assert_eq!(offset_of!(DrmModeModeInfo, name), 36);
+
+        #[cfg(target_pointer_width = "64")]
+        {
+            assert_eq!(size_of::<DrmModeConnector>(), 88);
+            assert_eq!(size_of::<DrmModeRes>(), 80);
+        }
+        assert_eq!(size_of::<DrmModeEncoder>(), 20);
+        assert_eq!(size_of::<DrmModeModeInfo>(), 68);
+    }
+
+    #[test]
+    fn drm_slice_treats_null_or_empty_as_empty() {
+        let empty: &[u32] = unsafe { drm_slice(std::ptr::null(), 0) };
+        assert!(empty.is_empty());
+        let empty: &[u32] = unsafe { drm_slice(std::ptr::null(), -1) };
+        assert!(empty.is_empty());
+        let values = [7u32, 9, 11];
+        let slice: &[u32] = unsafe { drm_slice(values.as_ptr(), 3) };
+        assert_eq!(slice, &values);
+        assert_eq!(connector_type_name(16), "DSI");
+        assert_eq!(connector_type_name(11), "HDMI-A");
+    }
+}

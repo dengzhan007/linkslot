@@ -16,11 +16,9 @@
 //!   or desktop host), the controller is a no-op; on disable or shutdown it
 //!   restores all three LEDs to `auto`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::AtomicU32;
-#[cfg(unix)]
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 #[cfg(unix)]
@@ -773,6 +771,271 @@ pub fn baseos_led_available() -> bool {
     }
 }
 
+const LEDS_CLASS: &str = "/sys/class/leds";
+
+/// Sysfs LED nodes for the H700's three LED functions.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SysfsLeds {
+    pub work: Option<PathBuf>,
+    pub lowpwr: Option<PathBuf>,
+    pub chg: Option<PathBuf>,
+}
+
+/// Discover LED class devices by name: `work`/green, `lowpwr`/red and
+/// `chg`/charge/orange.  PaperPlane's mainline kernel exposes LEDs through the
+/// LED class; BaseOS's `baseos-led` tool does not exist there.
+pub fn discover_sysfs_leds(dir: &Path) -> SysfsLeds {
+    let mut out = SysfsLeds::default();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    let mut found: Vec<(String, PathBuf)> = entries
+        .flatten()
+        .filter(|e| e.path().join("brightness").is_file())
+        .map(|e| {
+            (
+                e.file_name().to_string_lossy().to_ascii_lowercase(),
+                e.path(),
+            )
+        })
+        .collect();
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    for (name, path) in found {
+        let slot = if name.contains("work") || name.contains("green") {
+            &mut out.work
+        } else if name.contains("lowpwr") || name.contains("red") {
+            &mut out.lowpwr
+        } else if name.contains("chg") || name.contains("charge") || name.contains("orange") {
+            &mut out.chg
+        } else {
+            continue;
+        };
+        if slot.is_none() {
+            *slot = Some(path);
+        }
+    }
+    out
+}
+
+impl SysfsLeds {
+    fn any(&self) -> bool {
+        self.work.is_some() || self.lowpwr.is_some() || self.chg.is_some()
+    }
+
+    fn node(&self, target: &str) -> Option<&Path> {
+        match target {
+            "work" => self.work.as_deref(),
+            "lowpwr" => self.lowpwr.as_deref(),
+            "chg" => self.chg.as_deref(),
+            _ => None,
+        }
+    }
+
+    fn max_brightness(node: &Path) -> u32 {
+        std::fs::read_to_string(node.join("max_brightness"))
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .filter(|v| *v > 0)
+            .unwrap_or(255)
+    }
+
+    /// Write one LED's steady state.  sysfs LEDs have no breathe/blink
+    /// primitive we drive from here, so Blink/Breathe stay steady on; the
+    /// BaseOS `baseos-led` backend keeps full pattern support.  `Auto` is
+    /// the hardware default: the green work LED on, the red/charge LEDs left
+    /// to the kernel's own trigger.
+    pub fn set(&self, target: &str, led: AppliedLed) -> bool {
+        let Some(node) = self.node(target) else {
+            return false;
+        };
+        let on = match led.action {
+            LedAction::Keep => return false,
+            LedAction::Off => false,
+            LedAction::On | LedAction::BlinkSlow | LedAction::BlinkFast | LedAction::Breathe => {
+                true
+            }
+            LedAction::Auto => target == "work",
+        };
+        let value = if on {
+            Self::max_brightness(node)
+        } else {
+            0
+        };
+        std::fs::write(node.join("brightness"), format!("{value}\n")).is_ok()
+    }
+}
+
+pub fn sysfs_leds_available() -> bool {
+    discover_sysfs_leds(Path::new(LEDS_CLASS)).any()
+}
+
+/// Any LED output backend: BaseOS's `baseos-led`, else sysfs LEDs.
+pub fn led_available() -> bool {
+    baseos_led_available() || sysfs_leds_available()
+}
+
+/// Brightness (0..=max) of a sysfs LED for a steady / blink / breathe action
+/// at `elapsed_ms` since the action started.  sysfs LEDs only take a
+/// brightness value, so the pattern is a software PWM done by [`SysfsPwm`].
+pub fn sysfs_pattern_brightness(led: AppliedLed, target: &str, elapsed_ms: u64, max: u32) -> u32 {
+    if max == 0 {
+        return 0;
+    }
+    let pattern_period = |default_ms: u32| -> u64 {
+        led.period_ms
+            .unwrap_or(default_ms)
+            .clamp(100, 10_000)
+            .min(10_000) as u64
+    };
+    match led.action {
+        LedAction::Keep | LedAction::Off => 0,
+        LedAction::On => max,
+        LedAction::Auto => {
+            if target == "work" {
+                max
+            } else {
+                0
+            }
+        }
+        LedAction::BlinkSlow => {
+            let period = pattern_period(1000);
+            if elapsed_ms % period < period / 2 {
+                max
+            } else {
+                0
+            }
+        }
+        LedAction::BlinkFast => {
+            let period = pattern_period(250);
+            if elapsed_ms % period < period / 2 {
+                max
+            } else {
+                0
+            }
+        }
+        LedAction::Breathe => {
+            let period = pattern_period(2000);
+            let t = (elapsed_ms % period) as f32 / period as f32;
+            let tri = if t < 0.5 { t * 2.0 } else { 2.0 - t * 2.0 };
+            ((tri * max as f32).round() as u32).min(max)
+        }
+    }
+}
+
+/// 100 Hz BGM rhythm envelope mapped to a brightness value with the same
+/// gamma curve as the BaseOS GPIO PWM (`gamma_duty_us`).
+pub fn sysfs_bgm_brightness(level: f32, max: u32) -> u32 {
+    let duty = gamma_duty_us(level) as f32 / 10_000.0;
+    ((duty * max as f32).round() as u32).min(max)
+}
+
+const SYSFS_TARGETS: [&str; 3] = ["work", "lowpwr", "chg"];
+
+/// Software pattern engine for sysfs LEDs: 10 ms tick driving steady, blink
+/// and breathe actions and, while BGM rhythm is active, the green/red work
+/// LEDs from the decoded audio envelope (PaperPlane's mainline kernel exposes
+/// the LEDs only through `/sys/class/leds`, and `baseos-led` does not exist).
+struct SysfsPwm {
+    leds: SysfsLeds,
+    active: [Option<(AppliedLed, Instant)>; 3],
+    last: [Option<u32>; 3],
+    bgm_mode: BgmRhythmLedMode,
+    bgm_source: Option<Arc<AtomicU32>>,
+}
+
+impl SysfsPwm {
+    fn new() -> Self {
+        SysfsPwm {
+            leds: discover_sysfs_leds(Path::new(LEDS_CLASS)),
+            active: [None, None, None],
+            last: [None, None, None],
+            bgm_mode: BgmRhythmLedMode::Off,
+            bgm_source: None,
+        }
+    }
+
+    fn index(target: &str) -> Option<usize> {
+        SYSFS_TARGETS.iter().position(|name| *name == target)
+    }
+
+    fn set(&mut self, target: &str, led: AppliedLed) {
+        if led.action == LedAction::Keep {
+            return;
+        }
+        if let Some(idx) = Self::index(target) {
+            self.active[idx] = Some((led, Instant::now()));
+            self.tick();
+        }
+    }
+
+    fn set_bgm_mode(&mut self, mode: BgmRhythmLedMode) {
+        self.bgm_mode = mode;
+    }
+
+    fn set_bgm_source(&mut self, src: Arc<AtomicU32>) {
+        self.bgm_source = Some(src);
+    }
+
+    fn tick(&mut self) {
+        for idx in 0..3 {
+            let target = SYSFS_TARGETS[idx];
+            let Some(node) = self.leds.node(target) else {
+                continue;
+            };
+            let max = SysfsLeds::max_brightness(node);
+            let mut value = None;
+            if self.bgm_mode != BgmRhythmLedMode::Off && idx < 2 {
+                if let Some(src) = &self.bgm_source {
+                    let (env, alt_mix) =
+                        crate::audio::unpack_rhythm_sample(src.load(Ordering::Relaxed))
+                            .unwrap_or((0.0, 0.0));
+                    let level = match self.bgm_mode {
+                        BgmRhythmLedMode::Green => {
+                            if idx == 0 {
+                                env
+                            } else {
+                                0.0
+                            }
+                        }
+                        BgmRhythmLedMode::Red => {
+                            if idx == 1 {
+                                env
+                            } else {
+                                0.0
+                            }
+                        }
+                        BgmRhythmLedMode::Alternate => {
+                            if idx == 0 {
+                                env * (1.0 - alt_mix)
+                            } else {
+                                env * alt_mix
+                            }
+                        }
+                        BgmRhythmLedMode::Off => 0.0,
+                    };
+                    value = Some(sysfs_bgm_brightness(level, max));
+                }
+            }
+            if value.is_none() {
+                if let Some((led, since)) = self.active[idx] {
+                    value = Some(sysfs_pattern_brightness(
+                        led,
+                        target,
+                        since.elapsed().as_millis() as u64,
+                        max,
+                    ));
+                }
+            }
+            if let Some(v) = value {
+                if self.last[idx] != Some(v) {
+                    let _ = std::fs::write(node.join("brightness"), format!("{v}\n"));
+                    self.last[idx] = Some(v);
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppliedLed {
     pub action: LedAction,
@@ -856,7 +1119,7 @@ pub struct LedRuntimeSnapshot {
 impl Default for LedRuntimeSnapshot {
     fn default() -> Self {
         Self {
-            available: baseos_led_available(),
+            available: led_available(),
             active_profile_id: "daily".to_string(),
             battery_percent: None,
             charging: false,
@@ -947,7 +1210,6 @@ fn parse_baseos_led_status_pin(stdout: &str) -> Option<GpioPin> {
     })
 }
 
-#[cfg(unix)]
 fn gamma_duty_us(level: f32) -> u64 {
     let clamped = level.clamp(0.0, 1.0);
     if clamped <= 0.008 {
@@ -1345,19 +1607,42 @@ pub struct LedController {
 
 impl LedController {
     pub fn new(root: Option<&Path>) -> Self {
-        let available = baseos_led_available();
+        let available = led_available();
         let config = root.map(read_config).unwrap_or_default();
         let tx = if available {
             let (tx, rx) = mpsc::channel::<WorkerMsg>();
             let _ = std::thread::Builder::new()
                 .name("slot-led".into())
                 .spawn(move || {
+                    let baseos = baseos_led_available();
                     let mut bgm_pwm = BgmPwmEngine::new();
-                    while let Ok(msg) = rx.recv() {
-                        match msg {
-                            WorkerMsg::Set { target, led } => run_baseos_led_cmd(target, led),
-                            WorkerMsg::BgmPwmSet(mode) => bgm_pwm.set_mode(mode),
-                            WorkerMsg::BgmPwmSetSource(src) => bgm_pwm.set_source(src),
+                    let mut sysfs_pwm = if baseos { None } else { Some(SysfsPwm::new()) };
+                    loop {
+                        match rx.recv_timeout(Duration::from_millis(10)) {
+                            Ok(WorkerMsg::Set { target, led }) => {
+                                if baseos {
+                                    run_baseos_led_cmd(target, led);
+                                } else if let Some(pwm) = sysfs_pwm.as_mut() {
+                                    pwm.set(target, led);
+                                }
+                            }
+                            Ok(WorkerMsg::BgmPwmSet(mode)) => {
+                                bgm_pwm.set_mode(mode);
+                                if let Some(pwm) = sysfs_pwm.as_mut() {
+                                    pwm.set_bgm_mode(mode);
+                                }
+                            }
+                            Ok(WorkerMsg::BgmPwmSetSource(src)) => {
+                                bgm_pwm.set_source(src.clone());
+                                if let Some(pwm) = sysfs_pwm.as_mut() {
+                                    pwm.set_bgm_source(src);
+                                }
+                            }
+                            Err(mpsc::RecvTimeoutError::Timeout) => {}
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        }
+                        if let Some(pwm) = sysfs_pwm.as_mut() {
+                            pwm.tick();
                         }
                     }
                     bgm_pwm.stop_sync();
@@ -2025,4 +2310,127 @@ mod tests {
         assert_eq!(lowpwr.cfg_offset, 0x124);
         assert_eq!(lowpwr.shift, 12);
     }
+
+    #[test]
+    fn sysfs_leds_are_discovered_and_driven_without_baseos_tool() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["work-green", "lowpwr-red", "chg-orange", "unrelated"] {
+            let node = dir.path().join(name);
+            std::fs::create_dir_all(&node).unwrap();
+            std::fs::write(node.join("brightness"), "0\n").unwrap();
+            std::fs::write(node.join("max_brightness"), "255\n").unwrap();
+        }
+        let leds = discover_sysfs_leds(dir.path());
+        assert_eq!(
+            leds.work.as_deref(),
+            Some(dir.path().join("work-green").as_path())
+        );
+        assert_eq!(
+            leds.lowpwr.as_deref(),
+            Some(dir.path().join("lowpwr-red").as_path())
+        );
+        assert_eq!(
+            leds.chg.as_deref(),
+            Some(dir.path().join("chg-orange").as_path())
+        );
+        assert!(leds.any());
+        let on = AppliedLed {
+            action: LedAction::On,
+            period_ms: None,
+        };
+        let off = AppliedLed {
+            action: LedAction::Off,
+            period_ms: None,
+        };
+        assert!(leds.set("work", on));
+        assert_eq!(
+            std::fs::read_to_string(leds.work.as_ref().unwrap().join("brightness")).unwrap(),
+            "255\n"
+        );
+        assert!(leds.set("lowpwr", off));
+        assert_eq!(
+            std::fs::read_to_string(leds.lowpwr.as_ref().unwrap().join("brightness")).unwrap(),
+            "0\n"
+        );
+        assert!(!leds.set(
+            "chg",
+            AppliedLed {
+                action: LedAction::Keep,
+                period_ms: None,
+            },
+        ));
+        assert_eq!(
+            std::fs::read_to_string(leds.chg.as_ref().unwrap().join("brightness")).unwrap(),
+            "0\n"
+        );
+        // Auto: the green work LED is on, the red/charge LEDs stay off.
+        assert!(leds.set("chg", AppliedLed::auto()));
+        assert_eq!(
+            std::fs::read_to_string(leds.chg.as_ref().unwrap().join("brightness")).unwrap(),
+            "0\n"
+        );
+        // Breathe falls back to steady on for a sysfs node.
+        assert!(leds.set(
+            "lowpwr",
+            AppliedLed {
+                action: LedAction::Breathe,
+                period_ms: Some(1000),
+            }
+        ));
+        assert_eq!(
+            std::fs::read_to_string(leds.lowpwr.as_ref().unwrap().join("brightness")).unwrap(),
+            "255\n"
+        );
+    }
+
+    #[test]
+    fn missing_leds_dir_is_not_available() {
+        let empty = discover_sysfs_leds(Path::new("/nonexistent/sys/class/leds"));
+        assert!(!empty.any());
+        assert!(!empty.set("work", AppliedLed::auto()));
+    }
+
+    #[test]
+    fn sysfs_patterns_drive_blink_breathe_and_bgm_brightness() {
+        let on = AppliedLed {
+            action: LedAction::On,
+            period_ms: None,
+        };
+        assert_eq!(sysfs_pattern_brightness(on, "work", 0, 255), 255);
+        let off = AppliedLed {
+            action: LedAction::Off,
+            period_ms: None,
+        };
+        assert_eq!(sysfs_pattern_brightness(off, "work", 500, 255), 0);
+        let blink = AppliedLed {
+            action: LedAction::BlinkSlow,
+            period_ms: Some(1000),
+        };
+        assert_eq!(sysfs_pattern_brightness(blink, "lowpwr", 100, 255), 255);
+        assert_eq!(sysfs_pattern_brightness(blink, "lowpwr", 700, 255), 0);
+        let fast = AppliedLed {
+            action: LedAction::BlinkFast,
+            period_ms: None,
+        };
+        assert_eq!(sysfs_pattern_brightness(fast, "lowpwr", 0, 255), 255);
+        assert_eq!(sysfs_pattern_brightness(fast, "lowpwr", 130, 255), 0);
+        let breathe = AppliedLed {
+            action: LedAction::Breathe,
+            period_ms: Some(2000),
+        };
+        assert_eq!(sysfs_pattern_brightness(breathe, "lowpwr", 0, 255), 0);
+        assert_eq!(sysfs_pattern_brightness(breathe, "lowpwr", 500, 255), 128);
+        assert_eq!(sysfs_pattern_brightness(breathe, "lowpwr", 1000, 255), 255);
+        assert_eq!(sysfs_pattern_brightness(breathe, "lowpwr", 1500, 255), 128);
+        // Auto: the work LED is on, the other targets are off.
+        assert_eq!(sysfs_pattern_brightness(AppliedLed::auto(), "work", 0, 255), 255);
+        assert_eq!(sysfs_pattern_brightness(AppliedLed::auto(), "chg", 0, 255), 0);
+        // BGM envelope uses the gamma curve and clamps to max.
+        assert_eq!(sysfs_bgm_brightness(0.0, 255), 0);
+        assert_eq!(sysfs_bgm_brightness(1.0, 255), 255);
+        let mid = sysfs_bgm_brightness(0.5, 255);
+        assert!(mid > 0 && mid < 128, "gamma curve should dim the midpoint: {mid}");
+        assert_eq!(sysfs_bgm_brightness(1.0, 0), 0);
+    }
+
 }

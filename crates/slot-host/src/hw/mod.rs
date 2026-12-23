@@ -5,6 +5,7 @@ pub mod backlight;
 pub mod cpufreq;
 pub mod disp_layer;
 pub mod dispdbg;
+pub mod drm;
 pub mod fbdev;
 pub mod power;
 pub mod sys;

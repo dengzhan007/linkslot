@@ -17,6 +17,17 @@ fn main() {
         slot::root::ensure(std::path::Path::new(dir));
         return;
     }
+    if args.first().map(String::as_str) == Some("--suspend") {
+        // Suspend-to-RAM from the shell/tools: runs PaperPlane's ppwifi/ppbt
+        // hooks around the /sys/power/state write (design §4.4).
+        match slot::suspend::enter(&slot::suspend::SuspendEnv::current()) {
+            Ok(()) => return,
+            Err(e) => {
+                eprintln!("slot: suspend: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
     slot::crash::install();
     slot::diag::install_linkplay_logging();
 

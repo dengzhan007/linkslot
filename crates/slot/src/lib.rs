@@ -87,6 +87,8 @@ pub mod sync_engine;
 pub mod sync_job;
 pub mod thumb;
 pub mod upgrade;
+pub mod system_update;
+pub mod suspend;
 pub mod video_mode;
 pub mod wallpaper;
 pub mod web;

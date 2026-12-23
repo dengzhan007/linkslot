@@ -3,6 +3,8 @@ mod boot_mark;
 mod canvas;
 mod draw;
 #[cfg(unix)]
+mod egl;
+#[cfg(unix)]
 mod fbdev;
 mod fbo;
 mod four_pass;
@@ -15,7 +17,11 @@ mod grade;
 mod headless;
 #[cfg(feature = "host")]
 mod host;
+#[cfg(unix)]
+mod kms;
 mod lcd3x;
+#[cfg(unix)]
+mod native;
 mod panel;
 mod pipeline;
 mod power;
@@ -30,7 +36,13 @@ pub use boot_mark::set_boot_hook;
 pub use canvas::{Canvas, Class};
 pub use draw::{Draw, TexId};
 #[cfg(unix)]
-pub use fbdev::{EglLibs, FbdevSurface};
+pub use egl::EglLibs;
+#[cfg(unix)]
+pub use fbdev::FbdevSurface;
+#[cfg(unix)]
+pub use kms::{KmsSurface, KmsTarget};
+#[cfg(unix)]
+pub use native::NativeSurface;
 pub use fbo::{canvas_size, canvas_size_wide, Compositor, BACKDROP};
 pub use grade::{blue_light_gain, BLUE_LIGHT_MAX};
 #[cfg(target_os = "macos")]

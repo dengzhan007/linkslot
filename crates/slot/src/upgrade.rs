@@ -1093,9 +1093,9 @@ SYS=$ROOT/System
 BACK=$UP/backup
 OLD=$BACK/System-before-upgrade
 STATUS=$UP/status.json
-LOG=$UP/apply.log
+LOG=$ROOT/linkSlot/Logs/upgrade-apply.log
 TARGET=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$STAGE/version.json" | head -n 1)
-mkdir -p "$UP" "$BACK"
+mkdir -p "$UP" "$BACK" "$ROOT/linkSlot/Logs"
 log() { printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$LOG" 2>/dev/null; }
 status() { printf '{"state":"%s","target":"%s","message":"%s"}\n' "$1" "$TARGET" "$2" > "$STATUS"; }
 fail() {

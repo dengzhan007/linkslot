@@ -55,7 +55,8 @@ LOCK="${AGS_BT_LOCK:-/run/slot-wireless.lock}"
 LOCK_WAIT="${AGS_BT_LOCK_WAIT:-10}"
 ALIAS="${AGS_BT_ALIAS:-linkSlot}"
 BLUEALSA_PID_FILE="${AGS_BT_BLUEALSA_PID:-/run/slot-bt-bluealsa.pid}"
-BLUEALSA_LOG="${AGS_BT_BLUEALSA_LOG:-/run/slot-bt-bluealsa.log}"
+# Logs stay with the other linkSlot logs under <card>/linkSlot/Logs.
+BLUEALSA_LOG="${AGS_BT_BLUEALSA_LOG:-$ROOT/linkSlot/Logs/bluealsa.log}"
 ALSA_HOME="${AGS_BT_ALSA_HOME:-${SLOT_ALSA_HOME:-${HOME:-}}}"
 [ -n "$ALSA_HOME" ] || ALSA_HOME="$ROOT/linkSlot"
 HCICONFIG="${AGS_HCICONFIG:-hciconfig}"
@@ -81,6 +82,23 @@ case "$SCAN_WAIT" in '' | *[!0-9]*) SCAN_WAIT=15 ;; esac
 case "$SCAN_MAX" in '' | *[!0-9]*) SCAN_MAX=64 ;; esac
 case "$PAIR_WAIT" in '' | *[!0-9]*) PAIR_WAIT=8 ;; esac
 case "$CONNECT_TIMEOUT" in '' | *[!0-9]*) CONNECT_TIMEOUT=10 ;; esac
+
+# PaperPlane (doc/paperplane-port-design.md §4.7): ppbt owns the radio,
+# bluetoothd, its private system D-Bus, bluealsad and the A2DP relay.  The
+# script keeps its stdout contract; power on/off go through ppbt and the
+# control tools come from PaperPlane's Debian userland on ppbt's bus.
+. "$SCRIPT_DIR/slot-paperplane.sh"
+PAPERPLANE=0
+slot_pp_is_paperplane && PAPERPLANE=1
+if [ "$PAPERPLANE" = 1 ]; then
+	slot_pp_bt_env
+	BTCTL="${AGS_BTCTL:-/usr/bin/bluetoothctl}"
+	HCICONFIG="${AGS_HCICONFIG:-/usr/bin/hciconfig}"
+	BLUEALSA="${AGS_BLUEALSA:-/usr/bin/bluealsa}"
+	BLUEALSAD="${AGS_BLUEALSAD:-/usr/bin/bluealsad}"
+	VENDOR_BT="${AGS_VENDOR_BT:-/nonexistent/paperplane-setBluetooth.sh}"
+	SYSTEMCTL="${AGS_SYSTEMCTL:-/bin/false}"
+fi
 
 MAC_PATTERN='^\([0-9A-Fa-f][0-9A-Fa-f]:\)\{5\}[0-9A-Fa-f][0-9A-Fa-f]$'
 
@@ -328,6 +346,16 @@ probe_supported() {
 		PROBE_REASON="缺少 $BTCTL"
 		return 1
 	fi
+	if [ "$PAPERPLANE" = 1 ]; then
+		if [ -x "$SLOT_PPBT" ] && [ "$(slot_pp_bt_field available)" = 1 ]; then
+			return 0
+		fi
+		if [ -r /etc/ppbt/device.conf ]; then
+			return 0
+		fi
+		PROBE_REASON="PaperPlane 镜像没有蓝牙（/etc/ppbt/device.conf）"
+		return 1
+	fi
 	if ! hci_present && ! vendor_present; then
 		PROBE_REASON="没有蓝牙适配器，也缺少 $VENDOR_BT"
 		return 1
@@ -338,6 +366,11 @@ probe_supported() {
 # --- 上电 -------------------------------------------------------------
 
 ensure_dbus() {
+	if [ "$PAPERPLANE" = 1 ]; then
+		# ppbt starts the private system bus together with bluetoothd.
+		[ -e "$DBUS_SOCKET" ]
+		return
+	fi
 	[ -e "$DBUS_SOCKET" ] && return 0
 	if ! have "$DBUS_DAEMON"; then
 		log "system D-Bus socket $DBUS_SOCKET is missing and $DBUS_DAEMON is unavailable"
@@ -367,6 +400,10 @@ wait_hci() {
 }
 
 attach_vendor() {
+	if [ "$PAPERPLANE" = 1 ]; then
+		# ppbt loads the chip modules and binds hci0; nothing to attach here.
+		return 0
+	fi
 	if hci_present; then
 		debug "hci0 already present"
 		return 0
@@ -393,6 +430,11 @@ attach_vendor() {
 }
 
 start_bluealsa() {
+	if [ "$PAPERPLANE" = 1 ]; then
+		# ppbt runs bluealsad (A2DP source) and the loopback relay itself.
+		bluealsa_running || sleep_short
+		return 0
+	fi
 	if ! pick_bluealsa; then
 		log "bluealsa/bluealsad is missing; Bluetooth audio will be unavailable"
 		return 1
@@ -401,6 +443,7 @@ start_bluealsa() {
 		debug "bluealsa already running"
 		return 0
 	fi
+	mkdir -p "$(dirname "$BLUEALSA_LOG")" 2>/dev/null || true
 	: >"$BLUEALSA_LOG" 2>/dev/null || true
 	# 原厂 bluealsa 5.x：A2DP source；不要加 --a2dp-volume（原厂 BlueZ 的
 	# transport Volume 属性可能晚于连接出现，部分耳机会被拉到 0）。
@@ -429,6 +472,10 @@ start_bluealsa() {
 }
 
 stop_bluealsa() {
+	if [ "$PAPERPLANE" = 1 ]; then
+		# ppbt's off stops bluealsad and the relay in its own order.
+		return 0
+	fi
 	if [ -f "$BLUEALSA_PID_FILE" ]; then
 		pid=$(cat "$BLUEALSA_PID_FILE" 2>/dev/null || true)
 		[ -n "$pid" ] && kill "$pid" 2>/dev/null || true
@@ -441,6 +488,23 @@ stop_bluealsa() {
 }
 
 ensure_adapter() {
+	if [ "$PAPERPLANE" = 1 ]; then
+		slot_pp_bt_on || return 1
+		wait_hci 6 || true
+		powered=0
+		i=0
+		while [ "$i" -lt 20 ]; do
+			if btctl show 2>/dev/null | grep -q 'Powered: yes'; then
+				powered=1
+				break
+			fi
+			btctl power on >/dev/null 2>&1 || true
+			sleep_short
+			i=$((i + 1))
+		done
+		[ "$powered" = 1 ]
+		return
+	fi
 	if ! hci_present; then
 		attach_vendor || return 1
 	fi
@@ -576,6 +640,32 @@ write_route() {
 	mac=$1
 	mkdir -p "$ALSA_HOME" 2>/dev/null || true
 	tmp="$ALSA_HOME/.asoundrc.slot-bt.$$"
+	if [ "$PAPERPLANE" = 1 ]; then
+		# ppbt's relay copies what programs play to the loopback card
+		# (run/ppbt/summary audio_card=N) to the connected A2DP device.
+		card=$(slot_pp_bt_audio_card)
+		if [ -n "$card" ]; then
+			cat >"$tmp" <<EOF2
+# slot-bt: PaperPlane A2DP relay output (remove this file to return to the speaker)
+pcm.!default {
+    type plug
+    slave.pcm "plughw:$card,0"
+}
+
+ctl.!default {
+    type hw
+    card $card
+}
+EOF2
+			if ! mv -f "$tmp" "$ALSA_HOME/.asoundrc" 2>/dev/null; then
+				rm -f "$tmp" 2>/dev/null || true
+				log "cannot write $ALSA_HOME/.asoundrc"
+				return 1
+			fi
+			sync 2>/dev/null || true
+			return 0
+		fi
+	fi
 	cat >"$tmp" <<EOF
 # slot-bt: Bluetooth A2DP output (remove this file to return to the speaker)
 defaults.bluealsa.device "$mac"
@@ -660,6 +750,18 @@ do_start() {
 		log "Bluetooth unsupported: ${PROBE_REASON:-unknown}"
 		return 1
 	fi
+	if [ "$PAPERPLANE" = 1 ]; then
+		if ! slot_pp_bt_on; then
+			log "ppbt did not turn Bluetooth on"
+			return 1
+		fi
+		slot_pp_bt_env
+		audio=missing
+		bluealsa_running && audio=ready
+		ensure_uhid || true
+		printf 'state=on\nadapter=present\naudio=%s\n' "$audio"
+		return 0
+	fi
 	ensure_dbus || {
 		log "system D-Bus is unavailable"
 		return 1
@@ -691,6 +793,11 @@ do_start() {
 do_stop() {
 	acquire_lock || return 1
 	remove_route
+	if [ "$PAPERPLANE" = 1 ]; then
+		slot_pp_bt_off || log "ppbt did not turn Bluetooth off"
+		printf 'state=off\n'
+		return 0
+	fi
 	stop_bluealsa
 	debug "stop: powering adapter off"
 	have "$BTCTL" && btctl scan off >/dev/null 2>&1 || true

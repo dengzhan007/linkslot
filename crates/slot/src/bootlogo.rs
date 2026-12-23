@@ -268,6 +268,11 @@ pub fn chosen(card: &Path) -> Option<Logo> {
 }
 
 pub fn refresh(card: &Path) {
+    if slot_device::paperplane::is_paperplane() {
+        // PaperPlane has no vendor `boot-resource` partition: its boot logo is
+        // baked into the kernel image (fbcon logo), so nothing to write here.
+        return;
+    }
     let Some(logo) = chosen(card) else {
         return;
     };
