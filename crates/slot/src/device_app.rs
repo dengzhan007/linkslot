@@ -560,6 +560,9 @@ pub fn run() {
                     .name("slot-bootlogo".into())
                     .spawn(move || {
                         lower_thread_priority();
+                        if paperplane {
+                            slot_power::configure_short_press_power_on(Some(&logo));
+                        }
                         slot::boot_time::mark("bootlogo start");
                         slot::bootlogo::refresh(&logo);
                         slot::boot_intro::sync_follow_mask_on_boot(&logo, window);
@@ -631,6 +634,9 @@ pub fn run() {
                     .name("slot-bootlogo".into())
                     .spawn(move || {
                         lower_thread_priority();
+                        if paperplane {
+                            slot_power::configure_short_press_power_on(Some(&card));
+                        }
                         if warm_card {
                             slot::root::warm(&card);
                         }
