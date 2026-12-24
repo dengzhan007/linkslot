@@ -3940,6 +3940,16 @@ impl Frontend {
         // One language for every panel this call re-rasterises, so a switch
         // mid-frame cannot mix the two.
         let lang = self.session.app().language();
+        // Fast-Resume shows the game first; the shelf's cart faces, network
+        // chips, platform shadows and link artwork are not visible underneath
+        // the opaque in-game menu. Building them on the first gameplay frame
+        // put ~0.75 s of shelf-only CPU/GPU work on the boot critical path.
+        // Keep the game picture and HUD syncs untouched, and let the shelf
+        // path below build these assets once the game is actually being left.
+        let in_game_frame = matches!(
+            self.session.app().phase(),
+            Phase::Playing { .. } | Phase::Inserting { .. }
+        );
         self.sync_front_deck(compositor);
         self.sync_quick_specials(compositor);
         self.sync_quick_title(compositor);
@@ -4027,13 +4037,30 @@ impl Frontend {
         if trace_paint {
             crate::boot_time::mark("paint game upload done");
         }
-        self.cart_faces.sync(self.session.app_mut(), compositor);
-        if self.session.app_mut().take_platform_shadows_dirty() {
+        if !in_game_frame {
+            self.cart_faces.sync(self.session.app_mut(), compositor);
+        }
+        if trace_paint {
+            crate::boot_time::mark("paint cart faces sync done");
+        }
+        if !in_game_frame && self.session.app_mut().take_platform_shadows_dirty() {
             self.ensure_platform_shadows(compositor);
         }
+        if trace_paint {
+            crate::boot_time::mark("paint shadows sync done");
+        }
         sync_clock(self.session.app_mut(), compositor, &mut self.clocks);
+        if trace_paint {
+            crate::boot_time::mark("paint clock sync done");
+        }
         sync_about(self.session.app_mut(), compositor, &mut self.about);
+        if trace_paint {
+            crate::boot_time::mark("paint about sync done");
+        }
         sync_quick_clock(self.session.app_mut(), compositor, &mut self.quick_clock);
+        if trace_paint {
+            crate::boot_time::mark("paint quick clock sync done");
+        }
         sync_core_picker(
             self.session.app_mut(),
             compositor,
@@ -4045,15 +4072,23 @@ impl Frontend {
             &mut self.core_picker_title_tex,
             &mut self.core_picker_title_lang,
         );
-        sync_network_chip(
-            self.session.app_mut(),
-            compositor,
-            &mut self.core_network_tex,
-            &mut self.core_network_shown,
-            &mut self.core_gba_sync_tex,
-            &mut self.core_fc_sync_tex,
-            &mut self.core_md_sync_tex,
-        );
+        if trace_paint {
+            crate::boot_time::mark("paint core picker sync done");
+        }
+        if !in_game_frame {
+            sync_network_chip(
+                self.session.app_mut(),
+                compositor,
+                &mut self.core_network_tex,
+                &mut self.core_network_shown,
+                &mut self.core_gba_sync_tex,
+                &mut self.core_fc_sync_tex,
+                &mut self.core_md_sync_tex,
+            );
+        }
+        if trace_paint {
+            crate::boot_time::mark("paint network chip sync done");
+        }
         sync_sync_picker_face(
             self.session.app_mut(),
             compositor,
@@ -4064,9 +4099,12 @@ impl Frontend {
             &mut self.sync_picker_shown,
         );
         if trace_paint {
+            crate::boot_time::mark("paint sync picker done");
+        }
+        if trace_paint {
             crate::boot_time::mark("paint small sync done");
         }
-        if !self.link_art_done {
+        if !in_game_frame && !self.link_art_done {
             if let Some(art) = self.link_art.take() {
                 let mut up = |f: &slot_ui::CartFace| Sprite {
                     tex: compositor.create_texture(f.w, f.h, &f.rgba),
@@ -4136,13 +4174,30 @@ impl Frontend {
             },
             &mut self.switcher,
         );
-        sync_shelf_sync(self.session.app_mut(), compositor, &mut self.sync_texts);
+        if trace_paint {
+            crate::boot_time::mark("paint switcher sync done");
+        }
+        if !in_game_frame {
+            sync_shelf_sync(self.session.app_mut(), compositor, &mut self.sync_texts);
+        }
+        if trace_paint {
+            crate::boot_time::mark("paint shelf sync done");
+        }
         self.sync_masks(compositor);
+        if trace_paint {
+            crate::boot_time::mark("paint masks sync done");
+        }
         self.sync_game_intro(compositor);
+        if trace_paint {
+            crate::boot_time::mark("paint game intro sync done");
+        }
         self.sync_arcade(compositor);
         self.sync_arcade_video(compositor);
         self.sync_arcade_play(compositor);
         self.sync_arcade_loading(compositor);
+        if trace_paint {
+            crate::boot_time::mark("paint arcade sync done");
+        }
         self.sync_service(compositor);
         self.sync_transfer(compositor);
         if trace_paint {

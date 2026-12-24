@@ -441,7 +441,14 @@ pub fn run() {
         // 它们等不到"打开菜单"那一步。
         let hud_needs_faces = frontend.app().hud_needs_faces();
         let gameplay_unobstructed = frontend.app().is_gameplay_unobstructed();
-        if pending_fast_resume_faces && (!gameplay_unobstructed || hud_needs_faces) {
+        // Fast-Resume already has our static launch image on screen while the
+        // core restores state. Use that wait window to upload the boot UI/deferred
+        // faces; previously this ~410 ms batch waited until the first menu press
+        // and delayed the user's first in-game MENU response.
+        let warming_fast_resume_frame = fast_resume && !ui_frame && !game_marked;
+        if pending_fast_resume_faces
+            && (warming_fast_resume_frame || !gameplay_unobstructed || hud_needs_faces)
+        {
             pending_fast_resume_faces = false;
             frontend.upload_boot_faces(&mut compositor);
             frontend.upload_deferred_faces(&mut compositor);
@@ -506,12 +513,14 @@ pub fn run() {
             game_marked = true;
             slot::boot_time::mark("first game frame");
         }
-        // On Fast-Resume after a boot animation, keep the final BIOS frame on
-        // /dev/fb0 instead of swapping an empty black frame while the emulator
-        // finishes ROM/state loading (capped at 3 s in case the core fails).
+        // On Fast-Resume keep either the final BaseOS animation frame or our
+        // already-drawn launch image on /dev/fb0 instead of swapping an empty
+        // frame while the emulator finishes restoring state. Without `drawn`
+        // here, deferring shelf work only moved the first UI swap ~760 ms
+        // earlier than the real game frame and showed a blank interval.
         let hold_black_swap = !ui_frame
             && fast_resume
-            && boot_intro_active
+            && (boot_intro_active || drawn)
             && !game_marked
             && (frontend.app().is_inserting() || gameplay_unobstructed)
             && fast_resume_wait_start.elapsed() < Duration::from_secs(3);
