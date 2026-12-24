@@ -99,6 +99,16 @@ req_val() {
     sed -n "s/^$1=//p" "$REQUEST" 2>/dev/null | tail -n 1
 }
 
+# Keep the last 5 boots of slot.log (slot.log + .1..4) so multi-boot
+# timing runs retain both fast and slow boot traces for comparison.
+rotate_slot_logs() {
+	for _n in 3 2 1; do
+		_next=$((_n + 1))
+		[ -f "$LOGS/slot.log.$_n" ] && mv -f "$LOGS/slot.log.$_n" "$LOGS/slot.log.$_next"
+	done
+	[ -f "$LOGS/slot.log" ] && mv -f "$LOGS/slot.log" "$LOGS/slot.log.1"
+}
+
 # ---------------------------------------------------------------- PaperPlane --
 # One exec, no marker polling: PaperPlane's boot.sh supervises the frontend's
 # exit status itself.  The LED/lid helper loops are BaseOS-only (they talk to
@@ -109,7 +119,7 @@ if [ "$PAPERPLANE" = 1 ]; then
 		sh "$SYS/shell/linkslot-link.sh" link down > /dev/null 2>&1
 		boot_trace "slotlink down done"
 	fi
-	[ -f "$LOGS/slot.log" ] && mv -f "$LOGS/slot.log" "$LOGS/slot.log.1"
+	rotate_slot_logs
 	log "exec $SLOT_BIN (paperplane)"
 	boot_trace "log files prepared"
 	{
@@ -162,7 +172,7 @@ if [ "$PAPERPLANE" = 1 ]; then
 				"$SLOT_BIN" --host --ui "$ui" --root "$root" --json >> "$LOGS/slot.log" 2>&1 || true
 			fi
 			log "hostmode finished; relaunching handheld linkSlot (paperplane)"
-			[ -f "$LOGS/slot.log" ] && mv -f "$LOGS/slot.log" "$LOGS/slot.log.1"
+			rotate_slot_logs
 			continue
 		fi
 		if [ "$status" -ne 0 ]; then
@@ -217,7 +227,7 @@ if [ -f "$RUN/slotlink.session" ]; then
 	boot_trace "slotlink down done"
 fi
 
-[ -f "$LOGS/slot.log" ] && mv -f "$LOGS/slot.log" "$LOGS/slot.log.1"
+rotate_slot_logs
 log "exec $SLOT_BIN"
 boot_trace "log files prepared"
 
