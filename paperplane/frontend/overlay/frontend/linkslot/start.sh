@@ -22,6 +22,19 @@
 # carries linkSlot/Config/boot_log.off for an uninstrumented timing run.
 set -u
 
+# Ensure the power LED is green (and any red status LED off) as soon as
+# userspace starts, complementing the green-LED U-Boot build.
+for _led in /sys/class/leds/*; do
+	[ -w "$_led/brightness" ] || continue
+	case "${_led##*/}" in
+	*red* | *lowpwr*) echo 0 > "$_led/brightness" 2>/dev/null || true ;;
+	*green* | *work*)
+		_max=$(cat "$_led/max_brightness" 2>/dev/null || echo 1)
+		echo "${_max:-1}" > "$_led/brightness" 2>/dev/null || true
+		;;
+	esac
+done
+
 
 # Pre-load Panfrost in parallel with GAMES mount and binary startup so
 # /dev/dri/renderD128 is ready before KMS/EGL initialization needs it.
@@ -131,6 +144,31 @@ if [ ! -f "$SLOT_ROOT/System/linkSlot/shell/launch.sh" ]; then
 				log "BOOT:/linkslot payload missing"
 			fi
 			umount "$BOOT_MNT" 2>/dev/null
+		fi
+		# Refresh the 4-byte MBR Disk Signature (offset 440..444) once after
+		# first-boot GAMES expansion so Windows treats the card as a newly
+		# partitioned volume and auto-assigns a drive letter to GAMES instead
+		# of reusing the pre-expansion MountMgr cache.
+		DISK="${PART_DEV%p1}"
+		if [ -n "$DISK" ] && [ "$DISK" != "$PART_DEV" ] && [ -b "$DISK" ]; then
+			if dd if="$DISK" of=/tmp/mbr.orig bs=512 count=1 2>/dev/null &&
+				{
+					dd if=/tmp/mbr.orig bs=440 count=1 2>/dev/null
+					dd if=/dev/urandom bs=4 count=1 2>/dev/null
+					dd if=/tmp/mbr.orig bs=1 skip=444 count=68 2>/dev/null
+				} > /tmp/mbr.new; then
+				set -- $(ls -l /tmp/mbr.new 2>/dev/null)
+				if [ "${5:-0}" = "512" ] &&
+					dd if=/tmp/mbr.new of="$DISK" bs=512 count=1 2>/dev/null; then
+					sync 2>/dev/null || true
+					log "refreshed MBR disk signature on $DISK for Windows auto-mount"
+				else
+					log "skipped MBR disk signature write on $DISK (size=${5:-?})"
+				fi
+			else
+				log "skipped MBR disk signature refresh on $DISK"
+			fi
+			rm -f /tmp/mbr.orig /tmp/mbr.new 2>/dev/null || true
 		fi
 	fi
 	mkdir -p "$SLOT_ROOT/Games" "$SLOT_ROOT/linkSlot/Logs" 2>/dev/null || true
