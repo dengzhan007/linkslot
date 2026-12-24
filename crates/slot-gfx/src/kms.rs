@@ -820,6 +820,7 @@ impl KmsPrepared {
         crate::boot_mark::mark("panfrost ready");
         let EglLibs { egl, gles } = libs;
         let kms = KmsLib::load()?;
+        crate::boot_mark::mark("kms lib loaded");
         let (drm_fd, card) = open_display_card().map_err(with_dri)?;
         // Drop DRM master while preparing GBM/EGL in the background so an
         // early dumb-buffer display on the main thread can drive scanout
@@ -829,6 +830,7 @@ impl KmsPrepared {
         }
         eprintln!("slot: kms card {card} ({})", dri_snapshot());
         let output = pick_output(&kms.drm, drm_fd.as_raw_fd(), target, Some(hint)).map_err(with_dri)?;
+        crate::boot_mark::mark("kms output picked");
         let (w, h) = (output.mode.hdisplay as u32, output.mode.vdisplay as u32);
         eprintln!(
             "slot: kms output connector={} crtc={} mode {}x{}@{}",
@@ -842,6 +844,7 @@ impl KmsPrepared {
             )));
         }
         eprintln!("slot: kms gbm device ok");
+        crate::boot_mark::mark("kms gbm device ok");
         let gbm_surface = unsafe {
             (kms.surface_create)(
                 gbm_device,
