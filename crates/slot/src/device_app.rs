@@ -146,7 +146,7 @@ pub fn run() {
     // Remember whether BaseOS played the GBA BIOS boot animation BEFORE waiting
     // for the lock to disappear, so we never flash the old static bootlogo.bmp
     // between the final white BIOS frame and the shelf UI.
-    let intro_cfg = slot::boot_intro::read_config(&root);
+    let intro_cfg = slot::boot_intro::effective_config(&root);
     let anim_running = slot::boot_intro::is_anim_running();
     let video_done = std::path::Path::new(slot::boot_intro::VIDEO_DONE_PATH).exists();
     let boot_intro_active = anim_running

@@ -14745,7 +14745,7 @@ impl App {
         let Some(root) = &self.root else {
             return;
         };
-        let intro = crate::boot_intro::read_config(root);
+        let intro = crate::boot_intro::effective_config(root);
         if intro.mode == crate::boot_intro::BootIntroMode::GbaBios && intro.fast_resume_only {
             self.flush_state();
             crate::bootlogo::refresh(root);

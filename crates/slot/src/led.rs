@@ -732,6 +732,8 @@ impl LedConfig {
     }
 }
 
+/// Read the persisted LED settings without changing them. Runtime/Web must
+/// use [`effective_config`] so stock BaseOS without `baseos-led` sees defaults.
 pub fn read_config(root: &Path) -> LedConfig {
     let path = root.join(FILE_REL);
     let Ok(text) = std::fs::read_to_string(&path) else {
@@ -740,6 +742,21 @@ pub fn read_config(root: &Path) -> LedConfig {
     let mut cfg: LedConfig = serde_json::from_str(&text).unwrap_or_default();
     cfg.sanitize();
     cfg
+}
+
+/// Non-destructive BaseOS capability gate. The customised profile/schedule
+/// file stays on the card for a later modified BaseOS, but it has no effect
+/// and is not shown as active while `baseos-led` is unavailable.
+pub fn effective_config_with_availability(root: &Path, available: bool) -> LedConfig {
+    if available {
+        read_config(root)
+    } else {
+        LedConfig::default()
+    }
+}
+
+pub fn effective_config(root: &Path) -> LedConfig {
+    effective_config_with_availability(root, baseos_led_available())
 }
 
 pub fn write_config(root: &Path, cfg: &LedConfig) -> Result<LedConfig, String> {
@@ -1346,7 +1363,9 @@ pub struct LedController {
 impl LedController {
     pub fn new(root: Option<&Path>) -> Self {
         let available = baseos_led_available();
-        let config = root.map(read_config).unwrap_or_default();
+        let config = root
+            .map(|root| effective_config_with_availability(root, available))
+            .unwrap_or_default();
         let tx = if available {
             let (tx, rx) = mpsc::channel::<WorkerMsg>();
             let _ = std::thread::Builder::new()
@@ -1393,7 +1412,7 @@ impl LedController {
     }
 
     pub fn reload(&mut self, root: &Path) {
-        self.config = read_config(root);
+        self.config = effective_config_with_availability(root, self.available);
         // Reset schedule latch only if active profile changed manually
         self.last_applied = [None, None, None];
     }
@@ -1924,6 +1943,32 @@ mod tests {
         let cfg = LedConfig::default();
         assert!(!cfg.enabled);
         assert_eq!(cfg.rule_view_mode, LedRuleViewMode::ByLed);
+    }
+
+    #[test]
+    fn stock_baseos_sees_default_led_and_keeps_the_custom_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut custom = LedConfig::default();
+        custom.enabled = true;
+        custom.schedule_enabled = true;
+        custom.active_profile_id = "night".to_string();
+        custom.profiles[0].name = "我的场景".to_string();
+        let saved = write_config(dir.path(), &custom).unwrap();
+        let path = dir.path().join(FILE_REL);
+        let persisted = std::fs::read(&path).unwrap();
+
+        assert_eq!(
+            effective_config_with_availability(dir.path(), false),
+            LedConfig::default(),
+            "stock BaseOS must see LED takeover disabled with the factory profiles"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), persisted, "led.json was modified");
+        assert_eq!(read_config(dir.path()), saved);
+        assert_eq!(
+            effective_config_with_availability(dir.path(), true),
+            saved,
+            "returning to modified BaseOS must restore the custom LED setup"
+        );
     }
 
     #[test]
