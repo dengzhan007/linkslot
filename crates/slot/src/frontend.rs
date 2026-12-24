@@ -180,6 +180,11 @@ pub struct Frontend {
     freeze_signature: u64,
     freeze_frames: u32,
     freeze_logged: bool,
+    /// One-shot first-paint trace. Marks stay in boot_time's in-memory buffer
+    /// until the first UI frame is on screen, so they add no SD writes to the
+    /// startup critical path. Later frames pay only one boolean check.
+    boot_paint_traced: bool,
+    boot_paint_tracing: bool,
     /// Hash of the last game frame handed to the compositor, so a host trace
     /// can tell "the core never gave us a new picture" from "the compositor
     /// kept drawing an old one".
@@ -519,6 +524,7 @@ impl Frontend {
             utility_tex: None, toast_logged: None,
             shader_panel_tex: None, shader_panel_shown: None,
             freeze_signature: 0, freeze_frames: 0, freeze_logged: false, source_hash: 0, utility_shown: None,
+            boot_paint_traced: false, boot_paint_tracing: false,
             game_menu_presented: false, pending_menu_present: None,
             notice_tex: None, notice_shown: None,
             guide_tex: None, guide_shown: None,
@@ -3903,14 +3909,34 @@ impl Frontend {
     }
 
     pub fn render(&mut self, compositor: &mut Compositor, window: (u32, u32)) {
+        let trace_first_paint = !self.boot_paint_traced;
+        if trace_first_paint {
+            self.boot_paint_traced = true;
+            self.boot_paint_tracing = true;
+            crate::boot_time::mark("paint enter");
+        }
         compositor.fit(window);
+        if trace_first_paint {
+            crate::boot_time::mark("paint fit done");
+        }
         self.compose(compositor);
+        if trace_first_paint {
+            crate::boot_time::mark("paint compose returned");
+        }
         compositor.end_frame(window);
+        if trace_first_paint {
+            crate::boot_time::mark("paint end-frame done");
+        }
         // 截图读的是刚 blit 到默认帧缓冲的那一帧；必须在 present/swap 之前。
         self.session.capture_shot(compositor, window);
+        if trace_first_paint {
+            crate::boot_time::mark("paint capture done");
+            self.boot_paint_tracing = false;
+        }
     }
 
     pub fn compose(&mut self, compositor: &mut Compositor) {
+        let trace_paint = self.boot_paint_tracing;
         // One language for every panel this call re-rasterises, so a switch
         // mid-frame cannot mix the two.
         let lang = self.session.app().language();
@@ -3958,8 +3984,17 @@ impl Frontend {
         compositor.set_game_source_rect(self.session.app().source_rect());
         compositor.set_game_target_rect(self.session.app().arcade_game_rect());
         compositor.begin_frame();
+        if trace_paint {
+            crate::boot_time::mark("paint config done");
+        }
         if self.draw_rebuild(compositor) {
+            if trace_paint {
+                crate::boot_time::mark("paint rebuild screen done");
+            }
             return;
+        }
+        if trace_paint {
+            crate::boot_time::mark("paint rebuild check done");
         }
         if let Some(frame) = self.session.frame() {
             let (w, h) = (frame.width(), frame.height());
@@ -3988,6 +4023,9 @@ impl Frontend {
                 compositor.upload_game(&frame, w, h);
             }
             crate::latency::taken();
+        }
+        if trace_paint {
+            crate::boot_time::mark("paint game upload done");
         }
         self.cart_faces.sync(self.session.app_mut(), compositor);
         if self.session.app_mut().take_platform_shadows_dirty() {
@@ -4025,6 +4063,9 @@ impl Frontend {
             &mut self.sync_picker_slot,
             &mut self.sync_picker_shown,
         );
+        if trace_paint {
+            crate::boot_time::mark("paint small sync done");
+        }
         if !self.link_art_done {
             if let Some(art) = self.link_art.take() {
                 let mut up = |f: &slot_ui::CartFace| Sprite {
@@ -4082,6 +4123,9 @@ impl Frontend {
                 self.link_art_done = true;
             }
         }
+        if trace_paint {
+            crate::boot_time::mark("paint link art done");
+        }
         sync_switcher(
             self.session.app_mut(),
             compositor,
@@ -4101,10 +4145,19 @@ impl Frontend {
         self.sync_arcade_loading(compositor);
         self.sync_service(compositor);
         self.sync_transfer(compositor);
+        if trace_paint {
+            crate::boot_time::mark("paint overlays sync done");
+        }
         self.draws.clear();
         self.session.app().draw(&mut self.draws);
+        if trace_paint {
+            crate::boot_time::mark("paint app draw done");
+        }
         if self.session.app().power_menu().is_some() || self.session.app().shutting_down() {
             compositor.draw_list(&self.draws);
+            if trace_paint {
+                crate::boot_time::mark("paint draw-list done");
+            }
             return;
         }
         // The whole top notification stack (alarm, notice, toast, control bar)
@@ -4484,6 +4537,9 @@ impl Frontend {
             self.hide_utility_overlay(compositor, "utility-hidden");
         }
         self.draw_guide(compositor);
+        if trace_paint {
+            crate::boot_time::mark("paint guide done");
+        }
         // The long-MENU status lives in the top notification stack, directly
         // over the game; the chip never opens a menu underneath. Only the
         // slim fill is per-frame, while its plate and track are cached.
@@ -4535,7 +4591,13 @@ impl Frontend {
         self.draw_mod_choice(compositor);
         self.draw_upgrade(compositor);
         self.draw_ons_install(compositor);
+        if trace_paint {
+            crate::boot_time::mark("paint overlays built");
+        }
         compositor.draw_list(&self.draws);
+        if trace_paint {
+            crate::boot_time::mark("paint draw-list done");
+        }
     }
 
     fn draw_ons_install(&mut self, compositor: &mut Compositor) {

@@ -23,6 +23,84 @@ const DEFER_FRAMES: u32 = 8;
 /// nor first shelf input gets starved by an immediate Frame-2 Eco drop.
 const BOOT_BOOST_CAP: Duration = Duration::from_secs(3);
 
+/// One-shot accounting for the interval between entering the device loop and
+/// the first successful UI swap. The timestamps stay in boot_time's memory
+/// buffer until that swap, so this does not add an SD write to startup.
+struct FirstFrameProbe {
+    started: Instant,
+    loops: u32,
+    step_calls: u32,
+    stepped_true: u32,
+    hold_skips: u32,
+    pacer_wait_us: u64,
+    advance_us: u64,
+    post_advance_us: u64,
+    step_emulator_us: u64,
+    hold_wait_us: u64,
+    render_us: u64,
+    post_render_pre_swap_us: u64,
+    swap_us: u64,
+}
+
+impl FirstFrameProbe {
+    fn new() -> Self {
+        Self {
+            started: Instant::now(),
+            loops: 0,
+            step_calls: 0,
+            stepped_true: 0,
+            hold_skips: 0,
+            pacer_wait_us: 0,
+            advance_us: 0,
+            post_advance_us: 0,
+            step_emulator_us: 0,
+            hold_wait_us: 0,
+            render_us: 0,
+            post_render_pre_swap_us: 0,
+            swap_us: 0,
+        }
+    }
+
+    fn add_us(slot: &mut u64, elapsed: Duration) {
+        *slot = slot.saturating_add(elapsed.as_micros().min(u64::MAX as u128) as u64);
+    }
+
+    fn report(&self, end: Instant) -> String {
+        let total_us = end
+            .saturating_duration_since(self.started)
+            .as_micros()
+            .min(u64::MAX as u128) as u64;
+        let accounted = self
+            .pacer_wait_us
+            .saturating_add(self.advance_us)
+            .saturating_add(self.post_advance_us)
+            .saturating_add(self.step_emulator_us)
+            .saturating_add(self.hold_wait_us)
+            .saturating_add(self.render_us)
+            .saturating_add(self.post_render_pre_swap_us)
+            .saturating_add(self.swap_us);
+        let other_us = total_us.saturating_sub(accounted);
+        let ms = |us: u64| format!("{:.3}ms", us as f64 / 1000.0);
+        format!(
+            "total={} pacer_wait={} advance={} post_advance={} step_emulator={} hold_wait={} render={} post_render_pre_swap={} swap={} other={} loops={} step_calls={} stepped_true={} hold_skips={}",
+            ms(total_us),
+            ms(self.pacer_wait_us),
+            ms(self.advance_us),
+            ms(self.post_advance_us),
+            ms(self.step_emulator_us),
+            ms(self.hold_wait_us),
+            ms(self.render_us),
+            ms(self.post_render_pre_swap_us),
+            ms(self.swap_us),
+            ms(other_us),
+            self.loops,
+            self.step_calls,
+            self.stepped_true,
+            self.hold_skips,
+        )
+    }
+}
+
 struct Pacer {
     last_return: Option<Instant>,
     period: Duration,
@@ -275,6 +353,7 @@ pub fn run() {
     let mut boot_wifi_done = false;
     let mut first_advance = true;
     let mut first_render = true;
+    let mut first_probe = FirstFrameProbe::new();
     let mut frame_no = 0u32;
     let mut game_marked = false;
     // The full face ships on the card; parse it once the first frame is up so
@@ -293,9 +372,25 @@ pub fn run() {
     let mut pending_font_changed = false;
     let fast_resume_wait_start = Instant::now();
     loop {
+        // Only the iterations up to and including the first successful render
+        // are timed. After that first_render stays false unless this iteration
+        // is the one carrying the first UI swap.
+        let trace_first = first_render;
+        if trace_first {
+            first_probe.loops += 1;
+        }
+        let pacer_start = trace_first.then(Instant::now);
         pacer.wait();
+        if let Some(start) = pacer_start {
+            FirstFrameProbe::add_us(&mut first_probe.pacer_wait_us, start.elapsed());
+        }
         let began = Instant::now();
+        let advance_start = trace_first.then(Instant::now);
         frontend.advance(&mut input);
+        if let Some(start) = advance_start {
+            FirstFrameProbe::add_us(&mut first_probe.advance_us, start.elapsed());
+        }
+        let post_advance_start = trace_first.then(Instant::now);
         if first_advance {
             first_advance = false;
             slot::boot_time::mark("first advance");
@@ -395,7 +490,18 @@ pub fn run() {
             frontend.shutdown();
             return;
         }
+        if let Some(start) = post_advance_start {
+            FirstFrameProbe::add_us(&mut first_probe.post_advance_us, start.elapsed());
+        }
+        let step_start = trace_first.then(Instant::now);
         let stepped = frontend.step_emulator(pacer.period, STEP_TIMEOUT);
+        if let Some(start) = step_start {
+            FirstFrameProbe::add_us(&mut first_probe.step_emulator_us, start.elapsed());
+            first_probe.step_calls += 1;
+            if stepped {
+                first_probe.stepped_true += 1;
+            }
+        }
         if stepped && !game_marked {
             game_marked = true;
             slot::boot_time::mark("first game frame");
@@ -409,15 +515,25 @@ pub fn run() {
             && !game_marked
             && (frontend.app().is_inserting() || gameplay_unobstructed)
             && fast_resume_wait_start.elapsed() < Duration::from_secs(3);
+        let hold_start = trace_first.then(Instant::now);
         if hold_black_swap {
             std::thread::sleep(Duration::from_millis(8));
+            if let Some(start) = hold_start {
+                FirstFrameProbe::add_us(&mut first_probe.hold_wait_us, start.elapsed());
+                first_probe.hold_skips += 1;
+            }
             continue;
         }
+        let render_start = trace_first.then(Instant::now);
         frontend.render(&mut compositor, window);
+        if let Some(start) = render_start {
+            FirstFrameProbe::add_us(&mut first_probe.render_us, start.elapsed());
+        }
         if first_render {
             first_render = false;
             slot::boot_time::mark("first render");
         }
+        let post_render_start = trace_first.then(Instant::now);
         frame_no += 1;
         // On Fast-Resume, wait until the first real game frame is rendered
         // before spawning deferred font/bootlogo/logsync work so they never
@@ -455,10 +571,21 @@ pub fn run() {
         }
         let swap = Instant::now();
         let work = swap - began;
+        if let Some(start) = post_render_start {
+            FirstFrameProbe::add_us(&mut first_probe.post_render_pre_swap_us, start.elapsed());
+        }
+        let swap_start = trace_first.then(Instant::now);
         if let Err(e) = surface.swap() {
             eprintln!("slot: {e}");
             frontend.shutdown();
             return;
+        }
+        if let Some(start) = swap_start {
+            FirstFrameProbe::add_us(&mut first_probe.swap_us, start.elapsed());
+        }
+        if trace_first {
+            let report = first_probe.report(Instant::now());
+            slot::boot_time::note("first-frame-probe", report);
         }
         if let Some(detail) = frontend.take_pending_menu_present() {
             slot::menu_diag::log(
