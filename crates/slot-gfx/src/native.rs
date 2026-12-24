@@ -121,6 +121,12 @@ impl NativeSurface {
             s.set_vblank_sync(enabled);
         }
     }
+
+    pub fn claim_master(&self) {
+        if let NativeSurface::Kms(s) = self {
+            s.claim_master();
+        }
+    }
 }
 
 impl Surface for NativeSurface {
