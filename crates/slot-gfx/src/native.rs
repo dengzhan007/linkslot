@@ -85,6 +85,7 @@ impl NativeSurface {
 
     pub fn preload() -> Result<NativePreload, GfxError> {
         let libs = EglLibs::load()?;
+        crate::boot_mark::mark("egl libs loaded");
         if prefer_kms() {
             KmsSurface::prepare_panel(libs).map(|p| NativePreload::KmsPrepared(Box::new(p)))
         } else {
