@@ -21,6 +21,10 @@ on:
         description: 'Disable PaperPlane kernel bootlogo via logo.nologo'
         type: boolean
         default: true
+      green_power_led:
+        description: 'Rebuild PaperPlane H700 U-Boot with PI12 green power LED (CONFIG_LED_STATUS_BIT=268)'
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -140,12 +144,34 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends xz-utils e2fsprogs mtools python3 curl
 
+      - name: Cache green-LED H700 U-Boot
+        id: uboot-cache
+        if: ${{ inputs.green_power_led != false }}
+        uses: actions/cache@v4
+        with:
+          path: artifacts/uboot-green/u-boot-sunxi-with-spl.bin
+          key: pp-h700-uboot-green-268-${{ inputs.paperplane_release || 'v0.1.0' }}-v1
+
+      - name: Build green-LED H700 U-Boot (PI12 = 268)
+        if: ${{ inputs.green_power_led != false && steps.uboot-cache.outputs.cache-hit != 'true' }}
+        env:
+          PP_TAG: ${{ inputs.paperplane_release || 'v0.1.0' }}
+        run: |
+          set -eu
+          sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu make patch bison flex swig python3-dev \
+            libssl-dev device-tree-compiler python3-pyelftools \
+            python3-setuptools python3-yaml bc uuid-dev libgnutls28-dev
+          git clone --depth 1 --branch "${PP_TAG}" https://github.com/PaperPlaneOS/paperplane.git /tmp/pp-src
+          bash paperplane/scripts/build-green-uboot.sh /tmp/pp-src artifacts/uboot-green/u-boot-sunxi-with-spl.bin
+
       - name: Inject linkSlot into official PaperPlaneOS image
         id: inject
         env:
           DEVICE: ${{ inputs.device || 'rg34xx' }}
           PP_TAG: ${{ inputs.paperplane_release || 'v0.1.0' }}
           DISABLE_LOGO: ${{ inputs.disable_bootlogo != false }}
+          GREEN_LED: ${{ inputs.green_power_led != false }}
           LINKSLOT_VER: ${{ needs.build.outputs.version }}
           SLOT_GIT_HASH: ${{ needs.build.outputs.commit }}
           SLOT_GIT_DIRTY: '0'
@@ -162,7 +188,12 @@ jobs:
           tar -xf artifacts/linkslot-payload.tar -C artifacts
           OUT_NAME="paperplane-linkslot-${DEVICE}-${PP_VER}-v${LINKSLOT_VER}.img.xz"
           OUT_PATH="artifacts/pp-out/${OUT_NAME}"
+          UBOOT_ARG=""
+          if [ "${GREEN_LED}" = "true" ]; then
+            UBOOT_ARG="artifacts/uboot-green/u-boot-sunxi-with-spl.bin"
+          fi
           SLOT_DISABLE_BOOTLOGO="${DISABLE_LOGO}" \
+          SLOT_UBOOT_BIN="${UBOOT_ARG}" \
             sh paperplane/scripts/inject-official-image.sh \
               "artifacts/pp-base/${BASE_NAME}" \
               "${OUT_PATH}" \
