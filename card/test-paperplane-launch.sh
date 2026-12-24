@@ -40,6 +40,14 @@ grep -q 'SLOT_QUICKBOOT_DIR' "$START" ||
 	fail "start.sh must export the tmpfs quickboot control directory"
 grep -q 'SLOT_QUICKBOOT:-1' "$START" ||
 	fail "start.sh must keep the environment rollback switch for quickboot"
+# Upstream's static software menu ignores Mesa; its urandom workaround made
+# linkSlot's full GLES frontend draw black on RG34XX (db68519).  Never export
+# Mesa's cache-disabled words to the real UI; actively clear inherited ones.
+if grep -Eq '^[[:space:]]*export[[:space:]].*MESA_SHADER_CACHE_DISABLE' "$START"; then
+	fail "start.sh must not disable Mesa's shader cache for linkSlot's GLES frontend"
+fi
+grep -q '^unset MESA_SHADER_CACHE_DISABLE MESA_DISK_CACHE_MULTI_FILE' "$START" ||
+	fail "start.sh must clear Mesa cache-disable overrides before launching linkSlot"
 if grep -Eq '^[[:space:]]*uptime_now[[:space:]]*\(\)' "$START"; then
 	fail "start.sh must not redefine common.sh's uptime_now (mount_games mark exits rc=2 under set -u)"
 fi

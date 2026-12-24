@@ -63,13 +63,16 @@ export AGS_RUN=/run/linkslot
 export AGS_CARD="$PAPERPLANE_GAMES"
 export SLOT_PLATFORM=paperplane
 export PAPERPLANE_REQUEST PAPERPLANE_RUN PAPERPLANE_BUILD_ID
-# Mesa creates a shader-cache object even when caching is disabled; that path
-# reads /dev/urandom, which on PaperPlane's Linux 7.2 can block EGL startup
-# until the kernel random pool is ready (~uptime 4.1 s in the 2026-12-24
-# v1.5.0 logs).  Upstream paperplane/start.sh exports these exact two words
-# until the pool is ready.  linkSlot keeps using its own program-binary cache
-# on GAMES (glcache); only Mesa's private disk-cache layer is suppressed.
-export MESA_SHADER_CACHE_DISABLE=true MESA_DISK_CACHE_MULTI_FILE=false
+# Do NOT apply upstream menu's MESA_SHADER_CACHE_DISABLE=true /
+# MESA_DISK_CACHE_MULTI_FILE=false to linkSlot's full GPU frontend.  Upstream's
+# static software menu ignores Mesa; those words only prevent a game started
+# before the random pool is ready from creating a cache object.  Exporting
+# them here in v1.5.0 (db68519) removed the EGL wait but made the first GL
+# shelf frame black on RG34XX (quickboot brand -> black, rc=0 on power-off),
+# and disabled the driver binaries used by linkSlot's own glcache.  Keep the
+# default Mesa cache enabled for the complete EGL/GLES UI.  Active unset also
+# protects against a launcher that inherited the experimental setting.
+unset MESA_SHADER_CACHE_DISABLE MESA_DISK_CACHE_MULTI_FILE
 
 # PaperPlane's logger treats $PAPERPLANE_RUN/diag as the "Diagnostic logs"
 # setting and writes a full startup record after the first frame.  linkSlot

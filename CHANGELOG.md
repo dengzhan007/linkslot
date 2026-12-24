@@ -1,5 +1,11 @@
 # Changelog
 
+## 未发布（紧急回退：第二版 Mesa 随机池实验导致快启后黑屏，无法显示书架）
+- **真机证据（用户日志 `日志.zip` + 录屏）**：运行 `linkslot 1.5.0 (db68519)`，四次均正常关机、FAT干净、无OOM/panic/GPU fault，`frontend exits rc=0`。录屏显示约3.45s出现品牌快启图，约5.47s直接变全黑后不再出现书架；用户关机前界面黑屏，不是卡在品牌画面。日志 `first ui frame at 1783.4 ms (uptime 3.05s)`、`first render 1771.6ms`，随后 `deferred faces` 后用户退出；首次启动最长约12s仍未得到可见书架。
+- **根因**：第二版相对首版唯一启动行为差异是 `e273a53` 在 rootfs `start.sh` 导出 `MESA_SHADER_CACHE_DISABLE=true MESA_DISK_CACHE_MULTI_FILE=false`。实测它确实消除等待：`kms: egl initialize call1269.8ms→egl initialize1278.1ms`（仅8.3ms，首帧上屏uptime3.05s，较首版4.65s快1.60s，crng到uptime3.272s才完成）；但同时真机出现持续黑帧与仅有的连续 `gl cache: miss → no binary`（5个程序全部无法取回driver binary）。上游这两个词用于**静态软件菜单忽略Mesa**，并为随机池就绪前启动的游戏暂避缓存；上游并不把它们用于运行完整 Mesa 前端的进程。直接套到 linkSlot GPU 前端不安全。`db68519` Fast-Resume保持仅在 `fast_resume=true` 生效，本次0游戏普通启动未触发；KMS新增marks仅缓冲打点，不是根因。
+- **修复**：`paperplane/frontend/overlay/frontend/linkslot/start.sh` 删除两项 export，改用 `unset MESA_SHADER_CACHE_DISABLE MESA_DISK_CACHE_MULTI_FILE`，恢复 Mesa 默认缓存并清除可能从父环境继承的实验值；保留自有 glcache、KMS分段打点、Fast-Resume真帧保持。`card/test-paperplane-launch.sh` 新增禁止再次导出、必须主动unset的静态回归断言。
+- **取舍与状态**：优先保证能显示/操作书架和游戏；预计恢复到首版已知可用的显示路径，随机池等待可能重新出现（不能宣称3秒目标已达成）。第二版 `db68519` 镜像应立即弃用，待包含本修复的新镜像构建并真机确认可见书架；当前未重新打包/未真机复测，不推送。
+
 ## 未发布（RG34XX v1.5.0 第二次构建：2026-12-24 09:21，基于 `db68519`）
 - **版本仍为 1.5.0（用户未要求再升版本）**：加入 `e273a53`（参考上游禁用 Mesa 启动期磁盘缓存两项环境变量 + KMS/EGL 分段打点）与 `db68519`（PaperPlane Fast-Resume 无BIOS动画时，品牌快启画面保持到第一帧真实游戏帧 + Resume打点）。前一版 `9cdd70d` 镜像备份到忽略目录 `target/pp-image-out/rg34xx-v150-9cdd70d.img.xz`（SHA `91258492…369b`），不交付。
 - **arm64 产物（rust:1.96-bullseye，SLOT_GIT_HASH=db68519 DIRTY=0 BUILD_DATE=2026-12-24）**：
