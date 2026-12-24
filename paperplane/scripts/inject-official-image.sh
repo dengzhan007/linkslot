@@ -134,6 +134,15 @@ PY
 debugfs -R "cat /boot/extlinux/extlinux.conf" "$TMP/system-a.ext4" 2>/dev/null > "$TMP/extlinux.conf"
 sed -i 's/frontend=paperplane/frontend=linkslot/' "$TMP/extlinux.conf"
 grep -q 'frontend=linkslot' "$TMP/extlinux.conf"
+case "${SLOT_DISABLE_BOOTLOGO:-0}" in
+	1 | true | yes | on)
+		if ! grep -q 'logo\.nologo' "$TMP/extlinux.conf"; then
+			sed -i '/^[[:space:]]*APPEND /s/$/ logo.nologo/' "$TMP/extlinux.conf"
+		fi
+		grep -q 'logo\.nologo' "$TMP/extlinux.conf"
+		echo "SYSTEM-A extlinux.conf: kernel bootlogo disabled (logo.nologo)"
+		;;
+esac
 debugfs -w -R "mkdir /frontend/linkslot" "$TMP/system-a.ext4" >/dev/null 2>&1 || true
 debugfs -w -R "write $START /frontend/linkslot/start.sh" "$TMP/system-a.ext4" >/dev/null
 debugfs -w -R "sif /frontend/linkslot/start.sh mode 0100755" "$TMP/system-a.ext4" >/dev/null
