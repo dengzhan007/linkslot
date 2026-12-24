@@ -817,6 +817,7 @@ impl KmsPrepared {
     fn prepare(target: KmsTarget, hint: (u32, u32), libs: EglLibs) -> Result<Self, GfxError> {
         // mainline: Panfrost is a module nobody loads at boot; kmsro needs it.
         ensure_panfrost_module();
+        crate::boot_mark::mark("panfrost ready");
         let EglLibs { egl, gles } = libs;
         let kms = KmsLib::load()?;
         let (drm_fd, card) = open_display_card().map_err(with_dri)?;
@@ -857,6 +858,7 @@ impl KmsPrepared {
             )));
         }
         eprintln!("slot: kms gbm surface {w}x{h} ok");
+        crate::boot_mark::mark("kms gbm ready");
 
         let cleanup = |gbm_surface: *mut c_void, gbm_device: *mut c_void| unsafe {
             (kms.surface_destroy)(gbm_surface);
