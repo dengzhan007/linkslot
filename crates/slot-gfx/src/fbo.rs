@@ -306,6 +306,27 @@ impl Compositor {
         self.sprites.update_texture(id, w, h, rgba);
     }
 
+    /// The actual GL texture name behind a compositor handle. `Some(0)` means
+    /// the handle exists but its GL storage was deleted; `None` is an invalid
+    /// handle. Used by device diagnostics to verify an upload is drawable.
+    pub fn texture_name(&self, id: TexId) -> Option<u32> {
+        self.sprites.source(id).map(|name| name as u32)
+    }
+
+    /// Drain pending GL errors (up to a bounded count) so a caller can bracket
+    /// one upload and then report precisely what that operation produced.
+    pub fn take_gl_errors(&mut self) -> Vec<u32> {
+        let mut errors = Vec::new();
+        for _ in 0..16 {
+            let error = unsafe { gl::GetError() };
+            if error == gl::NO_ERROR {
+                break;
+            }
+            errors.push(error);
+        }
+        errors
+    }
+
     pub fn delete_texture(&mut self, id: TexId) {
         self.sprites.delete_texture(id);
     }

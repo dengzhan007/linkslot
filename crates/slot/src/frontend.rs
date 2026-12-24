@@ -1142,14 +1142,14 @@ impl Frontend {
         }
     }
 
-    /// Hide/invalidate the utility overlay.  A hidden menu must never leave a
-    /// reusable texture/key behind: the next opening always composes a fresh
-    /// overlay and is observable as a new `render-menu` / `render-menu-presented`.
-    fn clear_utility_overlay(&mut self, compositor: &mut Compositor, reason: &str) {
-        let had = self.utility_shown.is_some() || self.utility_tex.is_some();
-        if let Some(tex) = self.utility_tex.take() {
-            compositor.delete_texture(tex);
-        }
+    fn reset_utility_presentation(
+        &mut self,
+        reason: &str,
+        texture_dropped: bool,
+        texture_retained: bool,
+        gl_name_before: Option<u32>,
+        gl_name_after: Option<u32>,
+    ) {
         self.utility_shown = None;
         let presented = self.game_menu_presented;
         self.game_menu_presented = false;
@@ -1157,8 +1157,96 @@ impl Frontend {
         if presented {
             crate::menu_diag::log(
                 "render-menu-clear",
-                format!("reason={reason} texture_dropped={had} presented_before=true"),
+                format!(
+                    "reason={reason} texture_dropped={texture_dropped} texture_retained={texture_retained} gl_name_before={} gl_name_after={} presented_before=true",
+                    gl_name_text(gl_name_before),
+                    gl_name_text(gl_name_after),
+                ),
             );
+        }
+    }
+
+    /// Hide the utility layer while keeping its GL texture allocated.  Only the
+    /// presentation key is invalidated, so the next opening must recompose and
+    /// upload, but it updates the existing texture instead of creating one.
+    fn hide_utility_overlay(&mut self, compositor: &Compositor, reason: &str) {
+        let name = self
+            .utility_tex
+            .and_then(|id| compositor.texture_name(id));
+        let retained = self.utility_tex.is_some();
+        self.reset_utility_presentation(reason, false, retained, name, name);
+    }
+
+    /// Font replacement invalidates pixel content: release the retained GL
+    /// texture once so the next menu rebuilds it with the new glyph atlas.
+    fn drop_utility_overlay(&mut self, compositor: &mut Compositor, reason: &str) {
+        let before = self
+            .utility_tex
+            .and_then(|id| compositor.texture_name(id));
+        let dropped = if let Some(tex) = self.utility_tex.take() {
+            compositor.delete_texture(tex);
+            true
+        } else {
+            false
+        };
+        self.reset_utility_presentation(reason, dropped, false, before, None);
+    }
+
+    /// Upload the freshly rasterised utility overlay.  A live retained texture
+    /// always takes the update path.  The very first allocation is primed with
+    /// an immediate second upload of the same RGBA: on H700 the first upload of
+    /// a new utility texture was observed on screen only after a later update.
+    /// The diagnostics bracket each GL call and fingerprint the exact pixels.
+    fn upload_utility_overlay(&mut self, compositor: &mut Compositor, face: &slot_ui::UndoFace) {
+        // Only the in-game menu is the subject of the GL trace; notices and
+        // other utility panels retain the low-overhead update path.
+        let digest = self
+            .session
+            .app()
+            .utility_is_game_menu()
+            .then(|| face_digest(&face.rgba));
+        let (w, h) = (face.w, face.h);
+        match self.utility_tex {
+            Some(id) => {
+                let Some(digest) = digest else {
+                    compositor.update_texture(id, w, h, &face.rgba);
+                    return;
+                };
+                let before = compositor.texture_name(id);
+                let _ = compositor.take_gl_errors();
+                compositor.update_texture(id, w, h, &face.rgba);
+                let errors = compositor.take_gl_errors();
+                let after = compositor.texture_name(id);
+                log_utility_upload("update", w, h, digest, before, after, &errors);
+            }
+            None => {
+                let Some(digest) = digest else {
+                    let id = compositor.create_texture(w, h, &face.rgba);
+                    self.utility_tex = Some(id);
+                    compositor.update_texture(id, w, h, &face.rgba);
+                    return;
+                };
+                let _ = compositor.take_gl_errors();
+                let id = compositor.create_texture(w, h, &face.rgba);
+                self.utility_tex = Some(id);
+                let errors = compositor.take_gl_errors();
+                let after_create = compositor.texture_name(id);
+                log_utility_upload("create", w, h, digest, None, after_create, &errors);
+
+                let _ = compositor.take_gl_errors();
+                compositor.update_texture(id, w, h, &face.rgba);
+                let errors = compositor.take_gl_errors();
+                let after_prime = compositor.texture_name(id);
+                log_utility_upload(
+                    "prime-update",
+                    w,
+                    h,
+                    digest,
+                    after_create,
+                    after_prime,
+                    &errors,
+                );
+            }
         }
     }
 
@@ -1177,7 +1265,7 @@ impl Frontend {
                 compositor.delete_texture(tex);
             }
         }
-        self.clear_utility_overlay(compositor, "font-changed");
+        self.drop_utility_overlay(compositor, "font-changed");
         drop_tex(compositor, &mut self.notice_tex);
         self.notice_shown = None;
         drop_tex(compositor, &mut self.guide_tex);
@@ -4343,7 +4431,11 @@ impl Frontend {
                         lang,
                     )
                 };
-                upload(compositor, &mut self.utility_tex, face);
+                self.upload_utility_overlay(compositor, &face);
+                let texture_ready = self
+                    .utility_tex
+                    .and_then(|id| compositor.texture_name(id))
+                    .is_some_and(|name| name != 0);
                 if self.session.app().utility_is_game_menu() {
                     crate::menu_diag::log(
                         "render-menu",
@@ -4352,7 +4444,7 @@ impl Frontend {
                             content.0,
                             content.2,
                             self.session.app().utility_rows_per_page(),
-                            self.utility_tex.is_some(),
+                            texture_ready,
                             self.session.app().phase(),
                         ),
                     );
@@ -4374,9 +4466,12 @@ impl Frontend {
                 if self.session.app().utility_is_game_menu() && !self.game_menu_presented {
                     self.game_menu_presented = true;
                     self.pending_menu_present = Some(format!(
-                        "overlay=game-menu queue=utility alpha=1 cursor={} page_rows={} texture_ready=true phase={:?}",
+                        "overlay=game-menu queue=utility alpha=1 cursor={} page_rows={} texture_ready={} phase={:?}",
                         content.2,
                         self.session.app().utility_rows_per_page(),
+                        self.utility_tex
+                            .and_then(|id| compositor.texture_name(id))
+                            .is_some_and(|name| name != 0),
                         self.session.app().phase(),
                     ));
                 }
@@ -4386,7 +4481,7 @@ impl Frontend {
                 corner.draw_corner(&mut self.draws);
             }
         } else {
-            self.clear_utility_overlay(compositor, "utility-hidden");
+            self.hide_utility_overlay(compositor, "utility-hidden");
         }
         self.draw_guide(compositor);
         // The long-MENU status lives in the top notification stack, directly
@@ -5477,7 +5572,11 @@ impl Frontend {
                         lang,
                     )
                 };
-                upload(compositor, &mut self.utility_tex, face);
+                self.upload_utility_overlay(compositor, &face);
+                let texture_ready = self
+                    .utility_tex
+                    .and_then(|id| compositor.texture_name(id))
+                    .is_some_and(|name| name != 0);
                 if self.session.app().utility_is_game_menu() {
                     crate::menu_diag::log(
                         "render-menu-rebuild",
@@ -5485,7 +5584,7 @@ impl Frontend {
                             "composed game menu during label rebuild title={:?} cursor={} texture_ready={}",
                             content.0,
                             content.2,
-                            self.utility_tex.is_some(),
+                            texture_ready,
                         ),
                     );
                 }
@@ -5506,9 +5605,12 @@ impl Frontend {
                 if self.session.app().utility_is_game_menu() && !self.game_menu_presented {
                     self.game_menu_presented = true;
                     self.pending_menu_present = Some(format!(
-                        "overlay=game-menu queue=utility-rebuild alpha=1 cursor={} page_rows={} texture_ready=true phase={:?}",
+                        "overlay=game-menu queue=utility-rebuild alpha=1 cursor={} page_rows={} texture_ready={} phase={:?}",
                         content.2,
                         self.session.app().utility_rows_per_page(),
+                        self.utility_tex
+                            .and_then(|id| compositor.texture_name(id))
+                            .is_some_and(|name| name != 0),
                         self.session.app().phase(),
                     ));
                 }
@@ -5518,7 +5620,7 @@ impl Frontend {
                 corner.draw_corner(&mut self.draws);
             }
         } else {
-            self.clear_utility_overlay(compositor, "utility-hidden");
+            self.hide_utility_overlay(compositor, "utility-hidden");
         }
         compositor.draw_list(&self.draws);
         true
@@ -7461,6 +7563,88 @@ fn folder_draw(
     })
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct FaceDigest {
+    bytes: usize,
+    fnv1a64: u64,
+    alpha_nonzero_pixels: usize,
+    alpha_opaque_pixels: usize,
+}
+
+/// Fingerprint the exact RGBA handed to GL, plus coverage counts that make an
+/// accidentally transparent menu face obvious in a device log.
+fn face_digest(rgba: &[u8]) -> FaceDigest {
+    let mut fnv1a64 = 0xcbf29ce484222325u64;
+    for &byte in rgba {
+        fnv1a64 ^= u64::from(byte);
+        fnv1a64 = fnv1a64.wrapping_mul(0x100000001b3);
+    }
+    let mut alpha_nonzero_pixels = 0;
+    let mut alpha_opaque_pixels = 0;
+    for pixel in rgba.chunks_exact(4) {
+        if pixel[3] != 0 {
+            alpha_nonzero_pixels += 1;
+        }
+        if pixel[3] == 255 {
+            alpha_opaque_pixels += 1;
+        }
+    }
+    FaceDigest {
+        bytes: rgba.len(),
+        fnv1a64,
+        alpha_nonzero_pixels,
+        alpha_opaque_pixels,
+    }
+}
+
+fn gl_name_text(name: Option<u32>) -> String {
+    match name {
+        Some(name) => format!("0x{name:x}"),
+        None => "none".to_string(),
+    }
+}
+
+fn upload_errors_text(errors: &[u32]) -> String {
+    if errors.is_empty() {
+        "none".to_string()
+    } else {
+        errors
+            .iter()
+            .map(|error| format!("0x{error:x}"))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+}
+
+fn log_utility_upload(
+    op: &str,
+    w: u32,
+    h: u32,
+    digest: FaceDigest,
+    before: Option<u32>,
+    after: Option<u32>,
+    errors: &[u32],
+) {
+    let expected_bytes = (w as usize)
+        .saturating_mul(h as usize)
+        .saturating_mul(4);
+    let drawable_after = after.is_some_and(|name| name != 0);
+    let upload_ok = digest.bytes == expected_bytes && errors.is_empty() && drawable_after;
+    crate::menu_diag::log(
+        "render-menu-upload",
+        format!(
+            "op={op} upload_ok={upload_ok} gl_name_before={} gl_name_after={} texture_ready={drawable_after} w={w} h={h} rgba_bytes={} expected_bytes={expected_bytes} rgba_fnv1a64={:016x} alpha_nonzero_pixels={} alpha_opaque_pixels={} gl_errors={}",
+            gl_name_text(before),
+            gl_name_text(after),
+            digest.bytes,
+            digest.fnv1a64,
+            digest.alpha_nonzero_pixels,
+            digest.alpha_opaque_pixels,
+            upload_errors_text(errors),
+        ),
+    );
+}
+
 fn upload(compositor: &mut Compositor, slot: &mut Option<TexId>, face: slot_ui::UndoFace) -> TexId {
     upload_rgba(compositor, slot, face.w, face.h, &face.rgba)
 }
@@ -7710,6 +7894,32 @@ mod faces_lang_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menu_upload_digest_counts_visible_pixels_and_detects_pixel_changes() {
+        // Two opaque, one translucent, one fully transparent pixel.
+        let rgba = [
+            10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 128, 0, 0, 0, 0,
+        ];
+        let digest = face_digest(&rgba);
+        assert_eq!(digest.bytes, 16);
+        assert_eq!(digest.alpha_nonzero_pixels, 3);
+        assert_eq!(digest.alpha_opaque_pixels, 2);
+
+        let mut changed = rgba;
+        changed[4] ^= 1;
+        assert_ne!(
+            face_digest(&changed).fnv1a64,
+            digest.fnv1a64,
+            "a changed menu pixel must produce a different diagnostic fingerprint"
+        );
+        assert_eq!(
+            face_digest(&changed).alpha_opaque_pixels,
+            2,
+            "RGB changes must not change alpha coverage"
+        );
+        assert_eq!(face_digest(&[0; 16]).alpha_nonzero_pixels, 0);
+    }
 
     #[test]
     fn core_face_keys_include_the_front_path() {
