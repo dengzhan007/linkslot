@@ -88,7 +88,9 @@ jobs:
       - name: Build the card tree
         env:
           LINKSAVE_SRC: ${{ github.workspace }}/LinkSave
-        run: sh build/dist.sh h700 --out artifacts/linkslot
+        run: |
+          set -eu
+          SLOT_GIT_HASH=$(printf '%.7s' "$GITHUB_SHA") sh build/dist.sh h700 --out artifacts/linkslot
 
       - name: Verify (release gate)
         run: sh build/verify.sh artifacts/linkslot --release
@@ -98,7 +100,7 @@ jobs:
         run: |
           set -eu
           version=$(python3 -c 'import json;print(json.load(open("artifacts/linkslot/linkSlot/version.json"))["version"])')
-          commit=$(git rev-parse --short=7 HEAD)
+          commit=$(printf '%.7s' "$GITHUB_SHA")
           zip="linkslot-v${version}-h700.zip"
           python3 build/package.py --dir artifacts/linkslot --out "artifacts/$zip"
           tar -cf artifacts/linkslot-payload.tar -C artifacts linkslot
