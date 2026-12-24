@@ -1754,6 +1754,24 @@ impl Frontend {
     /// 这些纹理的 CPU 光栅化 + 主线程上传合计约 250 ms，以前卡在书架首帧
     /// 前面。现在留到首帧上屏后一次性补齐；若某页在补齐前被打开，绘制侧
     /// 会走「没有贴图」的降级路径，最多一帧。
+    /// Kick off menu/overlay UI face rasterisation on a low-priority worker
+    /// before the first GL frame so the power menu and game menu are ready as
+    /// soon as the shelf appears (no blank dark backdrop while waiting for
+    /// `ui faces` to finish after boot).
+    pub fn prebake_ui_faces_async(&mut self) {
+        if self.ui_faces.is_some() {
+            return;
+        }
+        let lang = self.session.app().language();
+        if let Some(generation) = self.faces_lang.want(lang) {
+            if let Some(rx) = self.spawn_ui_faces(lang, generation) {
+                self.ui_faces = Some(rx);
+            } else {
+                self.faces_lang.abandon();
+            }
+        }
+    }
+
     pub fn upload_deferred_faces(&mut self, compositor: &mut Compositor) {
         crate::boot_time::mark("deferred faces start");
         let lang = self.session.app().language();
