@@ -12,9 +12,9 @@ use slot_input::{
 };
 
 use super::evdev::{
-    abs_info_raw, axis_ordinal, decode, device_name, node_axis_map, node_identity, node_map,
-    normalize_analog, pick_devices, to_raw_map, AxisMap, Ev, Hat, NodeIdentity, PadMap, Triggers,
-    EVENT_BYTES, EV_ABS, EV_KEY, EV_SYN,
+    abs_info_raw, axis_ordinal, decode, device_name, is_menu_code, node_axis_map, node_identity,
+    node_map, normalize_analog, pick_devices, to_raw_map, AxisMap, Ev, Hat, NodeIdentity, PadMap,
+    Triggers, EVENT_BYTES, EV_ABS, EV_KEY, EV_SYN,
 };
 use super::trace;
 
@@ -490,6 +490,15 @@ fn read_node(
         let mut events = Vec::new();
         let mut analog = Vec::new();
         for ev in buf[..read].chunks_exact(EVENT_BYTES).filter_map(decode) {
+            if ev.kind == EV_KEY && is_menu_code(ev.code, map) {
+                crate::menu_diag::log(
+                    "raw-evdev",
+                    format!(
+                        "node={label} source={source} code=0x{:x} value={} map={map:?}",
+                        ev.code, ev.value
+                    ),
+                );
+            }
             if let Some(trace) = trace {
                 trace.event(&label, ev);
             }

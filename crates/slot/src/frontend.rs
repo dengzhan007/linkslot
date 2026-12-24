@@ -4266,6 +4266,19 @@ impl Frontend {
                     )
                 };
                 upload(compositor, &mut self.utility_tex, face);
+                if self.session.app().utility_is_game_menu() {
+                    crate::menu_diag::log(
+                        "render-menu",
+                        format!(
+                            "composed game menu title={:?} cursor={} page_rows={} texture_ready={} phase={:?}",
+                            content.0,
+                            content.2,
+                            self.session.app().utility_rows_per_page(),
+                            self.utility_tex.is_some(),
+                            self.session.app().phase(),
+                        ),
+                    );
+                }
                 self.utility_shown = Some(key);
             }
             if self.session.app().transfer_menu_open() {
@@ -5376,6 +5389,17 @@ impl Frontend {
                     )
                 };
                 upload(compositor, &mut self.utility_tex, face);
+                if self.session.app().utility_is_game_menu() {
+                    crate::menu_diag::log(
+                        "render-menu-rebuild",
+                        format!(
+                            "composed game menu during label rebuild title={:?} cursor={} texture_ready={}",
+                            content.0,
+                            content.2,
+                            self.utility_tex.is_some(),
+                        ),
+                    );
+                }
                 self.utility_shown = Some(key);
             }
             if self.session.app().transfer_menu_open() {
@@ -5404,6 +5428,28 @@ impl Frontend {
         let now = self.now();
         let events = input.poll_events(now);
         if self.rebuild.is_some() {
+            let dropped: Vec<String> = events
+                .iter()
+                .filter_map(|event| match event {
+                    SourceEvent::Event(sourced)
+                        if crate::menu_diag::is_menu_raw(sourced.event) =>
+                    {
+                        Some(format!("{:?}/{:?}", sourced.source, sourced.event))
+                    }
+                    _ => None,
+                })
+                .collect();
+            if !dropped.is_empty() {
+                crate::menu_diag::log(
+                    "frontend-drop-events",
+                    format!(
+                        "label rebuild active: dropped {} MENU event(s) {:?} of {} polled",
+                        dropped.len(),
+                        dropped,
+                        events.len()
+                    ),
+                );
+            }
             return;
         }
         let events = self.resolved_input_events(input, events);
