@@ -122,6 +122,28 @@ define_ui_assets! {
     SwapSocketQfp => ("swap/socket_qfp.png", 256, 256),
 }
 
+#[cfg(feature = "external-assets")]
+const PACK_MAGIC: &[u8; 8] = b"LSUIOPK1";
+#[cfg(feature = "external-assets")]
+const PACK_FILE: &str = "optional-ui.pak";
+
+impl UiAsset {
+    /// The six large picker stages load only when their picker opens.  All
+    /// other optional art is baked by the post-first-frame UI worker and is
+    /// stored in one sequentially-read pack instead of dozens of small files.
+    pub fn is_packed(self) -> bool {
+        !matches!(
+            self,
+            Self::GbStage
+                | Self::GbcStage
+                | Self::GbaStage
+                | Self::FcStage
+                | Self::SfcStage
+                | Self::MdStage
+        )
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssetError {
     pub path: String,
@@ -152,11 +174,12 @@ mod storage {
     use std::path::{Path, PathBuf};
     use std::sync::OnceLock;
 
-    use super::{AssetError, UiAsset};
+    use super::{AssetError, UiAsset, PACK_FILE, PACK_MAGIC};
 
     static ROOT: OnceLock<PathBuf> = OnceLock::new();
     static CACHE: [OnceLock<Result<Vec<u8>, AssetError>>; UiAsset::ALL.len()] =
         [const { OnceLock::new() }; UiAsset::ALL.len()];
+    static PACK: OnceLock<Result<Vec<u8>, AssetError>> = OnceLock::new();
 
     /// Point the provider at `<card>/System/linkSlot/assets/ui`. Called once
     /// at device startup, before any UI face can be requested.
@@ -164,18 +187,74 @@ mod storage {
         ROOT.set(root.to_path_buf()).is_ok()
     }
 
-    fn read(id: UiAsset, root: &Path) -> Result<Vec<u8>, AssetError> {
+    fn read_asset(id: UiAsset, root: &Path) -> Result<Vec<u8>, AssetError> {
         let relative = id.relative_path();
         let path = root.join(relative);
         let shown = path.display().to_string();
-        let result = std::fs::read(&path).map_err(|error| AssetError {
+        std::fs::read(&path).map_err(|error| AssetError {
             path: shown.clone(),
             reason: error.to_string(),
+        })
+    }
+
+    fn load_pack(root: &Path) -> Result<&'static [u8], AssetError> {
+        let path = root.join(PACK_FILE);
+        let shown = path.display().to_string();
+        let cached = PACK.get_or_init(|| {
+            std::fs::read(&path).map_err(|error| AssetError {
+                path: shown.clone(),
+                reason: error.to_string(),
+            })
         });
-        if let Err(error) = &result {
-            eprintln!("slot-ui: 外置素材不可用 {error}；使用占位图");
+        match cached {
+            Ok(bytes) => Ok(bytes.as_slice()),
+            Err(error) => Err(error.clone()),
         }
-        result
+    }
+
+    /// Locate one record in `[magic][u32 count]` followed by repeated
+    /// `[u16 name_len][name][u32 data_len][data]`.
+    pub(super) fn find_pack_entry(
+        pack: &[u8],
+        wanted: &str,
+    ) -> Result<Option<(usize, usize)>, &'static str> {
+        if pack.len() < 12 || &pack[..8] != PACK_MAGIC {
+            return Err("可选 UI 资源包头无效");
+        }
+        let count = u32::from_le_bytes(pack[8..12].try_into().unwrap()) as usize;
+        if count > 4096 {
+            return Err("可选 UI 资源包条目数异常");
+        }
+        let mut at = 12usize;
+        for _ in 0..count {
+            let name_len = usize::from(u16::from_le_bytes(
+                pack.get(at..at + 2)
+                    .ok_or("资源包条目名长度被截断")?
+                    .try_into()
+                    .unwrap(),
+            ));
+            at += 2;
+            let name =
+                std::str::from_utf8(pack.get(at..at + name_len).ok_or("资源包条目名被截断")?)
+                    .map_err(|_| "资源包条目名不是 UTF-8")?;
+            at += name_len;
+            let size = u32::from_le_bytes(
+                pack.get(at..at + 4)
+                    .ok_or("资源包条目长度被截断")?
+                    .try_into()
+                    .unwrap(),
+            ) as usize;
+            at += 4;
+            let end = at.checked_add(size).ok_or("资源包条目长度溢出")?;
+            if end > pack.len() {
+                return Err("资源包条目数据被截断");
+            }
+            if name == wanted {
+                return Ok(Some((at, end)));
+            }
+            at = end;
+        }
+        Ok(None)
     }
 
     pub fn get(id: UiAsset) -> Result<&'static [u8], AssetError> {
@@ -185,7 +264,21 @@ mod storage {
                 reason: "外置素材目录尚未初始化".into(),
             });
         };
-        let cached = CACHE[id.index()].get_or_init(|| read(id, root));
+        if id.is_packed() {
+            let pack = load_pack(root)?;
+            return match find_pack_entry(pack, id.relative_path()) {
+                Ok(Some((start, end))) => Ok(&pack[start..end]),
+                Ok(None) => Err(AssetError {
+                    path: format!("{PACK_FILE}:{}", id.relative_path()),
+                    reason: "资源包中缺少该条目".into(),
+                }),
+                Err(reason) => Err(AssetError {
+                    path: PACK_FILE.into(),
+                    reason: reason.into(),
+                }),
+            };
+        }
+        let cached = CACHE[id.index()].get_or_init(|| read_asset(id, root));
         match cached {
             Ok(bytes) => Ok(bytes.as_slice()),
             Err(error) => Err(error.clone()),
@@ -217,14 +310,17 @@ fn placeholder(id: UiAsset, rgba: [u8; 4]) -> CartFace {
 /// card asset is absent/corrupt. Missing overlays/boards therefore disappear
 /// cleanly instead of painting opaque rectangles or panicking.
 pub fn face_or_placeholder(id: UiAsset) -> CartFace {
-    if let Ok(bytes) = get(id) {
-        if let Some((rgba, w, h)) = crate::decode_bytes(bytes) {
-            return CartFace { rgba, w, h };
+    match get(id) {
+        Ok(bytes) => {
+            if let Some((rgba, w, h)) = crate::decode_bytes(bytes) {
+                return CartFace { rgba, w, h };
+            }
+            eprintln!(
+                "slot-ui: 外置素材解码失败 {}；使用透明占位图",
+                id.relative_path()
+            );
         }
-        eprintln!(
-            "slot-ui: 外置素材解码失败 {}；使用透明占位图",
-            id.relative_path()
-        );
+        Err(error) => eprintln!("slot-ui: 外置素材不可用 {error}；使用透明占位图"),
     }
     placeholder(id, [0, 0, 0, 0])
 }
@@ -232,14 +328,17 @@ pub fn face_or_placeholder(id: UiAsset) -> CartFace {
 /// Picker stages are opaque photographs; a missing stage shows a neutral plate
 /// of the original dimensions so the rest of the picker stays usable.
 pub fn stage_face_or_placeholder(id: UiAsset) -> CartFace {
-    if let Ok(bytes) = get(id) {
-        if let Some((rgba, w, h)) = crate::decode_bytes(bytes) {
-            return CartFace { rgba, w, h };
+    match get(id) {
+        Ok(bytes) => {
+            if let Some((rgba, w, h)) = crate::decode_bytes(bytes) {
+                return CartFace { rgba, w, h };
+            }
+            eprintln!(
+                "slot-ui: 外置素材解码失败 {}；使用占位图",
+                id.relative_path()
+            );
         }
-        eprintln!(
-            "slot-ui: 外置素材解码失败 {}；使用占位图",
-            id.relative_path()
-        );
+        Err(error) => eprintln!("slot-ui: 外置素材不可用 {error}；使用占位图"),
     }
     placeholder(id, [56, 50, 48, 255])
 }
@@ -254,15 +353,7 @@ mod tests {
         let _asset_root = {
             // Other library tests exercise the embedded layout; this focused
             // test supplies a temporary card tree for the real disk path.
-            let temp = tempfile::tempdir().unwrap();
-            let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
-            for id in UiAsset::ALL {
-                let target = temp.path().join(id.relative_path());
-                std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-                std::fs::copy(assets.join(id.relative_path()), target).unwrap();
-            }
-            assert!(install_root(temp.path()));
-            temp
+            external_test_root()
         };
         for id in UiAsset::ALL {
             let bytes = get(*id).expect("optional art should be available");
@@ -288,5 +379,46 @@ mod tests {
         assert_eq!((face.w, face.h), (w, h));
         assert_eq!(face.rgba.len(), (w * h * 4) as usize);
         assert!(face.rgba.iter().all(|byte| *byte == 0));
+    }
+
+    #[cfg(feature = "external-assets")]
+    #[test]
+    fn packed_reader_rejects_bad_or_truncated_containers() {
+        assert!(storage::find_pack_entry(b"bad", "gba/extension.png").is_err());
+        let mut bad_count = PACK_MAGIC.to_vec();
+        bad_count.extend_from_slice(&1u32.to_le_bytes());
+        bad_count.extend_from_slice(&10u16.to_le_bytes());
+        assert!(storage::find_pack_entry(&bad_count, "gba/extension.png").is_err());
+    }
+
+    #[cfg(feature = "external-assets")]
+    fn external_test_root() -> tempfile::TempDir {
+        let temp = tempfile::tempdir().unwrap();
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+        let packed: Vec<UiAsset> = UiAsset::ALL
+            .iter()
+            .copied()
+            .filter(|id| id.is_packed())
+            .collect();
+        assert_eq!(packed.len(), 54);
+        let mut blob = Vec::new();
+        blob.extend_from_slice(PACK_MAGIC);
+        blob.extend_from_slice(&(packed.len() as u32).to_le_bytes());
+        for id in &packed {
+            let name = id.relative_path().as_bytes();
+            let data = std::fs::read(assets.join(id.relative_path())).unwrap();
+            blob.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            blob.extend_from_slice(name);
+            blob.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            blob.extend_from_slice(&data);
+        }
+        std::fs::write(temp.path().join(PACK_FILE), blob).unwrap();
+        for id in UiAsset::ALL.iter().copied().filter(|id| !id.is_packed()) {
+            let target = temp.path().join(id.relative_path());
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            std::fs::copy(assets.join(id.relative_path()), target).unwrap();
+        }
+        assert!(install_root(temp.path()));
+        temp
     }
 }

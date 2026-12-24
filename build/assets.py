@@ -119,6 +119,14 @@ CATALOG: dict[str, tuple[str, str]] = {
 
 ASSETS_REL = Path("System/linkSlot/assets")
 MANIFEST = "manifest.json"
+# Six large picker stages stay individual and are read only when that picker
+# opens.  Everything else in UI_FILES is consumed by the post-first-frame
+# `slot-ui-faces` worker; pack those into one sequential read instead of ~54
+# tiny exFAT opens.
+UI_STANDALONE = UI_FILES[:6]
+UI_PACKED = UI_FILES[6:]
+UI_PACK_REL = "ui/optional-ui.pak"
+PACK_MAGIC = b"LSUIOPK1"
 
 
 def sha256_of(path: Path) -> str:
@@ -138,10 +146,57 @@ def payload(path: str, category: str, source: Path) -> dict:
     }
 
 
+def encode_pack(repo: Path) -> tuple[bytes, dict[str, bytes]]:
+    """Build [magic][u32 count] then repeated [u16 name_len][name][u32 len][bytes]."""
+    entries: dict[str, bytes] = {}
+    chunks = [PACK_MAGIC, len(UI_PACKED).to_bytes(4, "little")]
+    for relative in UI_PACKED:
+        data = (repo / "crates/slot-ui/assets" / relative).read_bytes()
+        name = relative.encode("ascii")
+        if len(name) > 0xFFFF:
+            raise SystemExit(f"error: asset name too long: {relative}")
+        entries[relative] = data
+        chunks.extend(
+            [len(name).to_bytes(2, "little"), name, len(data).to_bytes(4, "little"), data]
+        )
+    return b"".join(chunks), entries
+
+
+def decode_pack(blob: bytes) -> dict[str, bytes]:
+    if len(blob) < 12 or blob[:8] != PACK_MAGIC:
+        raise ValueError("bad optional UI pack magic")
+    count = int.from_bytes(blob[8:12], "little")
+    pos = 12
+    entries: dict[str, bytes] = {}
+    for _ in range(count):
+        if pos + 2 > len(blob):
+            raise ValueError("truncated UI pack name length")
+        name_len = int.from_bytes(blob[pos : pos + 2], "little")
+        pos += 2
+        if pos + name_len + 4 > len(blob):
+            raise ValueError("truncated UI pack name/data length")
+        name = blob[pos : pos + name_len].decode("ascii")
+        pos += name_len
+        size = int.from_bytes(blob[pos : pos + 4], "little")
+        pos += 4
+        if pos + size > len(blob):
+            raise ValueError(f"truncated UI pack entry: {name}")
+        if name in entries:
+            raise ValueError(f"duplicate UI pack entry: {name}")
+        entries[name] = blob[pos : pos + size]
+        pos += size
+    if pos != len(blob):
+        raise ValueError("trailing bytes after UI pack entries")
+    return entries
+
+
 def install(repo: Path, out: Path) -> int:
     assets_root = out / ASSETS_REL
     entries = []
+    packed_dest = {f"ui/{rel}" for rel in UI_PACKED}
     for relative in sorted(CATALOG):
+        if relative in packed_dest:
+            continue
         source_rel, category = CATALOG[relative]
         source = repo / source_rel
         if not source.is_file():
@@ -150,10 +205,28 @@ def install(repo: Path, out: Path) -> int:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
         entries.append(payload(relative, category, target))
+    pack_blob, packed = encode_pack(repo)
+    if sorted(packed) != sorted(rel.removeprefix("ui/") for rel in packed_dest):
+        raise SystemExit("error: UI pack entry list mismatch")
+    pack_file = assets_root / UI_PACK_REL
+    pack_file.write_bytes(pack_blob)
+    for relative in sorted(packed_dest):
+        source_rel, category = CATALOG[relative]
+        entry = payload(relative, category, repo / source_rel)
+        entry["container"] = UI_PACK_REL
+        entries.append(entry)
+    entries.sort(key=lambda entry: entry["path"])
+    pack_meta = {
+        "path": UI_PACK_REL,
+        "size": len(pack_blob),
+        "sha256": hashlib.sha256(pack_blob).hexdigest(),
+        "entries": len(packed),
+    }
     manifest = {
-        "schema": 1,
+        "schema": 2,
         "purpose": "non-first-frame UI and Web assets loaded on demand",
         "root": str(ASSETS_REL).replace("\\", "/"),
+        "packs": [pack_meta],
         "files": entries,
     }
     manifest_path = assets_root / MANIFEST
@@ -161,7 +234,10 @@ def install(repo: Path, out: Path) -> int:
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
     total = sum(entry["size"] for entry in entries)
-    print(f"installed {len(entries)} external assets: {total:,} B ({total / 1_000_000:.2f} MB)")
+    print(
+        f"installed {len(entries)} logical assets: {total:,} B ({total / 1_000_000:.2f} MB); "
+        f"{len(packed)} packed -> {UI_PACK_REL} ({len(pack_blob):,} B)"
+    )
     return 0
 
 
@@ -179,30 +255,74 @@ def verify(out: Path, binary: Path | None) -> int:
     entries = manifest.get("files", [])
     paths = [entry.get("path") for entry in entries]
     failures = 0
-    if manifest.get("schema") != 1 or sorted(paths) != sorted(CATALOG):
+    if manifest.get("schema") != 2 or sorted(paths) != sorted(CATALOG):
         print("FAIL asset manifest does not match the audited catalog", file=sys.stderr)
         failures += 1
+    packs = manifest.get("packs", [])
+    pack_entries: dict[str, bytes] = {}
+    if len(packs) != 1 or packs[0].get("path") != UI_PACK_REL:
+        print("FAIL asset manifest does not declare the optional UI pack", file=sys.stderr)
+        failures += 1
+    else:
+        pack_file = assets_root / UI_PACK_REL
+        if not pack_file.is_file():
+            print(f"FAIL missing packed asset: {UI_PACK_REL}", file=sys.stderr)
+            failures += 1
+        else:
+            blob = pack_file.read_bytes()
+            expected = packs[0]
+            if len(blob) != expected.get("size") or hashlib.sha256(blob).hexdigest() != expected.get("sha256"):
+                print(f"FAIL size/hash mismatch: {UI_PACK_REL}", file=sys.stderr)
+                failures += 1
+            try:
+                pack_entries = decode_pack(blob)
+                if sorted(pack_entries) != sorted(UI_PACKED) or expected.get("entries") != len(UI_PACKED):
+                    raise ValueError("packed entry list does not match audited catalog")
+            except ValueError as error:
+                print(f"FAIL invalid packed asset {UI_PACK_REL}: {error}", file=sys.stderr)
+                failures += 1
+                pack_entries = {}
+    packed_dest = {f"ui/{rel}" for rel in UI_PACKED}
+    logical_blobs: dict[str, bytes] = {}
     for entry in entries:
         relative = entry.get("path", "")
         if relative not in CATALOG or entry.get("kind") != CATALOG[relative][1]:
             print(f"FAIL unexpected manifest entry: {relative}", file=sys.stderr)
             failures += 1
             continue
-        file = assets_root / relative
-        if not file.is_file():
-            print(f"FAIL missing external asset: {relative}", file=sys.stderr)
+        expected_container = UI_PACK_REL if relative in packed_dest else None
+        if entry.get("container") != expected_container:
+            print(f"FAIL wrong storage container: {relative}", file=sys.stderr)
             failures += 1
             continue
-        size = file.stat().st_size
-        digest = sha256_of(file)
+        if expected_container is None:
+            file = assets_root / relative
+            if not file.is_file():
+                print(f"FAIL missing external asset: {relative}", file=sys.stderr)
+                failures += 1
+                continue
+            blob = file.read_bytes()
+        else:
+            packed_name = relative.removeprefix("ui/")
+            if packed_name not in pack_entries:
+                print(f"FAIL missing packed asset: {relative}", file=sys.stderr)
+                failures += 1
+                continue
+            blob = pack_entries[packed_name]
+        size = len(blob)
+        digest = hashlib.sha256(blob).hexdigest()
         if size != entry.get("size") or digest != entry.get("sha256"):
             print(f"FAIL size/hash mismatch: {relative}", file=sys.stderr)
             failures += 1
+            continue
+        logical_blobs[relative] = blob
     if binary is not None:
         image = binary.read_bytes()
         embedded = 0
         for relative in sorted(CATALOG):
-            blob = (assets_root / relative).read_bytes()
+            blob = logical_blobs.get(relative)
+            if blob is None:
+                continue
             # Production embedded arrays are the exact file bytes.  A match of
             # the whole asset proves the device build still carries it.
             if blob and blob in image:
@@ -215,7 +335,10 @@ def verify(out: Path, binary: Path | None) -> int:
     if failures:
         return 1
     total = sum(entry["size"] for entry in entries)
-    print(f"ok   {len(entries)} external assets verified ({total:,} B)")
+    print(
+        f"ok   {len(entries)} logical assets verified ({total:,} B); "
+        f"{len(pack_entries)} packed in one file"
+    )
     return 0
 
 
