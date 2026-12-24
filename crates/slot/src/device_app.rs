@@ -225,7 +225,11 @@ pub fn run() {
     eprintln!("slot: {}", platform.report());
     platform.trace_boot();
     slot::boot_time::mark("platform");
+    if !fast_resume && warm_card {
+        slot_store::cart_meta::set_defer_ensure_all(true);
+    }
     let mut frontend = Frontend::boot_with(Box::new(platform), sink);
+    slot_store::cart_meta::set_defer_ensure_all(false);
     slot::boot_time::mark("frontend");
     let mut input = DeviceInput::open(&root);
     slot::boot_time::mark("input");
@@ -636,6 +640,9 @@ pub fn run() {
                         lower_thread_priority();
                         if paperplane {
                             slot_power::configure_short_press_power_on(Some(&card));
+                        }
+                        if let Err(error) = slot_store::cart_meta::flush_deferred_ensure_all() {
+                            eprintln!("slot: deferred cart metadata: {error}");
                         }
                         if warm_card {
                             slot::root::warm(&card);
