@@ -592,6 +592,9 @@ pub fn ensure(root: &Path, cart: &Cart) -> std::io::Result<bool> {
 }
 
 pub fn ensure_all(root: &Path, carts: &[Cart]) -> std::io::Result<usize> {
+    if carts.is_empty() && db_path(root).is_file() {
+        return Ok(0);
+    }
     let mut conn = open(root).map_err(io_from_sql)?;
     let mut existing = HashSet::new();
     {
@@ -606,13 +609,24 @@ pub fn ensure_all(root: &Path, carts: &[Cart]) -> std::io::Result<usize> {
         }
     }
 
+    let missing: Vec<(&Cart, String)> = carts
+        .iter()
+        .filter_map(|cart| {
+            let rom = relative(root, &cart.rom);
+            if existing.contains(&rom) {
+                None
+            } else {
+                Some((cart, rom))
+            }
+        })
+        .collect();
+    if missing.is_empty() {
+        return Ok(0);
+    }
+
     let tx = conn.transaction().map_err(io_from_sql)?;
     let mut written = 0;
-    for cart in carts {
-        let rom = relative(root, &cart.rom);
-        if existing.contains(&rom) {
-            continue;
-        }
+    for (cart, rom) in missing {
         let mut meta = CartMeta::from_cart(root, cart);
         meta.rom = rom;
         written += execute_insert_ignore(&tx, &meta).map_err(io_from_sql)?;
