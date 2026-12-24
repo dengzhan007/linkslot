@@ -1,5 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row};
@@ -591,7 +593,41 @@ pub fn ensure(root: &Path, cart: &Cart) -> std::io::Result<bool> {
     Ok(true)
 }
 
+static DEFER_ENSURE_ALL: AtomicBool = AtomicBool::new(false);
+static PENDING_ENSURE_ALL: Mutex<Option<(PathBuf, Vec<Cart>)>> = Mutex::new(None);
+
+/// Defer `ensure_all` on warm cards (when `library.db` already exists) so boot
+/// does not block ~1.1 s on SQLite WAL open/checkpoint over FAT32 before the
+/// first frame is drawn.  Call [`flush_deferred_ensure_all`] on a background
+/// thread right after the first frame.
+pub fn set_defer_ensure_all(defer: bool) {
+    DEFER_ENSURE_ALL.store(defer, Ordering::Release);
+}
+
+/// Run any `ensure_all` deferred during boot.  Returns `Ok(0)` if nothing was
+/// deferred.
+pub fn flush_deferred_ensure_all() -> std::io::Result<usize> {
+    let pending = PENDING_ENSURE_ALL
+        .lock()
+        .ok()
+        .and_then(|mut guard| guard.take());
+    let Some((root, carts)) = pending else {
+        return Ok(0);
+    };
+    ensure_all_now(&root, &carts)
+}
+
 pub fn ensure_all(root: &Path, carts: &[Cart]) -> std::io::Result<usize> {
+    if DEFER_ENSURE_ALL.load(Ordering::Acquire) && db_path(root).is_file() {
+        if let Ok(mut guard) = PENDING_ENSURE_ALL.lock() {
+            *guard = Some((root.to_path_buf(), carts.to_vec()));
+            return Ok(0);
+        }
+    }
+    ensure_all_now(root, carts)
+}
+
+fn ensure_all_now(root: &Path, carts: &[Cart]) -> std::io::Result<usize> {
     if carts.is_empty() && db_path(root).is_file() {
         return Ok(0);
     }
