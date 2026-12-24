@@ -34,8 +34,8 @@ def src(name):
     return json.load(open(os.path.join(root, s)))["source"] if isinstance(s, str) else s
 for key, name in (("UBOOT", "u-boot"), ("TFA", "tf-a"), ("STUB", "suspend-stub")):
     s = src(name)
-    for f in ("url", "sha256", "saved_as", "unpacks_to"):
-        print(f"{key}_{f.upper()}={shlex.quote(s[f])}")
+    for f, suffix in (("url", "URL"), ("sha256", "SHA256"), ("saved_as", "FILE"), ("unpacks_to", "DIR")):
+        print(f"{key}_{suffix}={shlex.quote(s[f])}")
 print(f"DEFCONFIG={shlex.quote(r['loaders']['m3h']['defconfig'])}")
 print(f"FIT_ALIGN={shlex.quote(str(r.get('fit_align', '')))}")
 print(f"TFA_ARGS_TEXT={shlex.quote(' '.join(r.get('tf_a_make_args', [])))}")
