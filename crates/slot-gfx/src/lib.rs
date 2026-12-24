@@ -40,7 +40,7 @@ pub use egl::EglLibs;
 #[cfg(unix)]
 pub use fbdev::FbdevSurface;
 #[cfg(unix)]
-pub use kms::{KmsSurface, KmsTarget};
+pub use kms::{KmsDumbDisplay, KmsSurface, KmsTarget};
 #[cfg(unix)]
 pub use native::{NativePreload, NativeSurface};
 pub use fbo::{canvas_size, canvas_size_wide, Compositor, BACKDROP};
