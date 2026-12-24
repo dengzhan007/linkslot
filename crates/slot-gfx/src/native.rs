@@ -6,13 +6,20 @@
 
 use crate::egl::EglLibs;
 use crate::fbdev::FbdevSurface;
-use crate::kms::{KmsSurface, KmsTarget};
+use crate::kms::{KmsPrepared, KmsSurface, KmsTarget};
 use crate::surface::{GfxError, Surface};
 use std::ffi::c_void;
 
 pub enum NativeSurface {
     Fbdev(Box<FbdevSurface>),
     Kms(Box<KmsSurface>),
+}
+
+/// Result of background display preloading (`EglLibs::load`, plus `KmsPrepared`
+/// on PaperPlane/KMS so `eglInitialize` overlaps with boot I/O and prebake).
+pub enum NativePreload {
+    EglLibs(EglLibs),
+    KmsPrepared(Box<KmsPrepared>),
 }
 
 /// True when the environment describes a PaperPlane frontend session.
@@ -76,6 +83,24 @@ impl NativeSurface {
         }
     }
 
+    pub fn preload() -> Result<NativePreload, GfxError> {
+        let libs = EglLibs::load()?;
+        if prefer_kms() {
+            KmsSurface::prepare_panel(libs).map(|p| NativePreload::KmsPrepared(Box::new(p)))
+        } else {
+            Ok(NativePreload::EglLibs(libs))
+        }
+    }
+
+    pub fn new_with_preload(preload: NativePreload) -> Result<Self, GfxError> {
+        match preload {
+            NativePreload::KmsPrepared(prepared) => {
+                KmsSurface::finish_prepared(*prepared).map(|s| NativeSurface::Kms(Box::new(s)))
+            }
+            NativePreload::EglLibs(libs) => NativeSurface::new_with_libs(libs),
+        }
+    }
+
     /// Open a DRM/KMS surface on the HDMI connector (TV host mode on
     /// PaperPlane, where the vendor disp ioctls do not exist).
     pub fn new_kms_hdmi(libs: EglLibs, size: (u32, u32)) -> Result<Self, GfxError> {
@@ -94,6 +119,12 @@ impl NativeSurface {
     pub fn set_vblank_sync(&mut self, enabled: bool) {
         if let NativeSurface::Fbdev(s) = self {
             s.set_vblank_sync(enabled);
+        }
+    }
+
+    pub fn claim_master(&self) {
+        if let NativeSurface::Kms(s) = self {
+            s.claim_master();
         }
     }
 }

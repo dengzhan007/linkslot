@@ -1207,15 +1207,7 @@ impl Frontend {
     /// nothing at boot).
     fn platform_shadow_pairs(&self) -> Vec<(slot_store::Platform, slot_store::CartModel)> {
         use slot_store::{CartModel, Platform};
-        let mut pairs = Vec::from([
-            (Platform::Gba, CartModel::default()),
-            (Platform::Gb, CartModel::default()),
-            (Platform::Gbc, CartModel::default()),
-            (Platform::Fc, CartModel::default()),
-            (Platform::Fc, CartModel::Nes),
-            (Platform::Sfc, CartModel::default()),
-            (Platform::Md, CartModel::default()),
-        ]);
+        let mut pairs = Vec::new();
         for cart in self.session.app().carts() {
             // 街机 / NeoGeo 借 MD 的卡面，背板也只做一份。
             let platform = match cart.platform {
@@ -1226,6 +1218,9 @@ impl Frontend {
             if !pairs.contains(&pair) {
                 pairs.push(pair);
             }
+        }
+        if pairs.is_empty() {
+            pairs.push((Platform::Gba, CartModel::default()));
         }
         pairs
     }
@@ -1327,6 +1322,167 @@ impl Frontend {
             wallpaper,
         });
         crate::boot_time::mark("boot faces prebake done");
+    }
+
+    /// Lightweight signature of the early CPU shelf frame so the pre-EGL
+    /// interactive loop only re-composites when D-pad selection or title changes.
+    pub fn early_frame_key(&self) -> (Option<String>, Option<String>) {
+        (
+            self.session.app().selected_stem().map(str::to_string),
+            self.session.app().shelf_game_title_text(),
+        )
+    }
+
+    /// Composite a CPU-only RGBA shelf frame from [`PrebakedBootFaces`] plus
+    /// the currently selected cartridge and game title for early DRM dumb
+    /// buffer display before Panfrost/EGL is ready.
+    pub fn compose_early_frame(&self, dst_w: u32, dst_h: u32, out_rgba: &mut Vec<u8>) -> bool {
+        let Some(pre) = self.prebaked_boot.as_ref() else {
+            return false;
+        };
+        let dw = dst_w as usize;
+        let dh = dst_h as usize;
+        let len = dw * dh * 4;
+        if len == 0 {
+            return false;
+        }
+        out_rgba.resize(len, 0);
+        if let Some(wp) = pre.wallpaper.as_deref() {
+            if wp.len() == len {
+                out_rgba.copy_from_slice(wp);
+            } else {
+                for px in out_rgba.chunks_exact_mut(4) {
+                    px.copy_from_slice(&[0x14, 0x16, 0x1a, 0xff]);
+                }
+            }
+        } else {
+            for px in out_rgba.chunks_exact_mut(4) {
+                px.copy_from_slice(&[0x14, 0x16, 0x1a, 0xff]);
+            }
+        }
+
+        fn blend_over(
+            dst: &mut [u8],
+            dw: usize,
+            dh: usize,
+            src: &[u8],
+            sw: usize,
+            sh: usize,
+            ox: i32,
+            oy: i32,
+        ) {
+            if sw == 0 || sh == 0 || src.len() < sw * sh * 4 {
+                return;
+            }
+            let x0 = ox.max(0) as usize;
+            let y0 = oy.max(0) as usize;
+            let x1 = (ox + sw as i32).min(dw as i32).max(0) as usize;
+            let y1 = (oy + sh as i32).min(dh as i32).max(0) as usize;
+            if x0 >= x1 || y0 >= y1 {
+                return;
+            }
+            for y in y0..y1 {
+                let sy = (y as i32 - oy) as usize;
+                let srow = &src[sy * sw * 4..(sy + 1) * sw * 4];
+                let drow = &mut dst[y * dw * 4..(y + 1) * dw * 4];
+                for x in x0..x1 {
+                    let sx = (x as i32 - ox) as usize;
+                    let so = sx * 4;
+                    let a = srow[so + 3] as u32;
+                    if a == 0 {
+                        continue;
+                    }
+                    let doff = x * 4;
+                    if a == 255 {
+                        drow[doff] = srow[so];
+                        drow[doff + 1] = srow[so + 1];
+                        drow[doff + 2] = srow[so + 2];
+                        drow[doff + 3] = 0xff;
+                    } else {
+                        let inv = 255 - a;
+                        drow[doff] = ((srow[so] as u32 * a + drow[doff] as u32 * inv + 127) / 255) as u8;
+                        drow[doff + 1] =
+                            ((srow[so + 1] as u32 * a + drow[doff + 1] as u32 * inv + 127) / 255)
+                                as u8;
+                        drow[doff + 2] =
+                            ((srow[so + 2] as u32 * a + drow[doff + 2] as u32 * inv + 127) / 255)
+                                as u8;
+                        drow[doff + 3] = 0xff;
+                    }
+                }
+            }
+        }
+
+        blend_over(
+            out_rgba,
+            dw,
+            dh,
+            &pre.vignette.rgba,
+            pre.vignette.w as usize,
+            pre.vignette.h as usize,
+            0,
+            0,
+        );
+        blend_over(
+            out_rgba,
+            dw,
+            dh,
+            &pre.backdrop.rgba,
+            pre.backdrop.w as usize,
+            pre.backdrop.h as usize,
+            0,
+            0,
+        );
+
+        if let Some(cart) = self.session.app().selected_cart() {
+            let face = cart_face(cart);
+            let cx = (dst_w as i32 - face.w as i32) / 2;
+            let cy = ((dst_h as i32 - face.h as i32) / 2 + 20).max(120);
+            let sx = (dst_w as i32 - pre.cart_shadow.w as i32) / 2;
+            let sy = cy + (face.h as i32 - pre.cart_shadow.h as i32) / 2 + 6;
+            blend_over(
+                out_rgba,
+                dw,
+                dh,
+                &pre.cart_shadow.rgba,
+                pre.cart_shadow.w as usize,
+                pre.cart_shadow.h as usize,
+                sx,
+                sy,
+            );
+            blend_over(
+                out_rgba,
+                dw,
+                dh,
+                &face.rgba,
+                face.w as usize,
+                face.h as usize,
+                cx,
+                cy,
+            );
+        }
+
+        if let Some(title) = self.session.app().shelf_game_title_text() {
+            let compact = self.session.app().shelf_title_compact();
+            let face = if compact {
+                slot_ui::shelf_game_title_compact(&title)
+            } else {
+                slot_ui::shelf_game_title_face(&title, "")
+            };
+            let tx = (dst_w as i32 - face.w as i32) / 2;
+            let ty = if compact { 36 } else { 64 };
+            blend_over(
+                out_rgba,
+                dw,
+                dh,
+                &face.rgba,
+                face.w as usize,
+                face.h as usize,
+                tx,
+                ty,
+            );
+        }
+        true
     }
 
     pub fn upload_boot_faces(&mut self, compositor: &mut Compositor) {

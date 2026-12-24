@@ -115,12 +115,12 @@ fn note_first_present(
 /// the first attempt can run while Panfrost's render node or a DRM master
 /// release is still settling.
 fn open_surface(
-    egl_libs: Option<std::thread::JoinHandle<Result<slot_gfx::EglLibs, slot_gfx::GfxError>>>,
+    preload: Option<std::thread::JoinHandle<Result<slot_gfx::NativePreload, slot_gfx::GfxError>>>,
 ) -> Result<NativeSurface, slot_gfx::GfxError> {
     let mut last: Option<slot_gfx::GfxError> = None;
-    if let Some(handle) = egl_libs {
+    if let Some(handle) = preload {
         match handle.join() {
-            Ok(Ok(libs)) => match NativeSurface::new_with_libs(libs) {
+            Ok(Ok(preloaded)) => match NativeSurface::new_with_preload(preloaded) {
                 Ok(surface) => return Ok(surface),
                 Err(e) => {
                     eprintln!("slot: {e}");
@@ -189,17 +189,20 @@ pub fn run() {
     // 时间把卡上的目录/配置/主题读进 OS 缓存，稍后 App::boot 再读就是内存。
     let egl_libs = std::thread::Builder::new()
         .name("slot-egl-libs".into())
-        .spawn(slot_gfx::EglLibs::load)
+        .spawn(NativeSurface::preload)
         .ok();
     // 音频设备在后台打开：立刻拿到 ring，ALSA 的 ~1.4 s 装载不再卡在启动链上。
     let sink = slot::audio::deferred_opened_sink();
     slot::boot_time::mark("audio sink");
     // 着色器二进制缓存：首启编译并写卡，之后的启动直接加载（Mali 支持时）。
     slot_gfx::set_program_cache(root.join("linkSlot/Metadata/glcache"));
+    let warm_card = root.join(slot_store::cart_meta::DB_FILE).is_file();
     if !fast_resume {
-        slot::boot_time::mark("warm start");
-        slot::root::warm(&root);
-        slot::boot_time::mark("warm done");
+        if !warm_card {
+            slot::boot_time::mark("warm start");
+            slot::root::warm(&root);
+            slot::boot_time::mark("warm done");
+        }
         slot::app::App::prefetch_boot_io(&root);
         slot::boot_time::mark("boot io done");
     }
@@ -246,6 +249,62 @@ pub fn run() {
         frontend.prestart_fast_resume();
     } else {
         frontend.prebake_boot_faces();
+    }
+    // PaperPlane Route B: put an interactive CPU-rendered shelf frame on screen
+    // via a pure-DRM dumb buffer immediately after prebake — before waiting on
+    // Panfrost/Mesa EGL initialization, shader compilation, or FBO setup.
+    // Keep the dumb FB scanning out on the CRTC until the first GL `swap()`
+    // atomically switches scanout, avoiding any black frame during handoff.
+    let mut menu_first_draw_marked = false;
+    let early_dumb_enabled = paperplane
+        && !fast_resume
+        && !std::env::var("SLOT_EARLY_DUMB")
+            .is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false" | "no"))
+        && !root.join("linkSlot/early_dumb.off").is_file();
+    let mut early_dumb: Option<slot_gfx::KmsDumbDisplay> = None;
+    if early_dumb_enabled {
+        match slot_gfx::KmsDumbDisplay::open_panel() {
+            Ok(mut dumb) => {
+                let (dw, dh) = dumb.size();
+                let mut early_rgba = Vec::new();
+                if frontend.compose_early_frame(dw, dh, &mut early_rgba)
+                    && dumb.present_rgba(dw, dh, &early_rgba).is_ok()
+                {
+                    slot::boot_time::mark("early dumb first frame");
+                    slot_device::paperplane::mark_menu_first_draw();
+                    menu_first_draw_marked = true;
+                    note_first_present(quickboot.as_ref(), &mut quickboot_published, false);
+                    let mut last_key = frontend.early_frame_key();
+                    let wait_cap = Instant::now() + Duration::from_secs(4);
+                    while egl_libs.as_ref().is_some_and(|h| !h.is_finished())
+                        && Instant::now() < wait_cap
+                    {
+                        frontend.advance(&mut input);
+                        if frontend.powering_off() {
+                            drop(dumb);
+                            frontend.poweroff();
+                            frontend.shutdown();
+                            return;
+                        }
+                        if frontend.app().is_inserting() {
+                            break;
+                        }
+                        let key = frontend.early_frame_key();
+                        if key != last_key {
+                            last_key = key;
+                            if frontend.compose_early_frame(dw, dh, &mut early_rgba) {
+                                let _ = dumb.present_rgba(dw, dh, &early_rgba);
+                            }
+                        }
+                        std::thread::sleep(Duration::from_millis(16));
+                    }
+                    early_dumb = Some(dumb);
+                }
+            }
+            Err(err) => {
+                eprintln!("slot: early dumb display skipped: {err}");
+            }
+        }
     }
     // Wait for BaseOS's framebuffer boot animation to finish before Mali EGL
     // claims /dev/fb0; scan, fonts, dlopen, SD warm-up, app boot, and CPU
@@ -295,7 +354,16 @@ pub fn run() {
         && !boot_intro_active
         && draw_boot_splash(&mut compositor, &root, window)
     {
+        if let Some(dumb) = early_dumb.as_mut() {
+            dumb.release_master();
+            surface.claim_master();
+        }
         let splash_presented = surface.swap().is_ok();
+        if splash_presented {
+            if let Some(dumb) = early_dumb.take() {
+                dumb.handoff();
+            }
+        }
         drawn = true;
         slot::boot_time::mark("first frame");
         if splash_presented {
@@ -515,15 +583,27 @@ pub fn run() {
         }
         let swap = Instant::now();
         let work = swap - began;
+        if let Some(dumb) = early_dumb.as_mut() {
+            dumb.release_master();
+            surface.claim_master();
+        }
         if let Err(e) = surface.swap() {
+            drop(early_dumb.take());
             eprintln!("slot: {e}");
             frontend.shutdown();
             fatal(&format!("swap: {e}"));
+        }
+        if let Some(dumb) = early_dumb.take() {
+            dumb.handoff();
         }
         if !ui_frame {
             ui_frame = true;
             boot_boost_until = Some(Instant::now() + BOOT_BOOST_CAP);
             slot::boot_time::mark("first ui frame");
+            if !menu_first_draw_marked {
+                menu_first_draw_marked = true;
+                slot_device::paperplane::mark_menu_first_draw();
+            }
             note_first_present(
                 quickboot.as_ref(),
                 &mut quickboot_published,
@@ -551,6 +631,9 @@ pub fn run() {
                     .name("slot-bootlogo".into())
                     .spawn(move || {
                         lower_thread_priority();
+                        if warm_card {
+                            slot::root::warm(&card);
+                        }
                         slot::core::warm_core_cache(&card, warm_core);
                         slot::boot_time::mark("bootlogo start");
                         slot::bootlogo::refresh(&card);
