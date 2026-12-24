@@ -1578,6 +1578,10 @@ fn status_json_shape() {
     let value = body_json(&response);
 
     assert_eq!(value["slot"], slot_ui::PROJECT_VERSION);
+    assert!(
+        value["slot_dev"].is_null(),
+        "a card without a matching DEV manifest must stay a plain semantic version: {value}"
+    );
     assert!(value["linkslot"].is_string());
     assert!(
         value.get("baseos_version").is_some(),
@@ -1607,6 +1611,57 @@ fn status_json_shape() {
     shared.writable.store(false, Ordering::Relaxed);
     let value = body_json(&get(&shared, "/api/status", ""));
     assert_eq!(value["writable"], false);
+}
+
+#[test]
+fn status_reports_dev_build_label_for_matching_manifest() {
+    let dir = temp_root();
+    let commit = crate::build_info::Build::current().hash;
+    let manifest = serde_json::json!({
+        "version": slot_ui::PROJECT_VERSION,
+        "commit": commit,
+        "dev": "dev-004",
+    });
+    write_file(
+        dir.path(),
+        "linkSlot/version.json",
+        manifest.to_string().as_bytes(),
+    );
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let value = body_json(&get(&shared, "/api/status", ""));
+    assert_eq!(value["slot"], slot_ui::PROJECT_VERSION);
+    assert_eq!(value["slot_dev"], "dev-004");
+}
+
+#[test]
+fn status_never_relabels_from_stale_or_invalid_version_manifests() {
+    let commit = crate::build_info::Build::current().hash;
+    let cases = [
+        // Release manifest: no dev field.
+        serde_json::json!({"version": slot_ui::PROJECT_VERSION, "commit": commit}),
+        // Old package left on the card after a version bump.
+        serde_json::json!({"version": "1.0.0", "commit": commit, "dev": "dev-004"}),
+        // Same base version from a different commit (binary-only update).
+        serde_json::json!({"version": slot_ui::PROJECT_VERSION, "commit": "0000000", "dev": "dev-004"}),
+        // Same version/commit but malformed label.
+        serde_json::json!({"version": slot_ui::PROJECT_VERSION, "commit": commit, "dev": "dev-<b>004</b>"}),
+        serde_json::json!({"version": slot_ui::PROJECT_VERSION, "commit": commit, "dev": ""}),
+    ];
+    for (index, manifest) in cases.iter().enumerate() {
+        let dir = temp_root();
+        write_file(
+            dir.path(),
+            "linkSlot/version.json",
+            manifest.to_string().as_bytes(),
+        );
+        let shared = test_support::test_shared(dir.path().to_path_buf());
+        let value = body_json(&get(&shared, "/api/status", ""));
+        assert_eq!(value["slot"], slot_ui::PROJECT_VERSION, "case {index}");
+        assert!(
+            value["slot_dev"].is_null(),
+            "case {index} must not append a stale/invalid DEV label: {value}"
+        );
+    }
 }
 
 #[test]

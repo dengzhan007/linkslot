@@ -556,6 +556,27 @@ impl Session {
                     // open a second menu (or cancel the first one's hold).
                     let other_menu = menu_holders.iter().any(|other| other != &id);
                     if other_menu {
+                        let dropped: Vec<Action> = per
+                            .iter()
+                            .copied()
+                            .filter(|action| {
+                                matches!(
+                                    action,
+                                    Action::QuickMenu
+                                        | Action::GameMenu
+                                        | Action::MenuUp
+                                        | Action::Eject
+                                )
+                            })
+                            .collect();
+                        if !dropped.is_empty() {
+                            crate::menu_diag::log(
+                                "session-filter",
+                                format!(
+                                    "source={id} another P1 source already holds MENU: holders={menu_holders:?} dropped={dropped:?}"
+                                ),
+                            );
+                        }
                         per.retain(|action| {
                             !matches!(
                                 action,
@@ -619,7 +640,21 @@ impl Session {
             state.gestures.set_select_passthrough(ctx.ons_mouse);
             let mut ticked = state.gestures.tick(now);
             if menu_holders.len() > 1 && menu_holders.iter().next() != Some(id) {
+                if ticked.iter().any(|a| crate::menu_diag::is_menu_action(*a)) {
+                    crate::menu_diag::log(
+                        "session-tick-filter",
+                        format!(
+                            "source={id} not first menu holder: holders={menu_holders:?} before={ticked:?}"
+                        ),
+                    );
+                }
                 ticked.retain(|action| !matches!(action, Action::Eject));
+            }
+            if ticked.iter().any(|a| crate::menu_diag::is_menu_action(*a)) {
+                crate::menu_diag::log(
+                    "session-tick",
+                    format!("source={id} now={now} -> {ticked:?}"),
+                );
             }
             for action in ticked {
                 self.queue_source_action(id, action, ctx.pad_layout, &mut actions);
@@ -785,6 +820,24 @@ impl Session {
         if other_menu {
             // Another P1 pad still holds MENU: this disconnect must not fire
             // the hold-to-eject or cancel the menu hold.
+            let dropped: Vec<Action> = actions
+                .iter()
+                .copied()
+                .filter(|action| {
+                    matches!(
+                        action,
+                        Action::QuickMenu | Action::MenuUp | Action::GameMenu | Action::Eject
+                    )
+                })
+                .collect();
+            if !dropped.is_empty() {
+                crate::menu_diag::log(
+                    "session-release-filter",
+                    format!(
+                        "source={id} released while another P1 holds MENU: dropped={dropped:?}"
+                    ),
+                );
+            }
             actions.retain(|action| {
                 !matches!(
                     action,
@@ -884,6 +937,17 @@ impl Session {
         };
         state.gestures.set_select_passthrough(ctx.ons_mouse);
         let slot = state.slot;
+        let raw_menu = crate::menu_diag::is_menu_raw(ev);
+        if raw_menu {
+            crate::menu_diag::log(
+                "session-in",
+                format!(
+                    "source={source} slot={slot:?} raw={ev:?} now={} select_down={} menu_down={} pressed={:?} custom_held={:?}",
+                    ctx.now, state.select_down, state.menu_down, state.pressed, state.custom_held
+                ),
+            );
+        }
+        let p1_menu = raw_menu && slot == PlayerSlot::P1;
 
         // The MD six-button C/Z and the SFC's own L/R reach the game as plain
         // shoulders; SELECT+L2/R2 is the picture chord on both.  Claim it before
@@ -925,6 +989,12 @@ impl Session {
                 state.menu_down = false;
             }
             if consumed {
+                if raw_menu {
+                    crate::menu_diag::log(
+                        "session-custom-release",
+                        format!("source={source} raw={ev:?} swallowed as release of captured shortcut"),
+                    );
+                }
                 return actions;
             }
         }
@@ -951,6 +1021,12 @@ impl Session {
                         // A MENU+key custom shortcut owns that press: drop the
                         // still-queued QuickMenu intent and cancel any pending
                         // or already-open in-game menu from the press.
+                        crate::menu_diag::log(
+                            "session-custom",
+                            format!(
+                                "source={source} slot={slot:?} physical={btn:?} shortcut={action:?} -> consume MENU press and drop QuickMenu"
+                            ),
+                        );
                         actions.retain(|queued| !matches!(queued, Action::QuickMenu));
                         self.app.dismiss_in_game_menu();
                     }
@@ -968,11 +1044,39 @@ impl Session {
         }
 
         if slot == PlayerSlot::P1 {
-            if let Some(ev) = state.remap.feed_with(ev, layout, &controls) {
-                actions.extend(state.gestures.feed(ev, ctx.now));
+            let mapped = state.remap.feed_with(ev, layout, &controls);
+            if p1_menu {
+                crate::menu_diag::log(
+                    "session-map",
+                    format!("source={source} raw={ev:?} mapped={mapped:?}"),
+                );
+            }
+            if let Some(ev) = mapped {
+                let emitted = state.gestures.feed(ev, ctx.now);
+                if p1_menu || emitted.iter().any(|a| crate::menu_diag::is_menu_action(*a)) {
+                    crate::menu_diag::log(
+                        "session-gesture",
+                        format!(
+                            "source={source} now={} mapped={ev:?} -> {emitted:?}",
+                            ctx.now
+                        ),
+                    );
+                }
+                actions.extend(emitted);
+            } else if p1_menu {
+                crate::menu_diag::log(
+                    "session-map-drop",
+                    format!("source={source} raw={ev:?} swallowed by controls/remap"),
+                );
             }
         } else if slot != PlayerSlot::None {
             // P2–P4 are pure game players: no gestures, no shortcuts, no menu.
+            if raw_menu {
+                crate::menu_diag::log(
+                    "session-ignore",
+                    format!("source={source} slot={slot:?} raw={ev:?} is not P1; not a system MENU source"),
+                );
+            }
             if let Some(ev) = state.remap.feed_with(ev, layout, &controls) {
                 match ev {
                     RawEvent::Down(btn) => actions.push(Action::GbaDown(btn)),
@@ -1095,6 +1199,18 @@ impl Session {
     fn act(&mut self, action: Action) {
         if trace() {
             eprintln!("slot: {action:?} in {:?}", self.app.phase());
+        }
+        if crate::menu_diag::is_menu_action(action) {
+            crate::menu_diag::log(
+                "session-act",
+                format!(
+                    "action={action:?} phase={:?} overlaid={} shader_panel={} utility_is_game_menu={}",
+                    self.app.phase(),
+                    self.overlaid(),
+                    self.app.shader_panel_open(),
+                    self.app.utility_is_game_menu(),
+                ),
+            );
         }
         if action == Action::Screenshot {
             self.request_shot();

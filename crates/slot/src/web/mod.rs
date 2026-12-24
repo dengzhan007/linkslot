@@ -103,6 +103,9 @@ pub(crate) struct Shared {
     pub(crate) url: String,
     /// Lazily resolved `linkSlot version` (2 s cap, cached for the session).
     pub(crate) link_version: OnceLock<String>,
+    /// DEV build label from `linkSlot/version.json`, only when its base version
+    /// and commit match this running binary. Release builds store `None`.
+    pub(crate) slot_dev: OnceLock<Option<String>>,
     /// Lazily resolved `mods=1` marker from `linkSlot version`, cached like
     /// `link_version` so the script page never re-spawns the CLI.
     pub(crate) mods_supported: OnceLock<bool>,
@@ -162,6 +165,7 @@ impl Shared {
             port,
             url: format!("http://{ip}:{port}"),
             link_version: OnceLock::new(),
+            slot_dev: OnceLock::new(),
             mods_supported: OnceLock::new(),
             tianma_status: Arc::new(Mutex::new(crate::tianma::Status::default())),
             tianma_cancel: Arc::new(AtomicBool::new(false)),
@@ -554,7 +558,7 @@ fn route_inner(shared: &Shared, request: &Request) -> Response {
     match request.method {
         Method::Get | Method::Head => {
             let theme = slot_store::Theme::read(&shared.root).preset.as_str();
-            assets::route_with_theme(&request.path, theme)
+            assets::route_from_root(&shared.root, &request.path, theme)
         }
         _ => Response::error(405, "不支持的请求方法"),
     }

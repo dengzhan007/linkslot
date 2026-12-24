@@ -8,7 +8,8 @@ license.workspace = true
 [features]
 default = ["host"]
 host = ["dep:winit", "dep:cpal", "dep:gilrs", "slot-gfx/host"]
-device = ["slot-gfx/device", "linkplay/device"]
+external-assets = ["slot-ui/external-assets"]
+device = ["slot-gfx/device", "linkplay/device", "external-assets"]
 
 [dependencies]
 linkplay = { path = "../linkplay" }
@@ -55,4 +56,3 @@ symphonia = { version = "0.5", default-features = false, features = ["wav", "pcm
 slot-gfx = { path = "../slot-gfx", default-features = false, features = ["test-support"] }
 tempfile = { workspace = true }
 png = { workspace = true }
-

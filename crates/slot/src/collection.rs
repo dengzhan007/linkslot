@@ -949,6 +949,303 @@ fn entry_stem(relative: &Path) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Split a `linkSlot/Fronts/<platform>/<stem>/<rest>` entry into its package
+/// stem and the path inside that face directory.  Non-front entries and wrong
+/// platform paths return None.
+fn parse_front_import_entry(relative: &Path, platform: Platform) -> Option<(String, String)> {
+    let text = relative.to_string_lossy().replace('\\', "/");
+    let parts: Vec<&str> = text.split('/').collect();
+    if parts.len() < 5
+        || parts[0] != "linkSlot"
+        || !parts[1].eq_ignore_ascii_case("Fronts")
+        || !parts[2].eq_ignore_ascii_case(platform.dir_name())
+    {
+        return None;
+    }
+    let rest = parts[4..].join("/");
+    if rest.is_empty() || rest == "." || rest == ".." || rest.contains("/../") || rest.starts_with("../") {
+        return None;
+    }
+    Some((parts[3].to_string(), rest))
+}
+
+struct FrontImportEntry {
+    index: usize,
+    name: String,
+    target_stem: String,
+    existing_rom: PathBuf,
+    rest: String,
+}
+
+struct FrontImportGroup {
+    target_stem: String,
+    existing_rom: PathBuf,
+    entries: Vec<FrontImportEntry>,
+}
+
+fn read_zip_entry_bytes(
+    archive: &mut zip::ZipArchive<fs::File>,
+    index: usize,
+    name: &str,
+) -> Result<Vec<u8>, String> {
+    let mut entry = archive
+        .by_index(index)
+        .map_err(|error| format!("读取 {name} 失败：{error}"))?;
+    let mut bytes = Vec::new();
+    entry
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("解压 {name} 失败：{error}"))?;
+    Ok(bytes)
+}
+
+fn copy_zip_entry_to(
+    archive: &mut zip::ZipArchive<fs::File>,
+    index: usize,
+    name: &str,
+    target: &Path,
+) -> Result<u64, String> {
+    let mut entry = archive
+        .by_index(index)
+        .map_err(|error| format!("读取 {name} 失败：{error}"))?;
+    let temp = target.with_extension(format!(
+        "{}.part",
+        target.extension().and_then(|ext| ext.to_str()).unwrap_or("tmp")
+    ));
+    let result = (|| -> Result<u64, String> {
+        let mut output =
+            fs::File::create(&temp).map_err(|error| format!("创建 {name} 失败：{error}"))?;
+        let size = std::io::copy(&mut entry, &mut output)
+            .map_err(|error| format!("解压 {name} 失败：{error}"))?;
+        output
+            .sync_all()
+            .map_err(|error| format!("同步 {name} 失败：{error}"))?;
+        if target.exists() {
+            fs::remove_file(&target).map_err(|error| format!("替换 {name} 失败：{error}"))?;
+        }
+        fs::rename(&temp, &target).map_err(|error| format!("保存 {name} 失败：{error}"))?;
+        Ok(size)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+
+/// Merge front files from a package whose ROM content already exists on the
+/// card.  Existing faces stay untouched; new faces are appended (up to the
+/// same 5-face cap as linkSlot's own front editor), and a package renamed
+/// before import is redirected to the existing card's stem so the front still
+/// attaches to the right game.
+fn import_duplicate_fronts(
+    root: &Path,
+    platform: Platform,
+    archive: &mut zip::ZipArchive<fs::File>,
+    deferred: Vec<FrontImportEntry>,
+    status: &Arc<Mutex<Status>>,
+) -> Result<(usize, usize), String> {
+    let mut imported = 0usize;
+    let mut skipped = 0usize;
+    let mut groups: Vec<FrontImportGroup> = Vec::new();
+    for entry in deferred {
+        if let Some(group) = groups
+            .iter_mut()
+            .find(|group| group.target_stem == entry.target_stem)
+        {
+            group.entries.push(entry);
+        } else {
+            groups.push(FrontImportGroup {
+                target_stem: entry.target_stem.clone(),
+                existing_rom: entry.existing_rom.clone(),
+                entries: vec![entry],
+            });
+        }
+    }
+
+    for group in groups {
+        let dir = slot_store::fronts::face_dir(root, platform, &group.target_stem);
+        let index_path = dir.join("index.json");
+        let mut index_entry: Option<FrontImportEntry> = None;
+        let mut file_entries: Vec<FrontImportEntry> = Vec::new();
+        for entry in group.entries {
+            if entry.rest == "index.json" && index_entry.is_none() {
+                index_entry = Some(entry);
+            } else {
+                file_entries.push(entry);
+            }
+        }
+
+        let mut incoming_manifest: Option<slot_store::fronts::FrontManifest> = None;
+        let mut raw_index: Option<Vec<u8>> = None;
+        if let Some(entry) = &index_entry {
+            let raw = read_zip_entry_bytes(archive, entry.index, &entry.name)?;
+            match serde_json::from_slice::<slot_store::fronts::FrontManifest>(&raw) {
+                Ok(manifest) => incoming_manifest = Some(manifest),
+                Err(_) => raw_index = Some(raw),
+            }
+        }
+
+        // Copy face images and project JSONs that are missing locally.  Existing
+        // files are preserved byte-for-byte (the duplicate import contract).
+        for entry in &file_entries {
+            let target = dir.join(&entry.rest);
+            let target = crate::web::roms::checked_target(root, &target).map_err(|response| {
+                format!(
+                    "目标路径无效：{}",
+                    String::from_utf8_lossy(&response.body)
+                )
+            })?;
+            if target.exists() {
+                skipped += 1;
+                bump(status, |status| {
+                    status.done += 1;
+                    status.skipped += 1;
+                });
+                continue;
+            }
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|error| format!("创建前盖目录失败：{error}"))?;
+            }
+            let size = copy_zip_entry_to(archive, entry.index, &entry.name, &target)?;
+            imported += 1;
+            bump(status, |status| {
+                status.done += 1;
+                status.imported += 1;
+                status.bytes += size;
+            });
+        }
+
+        if let Some(mut incoming) = incoming_manifest {
+            let local_exists = index_path.is_file();
+            let mut local = if local_exists {
+                fs::read(&index_path)
+                    .ok()
+                    .and_then(|raw| {
+                        serde_json::from_slice::<slot_store::fronts::FrontManifest>(&raw).ok()
+                    })
+            } else {
+                Some(slot_store::fronts::FrontManifest {
+                    schema: 1,
+                    platform: platform.dir_name().to_string(),
+                    rom: group.existing_rom.to_string_lossy().replace('\\', "/"),
+                    faces: Vec::new(),
+                })
+            };
+            let Some(local_manifest) = local.as_mut() else {
+                // An unreadable local index is left alone; copying new face
+                // files above still keeps the old bytes intact.
+                skipped += 1;
+                bump(status, |status| {
+                    status.done += 1;
+                    status.skipped += 1;
+                });
+                continue;
+            };
+            let mut changed = !local_exists;
+            let mut existing_ids: HashSet<String> = local_manifest
+                .faces
+                .iter()
+                .map(|face| face.id.to_ascii_lowercase())
+                .collect();
+            let mut next_order = local_manifest
+                .faces
+                .iter()
+                .map(|face| face.order)
+                .max()
+                .map_or(0, |order| order.saturating_add(1));
+            incoming
+                .faces
+                .sort_by(|left, right| left.order.cmp(&right.order).then_with(|| left.id.cmp(&right.id)));
+            for mut face in incoming.faces {
+                if local_manifest.faces.len() >= slot_store::fronts::MAX_FRONTS {
+                    break;
+                }
+                if !slot_store::fronts::valid_id(&face.id)
+                    || !slot_store::fronts::valid_file(&face.file)
+                {
+                    continue;
+                }
+                let key = face.id.to_ascii_lowercase();
+                if existing_ids.contains(&key) {
+                    continue;
+                }
+                if !dir.join(&face.file).is_file() {
+                    continue;
+                }
+                match face.project.as_deref() {
+                    Some(project)
+                        if slot_store::fronts::valid_project_file(project)
+                            && dir.join(project).is_file() => {}
+                    _ => {
+                        face.project = None;
+                        face.source = slot_store::fronts::FrontSource::Upload;
+                    }
+                }
+                face.order = next_order;
+                next_order = next_order.saturating_add(1);
+                existing_ids.insert(key);
+                local_manifest.faces.push(face);
+                changed = true;
+            }
+            if changed {
+                fs::create_dir_all(&dir)
+                    .map_err(|error| format!("创建前盖目录失败：{error}"))?;
+                slot_store::fronts::save(
+                    root,
+                    platform,
+                    &group.target_stem,
+                    &root.join(&group.existing_rom),
+                    local_manifest,
+                )
+                .map_err(|error| format!("写入前盖清单失败：{error}"))?;
+                imported += 1;
+                bump(status, |status| {
+                    status.done += 1;
+                    status.imported += 1;
+                });
+            } else {
+                skipped += 1;
+                bump(status, |status| {
+                    status.done += 1;
+                    status.skipped += 1;
+                });
+            }
+        } else if let Some(entry) = index_entry {
+            // Unparseable index in the package: keep the old behavior and copy
+            // it only when the target does not have one.
+            let target = &index_path;
+            let target = crate::web::roms::checked_target(root, target).map_err(|response| {
+                format!(
+                    "目标路径无效：{}",
+                    String::from_utf8_lossy(&response.body)
+                )
+            })?;
+            if target.exists() {
+                skipped += 1;
+                bump(status, |status| {
+                    status.done += 1;
+                    status.skipped += 1;
+                });
+            } else if let Some(raw) = raw_index {
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent)
+                        .map_err(|error| format!("创建前盖目录失败：{error}"))?;
+                }
+                let size = raw.len() as u64;
+                slot_store::atomic_write(&target, &raw)
+                    .map_err(|error| format!("保存 {} 失败：{error}", entry.name))?;
+                imported += 1;
+                bump(status, |status| {
+                    status.done += 1;
+                    status.imported += 1;
+                    status.bytes += size;
+                });
+            }
+        }
+    }
+    Ok((imported, skipped))
+}
+
 fn mentions_stem(relative: &Path, stems: &HashSet<String>) -> bool {
     relative.components().any(|component| {
         let part = component.as_os_str().to_string_lossy();
@@ -1144,6 +1441,9 @@ pub fn import_zip_into(
     // Existing ROMs whose file stem matches the package stem can receive the
     // package's missing sidecar materials.  Keyed by package stem.
     let mut merge_stems: HashMap<String, (CartMeta, String)> = HashMap::new();
+    // Front covers are merged even when the package renamed the ROM: package
+    // stem -> (existing card stem, existing ROM path relative to the root).
+    let mut duplicate_fronts: HashMap<String, (String, PathBuf)> = HashMap::new();
     let mut written_hashes: HashMap<String, (String, u64)> = HashMap::new();
     let mut seen_hashes = HashSet::new();
     let mut verified = 0usize;
@@ -1172,11 +1472,19 @@ pub fn import_zip_into(
             if let Some(stem) = entry_stem(relative) {
                 duplicate_stems.insert(stem.clone());
                 if let Some(meta) = existing_meta {
-                    let existing_stem = entry_stem(Path::new(&meta.rom));
-                    if existing_stem.as_deref() == Some(stem.as_str()) {
-                        merge_stems
-                            .entry(stem)
-                            .or_insert((meta, digest.clone()));
+                    let existing_rom = meta.rom.replace('\\', "/");
+                    if let Some(existing_stem) = entry_stem(Path::new(&existing_rom)) {
+                        if !existing_stem.is_empty() {
+                            duplicate_fronts.entry(stem.clone()).or_insert((
+                                existing_stem.clone(),
+                                PathBuf::from(&existing_rom),
+                            ));
+                        }
+                        if existing_stem == stem {
+                            merge_stems
+                                .entry(stem)
+                                .or_insert((meta, digest.clone()));
+                        }
                     }
                 }
             }
@@ -1203,9 +1511,22 @@ pub fn import_zip_into(
             .filter(|(_, relative, _)| relative.starts_with("Games/"))
             .count()
             == 1;
+    let mut deferred_fronts: Vec<FrontImportEntry> = Vec::new();
     for (index, relative, name) in entries {
         if cancel.load(Ordering::Relaxed) {
             return Err("已取消".to_string());
+        }
+        if let Some((package_stem, rest)) = parse_front_import_entry(&relative, platform) {
+            if let Some((existing_stem, existing_rom)) = duplicate_fronts.get(&package_stem) {
+                deferred_fronts.push(FrontImportEntry {
+                    index,
+                    name: name.clone(),
+                    target_stem: existing_stem.clone(),
+                    existing_rom: existing_rom.clone(),
+                    rest,
+                });
+                continue;
+            }
         }
         let is_merge_sidecar = !relative.starts_with("Games/")
             && (single_rom_merge
@@ -1295,6 +1616,13 @@ pub fn import_zip_into(
                 return Err(error);
             }
         }
+    }
+
+    if !deferred_fronts.is_empty() {
+        let (front_imported, front_skipped) =
+            import_duplicate_fronts(root, platform, &mut archive, deferred_fronts, status)?;
+        imported += front_imported;
+        skipped += front_skipped;
     }
 
     let mut merge_metadata: HashMap<String, CartMeta> = HashMap::new();
@@ -2052,6 +2380,172 @@ mod tests {
         assert_eq!(third.lock().unwrap().duplicates, 1);
         assert_eq!(fs::read(root.join("Labels/GBA/Test.png")).unwrap(), b"local label");
         assert_eq!(fs::read(root.join("Info/GBA/Test.mp4")).unwrap(), b"pack video");
+    }
+
+    #[test]
+    fn duplicate_import_merges_new_fronts_into_existing_front_manifest() {
+        let source = tempfile::tempdir().unwrap();
+        let src = source.path();
+        fs::create_dir_all(src.join("Games/GBA")).unwrap();
+        fs::write(src.join("Games/GBA/Game.gba"), b"rom bytes").unwrap();
+        let source_fronts = src.join("linkSlot/Fronts/GBA/Game");
+        fs::create_dir_all(&source_fronts).unwrap();
+        fs::write(source_fronts.join("packface.png"), b"pack face png").unwrap();
+        fs::write(source_fronts.join("packproj.png"), b"pack project png").unwrap();
+        fs::write(source_fronts.join("packproj.json"), br#"{"schema":1}"#).unwrap();
+        fs::write(
+            source_fronts.join("index.json"),
+            r#"{
+  "schema": 1,
+  "platform": "GBA",
+  "rom": "Games/GBA/Game.gba",
+  "faces": [
+    {"id": "packface", "name": "包内前盖", "file": "packface.png", "model": "any", "order": 0, "created": 1, "source": "upload"},
+    {"id": "packproj", "name": "工程前盖", "file": "packproj.png", "model": "any", "order": 1, "created": 2, "source": "project", "project": "packproj.json"}
+  ]
+}"#.as_bytes(),
+        )
+        .unwrap();
+        let status = Arc::new(Mutex::new(Status::default()));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let zip = export_game(src, "Games/GBA/Game.gba", &status, &cancel).unwrap();
+
+        let target = tempfile::tempdir().unwrap();
+        let root = target.path();
+        fs::create_dir_all(root.join("Games/GBA")).unwrap();
+        fs::write(root.join("Games/GBA/Game.gba"), b"rom bytes").unwrap();
+        let local_fronts = root.join("linkSlot/Fronts/GBA/Game");
+        fs::create_dir_all(&local_fronts).unwrap();
+        fs::write(local_fronts.join("localface.png"), b"local face png").unwrap();
+        fs::write(
+            local_fronts.join("index.json"),
+            r#"{"schema":1,"platform":"GBA","rom":"Games/GBA/Game.gba","faces":[{"id":"localface","name":"本地前盖","file":"localface.png","model":"any","order":0,"created":0,"source":"upload"}]}"#.as_bytes(),
+        )
+        .unwrap();
+        let carts = slot_store::scan_quiet(root).unwrap();
+        let cart = carts.iter().find(|cart| cart.stem == "Game").unwrap();
+        slot_store::cart_meta::ensure(root, cart).unwrap();
+        let digest = crate::rom_id::sha256_hex(b"rom bytes");
+        let info = fs::metadata(&cart.rom).unwrap();
+        let mtime = info
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|elapsed| elapsed.as_nanos() as u64)
+            .unwrap_or_default();
+        slot_store::cart_meta::set_sha256(root, &cart.rom, &digest, info.len(), mtime).unwrap();
+        let mut meta = slot_store::cart_meta::read(root, Platform::Gba, &cart.rom, "Game").unwrap();
+        meta.extra.insert("front_face".into(), "localface".into());
+        slot_store::cart_meta::write(root, Platform::Gba, &cart.rom, &meta).unwrap();
+
+        let second = Arc::new(Mutex::new(Status::default()));
+        let outcome = import_zip_into(root, &zip, true, &second, &cancel, None, None).unwrap();
+        assert_eq!(second.lock().unwrap().duplicates, 1);
+        assert_eq!(outcome.imported, 4, "{outcome:?}");
+        let manifest = slot_store::fronts::load(root, Platform::Gba, "Game").unwrap();
+        let ids: Vec<&str> = manifest.faces.iter().map(|face| face.id.as_str()).collect();
+        assert_eq!(ids, vec!["localface", "packface", "packproj"], "{manifest:?}");
+        let project = manifest
+            .faces
+            .iter()
+            .find(|face| face.id == "packproj")
+            .unwrap();
+        assert_eq!(project.project.as_deref(), Some("packproj.json"));
+        assert_eq!(project.source, slot_store::fronts::FrontSource::Project);
+        assert_eq!(
+            fs::read(local_fronts.join("localface.png")).unwrap(),
+            b"local face png"
+        );
+        assert_eq!(
+            fs::read(local_fronts.join("packface.png")).unwrap(),
+            b"pack face png"
+        );
+        assert_eq!(
+            fs::read(local_fronts.join("packproj.png")).unwrap(),
+            b"pack project png"
+        );
+        assert_eq!(
+            fs::read(local_fronts.join("packproj.json")).unwrap(),
+            br#"{"schema":1}"#
+        );
+        let merged = slot_store::cart_meta::read(root, Platform::Gba, &cart.rom, "Game").unwrap();
+        assert_eq!(
+            merged.extra.get("front_face").and_then(|value| value.as_str()),
+            Some("localface")
+        );
+    }
+
+    #[test]
+    fn duplicate_import_with_renamed_rom_merges_fronts_into_existing_stem() {
+        let source = tempfile::tempdir().unwrap();
+        let src = source.path();
+        fs::create_dir_all(src.join("Games/GBA")).unwrap();
+        fs::write(src.join("Games/GBA/口袋妖怪 - 叶绿.gba"), b"rom bytes").unwrap();
+        let source_fronts = src.join("linkSlot/Fronts/GBA/口袋妖怪 - 叶绿");
+        fs::create_dir_all(&source_fronts).unwrap();
+        fs::write(source_fronts.join("renamedface.png"), b"renamed face png").unwrap();
+        fs::write(
+            source_fronts.join("index.json"),
+            r#"{"schema":1,"platform":"GBA","rom":"Games/GBA/口袋妖怪 - 叶绿.gba","faces":[{"id":"renamedface","name":"改名前盖","file":"renamedface.png","model":"any","order":0,"created":1,"source":"upload"}]}"#.as_bytes(),
+        )
+        .unwrap();
+        let status = Arc::new(Mutex::new(Status::default()));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let zip = export_game(src, "Games/GBA/口袋妖怪 - 叶绿.gba", &status, &cancel).unwrap();
+
+        let target = tempfile::tempdir().unwrap();
+        let root = target.path();
+        fs::create_dir_all(root.join("Games/GBA")).unwrap();
+        fs::write(root.join("Games/GBA/宝可梦 - 叶绿.gba"), b"rom bytes").unwrap();
+        let local_fronts = root.join("linkSlot/Fronts/GBA/宝可梦 - 叶绿");
+        fs::create_dir_all(&local_fronts).unwrap();
+        fs::write(local_fronts.join("oldface.png"), b"old face png").unwrap();
+        fs::write(
+            local_fronts.join("index.json"),
+            r#"{"schema":1,"platform":"GBA","rom":"Games/GBA/宝可梦 - 叶绿.gba","faces":[{"id":"oldface","name":"本地前盖","file":"oldface.png","model":"any","order":0,"created":0,"source":"upload"}]}"#.as_bytes(),
+        )
+        .unwrap();
+        let carts = slot_store::scan_quiet(root).unwrap();
+        let cart = carts.iter().find(|cart| cart.stem == "宝可梦 - 叶绿").unwrap();
+        slot_store::cart_meta::ensure(root, cart).unwrap();
+        let digest = crate::rom_id::sha256_hex(b"rom bytes");
+        let info = fs::metadata(&cart.rom).unwrap();
+        let mtime = info
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|elapsed| elapsed.as_nanos() as u64)
+            .unwrap_or_default();
+        slot_store::cart_meta::set_sha256(root, &cart.rom, &digest, info.len(), mtime).unwrap();
+        let mut meta =
+            slot_store::cart_meta::read(root, Platform::Gba, &cart.rom, "宝可梦 - 叶绿").unwrap();
+        meta.extra.insert("front_face".into(), "oldface".into());
+        slot_store::cart_meta::write(root, Platform::Gba, &cart.rom, &meta).unwrap();
+
+        let second = Arc::new(Mutex::new(Status::default()));
+        let outcome = import_zip_into(root, &zip, true, &second, &cancel, None, None).unwrap();
+        assert_eq!(second.lock().unwrap().duplicates, 1);
+        assert_eq!(outcome.imported, 2, "{outcome:?}");
+        assert!(!root.join("Games/GBA/口袋妖怪 - 叶绿.gba").exists());
+        assert!(!root.join("linkSlot/Fronts/GBA/口袋妖怪 - 叶绿").exists());
+        let manifest = slot_store::fronts::load(root, Platform::Gba, "宝可梦 - 叶绿").unwrap();
+        let ids: Vec<&str> = manifest.faces.iter().map(|face| face.id.as_str()).collect();
+        assert_eq!(ids, vec!["oldface", "renamedface"], "{manifest:?}");
+        assert_eq!(manifest.rom, "Games/GBA/宝可梦 - 叶绿.gba");
+        assert_eq!(
+            fs::read(local_fronts.join("renamedface.png")).unwrap(),
+            b"renamed face png"
+        );
+        assert_eq!(
+            fs::read(local_fronts.join("oldface.png")).unwrap(),
+            b"old face png"
+        );
+        let merged =
+            slot_store::cart_meta::read(root, Platform::Gba, &cart.rom, "宝可梦 - 叶绿").unwrap();
+        assert_eq!(
+            merged.extra.get("front_face").and_then(|value| value.as_str()),
+            Some("oldface")
+        );
     }
 
     #[test]

@@ -355,6 +355,10 @@ fn status(shared: &Shared) -> Response {
     let baseos_version = slot_device::DeviceInfo::current()
         .baseos_version()
         .map(str::to_string);
+    let slot_dev = shared
+        .slot_dev
+        .get_or_init(|| read_slot_dev(&shared.root))
+        .clone();
     let engine = crate::sync_engine::caps(&shared.root).map(|caps| {
         json!({
             "version": caps.version,
@@ -368,6 +372,7 @@ fn status(shared: &Shared) -> Response {
         200,
         json!({
             "slot": slot_ui::PROJECT_VERSION,
+            "slot_dev": slot_dev,
             "linkslot": linkslot,
             "baseos_version": baseos_version,
             "engine": engine,
@@ -387,6 +392,39 @@ fn status(shared: &Shared) -> Response {
             "collection_folders": true,
         }),
     )
+}
+
+/// DEV packages carry an extra `"dev": "dev-NNN"` beside the semantic version
+/// in `linkSlot/version.json`.  Only surface it when both the version and the
+/// commit identify this running binary; a release package has no `dev`, and a
+/// stale manifest left by a binary-only update must not relabel a new build.
+fn read_slot_dev(root: &Path) -> Option<String> {
+    let raw = std::fs::read(root.join("linkSlot/version.json")).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+    if value.get("version").and_then(|field| field.as_str()) != Some(slot_ui::PROJECT_VERSION) {
+        return None;
+    }
+    let build = crate::build_info::Build::current();
+    if build.hash != "unknown" {
+        let commit = value.get("commit").and_then(|field| field.as_str())?;
+        // Native dev builds embed a 6-char hash; packages record 7 chars.
+        if commit.len() < 6
+            || (!commit.starts_with(build.hash) && !build.hash.starts_with(commit))
+        {
+            return None;
+        }
+    }
+    let dev = value.get("dev").and_then(|field| field.as_str())?.trim();
+    if dev.len() <= 4
+        || dev.len() > 40
+        || !dev.starts_with("dev-")
+        || !dev
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    {
+        return None;
+    }
+    Some(dev.to_string())
 }
 
 /// Free/total bytes for the card root; unavailable on non-Unix hosts.

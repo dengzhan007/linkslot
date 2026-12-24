@@ -23,6 +23,84 @@ const DEFER_FRAMES: u32 = 8;
 /// nor first shelf input gets starved by an immediate Frame-2 Eco drop.
 const BOOT_BOOST_CAP: Duration = Duration::from_secs(3);
 
+/// One-shot accounting for the interval between entering the device loop and
+/// the first successful UI swap. The timestamps stay in boot_time's memory
+/// buffer until that swap, so this does not add an SD write to startup.
+struct FirstFrameProbe {
+    started: Instant,
+    loops: u32,
+    step_calls: u32,
+    stepped_true: u32,
+    hold_skips: u32,
+    pacer_wait_us: u64,
+    advance_us: u64,
+    post_advance_us: u64,
+    step_emulator_us: u64,
+    hold_wait_us: u64,
+    render_us: u64,
+    post_render_pre_swap_us: u64,
+    swap_us: u64,
+}
+
+impl FirstFrameProbe {
+    fn new() -> Self {
+        Self {
+            started: Instant::now(),
+            loops: 0,
+            step_calls: 0,
+            stepped_true: 0,
+            hold_skips: 0,
+            pacer_wait_us: 0,
+            advance_us: 0,
+            post_advance_us: 0,
+            step_emulator_us: 0,
+            hold_wait_us: 0,
+            render_us: 0,
+            post_render_pre_swap_us: 0,
+            swap_us: 0,
+        }
+    }
+
+    fn add_us(slot: &mut u64, elapsed: Duration) {
+        *slot = slot.saturating_add(elapsed.as_micros().min(u64::MAX as u128) as u64);
+    }
+
+    fn report(&self, end: Instant) -> String {
+        let total_us = end
+            .saturating_duration_since(self.started)
+            .as_micros()
+            .min(u64::MAX as u128) as u64;
+        let accounted = self
+            .pacer_wait_us
+            .saturating_add(self.advance_us)
+            .saturating_add(self.post_advance_us)
+            .saturating_add(self.step_emulator_us)
+            .saturating_add(self.hold_wait_us)
+            .saturating_add(self.render_us)
+            .saturating_add(self.post_render_pre_swap_us)
+            .saturating_add(self.swap_us);
+        let other_us = total_us.saturating_sub(accounted);
+        let ms = |us: u64| format!("{:.3}ms", us as f64 / 1000.0);
+        format!(
+            "total={} pacer_wait={} advance={} post_advance={} step_emulator={} hold_wait={} render={} post_render_pre_swap={} swap={} other={} loops={} step_calls={} stepped_true={} hold_skips={}",
+            ms(total_us),
+            ms(self.pacer_wait_us),
+            ms(self.advance_us),
+            ms(self.post_advance_us),
+            ms(self.step_emulator_us),
+            ms(self.hold_wait_us),
+            ms(self.render_us),
+            ms(self.post_render_pre_swap_us),
+            ms(self.swap_us),
+            ms(other_us),
+            self.loops,
+            self.step_calls,
+            self.stepped_true,
+            self.hold_skips,
+        )
+    }
+}
+
 struct Pacer {
     last_return: Option<Instant>,
     period: Duration,
@@ -106,6 +184,10 @@ pub fn run() {
     // Fast-Resume（检测到有正在运行的卡带）把字体、bootlogo、日志同步和菜单
     // 贴图推迟到游戏首帧之后；普通启动仍走完整的开机优化流程。
     let root = slot_model::resolve_root(None, std::env::var_os("SLOT_ROOT").map(PathBuf::from));
+    // Large optional picker/swap sprites live on the card under assets/ui in
+    // device builds; nothing is read here.  Each is loaded once, lazily, by
+    // the post-first-frame UI-face worker or when its picker is opened.
+    let _ = slot_ui::assets::install_root(&root.join("System/linkSlot/assets/ui"));
     let fast_resume_target = slot::boot_intro::fast_resume_target(&root);
     let fast_resume = fast_resume_target.is_some();
     let mut deferred: Option<PathBuf> = None;
@@ -146,11 +228,23 @@ pub fn run() {
     // Remember whether BaseOS played the GBA BIOS boot animation BEFORE waiting
     // for the lock to disappear, so we never flash the old static bootlogo.bmp
     // between the final white BIOS frame and the shelf UI.
-    let intro_cfg = slot::boot_intro::read_config(&root);
-    let boot_intro_active = slot::boot_intro::is_anim_running()
+    let intro_cfg = slot::boot_intro::effective_config(&root);
+    let anim_running = slot::boot_intro::is_anim_running();
+    let video_done = std::path::Path::new(slot::boot_intro::VIDEO_DONE_PATH).exists();
+    let boot_intro_active = anim_running
         || (intro_cfg.mode == slot::boot_intro::BootIntroMode::GbaBios
             && (!intro_cfg.fast_resume_only || fast_resume)
             && slot::boot_intro::cache_ready(&root));
+    // One buffered line explains when a gap is BaseOS's boot animation holding
+    // the display, and when there is simply nothing to wait for.
+    slot::boot_time::note(
+        "boot-path",
+        format!(
+            "fast_resume={fast_resume} anim_running={anim_running} video_done={video_done} intro_mode={} intro_fast_resume_only={} intro_active={boot_intro_active}",
+            intro_cfg.mode.as_str(),
+            intro_cfg.fast_resume_only
+        ),
+    );
     // Platform, Session/App, and input do not touch /dev/fb0 or OpenGL, so
     // build them while EGL dlopen and BaseOS's framebuffer boot animation are
     // still running; only surface/compositor/texture upload wait for fb0.
@@ -186,7 +280,9 @@ pub fn run() {
     // Wait for BaseOS's framebuffer boot animation to finish before Mali EGL
     // claims /dev/fb0; scan, fonts, dlopen, SD warm-up, app boot, and CPU
     // texture pre-baking already ran in parallel.
+    slot::boot_time::mark("egl wait start");
     slot::boot_intro::wait_video_done(Duration::from_secs(7));
+    slot::boot_time::mark("egl wait end");
     let Some(mut surface) = open_surface(egl_libs) else {
         return;
     };
@@ -257,6 +353,7 @@ pub fn run() {
     let mut boot_wifi_done = false;
     let mut first_advance = true;
     let mut first_render = true;
+    let mut first_probe = FirstFrameProbe::new();
     let mut frame_no = 0u32;
     let mut game_marked = false;
     // The full face ships on the card; parse it once the first frame is up so
@@ -275,9 +372,25 @@ pub fn run() {
     let mut pending_font_changed = false;
     let fast_resume_wait_start = Instant::now();
     loop {
+        // Only the iterations up to and including the first successful render
+        // are timed. After that first_render stays false unless this iteration
+        // is the one carrying the first UI swap.
+        let trace_first = first_render;
+        if trace_first {
+            first_probe.loops += 1;
+        }
+        let pacer_start = trace_first.then(Instant::now);
         pacer.wait();
+        if let Some(start) = pacer_start {
+            FirstFrameProbe::add_us(&mut first_probe.pacer_wait_us, start.elapsed());
+        }
         let began = Instant::now();
+        let advance_start = trace_first.then(Instant::now);
         frontend.advance(&mut input);
+        if let Some(start) = advance_start {
+            FirstFrameProbe::add_us(&mut first_probe.advance_us, start.elapsed());
+        }
+        let post_advance_start = trace_first.then(Instant::now);
         if first_advance {
             first_advance = false;
             slot::boot_time::mark("first advance");
@@ -328,7 +441,14 @@ pub fn run() {
         // 它们等不到"打开菜单"那一步。
         let hud_needs_faces = frontend.app().hud_needs_faces();
         let gameplay_unobstructed = frontend.app().is_gameplay_unobstructed();
-        if pending_fast_resume_faces && (!gameplay_unobstructed || hud_needs_faces) {
+        // Fast-Resume already has our static launch image on screen while the
+        // core restores state. Use that wait window to upload the boot UI/deferred
+        // faces; previously this ~410 ms batch waited until the first menu press
+        // and delayed the user's first in-game MENU response.
+        let warming_fast_resume_frame = fast_resume && !ui_frame && !game_marked;
+        if pending_fast_resume_faces
+            && (warming_fast_resume_frame || !gameplay_unobstructed || hud_needs_faces)
+        {
             pending_fast_resume_faces = false;
             frontend.upload_boot_faces(&mut compositor);
             frontend.upload_deferred_faces(&mut compositor);
@@ -377,29 +497,52 @@ pub fn run() {
             frontend.shutdown();
             return;
         }
+        if let Some(start) = post_advance_start {
+            FirstFrameProbe::add_us(&mut first_probe.post_advance_us, start.elapsed());
+        }
+        let step_start = trace_first.then(Instant::now);
         let stepped = frontend.step_emulator(pacer.period, STEP_TIMEOUT);
+        if let Some(start) = step_start {
+            FirstFrameProbe::add_us(&mut first_probe.step_emulator_us, start.elapsed());
+            first_probe.step_calls += 1;
+            if stepped {
+                first_probe.stepped_true += 1;
+            }
+        }
         if stepped && !game_marked {
             game_marked = true;
             slot::boot_time::mark("first game frame");
         }
-        // On Fast-Resume after a boot animation, keep the final BIOS frame on
-        // /dev/fb0 instead of swapping an empty black frame while the emulator
-        // finishes ROM/state loading (capped at 3 s in case the core fails).
+        // On Fast-Resume keep either the final BaseOS animation frame or our
+        // already-drawn launch image on /dev/fb0 instead of swapping an empty
+        // frame while the emulator finishes restoring state. Without `drawn`
+        // here, deferring shelf work only moved the first UI swap ~760 ms
+        // earlier than the real game frame and showed a blank interval.
         let hold_black_swap = !ui_frame
             && fast_resume
-            && boot_intro_active
+            && (boot_intro_active || drawn)
             && !game_marked
             && (frontend.app().is_inserting() || gameplay_unobstructed)
             && fast_resume_wait_start.elapsed() < Duration::from_secs(3);
+        let hold_start = trace_first.then(Instant::now);
         if hold_black_swap {
             std::thread::sleep(Duration::from_millis(8));
+            if let Some(start) = hold_start {
+                FirstFrameProbe::add_us(&mut first_probe.hold_wait_us, start.elapsed());
+                first_probe.hold_skips += 1;
+            }
             continue;
         }
+        let render_start = trace_first.then(Instant::now);
         frontend.render(&mut compositor, window);
+        if let Some(start) = render_start {
+            FirstFrameProbe::add_us(&mut first_probe.render_us, start.elapsed());
+        }
         if first_render {
             first_render = false;
             slot::boot_time::mark("first render");
         }
+        let post_render_start = trace_first.then(Instant::now);
         frame_no += 1;
         // On Fast-Resume, wait until the first real game frame is rendered
         // before spawning deferred font/bootlogo/logsync work so they never
@@ -431,14 +574,33 @@ pub fn run() {
             }
         }
         if !ui_frame {
+            slot::boot_time::mark("first swap wait start");
             slot::boot_intro::wait_video_done(Duration::from_secs(7));
+            slot::boot_time::mark("first swap wait end");
         }
         let swap = Instant::now();
         let work = swap - began;
+        if let Some(start) = post_render_start {
+            FirstFrameProbe::add_us(&mut first_probe.post_render_pre_swap_us, start.elapsed());
+        }
+        let swap_start = trace_first.then(Instant::now);
         if let Err(e) = surface.swap() {
             eprintln!("slot: {e}");
             frontend.shutdown();
             return;
+        }
+        if let Some(start) = swap_start {
+            FirstFrameProbe::add_us(&mut first_probe.swap_us, start.elapsed());
+        }
+        if trace_first {
+            let report = first_probe.report(Instant::now());
+            slot::boot_time::note("first-frame-probe", report);
+        }
+        if let Some(detail) = frontend.take_pending_menu_present() {
+            slot::menu_diag::log(
+                "render-menu-presented",
+                format!("frame={frame_no} swap_ok=true {detail}"),
+            );
         }
         if !ui_frame {
             ui_frame = true;

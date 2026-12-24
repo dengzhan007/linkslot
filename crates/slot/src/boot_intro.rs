@@ -43,6 +43,23 @@ pub fn baseos_boot_anim_available() -> bool {
         false
     }
 }
+
+/// Non-destructive BaseOS capability gate: without the modified BaseOS
+/// `baseos-boot-anim` helper, the animation settings have no effect, so runtime
+/// and Web treat them as the default static boot. The persisted file is kept
+/// untouched and becomes effective again when the helper returns.
+pub fn effective_config_with_availability(root: &Path, available: bool) -> BootIntroConfig {
+    if available {
+        read_config(root)
+    } else {
+        BootIntroConfig::default()
+    }
+}
+
+pub fn effective_config(root: &Path) -> BootIntroConfig {
+    effective_config_with_availability(root, baseos_boot_anim_available())
+}
+
 pub const VIDEO_DONE_PATH: &str = "/run/boot-anim.video-done";
 
 /// Official GBA BIOS is always 16 KiB.
@@ -175,6 +192,8 @@ pub fn normalize_mask_spec(raw: &str) -> Option<String> {
     }
 }
 
+/// Read the persisted modified-BaseOS settings. Runtime callers must use
+/// [`effective_config`] so a stock BaseOS is never driven by a stale override.
 pub fn read_config(root: &Path) -> BootIntroConfig {
     let mut cfg = BootIntroConfig::default();
     let Ok(text) = fs::read_to_string(root.join(CONF_REL)) else {
@@ -421,7 +440,7 @@ pub fn sync_mask_cache(root: &Path, mask_spec: &str, canvas: (u32, u32)) -> Resu
 /// Skips PNG decoding and SD writes when the existing cache already matches
 /// the active GBA mask and canvas size.
 pub fn sync_follow_mask_on_boot(root: &Path, canvas: (u32, u32)) {
-    let cfg = read_config(root);
+    let cfg = effective_config(root);
     if cfg.mode != BootIntroMode::GbaBios || cfg.mask != "follow_gba" {
         return;
     }
@@ -865,6 +884,37 @@ mod tests {
         };
         write_config(dir.path(), &custom).unwrap();
         assert_eq!(read_config(dir.path()), custom);
+    }
+
+    #[test]
+    fn stock_baseos_sees_default_animation_and_keeps_the_custom_file() {
+        let dir = tempdir().unwrap();
+        let custom = BootIntroConfig {
+            mode: BootIntroMode::GbaBios,
+            nintendo: false,
+            fast_resume_only: true,
+            color_correction: true,
+            shader: "lcd3x".to_string(),
+            volume_mode: BootVolumeMode::Fixed,
+            volume: 75,
+            mask: "custom".to_string(),
+        };
+        write_config(dir.path(), &custom).unwrap();
+        let path = dir.path().join(CONF_REL);
+        let persisted = fs::read(&path).unwrap();
+
+        assert_eq!(
+            effective_config_with_availability(dir.path(), false),
+            BootIntroConfig::default(),
+            "stock BaseOS must see the default static boot even with stale GBA animation settings"
+        );
+        assert_eq!(fs::read(&path).unwrap(), persisted, "the custom file was modified");
+        assert_eq!(read_config(dir.path()), custom);
+        assert_eq!(
+            effective_config_with_availability(dir.path(), true),
+            custom,
+            "returning to modified BaseOS must restore the old custom settings"
+        );
     }
 
     #[test]

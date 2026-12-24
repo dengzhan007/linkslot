@@ -1,5 +1,6 @@
 mod art;
 pub use art::{contain, cover, cover_trimmed, decode, decode_bytes};
+pub mod assets;
 mod backdrop;
 pub mod cabinet;
 mod canvas;

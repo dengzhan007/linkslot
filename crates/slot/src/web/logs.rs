@@ -1,6 +1,10 @@
 //! `GET /api/logs/export`: one stored zip with the card's logs, so a crash can
 //! be handed over in a single file. The name carries the machine and the local
 //! time, e.g. `rg34xx_20261029223000_log.zip`.
+//!
+//! On a BaseOS device the archive also carries BaseOS-owned boot evidence
+//! (boot log, kernel ring buffer, release and handoff markers). It is read at
+//! export time, never during startup, so collecting it does not perturb boot.
 
 use std::path::Path;
 
@@ -19,6 +23,17 @@ pub(crate) fn export(shared: &Shared) -> Response {
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let mut total = 0u64;
     collect(&shared.root.join("linkSlot/Logs"), "linkSlot/Logs", &mut files, &mut total);
+    // Read-only BaseOS evidence is gathered only when the user exports logs.
+    // Respect the same per-file and whole-archive caps as the card logs.
+    let remaining = MAX_TOTAL_BYTES.saturating_sub(total) as usize;
+    let evidence = crate::boot_evidence::capture(
+        &shared.root,
+        MAX_FILE_BYTES as usize,
+        remaining,
+    );
+    for (name, bytes) in evidence {
+        files.push((name, bytes));
+    }
     // The version manifest places the logs (which build reported the crash).
     if let Ok(bytes) = std::fs::read(shared.root.join("linkSlot/version.json")) {
         if bytes.len() as u64 <= MAX_FILE_BYTES {

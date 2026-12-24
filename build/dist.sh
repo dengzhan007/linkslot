@@ -206,6 +206,14 @@ cargo_build() {
 say "1/6 构建前端（release，不用 fat LTO）"
 cargo_build --release --target-dir "$BUILD" -p slot --no-default-features --features device
 [ "$DRY" = 1 ] || [ -f "$BUILD/release/slot" ] || die "缺少 $BUILD/release/slot"
+if [ "$DRY" = 0 ]; then
+	# Keep the linker output for crash symbolisation, but never put it on the
+	# card.  `.symtab`/`.strtab` are about 4.3 MB and are never read at runtime.
+	# Strip only the card copy so an incremental rebuild still starts from the
+	# complete executable.
+	cp "$BUILD/release/slot" "$BUILD/slot.unstripped"
+	command -v strip >/dev/null 2>&1 || die "找不到 strip（剥离设备 ELF 需要 binutils）"
+fi
 
 say "2/6 准备 linkSlot CLI（LinkSave）"
 # 二进制来源（阶段 A）：
@@ -272,6 +280,12 @@ if [ "$DRY" = 0 ]; then
 		done
 fi
 run cp "$BUILD/release/slot" "$OUT/System/linkSlot/bin/linkslot"
+say "剥离设备 linkslot 的内部符号（保留动态符号；未剥离副本：$BUILD/slot.unstripped）"
+run strip --strip-unneeded "$OUT/System/linkSlot/bin/linkslot"
+if [ "$DRY" = 0 ]; then
+	python3 "$ROOT/build/elf_report.py" --assert-stripped "$OUT/System/linkSlot/bin/linkslot" ||
+		die "linkslot 剥离校验失败"
+fi
 run cp "$SYNC_BIN" "$OUT/System/linkSlot/bin/linksave"
 run cp "$BUILD/linkslot/linksave-ext" "$OUT/System/linkSlot/bin/linksave_ext"
 # Host mode is built into linkslot (`linkslot --host`); drop any stale binary
@@ -282,6 +296,14 @@ run cp -R "$ROOT/card/System/." "$OUT/System/"
 run mkdir -p "$OUT/System/linkSlot/assets/fonts"
 run cp "$ROOT/crates/slot-ui/assets/SlotSimplifiedChinese.ttf" \
 	"$OUT/System/linkSlot/assets/fonts/SlotSimplifiedChinese.ttf"
+# Large picker stages and the Web manager/Play bundles are loaded on demand
+# from the card, not embedded in the device linkslot ELF.
+run python3 "$ROOT/build/assets.py" install --root "$ROOT" --out "$OUT"
+if [ "$DRY" = 0 ]; then
+	python3 "$ROOT/build/assets.py" verify --dir "$OUT" \
+		--binary "$OUT/System/linkSlot/bin/linkslot" ||
+		die "外置资源清单/反内嵌校验失败"
+fi
 [ -d "$ROOT/card/linkSlot" ] && run cp -R "$ROOT/card/linkSlot/." "$OUT/linkSlot/"
 [ -d "$ROOT/card/Overlay" ] && run cp -R "$ROOT/card/Overlay/." "$OUT/Overlay/"
 run cp "$ROOT/card/Labels/README.txt" "$OUT/Labels/README.txt"

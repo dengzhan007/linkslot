@@ -249,7 +249,12 @@ fn solid_black_bmp() -> Vec<u8> {
 }
 
 pub fn chosen(card: &Path) -> Option<Logo> {
-    let intro = crate::boot_intro::read_config(card);
+    chosen_with_availability(card, crate::boot_intro::baseos_boot_anim_available())
+}
+
+fn chosen_with_availability(card: &Path, animation_available: bool) -> Option<Logo> {
+    let intro =
+        crate::boot_intro::effective_config_with_availability(card, animation_available);
     if intro.mode == crate::boot_intro::BootIntroMode::GbaBios
         && crate::boot_intro::cache_ready(card)
         && (!intro.fast_resume_only || crate::boot_intro::fast_resume_wanted(card))
@@ -357,5 +362,46 @@ mod tests {
         let out = cover(&image(1, 1, [1, 2, 3]), (3, 2));
         assert_eq!((out.width, out.height), (3, 2));
         assert!(out.rgb.iter().all(|pixel| *pixel == [1, 2, 3]));
+    }
+
+    #[test]
+    fn stale_gba_animation_does_not_black_out_the_bootlogo_on_stock_baseos() {
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().unwrap();
+        let card = dir.path();
+        let cfg = crate::boot_intro::BootIntroConfig {
+            mode: crate::boot_intro::BootIntroMode::GbaBios,
+            ..Default::default()
+        };
+        crate::boot_intro::write_config(card, &cfg).unwrap();
+        let metadata = card.join("linkSlot/Metadata");
+        fs::create_dir_all(&metadata).unwrap();
+        let mut anim = vec![0u8; 20];
+        anim[0..4].copy_from_slice(b"SBAN");
+        anim[4..6].copy_from_slice(&1u16.to_le_bytes());
+        anim[12..14].copy_from_slice(&180u16.to_le_bytes());
+        anim[16..20].copy_from_slice(&2u32.to_le_bytes());
+        fs::write(metadata.join("gba_boot.anim"), anim).unwrap();
+        let mut wav = vec![0u8; 28];
+        wav[0..4].copy_from_slice(b"RIFF");
+        wav[8..12].copy_from_slice(b"WAVE");
+        wav[24..28].copy_from_slice(&48_000u32.to_le_bytes());
+        fs::write(metadata.join("gba_boot.wav"), wav).unwrap();
+        let user_logo = card.join(USER_LOGO);
+        fs::create_dir_all(user_logo.parent().unwrap()).unwrap();
+        let normal_logo = b"normal-user-logo".to_vec();
+        let mut file = File::create(&user_logo).unwrap();
+        file.write_all(&normal_logo).unwrap();
+        drop(file);
+
+        assert!(
+            matches!(chosen_with_availability(card, true), Some(Logo::Wordmark(_))),
+            "modified BaseOS should still use the black logo behind the BIOS animation"
+        );
+        match chosen_with_availability(card, false) {
+            Some(Logo::Exact(bytes)) => assert_eq!(bytes, normal_logo),
+            _ => panic!("stock BaseOS reused the stale animation's black bootlogo"),
+        }
     }
 }

@@ -11687,10 +11687,25 @@ impl App {
     /// Drop only the seven-row in-game menu, leaving link/dialog state alone.
     /// Used when a MENU+key custom shortcut takes over the MENU press.
     pub fn dismiss_in_game_menu(&mut self) {
+        let had_menu_state = self.pending_game_menu
+            || self.hold_exit.is_some()
+            || matches!(self.utility, Some((0, 0)));
+        if had_menu_state {
+            crate::menu_diag::log(
+                "app-dismiss-before",
+                format!("custom shortcut took over MENU press {}", self.menu_diag_state()),
+            );
+        }
         self.pending_game_menu = false;
         self.hold_exit = None;
         if matches!(self.utility, Some((0, 0))) {
             self.utility = None;
+        }
+        if had_menu_state {
+            crate::menu_diag::log(
+                "app-dismiss-after",
+                format!("custom shortcut took over MENU press {}", self.menu_diag_state()),
+            );
         }
     }
 
@@ -13198,6 +13213,40 @@ impl App {
         self.platform
     }
 
+    /// Compact App-side state for the MENU diagnostic chain. Only called when
+    /// a MENU-related action arrives or that state is about to be discarded.
+    fn menu_diag_state(&self) -> String {
+        let hold_age = self
+            .hold_exit
+            .map(|since| self.now().saturating_sub(since));
+        format!(
+            "phase={} utility={:?} utility_is_game_menu={} game_menu_open={} shader_panel={:?} power_menu={:?} upgrade={} link_popup={} guide_open={} shutting_down={} unobstructed={} pending_menu={} hold_exit_age_ms={:?} exit_hold={}",
+            self.phase_name(),
+            self.utility,
+            self.utility_is_game_menu(),
+            self.game_menu_open(),
+            self.shader_panel,
+            self.power_menu,
+            self.upgrade_ui.is_some(),
+            self.link_popup.is_some(),
+            self.guide_open(),
+            self.shutting_down(),
+            self.is_gameplay_unobstructed(),
+            self.pending_game_menu,
+            hold_age,
+            self.exit_hold_committed,
+        )
+    }
+
+    /// A live MENU press or open in-game menu must get its frame rendered
+    /// before the frontend blocks on optional background UI texture uploads.
+    pub fn menu_press_needs_priority_frame(&self) -> bool {
+        matches!(self.phase, Phase::Playing { .. })
+            && (self.pending_game_menu
+                || self.hold_exit.is_some()
+                || matches!(self.utility, Some((0, _))))
+    }
+
     /// Track the in-game MENU press through its three outcomes.
     ///
     /// Outside a running game `QuickMenu` keeps its immediate meaning. Inside
@@ -13206,6 +13255,33 @@ impl App {
     /// menu, while a completed hold clears it and exits without opening any
     /// menu page. The SELECT+MENU chord emits `GameMenu`, never these actions.
     fn track_hold_exit(&mut self, action: Action) {
+        let diag = crate::menu_diag::is_menu_action(action)
+            || (self.pending_game_menu
+                && matches!(
+                    action,
+                    Action::LidClose | Action::PowerPress | Action::PowerHold
+                ));
+        if diag {
+            crate::menu_diag::log(
+                "app-track-before",
+                format!(
+                    "action={action:?} {}",
+                    self.menu_diag_state()
+                ),
+            );
+        }
+        // The MENU chain only sees MENU edges. While a deferred/open game menu
+        // is live, also record other pad edges so a silent close (notably B)
+        // and cursor movement can be reconstructed from the same log.
+        let menu_live = self.pending_game_menu
+            || self.hold_exit.is_some()
+            || matches!(self.utility, Some((0, _)));
+        if !diag && menu_live {
+            crate::menu_diag::log(
+                "app-input-open",
+                format!("action={action:?} {}", self.menu_diag_state()),
+            );
+        }
         match action {
             Action::QuickMenu
                 if matches!(self.phase, Phase::Playing { .. })
@@ -13243,6 +13319,15 @@ impl App {
                 self.exit_hold_committed = false;
             }
             _ => {}
+        }
+        if diag {
+            crate::menu_diag::log(
+                "app-track-after",
+                format!(
+                    "action={action:?} {}",
+                    self.menu_diag_state()
+                ),
+            );
         }
     }
 
@@ -13935,6 +14020,18 @@ impl App {
             action,
             Action::GbaDown(Btn::B) | Action::QuickMenu | Action::Polaroids
         ) {
+            if kind == 0 && matches!(self.utility, Some((0, _))) {
+                let reason = match action {
+                    Action::GbaDown(Btn::B) => "B",
+                    Action::QuickMenu => "MENU-again",
+                    Action::Polaroids => "Polaroids",
+                    _ => "other",
+                };
+                crate::menu_diag::log(
+                    "app-close-menu",
+                    format!("reason={reason} action={action:?} {}", self.menu_diag_state()),
+                );
+            }
             // Leaving the join question with B is a "no", not a dismissal:
             // the session is waiting for an answer either way.
             match kind {
@@ -14681,7 +14778,7 @@ impl App {
         let Some(root) = &self.root else {
             return;
         };
-        let intro = crate::boot_intro::read_config(root);
+        let intro = crate::boot_intro::effective_config(root);
         if intro.mode == crate::boot_intro::BootIntroMode::GbaBios && intro.fast_resume_only {
             self.flush_state();
             crate::bootlogo::refresh(root);
@@ -15141,7 +15238,14 @@ impl App {
                     // reaches this arm with a release, so no menu page flashes
                     // on the way out. `track_hold_exit` commits the tap (or
                     // clears it on Eject) before phase dispatch.
+                    let was_pending = self.pending_game_menu;
                     self.pending_game_menu = true;
+                    if !was_pending {
+                        crate::menu_diag::log(
+                            "app-buffer",
+                            format!("armed deferred menu {}", self.menu_diag_state()),
+                        );
+                    }
                 }
                 Action::GameMenu => self.game_menu_shortcut(),
                 Action::Polaroids => self.open_polaroids(),
@@ -20109,12 +20213,27 @@ impl App {
     }
 
     fn close_shader_panel(&mut self) {
+        let had_menu_state = self.pending_game_menu
+            || self.hold_exit.is_some()
+            || self.exit_hold_committed;
+        if had_menu_state {
+            crate::menu_diag::log(
+                "app-overlay-close-before",
+                format!("shader panel closed while MENU state live {}", self.menu_diag_state()),
+            );
+        }
         self.shader_panel = None;
         // 浮层开着时 MENU 可能已被 track_hold_exit 记成短按/长按，关面板时一起清掉，
         // 免得下一次 KeyUp 又弹出整屏工具菜单或退出游戏。
         self.hold_exit = None;
         self.pending_game_menu = false;
         self.exit_hold_committed = false;
+        if had_menu_state {
+            crate::menu_diag::log(
+                "app-overlay-close-after",
+                format!("shader panel closed while MENU state live {}", self.menu_diag_state()),
+            );
+        }
     }
 
     fn adjust_shader_row(&mut self, row: usize, right: bool) {
@@ -20894,6 +21013,15 @@ impl App {
             self.phase,
             Phase::Playing { .. } | Phase::Ejecting { .. }
         ) {
+            if self.pending_game_menu
+                || self.hold_exit.is_some()
+                || self.exit_hold_committed
+            {
+                crate::menu_diag::log(
+                    "app-timers-clear",
+                    format!("phase left playing/ejecting with MENU state live {}", self.menu_diag_state()),
+                );
+            }
             self.pending_game_menu = false;
             self.hold_exit = None;
             self.exit_hold_committed = false;
@@ -39022,6 +39150,29 @@ mod notification_stack_tests {
         assert_eq!(app.utility_text(), None, "the shortcut released into a stale game menu");
         app.update(1.0);
         assert_eq!(app.utility_text(), None, "the cancelled press armed a delayed menu");
+    }
+
+    #[test]
+    fn menu_priority_covers_the_press_open_menu_and_clears_when_b_closes_it() {
+        let mut app = App::new(Vec::new());
+        app.phase = Phase::Playing {
+            cart: "Emerald".to_string(),
+        };
+        assert!(!app.menu_press_needs_priority_frame());
+
+        // A light tap buffers until release: both halves keep the frame free
+        // from background UI texture uploads.
+        app.apply_at(Action::QuickMenu, 1_000);
+        assert!(app.pending_game_menu);
+        assert!(app.menu_press_needs_priority_frame());
+        app.apply_at(Action::MenuUp, 1_080);
+        assert!(app.utility_is_game_menu());
+        assert!(app.menu_press_needs_priority_frame());
+
+        // B is the normal silent close path and must release upload priority.
+        app.apply_at(Action::GbaDown(Btn::B), 1_200);
+        assert!(!app.utility_is_game_menu());
+        assert!(!app.menu_press_needs_priority_frame());
     }
 
     #[test]

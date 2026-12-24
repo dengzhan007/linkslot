@@ -1,27 +1,48 @@
-//! The single-page management UI, embedded into the `slot` binary at compile
-//! time.  No CDN, no external font, no runtime asset directory: the device only
-//! needs the executable.
+//! Web manager assets.
+//!
+//! Desktop/host builds embed the pages so they remain a single self-contained
+//! executable.  The H700 device build (`external-assets`) keeps the large
+//! static pages and browser-emulator bundles on the card under
+//! `System/linkSlot/assets/web/`; the Web server is opened only on demand, so
+//! these bytes are never part of the boot pre-read or first frame.
 
 use crate::web::http::Response;
 
+#[cfg(not(feature = "external-assets"))]
 pub const INDEX_HTML: &str = include_str!("static/index.html");
+#[cfg(not(feature = "external-assets"))]
 pub const APP_CSS: &str = include_str!("static/app.css");
+#[cfg(not(feature = "external-assets"))]
 pub const APP_JS: &str = include_str!("static/app.js");
+#[cfg(not(feature = "external-assets"))]
 pub const ICON_SVG: &str = include_str!("static/icon.svg");
 
 /// The browser-play page and its offline emulator runtime.
+#[cfg(not(feature = "external-assets"))]
 pub const PLAY_HTML: &str = include_str!("play_page/play.html");
+#[cfg(not(feature = "external-assets"))]
 pub const PLAY_CSS: &str = include_str!("play_page/play.css");
+#[cfg(not(feature = "external-assets"))]
 pub const PLAY_JS: &str = include_str!("play_page/play.js");
+#[cfg(not(feature = "external-assets"))]
 pub const PLAY_LOADER_JS: &str = include_str!("play_data/loader.js");
+#[cfg(not(feature = "external-assets"))]
 pub const PLAY_EMULATOR_JS: &str = include_str!("play_data/emulator.min.js");
+#[cfg(not(feature = "external-assets"))]
 pub const PLAY_EMULATOR_CSS: &str = include_str!("play_data/emulator.min.css");
+#[cfg(not(feature = "external-assets"))]
 pub const PLAY_VERSION_JSON: &str = include_str!("play_data/version.json");
+#[cfg(not(feature = "external-assets"))]
 pub const PLAY_LOCALIZATION_ZH: &str = include_str!("play_data/localization/zh-CN.json");
+#[cfg(not(feature = "external-assets"))]
 pub const PLAY_EXTRACT_7Z: &str = include_str!("play_data/compression/extract7z.js");
+#[cfg(not(feature = "external-assets"))]
 pub const PLAY_EXTRACT_ZIP: &str = include_str!("play_data/compression/extractzip.js");
+#[cfg(not(feature = "external-assets"))]
 pub const PLAY_MGBA_DATA: &[u8] = include_bytes!("play_data/cores/mgba-legacy-wasm.data");
+#[cfg(not(feature = "external-assets"))]
 pub const PLAY_GAMBATTE_DATA: &[u8] = include_bytes!("play_data/cores/gambatte-legacy-wasm.data");
+#[cfg(not(feature = "external-assets"))]
 pub const PLAY_FCEUMM_DATA: &[u8] = include_bytes!("play_data/cores/fceumm-legacy-wasm.data");
 
 /// The mod developer reference, kept off the manager page so the mods tab stays
@@ -30,9 +51,11 @@ pub const MOD_DOCS_HTML: &str = include_str!(concat!(env!("OUT_DIR"), "/mod-docs
 pub const MOD_DOCS_CSS: &str = include_str!("doc_page/mod-docs.css");
 pub const MOD_DOCS_JS: &str = include_str!("doc_page/mod-docs.js");
 
+#[cfg(not(feature = "external-assets"))]
 const CACHE_CONTROL: &str = "no-store";
 /// The core blob is big and versioned with the firmware; let the browser keep
 /// it for a day so a second visit does not re-download a megabyte.
+#[cfg(not(feature = "external-assets"))]
 const CORE_CACHE_CONTROL: &str = "private, max-age=86400";
 
 /// Identity of this build's embedded Web manager scripts.  Dirty local builds get a suffix so
@@ -58,6 +81,7 @@ pub(crate) fn asset_version() -> &'static str {
 /// if an intermediate cache ignored `no-store`.  The same identity is embedded
 /// as a meta tag and returned by `/api/status` so an already-open page can
 /// notice that the device now serves a newer manager and offer a refresh.
+#[cfg(not(feature = "external-assets"))]
 fn index_html() -> &'static str {
     static HTML: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     HTML.get_or_init(|| INDEX_HTML.replace("__SLOT_ASSET_VERSION__", asset_version()))
@@ -66,6 +90,7 @@ fn index_html() -> &'static str {
 
 /// Serve the manager page.  The Web UI keeps the original cyan SaveContinue
 /// style; the device's paper/warm preset only affects the handheld UI.
+#[cfg(not(feature = "external-assets"))]
 pub fn route_with_theme(path: &str, _theme: &str) -> Response {
     if path != "/" && path != "/index.html" {
         return route(path);
@@ -78,6 +103,7 @@ pub fn route_with_theme(path: &str, _theme: &str) -> Response {
     .with_header("Cache-Control", CACHE_CONTROL)
 }
 
+#[cfg(not(feature = "external-assets"))]
 pub fn route(path: &str) -> Response {
     let response = match path {
         "/" | "/index.html" => text("text/html; charset=utf-8", index_html()),
@@ -126,11 +152,30 @@ pub fn route(path: &str) -> Response {
     response.with_header("Cache-Control", CACHE_CONTROL)
 }
 
+#[cfg(not(feature = "external-assets"))]
 fn text(content_type: &'static str, body: &'static str) -> Response {
     Response::new(200, content_type, body.as_bytes().to_vec())
 }
 
-#[cfg(test)]
+#[cfg(feature = "external-assets")]
+#[path = "disk_assets.rs"]
+mod disk_assets;
+
+/// Device entry point: serve card-backed Web resources relative to the card
+/// root.  The embedded build ignores `_root` and serves its compiled assets.
+pub fn route_from_root(root: &std::path::Path, path: &str, _theme: &str) -> Response {
+    #[cfg(feature = "external-assets")]
+    {
+        return disk_assets::route(root, path);
+    }
+    #[cfg(not(feature = "external-assets"))]
+    {
+        let _ = root;
+        route_with_theme(path, _theme)
+    }
+}
+
+#[cfg(all(test, not(feature = "external-assets")))]
 mod tests {
     use super::*;
 
@@ -280,6 +325,18 @@ mod tests {
         assert!(APP_CSS.len() > 2000, "app.css looks empty");
         assert!(APP_JS.len() > 2000, "app.js looks empty");
         assert!(ICON_SVG.contains("<svg"), "icon.svg is not SVG");
+    }
+
+    #[test]
+    fn version_labels_append_the_validated_dev_suffix() {
+        assert!(APP_JS.contains("function slotVersionLabel(status, leadingV)"));
+        assert!(APP_JS.contains("var dev = status.slot_dev ? '-' + status.slot_dev : '';"));
+        assert!(APP_JS.contains("$('aboutSlot').textContent = slotVersionLabel(status, false);"));
+        assert!(APP_JS.contains("$('ovVersion').textContent = slotVersionLabel(status, true);"));
+        assert!(APP_JS.contains("$('slotVersion').textContent = slotVersionLabel(status, true);"));
+        // The two visible formats are 1.4.6-dev-004 (About) and
+        // v1.4.6-dev-004 (header/overview); release statuses have no suffix.
+        assert!(APP_JS.contains("return prefix + status.slot + dev;"));
     }
 
     #[test]
@@ -516,7 +573,8 @@ mod tests {
         assert!(INDEX_HTML.contains("/icon.svg"));
         assert!(INDEX_HTML.contains("lang=\"zh-CN\""));
         assert!(INDEX_HTML.contains("viewport"));
-        // No third-party resources: everything must be same-origin.
+        // No third-party resources: everything must be same-origin. Outbound
+        // `<a>` links are plain navigation and load nothing until clicked.
         for needle in ["//cdn", "googleapis", "unpkg", "jsdelivr", "fonts."] {
             assert!(
                 !INDEX_HTML.contains(needle),
@@ -527,9 +585,13 @@ mod tests {
             !INDEX_HTML.contains("src=\"http"),
             "index.html loads a remote script"
         );
+        let remote_resource_href = INDEX_HTML.match_indices("href=\"http").any(|(at, _)| {
+            let tag_start = INDEX_HTML[..at].rfind('<').unwrap_or(0);
+            !INDEX_HTML[tag_start..].starts_with("<a ")
+        });
         assert!(
-            !INDEX_HTML.contains("href=\"http"),
-            "index.html loads a remote stylesheet"
+            !remote_resource_href,
+            "index.html loads a remote resource"
         );
         // Play-time overview card (task-7) is wired to app.js via this id.
         assert!(INDEX_HTML.contains("id=\"ovPlaytime\""));
@@ -757,6 +819,13 @@ mod tests {
             );
         }
         assert!(APP_JS.contains("/api/settings"));
+        // The version row reports the bundled LinkSave sync engine.
+        assert!(INDEX_HTML.contains("<span>LinkSave</span><b id=\"aboutLinkSlot\">"));
+        assert!(!INDEX_HTML.contains("<span>linkSlot CLI</span>"));
+        assert!(APP_JS.contains("'LinkSave ' + (status.linkslot"));
+        assert!(INDEX_HTML.contains(
+            "<a class=\"mono small\" href=\"https://github.com/luguiyi/LinkSave\" target=\"_blank\" rel=\"noopener noreferrer\">"
+        ));
         assert!(APP_JS.contains("/api/clock"));
         assert!(APP_JS.contains("function loadClock"));
         assert!(APP_JS.contains("function syncWebClock"));
@@ -1100,7 +1169,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "external-assets")))]
 mod toast_layer_tests {
     use super::APP_JS;
 

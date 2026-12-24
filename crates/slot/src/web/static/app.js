@@ -914,8 +914,8 @@
       }
     }
 
-    $('slotVersion').textContent = 'v' + status.slot;
-    $('linkslotVersion').textContent = 'CLI ' + (status.linkslot || 'unknown');
+    $('slotVersion').textContent = slotVersionLabel(status, true);
+    $('linkslotVersion').textContent = 'LinkSave ' + (status.linkslot || 'unknown');
 
     var network = status.network || {};
     var storage = status.storage || {};
@@ -943,7 +943,7 @@
     $('ovStorage').textContent = status.disk
       ? t('web.overview.diskValue', { free: fmtBytes(status.disk.free), total: fmtBytes(status.disk.total) })
       : t('web.overview.states_saves', { states: states, battery: battery });
-    $('ovVersion').textContent = 'v' + (status.slot || '—');
+    $('ovVersion').textContent = slotVersionLabel(status, true);
     $('ovNetwork').textContent = network.connected
       ? 'WiFi · ' + (network.ip || ip)
       : t('web.overview.wifi_off');
@@ -955,12 +955,22 @@
     var status = state.status;
     if (!status) return;
     var web = status.web || {};
-    $('aboutSlot').textContent = status.slot || '—';
+    $('aboutSlot').textContent = slotVersionLabel(status, false);
     $('aboutLinkSlot').textContent = status.linkslot || 'unknown';
     $('aboutBaseOS').textContent = status.baseos_version || t('web.about.baseosUnknown');
     $('aboutWeb').textContent = t('web.overview.web_port', { port: web.port || '—' });
     $('aboutUrl').textContent = web.url || '—';
     renderUpgradeStatus();
+  }
+
+  // 正式包只有 1.4.6；DEV 包由后端校验 version.json 的版本和 commit 后
+  // 给出 slot_dev（如 dev-004），Web 端统一显示为 1.4.6-dev-004 /
+  // v1.4.6-dev-004。文件缺失或与运行中的二进制不匹配时不附加旧标签。
+  function slotVersionLabel(status, leadingV) {
+    var prefix = leadingV ? 'v' : '';
+    if (!status || !status.slot) return prefix + '—';
+    var dev = status.slot_dev ? '-' + status.slot_dev : '';
+    return prefix + status.slot + dev;
   }
 
   // -------------------------------------------------------------- 概览数据

@@ -73,6 +73,22 @@ for bin in "$DIR/System/linkSlot/bin/linkslot" "$DIR/System/linkSlot/bin/linksav
 	[ -e "$bin" ] && check_binary "$bin"
 done
 
+if [ -f "$DIR/System/linkSlot/bin/linkslot" ] && command -v readelf >/dev/null 2>&1; then
+	# Internal symbols are only needed in target/dist-build/slot.unstripped.
+	if readelf -SW "$DIR/System/linkSlot/bin/linkslot" 2>/dev/null | grep -q '] \.symtab '; then
+		bad "设备 linkslot 未剥离内部符号（.symtab 仍在）"
+	else
+		ok "linkslot 内部符号已剥离"
+	fi
+fi
+
+echo "==> 外置 UI / Web 资源"
+if python3 "$ROOT/build/assets.py" verify --dir "$DIR"; then
+	ok "外置资源清单与 SHA-256"
+else
+	bad "外置资源清单/文件不完整"
+fi
+
 echo "==> version.json 与版本一致性"
 if [ -f "$DIR/linkSlot/version.json" ]; then
 	version=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["version"])' "$DIR/linkSlot/version.json" 2>/dev/null || true)

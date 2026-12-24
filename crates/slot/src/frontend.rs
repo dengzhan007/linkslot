@@ -180,6 +180,11 @@ pub struct Frontend {
     freeze_signature: u64,
     freeze_frames: u32,
     freeze_logged: bool,
+    /// One-shot first-paint trace. Marks stay in boot_time's in-memory buffer
+    /// until the first UI frame is on screen, so they add no SD writes to the
+    /// startup critical path. Later frames pay only one boolean check.
+    boot_paint_traced: bool,
+    boot_paint_tracing: bool,
     /// Hash of the last game frame handed to the compositor, so a host trace
     /// can tell "the core never gave us a new picture" from "the compositor
     /// kept drawing an old one".
@@ -196,6 +201,12 @@ pub struct Frontend {
         Option<slot_ui::room_panel::RoomPanelView>,
         Option<slot_ui::link_status::LinkStatusView>,
     )>,
+    /// Whether the current in-game menu opening has queued its overlay draw.
+    /// Reset whenever the utility layer is hidden or rebuilt.
+    game_menu_presented: bool,
+    /// Detail from the first game-menu draw queued this opening; device_app
+    /// logs it as `render-menu-presented` only after `surface.swap()` succeeds.
+    pending_menu_present: Option<String>,
     guide_tex: Option<TexId>,
     /// Title, block index, first visible line and scroll range of the face.
     guide_shown: Option<(String, usize, usize, usize)>,
@@ -237,6 +248,10 @@ pub struct Frontend {
     rebuild: Option<Rebuild>,
     stale_check: Option<std::sync::mpsc::Receiver<Vec<slot_store::Cart>>>,
     ui_faces: Option<std::sync::mpsc::Receiver<(u64, UiFaces)>>,
+    /// Finished worker result waiting for a frame that is safe to stall on GPU
+    /// uploads.  A live MENU press/open menu always renders first.
+    ui_faces_ready: Option<(Language, UiFaces)>,
+    ui_faces_deferred_logged: bool,
     /// The menu/link/collection art is rasterised off the boot path; the main
     /// thread only uploads it once the worker is done.
     deferred: Option<std::sync::mpsc::Receiver<DeferredFaces>>,
@@ -509,6 +524,8 @@ impl Frontend {
             utility_tex: None, toast_logged: None,
             shader_panel_tex: None, shader_panel_shown: None,
             freeze_signature: 0, freeze_frames: 0, freeze_logged: false, source_hash: 0, utility_shown: None,
+            boot_paint_traced: false, boot_paint_tracing: false,
+            game_menu_presented: false, pending_menu_present: None,
             notice_tex: None, notice_shown: None,
             guide_tex: None, guide_shown: None,
             exit_status_tex: None,
@@ -534,6 +551,8 @@ impl Frontend {
             rebuild: None,
             stale_check,
             ui_faces: None,
+            ui_faces_ready: None,
+            ui_faces_deferred_logged: false,
             deferred: None,
             faces_lang: FacesLang::default(),
             rebuild_faces: RebuildFaces::default(),
@@ -1129,6 +1148,120 @@ impl Frontend {
         }
     }
 
+    fn reset_utility_presentation(
+        &mut self,
+        reason: &str,
+        texture_dropped: bool,
+        texture_retained: bool,
+        gl_name_before: Option<u32>,
+        gl_name_after: Option<u32>,
+    ) {
+        self.utility_shown = None;
+        let presented = self.game_menu_presented;
+        self.game_menu_presented = false;
+        self.pending_menu_present = None;
+        if presented {
+            crate::menu_diag::log(
+                "render-menu-clear",
+                format!(
+                    "reason={reason} texture_dropped={texture_dropped} texture_retained={texture_retained} gl_name_before={} gl_name_after={} presented_before=true",
+                    gl_name_text(gl_name_before),
+                    gl_name_text(gl_name_after),
+                ),
+            );
+        }
+    }
+
+    /// Hide the utility layer while keeping its GL texture allocated.  Only the
+    /// presentation key is invalidated, so the next opening must recompose and
+    /// upload, but it updates the existing texture instead of creating one.
+    fn hide_utility_overlay(&mut self, compositor: &Compositor, reason: &str) {
+        let name = self
+            .utility_tex
+            .and_then(|id| compositor.texture_name(id));
+        let retained = self.utility_tex.is_some();
+        self.reset_utility_presentation(reason, false, retained, name, name);
+    }
+
+    /// Font replacement invalidates pixel content: release the retained GL
+    /// texture once so the next menu rebuilds it with the new glyph atlas.
+    fn drop_utility_overlay(&mut self, compositor: &mut Compositor, reason: &str) {
+        let before = self
+            .utility_tex
+            .and_then(|id| compositor.texture_name(id));
+        let dropped = if let Some(tex) = self.utility_tex.take() {
+            compositor.delete_texture(tex);
+            true
+        } else {
+            false
+        };
+        self.reset_utility_presentation(reason, dropped, false, before, None);
+    }
+
+    /// Upload the freshly rasterised utility overlay.  A live retained texture
+    /// always takes the update path.  The very first allocation is primed with
+    /// an immediate second upload of the same RGBA: on H700 the first upload of
+    /// a new utility texture was observed on screen only after a later update.
+    /// The diagnostics bracket each GL call and fingerprint the exact pixels.
+    fn upload_utility_overlay(&mut self, compositor: &mut Compositor, face: &slot_ui::UndoFace) {
+        // Only the in-game menu is the subject of the GL trace; notices and
+        // other utility panels retain the low-overhead update path.
+        let digest = self
+            .session
+            .app()
+            .utility_is_game_menu()
+            .then(|| face_digest(&face.rgba));
+        let (w, h) = (face.w, face.h);
+        match self.utility_tex {
+            Some(id) => {
+                let Some(digest) = digest else {
+                    compositor.update_texture(id, w, h, &face.rgba);
+                    return;
+                };
+                let before = compositor.texture_name(id);
+                let _ = compositor.take_gl_errors();
+                compositor.update_texture(id, w, h, &face.rgba);
+                let errors = compositor.take_gl_errors();
+                let after = compositor.texture_name(id);
+                log_utility_upload("update", w, h, digest, before, after, &errors);
+            }
+            None => {
+                let Some(digest) = digest else {
+                    let id = compositor.create_texture(w, h, &face.rgba);
+                    self.utility_tex = Some(id);
+                    compositor.update_texture(id, w, h, &face.rgba);
+                    return;
+                };
+                let _ = compositor.take_gl_errors();
+                let id = compositor.create_texture(w, h, &face.rgba);
+                self.utility_tex = Some(id);
+                let errors = compositor.take_gl_errors();
+                let after_create = compositor.texture_name(id);
+                log_utility_upload("create", w, h, digest, None, after_create, &errors);
+
+                let _ = compositor.take_gl_errors();
+                compositor.update_texture(id, w, h, &face.rgba);
+                let errors = compositor.take_gl_errors();
+                let after_prime = compositor.texture_name(id);
+                log_utility_upload(
+                    "prime-update",
+                    w,
+                    h,
+                    digest,
+                    after_create,
+                    after_prime,
+                    &errors,
+                );
+            }
+        }
+    }
+
+    /// Detail for the device loop to log after the frame carrying a newly
+    /// opened in-game menu has actually been submitted to `surface.swap()`.
+    pub fn take_pending_menu_present(&mut self) -> Option<String> {
+        self.pending_menu_present.take()
+    }
+
     /// The card's full face finished loading after boot: drop the cached text
     /// textures so they are rasterised again with it, and retire the cart
     /// faces (a game name may use glyphs the boot subset did not have).
@@ -1138,8 +1271,7 @@ impl Frontend {
                 compositor.delete_texture(tex);
             }
         }
-        drop_tex(compositor, &mut self.utility_tex);
-        self.utility_shown = None;
+        self.drop_utility_overlay(compositor, "font-changed");
         drop_tex(compositor, &mut self.notice_tex);
         self.notice_shown = None;
         drop_tex(compositor, &mut self.guide_tex);
@@ -1629,8 +1761,10 @@ impl Frontend {
                     // A stale result is dropped: a newer build is already on its
                     // way and would paint over it a frame later anyway.
                     if self.faces_lang.finish(generation) {
-                        self.place_ui_faces(compositor, faces);
-                        crate::boot_time::mark("ui faces");
+                        if let Some(lang) = self.faces_lang.baked() {
+                            self.ui_faces_ready = Some((lang, faces));
+                            self.ui_faces_deferred_logged = false;
+                        }
                     }
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
@@ -1648,13 +1782,51 @@ impl Frontend {
         // the menu textures were rasterised in the old language and must be
         // rebuilt before the next frame is drawn.
         let lang = self.session.app().language();
+        // A language change makes a waiting result obsolete. Drop it before
+        // scheduling the replacement below.
+        if self
+            .ui_faces_ready
+            .as_ref()
+            .is_some_and(|(ready_lang, _)| *ready_lang != lang)
+        {
+            self.ui_faces_ready = None;
+        }
+        // GPU texture creation for the whole menu/link face set is expensive
+        // (seconds on H700). Never start that batch between a MENU press and
+        // its visible menu frame: keep the result ready and let the overlay
+        // render first. It is applied on a non-priority frame (normally the
+        // next HUD/overlay or once the game returns to the shelf).
+        let menu_priority = self.session.app().menu_press_needs_priority_frame();
+        if let Some((_, faces)) = self.ui_faces_ready.take() {
+            if menu_priority {
+                if !self.ui_faces_deferred_logged {
+                    self.ui_faces_deferred_logged = true;
+                    crate::menu_diag::log(
+                        "ui-faces-deferred",
+                        format!("reason=menu-priority phase={:?}", self.session.app().phase()),
+                    );
+                }
+                self.ui_faces_ready = Some((lang, faces));
+            } else {
+                self.ui_faces_deferred_logged = false;
+                self.place_ui_faces(compositor, faces);
+                crate::boot_time::mark("ui faces");
+            }
+        }
         if let Some(generation) = self.faces_lang.want(lang) {
             match self.spawn_ui_faces(lang, generation) {
                 Some(rx) => self.ui_faces = Some(rx),
                 None => {
                     let faces = build_ui_faces(lang, slot_ui::canvas());
                     self.faces_lang.baked_now(lang);
-                    self.place_ui_faces(compositor, faces);
+                    self.ui_faces_ready = Some((lang, faces));
+                    self.ui_faces_deferred_logged = false;
+                    if !self.session.app().menu_press_needs_priority_frame() {
+                        if let Some((_, faces)) = self.ui_faces_ready.take() {
+                            self.place_ui_faces(compositor, faces);
+                            crate::boot_time::mark("ui faces");
+                        }
+                    }
                 }
             }
         }
@@ -3737,17 +3909,47 @@ impl Frontend {
     }
 
     pub fn render(&mut self, compositor: &mut Compositor, window: (u32, u32)) {
+        let trace_first_paint = !self.boot_paint_traced;
+        if trace_first_paint {
+            self.boot_paint_traced = true;
+            self.boot_paint_tracing = true;
+            crate::boot_time::mark("paint enter");
+        }
         compositor.fit(window);
+        if trace_first_paint {
+            crate::boot_time::mark("paint fit done");
+        }
         self.compose(compositor);
+        if trace_first_paint {
+            crate::boot_time::mark("paint compose returned");
+        }
         compositor.end_frame(window);
+        if trace_first_paint {
+            crate::boot_time::mark("paint end-frame done");
+        }
         // 截图读的是刚 blit 到默认帧缓冲的那一帧；必须在 present/swap 之前。
         self.session.capture_shot(compositor, window);
+        if trace_first_paint {
+            crate::boot_time::mark("paint capture done");
+            self.boot_paint_tracing = false;
+        }
     }
 
     pub fn compose(&mut self, compositor: &mut Compositor) {
+        let trace_paint = self.boot_paint_tracing;
         // One language for every panel this call re-rasterises, so a switch
         // mid-frame cannot mix the two.
         let lang = self.session.app().language();
+        // Fast-Resume shows the game first; the shelf's cart faces, network
+        // chips, platform shadows and link artwork are not visible underneath
+        // the opaque in-game menu. Building them on the first gameplay frame
+        // put ~0.75 s of shelf-only CPU/GPU work on the boot critical path.
+        // Keep the game picture and HUD syncs untouched, and let the shelf
+        // path below build these assets once the game is actually being left.
+        let in_game_frame = matches!(
+            self.session.app().phase(),
+            Phase::Playing { .. } | Phase::Inserting { .. }
+        );
         self.sync_front_deck(compositor);
         self.sync_quick_specials(compositor);
         self.sync_quick_title(compositor);
@@ -3792,8 +3994,17 @@ impl Frontend {
         compositor.set_game_source_rect(self.session.app().source_rect());
         compositor.set_game_target_rect(self.session.app().arcade_game_rect());
         compositor.begin_frame();
+        if trace_paint {
+            crate::boot_time::mark("paint config done");
+        }
         if self.draw_rebuild(compositor) {
+            if trace_paint {
+                crate::boot_time::mark("paint rebuild screen done");
+            }
             return;
+        }
+        if trace_paint {
+            crate::boot_time::mark("paint rebuild check done");
         }
         if let Some(frame) = self.session.frame() {
             let (w, h) = (frame.width(), frame.height());
@@ -3823,13 +4034,33 @@ impl Frontend {
             }
             crate::latency::taken();
         }
-        self.cart_faces.sync(self.session.app_mut(), compositor);
-        if self.session.app_mut().take_platform_shadows_dirty() {
+        if trace_paint {
+            crate::boot_time::mark("paint game upload done");
+        }
+        if !in_game_frame {
+            self.cart_faces.sync(self.session.app_mut(), compositor);
+        }
+        if trace_paint {
+            crate::boot_time::mark("paint cart faces sync done");
+        }
+        if !in_game_frame && self.session.app_mut().take_platform_shadows_dirty() {
             self.ensure_platform_shadows(compositor);
         }
+        if trace_paint {
+            crate::boot_time::mark("paint shadows sync done");
+        }
         sync_clock(self.session.app_mut(), compositor, &mut self.clocks);
+        if trace_paint {
+            crate::boot_time::mark("paint clock sync done");
+        }
         sync_about(self.session.app_mut(), compositor, &mut self.about);
+        if trace_paint {
+            crate::boot_time::mark("paint about sync done");
+        }
         sync_quick_clock(self.session.app_mut(), compositor, &mut self.quick_clock);
+        if trace_paint {
+            crate::boot_time::mark("paint quick clock sync done");
+        }
         sync_core_picker(
             self.session.app_mut(),
             compositor,
@@ -3841,15 +4072,23 @@ impl Frontend {
             &mut self.core_picker_title_tex,
             &mut self.core_picker_title_lang,
         );
-        sync_network_chip(
-            self.session.app_mut(),
-            compositor,
-            &mut self.core_network_tex,
-            &mut self.core_network_shown,
-            &mut self.core_gba_sync_tex,
-            &mut self.core_fc_sync_tex,
-            &mut self.core_md_sync_tex,
-        );
+        if trace_paint {
+            crate::boot_time::mark("paint core picker sync done");
+        }
+        if !in_game_frame {
+            sync_network_chip(
+                self.session.app_mut(),
+                compositor,
+                &mut self.core_network_tex,
+                &mut self.core_network_shown,
+                &mut self.core_gba_sync_tex,
+                &mut self.core_fc_sync_tex,
+                &mut self.core_md_sync_tex,
+            );
+        }
+        if trace_paint {
+            crate::boot_time::mark("paint network chip sync done");
+        }
         sync_sync_picker_face(
             self.session.app_mut(),
             compositor,
@@ -3859,7 +4098,13 @@ impl Frontend {
             &mut self.sync_picker_slot,
             &mut self.sync_picker_shown,
         );
-        if !self.link_art_done {
+        if trace_paint {
+            crate::boot_time::mark("paint sync picker done");
+        }
+        if trace_paint {
+            crate::boot_time::mark("paint small sync done");
+        }
+        if !in_game_frame && !self.link_art_done {
             if let Some(art) = self.link_art.take() {
                 let mut up = |f: &slot_ui::CartFace| Sprite {
                     tex: compositor.create_texture(f.w, f.h, &f.rgba),
@@ -3916,6 +4161,9 @@ impl Frontend {
                 self.link_art_done = true;
             }
         }
+        if trace_paint {
+            crate::boot_time::mark("paint link art done");
+        }
         sync_switcher(
             self.session.app_mut(),
             compositor,
@@ -3926,19 +4174,45 @@ impl Frontend {
             },
             &mut self.switcher,
         );
-        sync_shelf_sync(self.session.app_mut(), compositor, &mut self.sync_texts);
+        if trace_paint {
+            crate::boot_time::mark("paint switcher sync done");
+        }
+        if !in_game_frame {
+            sync_shelf_sync(self.session.app_mut(), compositor, &mut self.sync_texts);
+        }
+        if trace_paint {
+            crate::boot_time::mark("paint shelf sync done");
+        }
         self.sync_masks(compositor);
+        if trace_paint {
+            crate::boot_time::mark("paint masks sync done");
+        }
         self.sync_game_intro(compositor);
+        if trace_paint {
+            crate::boot_time::mark("paint game intro sync done");
+        }
         self.sync_arcade(compositor);
         self.sync_arcade_video(compositor);
         self.sync_arcade_play(compositor);
         self.sync_arcade_loading(compositor);
+        if trace_paint {
+            crate::boot_time::mark("paint arcade sync done");
+        }
         self.sync_service(compositor);
         self.sync_transfer(compositor);
+        if trace_paint {
+            crate::boot_time::mark("paint overlays sync done");
+        }
         self.draws.clear();
         self.session.app().draw(&mut self.draws);
+        if trace_paint {
+            crate::boot_time::mark("paint app draw done");
+        }
         if self.session.app().power_menu().is_some() || self.session.app().shutting_down() {
             compositor.draw_list(&self.draws);
+            if trace_paint {
+                crate::boot_time::mark("paint draw-list done");
+            }
             return;
         }
         // The whole top notification stack (alarm, notice, toast, control bar)
@@ -4265,7 +4539,24 @@ impl Frontend {
                         lang,
                     )
                 };
-                upload(compositor, &mut self.utility_tex, face);
+                self.upload_utility_overlay(compositor, &face);
+                let texture_ready = self
+                    .utility_tex
+                    .and_then(|id| compositor.texture_name(id))
+                    .is_some_and(|name| name != 0);
+                if self.session.app().utility_is_game_menu() {
+                    crate::menu_diag::log(
+                        "render-menu",
+                        format!(
+                            "composed game menu title={:?} cursor={} page_rows={} texture_ready={} phase={:?}",
+                            content.0,
+                            content.2,
+                            self.session.app().utility_rows_per_page(),
+                            texture_ready,
+                            self.session.app().phase(),
+                        ),
+                    );
+                }
                 self.utility_shown = Some(key);
             }
             if self.session.app().transfer_menu_open() {
@@ -4280,13 +4571,30 @@ impl Frontend {
                     tex,
                     alpha: 1.0,
                 });
+                if self.session.app().utility_is_game_menu() && !self.game_menu_presented {
+                    self.game_menu_presented = true;
+                    self.pending_menu_present = Some(format!(
+                        "overlay=game-menu queue=utility alpha=1 cursor={} page_rows={} texture_ready={} phase={:?}",
+                        content.2,
+                        self.session.app().utility_rows_per_page(),
+                        self.utility_tex
+                            .and_then(|id| compositor.texture_name(id))
+                            .is_some_and(|name| name != 0),
+                        self.session.app().phase(),
+                    ));
+                }
             }
             if self.session.app().utility_is_game_menu() {
                 let corner = self.session.app().status_bar();
                 corner.draw_corner(&mut self.draws);
             }
+        } else {
+            self.hide_utility_overlay(compositor, "utility-hidden");
         }
         self.draw_guide(compositor);
+        if trace_paint {
+            crate::boot_time::mark("paint guide done");
+        }
         // The long-MENU status lives in the top notification stack, directly
         // over the game; the chip never opens a menu underneath. Only the
         // slim fill is per-frame, while its plate and track are cached.
@@ -4338,7 +4646,13 @@ impl Frontend {
         self.draw_mod_choice(compositor);
         self.draw_upgrade(compositor);
         self.draw_ons_install(compositor);
+        if trace_paint {
+            crate::boot_time::mark("paint overlays built");
+        }
         compositor.draw_list(&self.draws);
+        if trace_paint {
+            crate::boot_time::mark("paint draw-list done");
+        }
     }
 
     fn draw_ons_install(&mut self, compositor: &mut Compositor) {
@@ -5375,7 +5689,22 @@ impl Frontend {
                         lang,
                     )
                 };
-                upload(compositor, &mut self.utility_tex, face);
+                self.upload_utility_overlay(compositor, &face);
+                let texture_ready = self
+                    .utility_tex
+                    .and_then(|id| compositor.texture_name(id))
+                    .is_some_and(|name| name != 0);
+                if self.session.app().utility_is_game_menu() {
+                    crate::menu_diag::log(
+                        "render-menu-rebuild",
+                        format!(
+                            "composed game menu during label rebuild title={:?} cursor={} texture_ready={}",
+                            content.0,
+                            content.2,
+                            texture_ready,
+                        ),
+                    );
+                }
                 self.utility_shown = Some(key);
             }
             if self.session.app().transfer_menu_open() {
@@ -5390,11 +5719,25 @@ impl Frontend {
                     tex,
                     alpha: 1.0,
                 });
+                if self.session.app().utility_is_game_menu() && !self.game_menu_presented {
+                    self.game_menu_presented = true;
+                    self.pending_menu_present = Some(format!(
+                        "overlay=game-menu queue=utility-rebuild alpha=1 cursor={} page_rows={} texture_ready={} phase={:?}",
+                        content.2,
+                        self.session.app().utility_rows_per_page(),
+                        self.utility_tex
+                            .and_then(|id| compositor.texture_name(id))
+                            .is_some_and(|name| name != 0),
+                        self.session.app().phase(),
+                    ));
+                }
             }
             if self.session.app().utility_is_game_menu() {
                 let corner = self.session.app().status_bar();
                 corner.draw_corner(&mut self.draws);
             }
+        } else {
+            self.hide_utility_overlay(compositor, "utility-hidden");
         }
         compositor.draw_list(&self.draws);
         true
@@ -5404,6 +5747,28 @@ impl Frontend {
         let now = self.now();
         let events = input.poll_events(now);
         if self.rebuild.is_some() {
+            let dropped: Vec<String> = events
+                .iter()
+                .filter_map(|event| match event {
+                    SourceEvent::Event(sourced)
+                        if crate::menu_diag::is_menu_raw(sourced.event) =>
+                    {
+                        Some(format!("{:?}/{:?}", sourced.source, sourced.event))
+                    }
+                    _ => None,
+                })
+                .collect();
+            if !dropped.is_empty() {
+                crate::menu_diag::log(
+                    "frontend-drop-events",
+                    format!(
+                        "label rebuild active: dropped {} MENU event(s) {:?} of {} polled",
+                        dropped.len(),
+                        dropped,
+                        events.len()
+                    ),
+                );
+            }
             return;
         }
         let events = self.resolved_input_events(input, events);
@@ -7315,6 +7680,88 @@ fn folder_draw(
     })
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct FaceDigest {
+    bytes: usize,
+    fnv1a64: u64,
+    alpha_nonzero_pixels: usize,
+    alpha_opaque_pixels: usize,
+}
+
+/// Fingerprint the exact RGBA handed to GL, plus coverage counts that make an
+/// accidentally transparent menu face obvious in a device log.
+fn face_digest(rgba: &[u8]) -> FaceDigest {
+    let mut fnv1a64 = 0xcbf29ce484222325u64;
+    for &byte in rgba {
+        fnv1a64 ^= u64::from(byte);
+        fnv1a64 = fnv1a64.wrapping_mul(0x100000001b3);
+    }
+    let mut alpha_nonzero_pixels = 0;
+    let mut alpha_opaque_pixels = 0;
+    for pixel in rgba.chunks_exact(4) {
+        if pixel[3] != 0 {
+            alpha_nonzero_pixels += 1;
+        }
+        if pixel[3] == 255 {
+            alpha_opaque_pixels += 1;
+        }
+    }
+    FaceDigest {
+        bytes: rgba.len(),
+        fnv1a64,
+        alpha_nonzero_pixels,
+        alpha_opaque_pixels,
+    }
+}
+
+fn gl_name_text(name: Option<u32>) -> String {
+    match name {
+        Some(name) => format!("0x{name:x}"),
+        None => "none".to_string(),
+    }
+}
+
+fn upload_errors_text(errors: &[u32]) -> String {
+    if errors.is_empty() {
+        "none".to_string()
+    } else {
+        errors
+            .iter()
+            .map(|error| format!("0x{error:x}"))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+}
+
+fn log_utility_upload(
+    op: &str,
+    w: u32,
+    h: u32,
+    digest: FaceDigest,
+    before: Option<u32>,
+    after: Option<u32>,
+    errors: &[u32],
+) {
+    let expected_bytes = (w as usize)
+        .saturating_mul(h as usize)
+        .saturating_mul(4);
+    let drawable_after = after.is_some_and(|name| name != 0);
+    let upload_ok = digest.bytes == expected_bytes && errors.is_empty() && drawable_after;
+    crate::menu_diag::log(
+        "render-menu-upload",
+        format!(
+            "op={op} upload_ok={upload_ok} gl_name_before={} gl_name_after={} texture_ready={drawable_after} w={w} h={h} rgba_bytes={} expected_bytes={expected_bytes} rgba_fnv1a64={:016x} alpha_nonzero_pixels={} alpha_opaque_pixels={} gl_errors={}",
+            gl_name_text(before),
+            gl_name_text(after),
+            digest.bytes,
+            digest.fnv1a64,
+            digest.alpha_nonzero_pixels,
+            digest.alpha_opaque_pixels,
+            upload_errors_text(errors),
+        ),
+    );
+}
+
 fn upload(compositor: &mut Compositor, slot: &mut Option<TexId>, face: slot_ui::UndoFace) -> TexId {
     upload_rgba(compositor, slot, face.w, face.h, &face.rgba)
 }
@@ -7564,6 +8011,32 @@ mod faces_lang_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menu_upload_digest_counts_visible_pixels_and_detects_pixel_changes() {
+        // Two opaque, one translucent, one fully transparent pixel.
+        let rgba = [
+            10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 128, 0, 0, 0, 0,
+        ];
+        let digest = face_digest(&rgba);
+        assert_eq!(digest.bytes, 16);
+        assert_eq!(digest.alpha_nonzero_pixels, 3);
+        assert_eq!(digest.alpha_opaque_pixels, 2);
+
+        let mut changed = rgba;
+        changed[4] ^= 1;
+        assert_ne!(
+            face_digest(&changed).fnv1a64,
+            digest.fnv1a64,
+            "a changed menu pixel must produce a different diagnostic fingerprint"
+        );
+        assert_eq!(
+            face_digest(&changed).alpha_opaque_pixels,
+            2,
+            "RGB changes must not change alpha coverage"
+        );
+        assert_eq!(face_digest(&[0; 16]).alpha_nonzero_pixels, 0);
+    }
 
     #[test]
     fn core_face_keys_include_the_front_path() {
