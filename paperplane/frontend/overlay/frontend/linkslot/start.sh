@@ -22,6 +22,12 @@
 # carries linkSlot/Config/boot_log.off for an uninstrumented timing run.
 set -u
 
+
+# Pre-load Panfrost in parallel with GAMES mount and binary startup so
+# /dev/dri/renderD128 is ready before KMS/EGL initialization needs it.
+if [ -d /lib/modules ] && [ ! -e /dev/dri/renderD128 ]; then
+	(/bin/busybox modprobe panfrost || modprobe panfrost) >/dev/null 2>&1 &
+fi
 . /lib/paperplane/common.sh
 
 LOG_DIR="${PAPERPLANE_GAMES:-}/linkSlot/Logs"

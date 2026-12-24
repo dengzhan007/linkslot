@@ -716,7 +716,9 @@ fn console_graphics(on: bool) {
     }
 }
 
-pub struct KmsSurface {
+/// Partially initialized DRM/GBM + `EGLDisplay` ready to finish context
+/// creation on the main render thread.
+pub struct KmsPrepared {
     kms: KmsLib,
     drm_fd: std::fs::File,
     gbm_device: *mut c_void,
@@ -724,44 +726,33 @@ pub struct KmsSurface {
     egl: Egl,
     gles: Library,
     display: Ptr,
-    surface: Ptr,
-    context: Ptr,
-    size: (u32, u32),
     output: Output,
-    current_fb: Option<u32>,
-    current_bo: *mut c_void,
-    presented: bool,
-    flip_timeout_logged: bool,
+    w: u32,
+    h: u32,
+    active: bool,
 }
 
-impl KmsSurface {
-    pub fn probe_panel_size() -> (u32, u32) {
-        probe_panel_size()
-    }
+// Safety: `KmsPrepared` owns an initialized `EGLDisplay` with no thread-bound
+// context and moves exclusively from the preload worker to the render thread.
+unsafe impl Send for KmsPrepared {}
 
-    pub fn new() -> Result<Self, GfxError> {
-        KmsSurface::new_with_libs(EglLibs::load()?)
+impl Drop for KmsPrepared {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        unsafe {
+            (self.egl.terminate)(self.display);
+            (self.kms.surface_destroy)(self.gbm_surface);
+            if !self.gbm_device.is_null() {
+                (self.kms.destroy_device)(self.gbm_device);
+            }
+        }
     }
+}
 
-    pub fn new_with_libs(libs: EglLibs) -> Result<Self, GfxError> {
-        let hint = probe_panel_size();
-        eprintln!("slot: kms hint {}x{}", hint.0, hint.1);
-        KmsSurface::open(KmsTarget::Panel, hint, libs)
-    }
-
-    /// Open a surface on a specific connector (`Panel` or `Hdmi`), used by TV
-    /// host mode on PaperPlane where DRM/KMS replaces the vendor disp ioctls.
-    pub fn new_on(target: KmsTarget, hint: (u32, u32), libs: EglLibs) -> Result<Self, GfxError> {
-        eprintln!(
-            "slot: kms target {} hint {}x{}",
-            if target == KmsTarget::Hdmi { "hdmi" } else { "panel" },
-            hint.0,
-            hint.1
-        );
-        KmsSurface::open(target, hint, libs)
-    }
-
-    fn open(target: KmsTarget, hint: (u32, u32), libs: EglLibs) -> Result<Self, GfxError> {
+impl KmsPrepared {
+    fn prepare(target: KmsTarget, hint: (u32, u32), libs: EglLibs) -> Result<Self, GfxError> {
         // mainline: Panfrost is a module nobody loads at boot; kmsro needs it.
         ensure_panfrost_module();
         let EglLibs { egl, gles } = libs;
@@ -820,53 +811,7 @@ impl KmsSurface {
             }
             crate::boot_mark::mark("egl initialize");
             eprintln!("slot: kms egl initialized");
-            // From here the EGL display owns the GBM device: on failure end
-            // the display before destroying the GBM objects it still uses.
-            let init = (|| -> Result<(Ptr, Ptr, Ptr, (u32, u32)), GfxError> {
-                if (egl.bind_api)(EGL_OPENGL_ES_API) == 0 {
-                    return Err(egl.fail("eglBindAPI"));
-                }
-                let config = choose_window_config(&egl, display)?;
-                let surface =
-                    (egl.create_window_surface)(display, config, gbm_surface, std::ptr::null());
-                if surface.is_null() {
-                    return Err(egl.fail("eglCreateWindowSurface"));
-                }
-                crate::boot_mark::mark("egl window surface");
-                let context_attrs = [EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE];
-                let context = (egl.create_context)(
-                    display,
-                    config,
-                    std::ptr::null_mut(),
-                    context_attrs.as_ptr(),
-                );
-                if context.is_null() {
-                    return Err(egl.fail("eglCreateContext"));
-                }
-                if (egl.make_current)(display, surface, surface, context) == 0 {
-                    return Err(egl.fail("eglMakeCurrent"));
-                }
-                // Pacing comes from waiting for the page-flip completion in
-                // `swap`; a blocking eglSwapBuffers would wait a second time.
-                (egl.swap_interval)(display, 0);
-                crate::boot_mark::mark("egl make current");
-                let size = query_size(&egl, display, surface).unwrap_or((w, h));
-                eprintln!("slot: kms egl context ready");
-                Ok((surface, context, display, size))
-            })();
-            let (surface, context, _display, size) = match init {
-                Ok(v) => v,
-                Err(e) => {
-                    (egl.terminate)(display);
-                    cleanup(gbm_surface, gbm_device);
-                    return Err(with_dri(e));
-                }
-            };
-            // Only now stop fbcon from painting over the KMS output: when the
-            // setup above fails the console must stay usable for PaperPlane's
-            // text failure screen (KD_GRAPHICS would hide it).
-            console_graphics(true);
-            Ok(KmsSurface {
+            Ok(KmsPrepared {
                 kms,
                 drm_fd,
                 gbm_device,
@@ -874,16 +819,151 @@ impl KmsSurface {
                 egl,
                 gles,
                 display,
+                output,
+                w,
+                h,
+                active: true,
+            })
+        }
+    }
+
+    fn finish(mut self) -> Result<KmsSurface, GfxError> {
+        let w = self.w;
+        let h = self.h;
+        unsafe {
+            let init = (|| -> Result<(Ptr, Ptr, (u32, u32)), GfxError> {
+                if (self.egl.bind_api)(EGL_OPENGL_ES_API) == 0 {
+                    return Err(self.egl.fail("eglBindAPI"));
+                }
+                let config = choose_window_config(&self.egl, self.display)?;
+                let surface = (self.egl.create_window_surface)(
+                    self.display,
+                    config,
+                    self.gbm_surface,
+                    std::ptr::null(),
+                );
+                if surface.is_null() {
+                    return Err(self.egl.fail("eglCreateWindowSurface"));
+                }
+                crate::boot_mark::mark("egl window surface");
+                let context_attrs = [EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE];
+                let context = (self.egl.create_context)(
+                    self.display,
+                    config,
+                    std::ptr::null_mut(),
+                    context_attrs.as_ptr(),
+                );
+                if context.is_null() {
+                    return Err(self.egl.fail("eglCreateContext"));
+                }
+                if (self.egl.make_current)(self.display, surface, surface, context) == 0 {
+                    return Err(self.egl.fail("eglMakeCurrent"));
+                }
+                // Pacing comes from waiting for the page-flip completion in
+                // `swap`; a blocking eglSwapBuffers would wait a second time.
+                (self.egl.swap_interval)(self.display, 0);
+                crate::boot_mark::mark("egl make current");
+                let size = query_size(&self.egl, self.display, surface).unwrap_or((w, h));
+                eprintln!("slot: kms egl context ready");
+                Ok((surface, context, size))
+            })();
+            let (surface, context, size) = match init {
+                Ok(v) => v,
+                Err(e) => {
+                    // `Drop` for `self` terminates EGL and destroys GBM objects.
+                    return Err(with_dri(e));
+                }
+            };
+            // Only now stop fbcon from painting over the KMS output: when the
+            // setup above fails the console must stay usable for PaperPlane's
+            // text failure screen (KD_GRAPHICS would hide it).
+            console_graphics(true);
+            self.active = false;
+            let this = std::mem::ManuallyDrop::new(self);
+            Ok(KmsSurface {
+                kms: std::ptr::read(&this.kms),
+                drm_fd: std::ptr::read(&this.drm_fd),
+                gbm_device: this.gbm_device,
+                gbm_surface: this.gbm_surface,
+                egl: std::ptr::read(&this.egl),
+                gles: std::ptr::read(&this.gles),
+                display: this.display,
                 surface,
                 context,
                 size,
-                output,
+                output: std::ptr::read(&this.output),
                 current_fb: None,
                 current_bo: std::ptr::null_mut(),
                 presented: false,
                 flip_timeout_logged: false,
             })
         }
+    }
+}
+pub struct KmsSurface {
+    kms: KmsLib,
+    drm_fd: std::fs::File,
+    gbm_device: *mut c_void,
+    gbm_surface: *mut c_void,
+    egl: Egl,
+    gles: Library,
+    display: Ptr,
+    surface: Ptr,
+    context: Ptr,
+    size: (u32, u32),
+    output: Output,
+    current_fb: Option<u32>,
+    current_bo: *mut c_void,
+    presented: bool,
+    flip_timeout_logged: bool,
+}
+
+impl KmsSurface {
+    pub fn probe_panel_size() -> (u32, u32) {
+        probe_panel_size()
+    }
+
+    pub fn new() -> Result<Self, GfxError> {
+        KmsSurface::new_with_libs(EglLibs::load()?)
+    }
+
+    pub fn new_with_libs(libs: EglLibs) -> Result<Self, GfxError> {
+        let hint = probe_panel_size();
+        eprintln!("slot: kms hint {}x{}", hint.0, hint.1);
+        KmsSurface::open(KmsTarget::Panel, hint, libs)
+    }
+
+    /// Open a surface on a specific connector (`Panel` or `Hdmi`), used by TV
+    /// host mode on PaperPlane where DRM/KMS replaces the vendor disp ioctls.
+    pub fn new_on(target: KmsTarget, hint: (u32, u32), libs: EglLibs) -> Result<Self, GfxError> {
+        eprintln!(
+            "slot: kms target {} hint {}x{}",
+            if target == KmsTarget::Hdmi { "hdmi" } else { "panel" },
+            hint.0,
+            hint.1
+        );
+        KmsSurface::open(target, hint, libs)
+    }
+
+    /// Prepare the DRM/GBM/EGLDisplay side on a background worker thread so
+    /// Panfrost module loading and `eglInitialize` (~380 ms) overlap with boot
+    /// I/O, font loading, and CPU texture pre-baking.  No EGL context is
+    /// created or bound until [`KmsSurface::finish_prepared`] runs on the
+    /// render thread.
+    pub fn prepare_panel(libs: EglLibs) -> Result<KmsPrepared, GfxError> {
+        let hint = probe_panel_size();
+        eprintln!("slot: kms hint {}x{}", hint.0, hint.1);
+        KmsPrepared::prepare(KmsTarget::Panel, hint, libs)
+    }
+
+    /// Finish creating the EGL surface and context on the render thread from a
+    /// display prepared by [`KmsSurface::prepare_panel`].
+    pub fn finish_prepared(prepared: KmsPrepared) -> Result<Self, GfxError> {
+        prepared.finish()
+    }
+
+    fn open(target: KmsTarget, hint: (u32, u32), libs: EglLibs) -> Result<Self, GfxError> {
+        KmsPrepared::prepare(target, hint, libs)?.finish()
     }
 
     /// Present one GBM front buffer through DRM.  Returns after the page flip
