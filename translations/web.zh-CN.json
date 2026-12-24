@@ -856,6 +856,7 @@
     "web.common.name_separator": "、",
     "web.files.title": "文件浏览",
     "web.about.licensePrefix": "Slot 与 linkSlot Web 管理页以",
+    "web.about.linksaveSource": "LinkSave 源码：",
     "web.mods.list_title": "插件列表",
     "web.mods.list_hint_prefix": "插件必须自带完整管理页面（",
     "web.mods.list_hint_tail": "）。列表只显示名称、版本、作者和总开关；点击一行查看 README 并打开插件自己的管理页面，文件请到「文件」页浏览。插件的 WebDAV 访问范围是它自己选择的同步方式的远程根目录。",

@@ -573,7 +573,8 @@ mod tests {
         assert!(INDEX_HTML.contains("/icon.svg"));
         assert!(INDEX_HTML.contains("lang=\"zh-CN\""));
         assert!(INDEX_HTML.contains("viewport"));
-        // No third-party resources: everything must be same-origin.
+        // No third-party resources: everything must be same-origin. Outbound
+        // `<a>` links are plain navigation and load nothing until clicked.
         for needle in ["//cdn", "googleapis", "unpkg", "jsdelivr", "fonts."] {
             assert!(
                 !INDEX_HTML.contains(needle),
@@ -584,9 +585,13 @@ mod tests {
             !INDEX_HTML.contains("src=\"http"),
             "index.html loads a remote script"
         );
+        let remote_resource_href = INDEX_HTML.match_indices("href=\"http").any(|(at, _)| {
+            let tag_start = INDEX_HTML[..at].rfind('<').unwrap_or(0);
+            !INDEX_HTML[tag_start..].starts_with("<a ")
+        });
         assert!(
-            !INDEX_HTML.contains("href=\"http"),
-            "index.html loads a remote stylesheet"
+            !remote_resource_href,
+            "index.html loads a remote resource"
         );
         // Play-time overview card (task-7) is wired to app.js via this id.
         assert!(INDEX_HTML.contains("id=\"ovPlaytime\""));
@@ -818,6 +823,9 @@ mod tests {
         assert!(INDEX_HTML.contains("<span>LinkSave</span><b id=\"aboutLinkSlot\">"));
         assert!(!INDEX_HTML.contains("<span>linkSlot CLI</span>"));
         assert!(APP_JS.contains("'LinkSave ' + (status.linkslot"));
+        assert!(INDEX_HTML.contains(
+            "<a class=\"mono small\" href=\"https://github.com/luguiyi/LinkSave\" target=\"_blank\" rel=\"noopener noreferrer\">"
+        ));
         assert!(APP_JS.contains("/api/clock"));
         assert!(APP_JS.contains("function loadClock"));
         assert!(APP_JS.contains("function syncWebClock"));

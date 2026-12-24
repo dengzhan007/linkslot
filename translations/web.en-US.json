@@ -856,6 +856,7 @@
     "web.common.name_separator": ", ",
     "web.files.title": "Files",
     "web.about.licensePrefix": "Slot and the linkSlot Web manager are released under",
+    "web.about.linksaveSource": "LinkSave source: ",
     "web.mods.list_title": "Plugin List",
     "web.mods.list_hint_prefix": "A plugin must ship a complete management page (",
     "web.mods.list_hint_tail": "). The list shows only the name, version, author and master switch; click a row to read the README and open the plugin's own management page, and browse files on the Files page. A plugin's WebDAV access is limited to the remote root of the sync mode it selects.",
