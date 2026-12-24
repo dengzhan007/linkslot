@@ -196,6 +196,12 @@ pub struct Frontend {
         Option<slot_ui::room_panel::RoomPanelView>,
         Option<slot_ui::link_status::LinkStatusView>,
     )>,
+    /// Whether the current in-game menu opening has queued its overlay draw.
+    /// Reset whenever the utility layer is hidden or rebuilt.
+    game_menu_presented: bool,
+    /// Detail from the first game-menu draw queued this opening; device_app
+    /// logs it as `render-menu-presented` only after `surface.swap()` succeeds.
+    pending_menu_present: Option<String>,
     guide_tex: Option<TexId>,
     /// Title, block index, first visible line and scroll range of the face.
     guide_shown: Option<(String, usize, usize, usize)>,
@@ -237,6 +243,10 @@ pub struct Frontend {
     rebuild: Option<Rebuild>,
     stale_check: Option<std::sync::mpsc::Receiver<Vec<slot_store::Cart>>>,
     ui_faces: Option<std::sync::mpsc::Receiver<(u64, UiFaces)>>,
+    /// Finished worker result waiting for a frame that is safe to stall on GPU
+    /// uploads.  A live MENU press/open menu always renders first.
+    ui_faces_ready: Option<(Language, UiFaces)>,
+    ui_faces_deferred_logged: bool,
     /// The menu/link/collection art is rasterised off the boot path; the main
     /// thread only uploads it once the worker is done.
     deferred: Option<std::sync::mpsc::Receiver<DeferredFaces>>,
@@ -509,6 +519,7 @@ impl Frontend {
             utility_tex: None, toast_logged: None,
             shader_panel_tex: None, shader_panel_shown: None,
             freeze_signature: 0, freeze_frames: 0, freeze_logged: false, source_hash: 0, utility_shown: None,
+            game_menu_presented: false, pending_menu_present: None,
             notice_tex: None, notice_shown: None,
             guide_tex: None, guide_shown: None,
             exit_status_tex: None,
@@ -534,6 +545,8 @@ impl Frontend {
             rebuild: None,
             stale_check,
             ui_faces: None,
+            ui_faces_ready: None,
+            ui_faces_deferred_logged: false,
             deferred: None,
             faces_lang: FacesLang::default(),
             rebuild_faces: RebuildFaces::default(),
@@ -1129,6 +1142,32 @@ impl Frontend {
         }
     }
 
+    /// Hide/invalidate the utility overlay.  A hidden menu must never leave a
+    /// reusable texture/key behind: the next opening always composes a fresh
+    /// overlay and is observable as a new `render-menu` / `render-menu-presented`.
+    fn clear_utility_overlay(&mut self, compositor: &mut Compositor, reason: &str) {
+        let had = self.utility_shown.is_some() || self.utility_tex.is_some();
+        if let Some(tex) = self.utility_tex.take() {
+            compositor.delete_texture(tex);
+        }
+        self.utility_shown = None;
+        let presented = self.game_menu_presented;
+        self.game_menu_presented = false;
+        self.pending_menu_present = None;
+        if presented {
+            crate::menu_diag::log(
+                "render-menu-clear",
+                format!("reason={reason} texture_dropped={had} presented_before=true"),
+            );
+        }
+    }
+
+    /// Detail for the device loop to log after the frame carrying a newly
+    /// opened in-game menu has actually been submitted to `surface.swap()`.
+    pub fn take_pending_menu_present(&mut self) -> Option<String> {
+        self.pending_menu_present.take()
+    }
+
     /// The card's full face finished loading after boot: drop the cached text
     /// textures so they are rasterised again with it, and retire the cart
     /// faces (a game name may use glyphs the boot subset did not have).
@@ -1138,8 +1177,7 @@ impl Frontend {
                 compositor.delete_texture(tex);
             }
         }
-        drop_tex(compositor, &mut self.utility_tex);
-        self.utility_shown = None;
+        self.clear_utility_overlay(compositor, "font-changed");
         drop_tex(compositor, &mut self.notice_tex);
         self.notice_shown = None;
         drop_tex(compositor, &mut self.guide_tex);
@@ -1629,8 +1667,10 @@ impl Frontend {
                     // A stale result is dropped: a newer build is already on its
                     // way and would paint over it a frame later anyway.
                     if self.faces_lang.finish(generation) {
-                        self.place_ui_faces(compositor, faces);
-                        crate::boot_time::mark("ui faces");
+                        if let Some(lang) = self.faces_lang.baked() {
+                            self.ui_faces_ready = Some((lang, faces));
+                            self.ui_faces_deferred_logged = false;
+                        }
                     }
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
@@ -1648,13 +1688,51 @@ impl Frontend {
         // the menu textures were rasterised in the old language and must be
         // rebuilt before the next frame is drawn.
         let lang = self.session.app().language();
+        // A language change makes a waiting result obsolete. Drop it before
+        // scheduling the replacement below.
+        if self
+            .ui_faces_ready
+            .as_ref()
+            .is_some_and(|(ready_lang, _)| *ready_lang != lang)
+        {
+            self.ui_faces_ready = None;
+        }
+        // GPU texture creation for the whole menu/link face set is expensive
+        // (seconds on H700). Never start that batch between a MENU press and
+        // its visible menu frame: keep the result ready and let the overlay
+        // render first. It is applied on a non-priority frame (normally the
+        // next HUD/overlay or once the game returns to the shelf).
+        let menu_priority = self.session.app().menu_press_needs_priority_frame();
+        if let Some((_, faces)) = self.ui_faces_ready.take() {
+            if menu_priority {
+                if !self.ui_faces_deferred_logged {
+                    self.ui_faces_deferred_logged = true;
+                    crate::menu_diag::log(
+                        "ui-faces-deferred",
+                        format!("reason=menu-priority phase={:?}", self.session.app().phase()),
+                    );
+                }
+                self.ui_faces_ready = Some((lang, faces));
+            } else {
+                self.ui_faces_deferred_logged = false;
+                self.place_ui_faces(compositor, faces);
+                crate::boot_time::mark("ui faces");
+            }
+        }
         if let Some(generation) = self.faces_lang.want(lang) {
             match self.spawn_ui_faces(lang, generation) {
                 Some(rx) => self.ui_faces = Some(rx),
                 None => {
                     let faces = build_ui_faces(lang, slot_ui::canvas());
                     self.faces_lang.baked_now(lang);
-                    self.place_ui_faces(compositor, faces);
+                    self.ui_faces_ready = Some((lang, faces));
+                    self.ui_faces_deferred_logged = false;
+                    if !self.session.app().menu_press_needs_priority_frame() {
+                        if let Some((_, faces)) = self.ui_faces_ready.take() {
+                            self.place_ui_faces(compositor, faces);
+                            crate::boot_time::mark("ui faces");
+                        }
+                    }
                 }
             }
         }
@@ -4293,11 +4371,22 @@ impl Frontend {
                     tex,
                     alpha: 1.0,
                 });
+                if self.session.app().utility_is_game_menu() && !self.game_menu_presented {
+                    self.game_menu_presented = true;
+                    self.pending_menu_present = Some(format!(
+                        "overlay=game-menu queue=utility alpha=1 cursor={} page_rows={} texture_ready=true phase={:?}",
+                        content.2,
+                        self.session.app().utility_rows_per_page(),
+                        self.session.app().phase(),
+                    ));
+                }
             }
             if self.session.app().utility_is_game_menu() {
                 let corner = self.session.app().status_bar();
                 corner.draw_corner(&mut self.draws);
             }
+        } else {
+            self.clear_utility_overlay(compositor, "utility-hidden");
         }
         self.draw_guide(compositor);
         // The long-MENU status lives in the top notification stack, directly
@@ -5414,11 +5503,22 @@ impl Frontend {
                     tex,
                     alpha: 1.0,
                 });
+                if self.session.app().utility_is_game_menu() && !self.game_menu_presented {
+                    self.game_menu_presented = true;
+                    self.pending_menu_present = Some(format!(
+                        "overlay=game-menu queue=utility-rebuild alpha=1 cursor={} page_rows={} texture_ready=true phase={:?}",
+                        content.2,
+                        self.session.app().utility_rows_per_page(),
+                        self.session.app().phase(),
+                    ));
+                }
             }
             if self.session.app().utility_is_game_menu() {
                 let corner = self.session.app().status_bar();
                 corner.draw_corner(&mut self.draws);
             }
+        } else {
+            self.clear_utility_overlay(compositor, "utility-hidden");
         }
         compositor.draw_list(&self.draws);
         true

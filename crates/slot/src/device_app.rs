@@ -460,6 +460,12 @@ pub fn run() {
             frontend.shutdown();
             return;
         }
+        if let Some(detail) = frontend.take_pending_menu_present() {
+            slot::menu_diag::log(
+                "render-menu-presented",
+                format!("frame={frame_no} swap_ok=true {detail}"),
+            );
+        }
         if !ui_frame {
             ui_frame = true;
             boot_boost_until = Some(Instant::now() + BOOT_BOOST_CAP);

@@ -13238,6 +13238,15 @@ impl App {
         )
     }
 
+    /// A live MENU press or open in-game menu must get its frame rendered
+    /// before the frontend blocks on optional background UI texture uploads.
+    pub fn menu_press_needs_priority_frame(&self) -> bool {
+        matches!(self.phase, Phase::Playing { .. })
+            && (self.pending_game_menu
+                || self.hold_exit.is_some()
+                || matches!(self.utility, Some((0, _))))
+    }
+
     /// Track the in-game MENU press through its three outcomes.
     ///
     /// Outside a running game `QuickMenu` keeps its immediate meaning. Inside
@@ -13259,6 +13268,18 @@ impl App {
                     "action={action:?} {}",
                     self.menu_diag_state()
                 ),
+            );
+        }
+        // The MENU chain only sees MENU edges. While a deferred/open game menu
+        // is live, also record other pad edges so a silent close (notably B)
+        // and cursor movement can be reconstructed from the same log.
+        let menu_live = self.pending_game_menu
+            || self.hold_exit.is_some()
+            || matches!(self.utility, Some((0, _)));
+        if !diag && menu_live {
+            crate::menu_diag::log(
+                "app-input-open",
+                format!("action={action:?} {}", self.menu_diag_state()),
             );
         }
         match action {
@@ -13999,6 +14020,18 @@ impl App {
             action,
             Action::GbaDown(Btn::B) | Action::QuickMenu | Action::Polaroids
         ) {
+            if kind == 0 && matches!(self.utility, Some((0, _))) {
+                let reason = match action {
+                    Action::GbaDown(Btn::B) => "B",
+                    Action::QuickMenu => "MENU-again",
+                    Action::Polaroids => "Polaroids",
+                    _ => "other",
+                };
+                crate::menu_diag::log(
+                    "app-close-menu",
+                    format!("reason={reason} action={action:?} {}", self.menu_diag_state()),
+                );
+            }
             // Leaving the join question with B is a "no", not a dismissal:
             // the session is waiting for an answer either way.
             match kind {
@@ -39117,6 +39150,29 @@ mod notification_stack_tests {
         assert_eq!(app.utility_text(), None, "the shortcut released into a stale game menu");
         app.update(1.0);
         assert_eq!(app.utility_text(), None, "the cancelled press armed a delayed menu");
+    }
+
+    #[test]
+    fn menu_priority_covers_the_press_open_menu_and_clears_when_b_closes_it() {
+        let mut app = App::new(Vec::new());
+        app.phase = Phase::Playing {
+            cart: "Emerald".to_string(),
+        };
+        assert!(!app.menu_press_needs_priority_frame());
+
+        // A light tap buffers until release: both halves keep the frame free
+        // from background UI texture uploads.
+        app.apply_at(Action::QuickMenu, 1_000);
+        assert!(app.pending_game_menu);
+        assert!(app.menu_press_needs_priority_frame());
+        app.apply_at(Action::MenuUp, 1_080);
+        assert!(app.utility_is_game_menu());
+        assert!(app.menu_press_needs_priority_frame());
+
+        // B is the normal silent close path and must release upload priority.
+        app.apply_at(Action::GbaDown(Btn::B), 1_200);
+        assert!(!app.utility_is_game_menu());
+        assert!(!app.menu_press_needs_priority_frame());
     }
 
     #[test]
