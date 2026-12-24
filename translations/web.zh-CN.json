@@ -304,7 +304,7 @@
     "web.settings.uploadLabel": "单个上传文件上限（MB）",
     "web.settings.uploadReset": "恢复默认 512MB",
     "web.settings.uploadTitle": "上传限制",
-    "web.shell.cliVersionTitle": "linkSlot CLI 版本",
+    "web.shell.cliVersionTitle": "LinkSave 版本",
     "web.shell.connecting": "连接中…",
     "web.shots.delete": "删除",
     "web.shots.deleteConfirm": "删除这张截图？删掉之后不能恢复。",

@@ -814,6 +814,10 @@ mod tests {
             );
         }
         assert!(APP_JS.contains("/api/settings"));
+        // The version row reports the bundled LinkSave sync engine.
+        assert!(INDEX_HTML.contains("<span>LinkSave</span><b id=\"aboutLinkSlot\">"));
+        assert!(!INDEX_HTML.contains("<span>linkSlot CLI</span>"));
+        assert!(APP_JS.contains("'LinkSave ' + (status.linkslot"));
         assert!(APP_JS.contains("/api/clock"));
         assert!(APP_JS.contains("function loadClock"));
         assert!(APP_JS.contains("function syncWebClock"));

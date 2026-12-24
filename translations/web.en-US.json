@@ -304,7 +304,7 @@
     "web.settings.uploadLabel": "Upload limit per file (MB)",
     "web.settings.uploadReset": "Reset to 512 MB",
     "web.settings.uploadTitle": "Upload limit",
-    "web.shell.cliVersionTitle": "linkSlot CLI version",
+    "web.shell.cliVersionTitle": "LinkSave version",
     "web.shell.connecting": "Connecting…",
     "web.shots.delete": "Delete",
     "web.shots.deleteConfirm": "Delete this screenshot? This cannot be undone.",

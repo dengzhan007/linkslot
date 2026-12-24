@@ -915,7 +915,7 @@
     }
 
     $('slotVersion').textContent = slotVersionLabel(status, true);
-    $('linkslotVersion').textContent = 'CLI ' + (status.linkslot || 'unknown');
+    $('linkslotVersion').textContent = 'LinkSave ' + (status.linkslot || 'unknown');
 
     var network = status.network || {};
     var storage = status.storage || {};
