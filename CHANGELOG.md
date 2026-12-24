@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.5.0（2026-12-24）
+**开机快启与真实货架优化、Web 地址弹窗退出修复、发布元数据修正。**
+
+- **新增 `slot-quickboot` 启动层**：极小独立二进制在只读 rootfs 中直接写 `/dev/fb0`，内嵌品牌启动图（320×240 RGB565 RLE，11,848 B）软件等比绘制；与 linkSlot 的 warm-up 并行，正常启动 **uptime 0.960 s** 已上屏。首次成功 KMS `surface.swap()` 后由完整 UI 直接替换，临时控制协议 `ready/committed/failed/exit`、12 秒租约、父进程退出与失败回退；GBA BIOS 实际动画不叠加，支持 `fastboot.off`/`SLOT_QUICKBOOT=0`。
+- **多游戏库缓存优先（M1/M2）**：冷扫描跳过同步 SQLite 覆盖；非空 `library.cache` 首帧前不遍历 Games/Labels、不等元数据刷新，首帧后低优先级核对签名，离线增删/移动 ROM 自动补齐颜色与元数据并安全应用新书架；空/损坏/旧版缓存回退同步扫描。真机实测新版本正常空库样本完整 UI 由旧 `5.15s` 降到 `4.17s`（约快0.98s），但当前测试卡为 **0 游戏**，M2 多库加速和最新空库 SQLite 跳过仍需下一轮有游戏真机验证。
+- **彻底跳过空库 SQLite**：`cart_meta::ensure_all(root, &[])` 直接 `Ok(0)`，不再打开/创建 vfat 数据库，去掉真机日志中 `scan:list → scan` 之间约 **1.30 秒**等待；新增回归测试。
+- **Web 地址弹窗退出**：`stop_web` 先清除状态，再把 `server.stop()` 移到 `slot-web-stop` 线程，不再阻塞 UI 重绘；接受 B按下/释放、A、QuickMenu；记录 `started/dismiss/stop finished` 诊断日志。主机真实 Web 启停回归约0.8ms；设备上是否确为 join 停滞仍待新镜像日志确认，但即使停止慢界面也能立即关闭。
+- **未配置云同步不再写 error**：active WebDAV URL 为空时，Web `/api/sync` 直接返回本地缓存文件视图，不调用 `linksave cache query`；已配置路径不变。
+- **PaperPlane 退出交接熄屏**：电源请求交接前 `set_backlight(0)`，避免约1.6秒卸载期间面板滞留最后一帧；Power/重启行为契约不变。
+- **发布防回归**：镜像注入脚本现在将 payload 复制到临时目录，并自动重新生成与实际字节/二进制构建身份一致的 `linkSlot/version.json`，校验版本、commit、linkslot与quickboot哈希；不再继承旧 1.4.0/dev-016 清单。Cargo `quickboot` profile（`opt-level=z`、LTO、strip、panic=abort）与构建脚本/清单同步。
+- **已知限制**：上游 `regulatory.db` 未打包只产生无线监管域告警，不阻断 WiFi/DHCP/当前联网；上游诊断脚本缺少可选 `/run/paperplane/sdtune` 为正常提示，未擅自改上游；异常断电可能仍损正在写的文件/日志，FAT 修复只回收未干净关机产生的日志碎片；完整货架仍未达到上游1.7s黑屏首帧口径，M3软件轻量交互首屏未立项。最终镜像/哈希与验证见下方构建记录。
+
 ## 未发布（12/24 审计后续：注入时重生成版本清单、未配置云同步不调用 linksave cache）
 - **修复 `version.json` 过期根因（交付流程缺陷）**：此前手工复用旧 `target/pp-payload` 做 RG34XX 镜像，二进制更新了但卡侧清单仍是 1.4.0/c5daf39/dev-016，且未列 quickboot。升级 `paperplane/scripts/inject-official-image.sh`：
   - 复制 `PAYLOAD_DIR` 到注入临时目录，绝不改源 payload、绝不信任其中的旧清单；在注入前用 `build/version_json.py` 从实际将写入 BOOT 的全部文件重新计算 manifest。
