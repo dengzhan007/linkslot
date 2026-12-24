@@ -163,10 +163,32 @@ e2fsck -fy "$TMP/system-a.ext4" >/dev/null 2>&1 || rc=$?
 
 mcopy -i "$TMP/boot.fat" -s "$PAYLOAD" ::/linkslot
 
-python3 - "$IMG" "$TMP" <<'PY'
-import os, sys
-img, tmp = sys.argv[1], sys.argv[2]
+python3 - "$IMG" "$TMP" "${SLOT_UBOOT_BIN:-}" <<'PY'
+import os, struct, sys
+img, tmp, uboot = sys.argv[1], sys.argv[2], sys.argv[3]
 with open(img, 'r+b') as f:
+    if uboot:
+        blob = open(uboot, 'rb').read()
+        limit = (32768 - 16) * 512
+        assert len(blob) <= limit, f"U-Boot too large: {len(blob)} > {limit}"
+        assert blob[4:12] == b'eGON.BT0', f"bad eGON magic: {blob[4:12]!r}"
+        csum, length = struct.unpack_from('<II', blob, 12)
+        assert 0 < length <= len(blob) and length % 4 == 0, f"bad eGON length: {length}"
+        words = list(struct.unpack_from(f'<{length // 4}I', blob, 0))
+        words[3] = 0x5F0A6C39
+        calc = sum(words) & 0xFFFFFFFF
+        assert calc == csum, f"bad eGON checksum: {calc:#x} != {csum:#x}"
+        # Replace only sectors 16..32767; sectors 0 (MBR) and 8..9 (ppbootctl) stay untouched.
+        f.seek(16 * 512)
+        f.write(blob)
+        pad = limit - len(blob)
+        if pad > 0:
+            zeros = b'\x00' * (1024 * 1024)
+            while pad > 0:
+                chunk = min(pad, len(zeros))
+                f.write(zeros[:chunk])
+                pad -= chunk
+        print(f"replaced U-Boot at sector 16 ({len(blob)} bytes, eGON csum {csum:#x})")
     for tag in ('boot.fat', 'system-a.ext4'):
         off = int(open(os.path.join(tmp, tag + '.off')).read())
         f.seek(off)
