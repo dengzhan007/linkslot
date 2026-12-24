@@ -250,6 +250,62 @@ pub fn run() {
     } else {
         frontend.prebake_boot_faces();
     }
+    // PaperPlane Route B: put an interactive CPU-rendered shelf frame on screen
+    // via a pure-DRM dumb buffer immediately after prebake — before waiting on
+    // Panfrost/Mesa EGL initialization, shader compilation, or FBO setup.
+    // Keep the dumb FB scanning out on the CRTC until the first GL `swap()`
+    // atomically switches scanout, avoiding any black frame during handoff.
+    let mut menu_first_draw_marked = false;
+    let early_dumb_enabled = paperplane
+        && !fast_resume
+        && !std::env::var("SLOT_EARLY_DUMB")
+            .is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false" | "no"))
+        && !root.join("linkSlot/early_dumb.off").is_file();
+    let mut early_dumb: Option<slot_gfx::KmsDumbDisplay> = None;
+    if early_dumb_enabled {
+        match slot_gfx::KmsDumbDisplay::open_panel() {
+            Ok(mut dumb) => {
+                let (dw, dh) = dumb.size();
+                let mut early_rgba = Vec::new();
+                if frontend.compose_early_frame(dw, dh, &mut early_rgba)
+                    && dumb.present_rgba(dw, dh, &early_rgba).is_ok()
+                {
+                    slot::boot_time::mark("early dumb first frame");
+                    slot_device::paperplane::mark_menu_first_draw();
+                    menu_first_draw_marked = true;
+                    note_first_present(quickboot.as_ref(), &mut quickboot_published, false);
+                    let mut last_key = frontend.early_frame_key();
+                    let wait_cap = Instant::now() + Duration::from_secs(4);
+                    while egl_libs.as_ref().is_some_and(|h| !h.is_finished())
+                        && Instant::now() < wait_cap
+                    {
+                        frontend.advance(&mut input);
+                        if frontend.powering_off() {
+                            drop(dumb);
+                            frontend.poweroff();
+                            frontend.shutdown();
+                            return;
+                        }
+                        if frontend.app().is_inserting() {
+                            break;
+                        }
+                        let key = frontend.early_frame_key();
+                        if key != last_key {
+                            last_key = key;
+                            if frontend.compose_early_frame(dw, dh, &mut early_rgba) {
+                                let _ = dumb.present_rgba(dw, dh, &early_rgba);
+                            }
+                        }
+                        std::thread::sleep(Duration::from_millis(16));
+                    }
+                    early_dumb = Some(dumb);
+                }
+            }
+            Err(err) => {
+                eprintln!("slot: early dumb display skipped: {err}");
+            }
+        }
+    }
     // Wait for BaseOS's framebuffer boot animation to finish before Mali EGL
     // claims /dev/fb0; scan, fonts, dlopen, SD warm-up, app boot, and CPU
     // texture pre-baking already ran in parallel.
@@ -298,7 +354,16 @@ pub fn run() {
         && !boot_intro_active
         && draw_boot_splash(&mut compositor, &root, window)
     {
+        if let Some(dumb) = early_dumb.as_mut() {
+            dumb.release_master();
+            surface.claim_master();
+        }
         let splash_presented = surface.swap().is_ok();
+        if splash_presented {
+            if let Some(dumb) = early_dumb.take() {
+                dumb.handoff();
+            }
+        }
         drawn = true;
         slot::boot_time::mark("first frame");
         if splash_presented {
@@ -518,16 +583,27 @@ pub fn run() {
         }
         let swap = Instant::now();
         let work = swap - began;
+        if let Some(dumb) = early_dumb.as_mut() {
+            dumb.release_master();
+            surface.claim_master();
+        }
         if let Err(e) = surface.swap() {
+            drop(early_dumb.take());
             eprintln!("slot: {e}");
             frontend.shutdown();
             fatal(&format!("swap: {e}"));
+        }
+        if let Some(dumb) = early_dumb.take() {
+            dumb.handoff();
         }
         if !ui_frame {
             ui_frame = true;
             boot_boost_until = Some(Instant::now() + BOOT_BOOST_CAP);
             slot::boot_time::mark("first ui frame");
-            slot_device::paperplane::mark_menu_first_draw();
+            if !menu_first_draw_marked {
+                menu_first_draw_marked = true;
+                slot_device::paperplane::mark_menu_first_draw();
+            }
             note_first_present(
                 quickboot.as_ref(),
                 &mut quickboot_published,
