@@ -147,10 +147,22 @@ pub fn run() {
     // for the lock to disappear, so we never flash the old static bootlogo.bmp
     // between the final white BIOS frame and the shelf UI.
     let intro_cfg = slot::boot_intro::read_config(&root);
-    let boot_intro_active = slot::boot_intro::is_anim_running()
+    let anim_running = slot::boot_intro::is_anim_running();
+    let video_done = std::path::Path::new(slot::boot_intro::VIDEO_DONE_PATH).exists();
+    let boot_intro_active = anim_running
         || (intro_cfg.mode == slot::boot_intro::BootIntroMode::GbaBios
             && (!intro_cfg.fast_resume_only || fast_resume)
             && slot::boot_intro::cache_ready(&root));
+    // One buffered line explains when a gap is BaseOS's boot animation holding
+    // the display, and when there is simply nothing to wait for.
+    slot::boot_time::note(
+        "boot-path",
+        format!(
+            "fast_resume={fast_resume} anim_running={anim_running} video_done={video_done} intro_mode={} intro_fast_resume_only={} intro_active={boot_intro_active}",
+            intro_cfg.mode.as_str(),
+            intro_cfg.fast_resume_only
+        ),
+    );
     // Platform, Session/App, and input do not touch /dev/fb0 or OpenGL, so
     // build them while EGL dlopen and BaseOS's framebuffer boot animation are
     // still running; only surface/compositor/texture upload wait for fb0.
@@ -186,7 +198,9 @@ pub fn run() {
     // Wait for BaseOS's framebuffer boot animation to finish before Mali EGL
     // claims /dev/fb0; scan, fonts, dlopen, SD warm-up, app boot, and CPU
     // texture pre-baking already ran in parallel.
+    slot::boot_time::mark("egl wait start");
     slot::boot_intro::wait_video_done(Duration::from_secs(7));
+    slot::boot_time::mark("egl wait end");
     let Some(mut surface) = open_surface(egl_libs) else {
         return;
     };
@@ -431,7 +445,9 @@ pub fn run() {
             }
         }
         if !ui_frame {
+            slot::boot_time::mark("first swap wait start");
             slot::boot_intro::wait_video_done(Duration::from_secs(7));
+            slot::boot_time::mark("first swap wait end");
         }
         let swap = Instant::now();
         let work = swap - began;
