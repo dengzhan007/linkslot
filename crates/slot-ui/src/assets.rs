@@ -1,70 +1,125 @@
-//! Large artwork that the device build keeps outside the executable.
+//! Large non-first-frame artwork for the device build.
 //!
-//! The normal library/host build embeds the original pixels, keeping tests and
-//! the Windows app self-contained.  `external-assets` is enabled only by the
-//! H700 device binary: the big picker stages are then read lazily from
-//! `<card>/System/linkSlot/assets/ui/` and cached for the process lifetime.
+//! Desktop/host builds embed the original pixels, keeping tests and the Windows
+//! app self-contained.  The H700 device binary enables `external-assets`: these
+//! picker/swap sprites are read lazily from `<card>/System/linkSlot/assets/ui/`
+//! and cached for the process lifetime.
 //!
-//! These stages are only used after the user opens a core picker.  They are
-//! deliberately absent before the first frame, so moving them out of `.rodata`
-//! shortens the launcher's sequential pre-read without adding card I/O to boot.
+//! Normal boot only needs the embedded UI font and first-shelf cartridge art.
+//! The optional picker/swap sprites are consumed later by the low-priority
+//! "slot-ui-faces" worker (after first frame) or when a picker is opened.
+//! `cabinet_wallpaper.png` is deliberately NOT in this table: it is the default
+//! first-frame wallpaper when the card has no wallpaper, so it stays embedded.
 
 use std::path::Path;
 
 use crate::cart::CartFace;
 
-/// Non-first-frame picker stages currently moved out of the device ELF.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UiAsset {
-    GbStage,
-    GbcStage,
-    GbaStage,
-    FcStage,
-    SfcStage,
-    MdStage,
+macro_rules! define_ui_assets {
+    ($( $variant:ident => ($path:literal, $width:literal, $height:literal) ),+ $(,)?) => {
+        /// Optional UI art that may live on the card instead of in `.rodata`.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[repr(u8)]
+        pub enum UiAsset {
+            $($variant),+
+        }
+
+        impl UiAsset {
+            #[cfg(any(test, feature = "external-assets"))]
+            const ALL: &'static [UiAsset] = &[$(UiAsset::$variant),+];
+
+            #[cfg(feature = "external-assets")]
+            fn index(self) -> usize {
+                self as usize
+            }
+
+            /// Paths are relative to `<card>/System/linkSlot/assets/ui/`.
+            pub fn relative_path(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $path),+
+                }
+            }
+
+            /// Native PNG dimensions. Missing/corrupt files use a solid or
+            /// transparent placeholder of these dimensions so pixel-indexing
+            /// callers stay in bounds.
+            pub fn dimensions(self) -> (u32, u32) {
+                match self {
+                    $(Self::$variant => ($width, $height)),+
+                }
+            }
+        }
+
+        #[cfg(not(feature = "external-assets"))]
+        fn embedded(id: UiAsset) -> &'static [u8] {
+            match id {
+                $(UiAsset::$variant => include_bytes!(concat!("../assets/", $path))),+
+            }
+        }
+    };
 }
 
-impl UiAsset {
-    #[cfg(any(test, feature = "external-assets"))]
-    const ALL: [UiAsset; 6] = [
-        Self::GbStage,
-        Self::GbcStage,
-        Self::GbaStage,
-        Self::FcStage,
-        Self::SfcStage,
-        Self::MdStage,
-    ];
-
-    #[cfg(feature = "external-assets")]
-    fn index(self) -> usize {
-        Self::ALL.iter().position(|item| *item == self).unwrap_or(0)
-    }
-
-    /// Paths are relative to `<card>/System/linkSlot/assets/`.
-    pub fn relative_path(self) -> &'static str {
-        match self {
-            Self::GbStage => "ui/gb/stage.png",
-            Self::GbcStage => "ui/gbc/stage.png",
-            Self::GbaStage => "ui/gba/stage.png",
-            Self::FcStage => "ui/fc/stage.png",
-            Self::SfcStage => "ui/sfc/stage.png",
-            Self::MdStage => "ui/md/stage.png",
-        }
-    }
-
-    /// Source PNG dimensions.  A missing/corrupt file degrades to an opaque
-    /// placeholder of the original dimensions, keeping pixel-indexing overlays
-    /// in the picker modules in bounds (they show a flat plate instead of art).
-    pub fn dimensions(self) -> (u32, u32) {
-        match self {
-            Self::GbStage => (1388, 1500),
-            Self::GbcStage => (1443, 1634),
-            Self::GbaStage => (744, 418),
-            Self::FcStage => (1440, 960),
-            Self::SfcStage => (912, 552),
-            Self::MdStage => (1536, 1137),
-        }
-    }
+define_ui_assets! {
+    GbStage => ("gb/stage.png", 1388, 1500),
+    GbcStage => ("gbc/stage.png", 1443, 1634),
+    GbaStage => ("gba/stage.png", 744, 418),
+    FcStage => ("fc/stage.png", 1440, 960),
+    SfcStage => ("sfc/stage.png", 912, 552),
+    MdStage => ("md/stage.png", 1536, 1137),
+    GbaExtension => ("gba/extension.png", 340, 472),
+    GbaExtensionBright => ("gba/extension_bright.png", 300, 474),
+    GbaExtensionBrightArmgbaMgba => ("gba/extension_bright_armgba_mgba.png", 300, 474),
+    GbaExtensionBrightMgbaGpsp => ("gba/extension_bright_mgba_gpsp.png", 300, 474),
+    GbaExtensionBrightOnlyGpsp => ("gba/extension_bright_only_gpsp.png", 300, 474),
+    GbaExtensionBrightOnlyArmgba => ("gba/extension_bright_only_armgba.png", 300, 474),
+    GbaExtensionBrightOnlyMgbaTop => ("gba/extension_bright_only_mgba_top.png", 300, 474),
+    GbaExtensionBrightOnlyMgbaBottom => ("gba/extension_bright_only_mgba_bottom.png", 300, 474),
+    GbaExtensionBrightBare => ("gba/extension_bright_bare.png", 300, 474),
+    GbaExtensionBrightLeds => ("gba/extension_bright_leds.png", 300, 474),
+    GbaStageLeds => ("gba/stage_leds.png", 744, 418),
+    GbaStageLedCloud => ("gba/stage_led_cloud.png", 744, 418),
+    GbaStageLedCloudSweep => ("gba/stage_led_cloud_sweep.png", 1872, 34),
+    GbaStageShellMask => ("gba/stage_shell_mask.png", 744, 418),
+    GbaChip => ("gba/chip.png", 59, 41),
+    GbaSocket => ("gba/socket.png", 64, 46),
+    GbcExtension => ("gbc/extension.png", 392, 856),
+    GbcExtArmgba => ("gbc/ext_armgba.png", 292, 280),
+    GbcExtGpsp => ("gbc/ext_gpsp.png", 284, 280),
+    GbcExtGpspBlank => ("gbc/ext_gpsp_blank.png", 284, 280),
+    GbcStageShellMask => ("gbc/stage_shell_mask.png", 1443, 1634),
+    GbcChipLabelMgba => ("gbc/chip_label_mgba.png", 248, 112),
+    GbcChipLabelBlank => ("gbc/chip_label_blank.png", 248, 112),
+    SfcExtension => ("sfc/extension.png", 340, 472),
+    SfcExtensionSnes9x => ("sfc/extension_snes9x.png", 340, 472),
+    SfcExtensionBare => ("sfc/extension_bare.png", 340, 472),
+    SfcStageShellMask => ("sfc/stage_shell_mask.png", 912, 552),
+    SfcChipSnes9x => ("sfc/chip_snes9x.png", 291, 235),
+    SfcChipSupafaust => ("sfc/chip_supafaust.png", 291, 235),
+    FcExtension => ("fc/extension.png", 420, 664),
+    FcStageShellMask => ("fc/stage_shell_mask.png", 1440, 960),
+    MdExtension => ("md/extension.png", 476, 716),
+    MdCloudGba => ("md/cloud_gba.png", 168, 158),
+    MdChipBase => ("md/chip_base.png", 324, 264),
+    MdSocketBase => ("md/socket_base.png", 252, 183),
+    SwapGbaArmgbaOff => ("swap/gba_armgba_off.png", 137, 146),
+    SwapGbaArmgbaOn => ("swap/gba_armgba_on.png", 137, 146),
+    SwapGbaGpspOff => ("swap/gba_gpsp_off.png", 132, 134),
+    SwapGbaGpspOn => ("swap/gba_gpsp_on.png", 132, 134),
+    SwapGbaMgbaOff => ("swap/gba_mgba_off.png", 137, 146),
+    SwapGbaMgbaOn => ("swap/gba_mgba_on.png", 137, 146),
+    SwapGbcArmgbaOff => ("swap/gbc_armgba_off.png", 240, 248),
+    SwapGbcArmgbaOn => ("swap/gbc_armgba_on.png", 240, 248),
+    SwapGbcGpspOff => ("swap/gbc_gpsp_off.png", 232, 236),
+    SwapGbcGpspOn => ("swap/gbc_gpsp_on.png", 232, 236),
+    SwapGbcMgbaOff => ("swap/gbc_mgba_off.png", 396, 443),
+    SwapGbcMgbaOn => ("swap/gbc_mgba_on.png", 396, 443),
+    SwapGlow => ("swap/glow.png", 128, 64),
+    SwapSfcSnes9xOff => ("swap/sfc_snes9x_off.png", 249, 235),
+    SwapSfcSnes9xOn => ("swap/sfc_snes9x_on.png", 249, 235),
+    SwapSfcSupafaustOff => ("swap/sfc_supafaust_off.png", 249, 235),
+    SwapSfcSupafaustOn => ("swap/sfc_supafaust_on.png", 249, 235),
+    SwapShadow => ("swap/shadow.png", 128, 128),
+    SwapSocketQfp => ("swap/socket_qfp.png", 256, 256),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,18 +136,7 @@ impl std::fmt::Display for AssetError {
 
 #[cfg(not(feature = "external-assets"))]
 mod storage {
-    use super::{AssetError, UiAsset};
-
-    fn embedded(id: UiAsset) -> &'static [u8] {
-        match id {
-            UiAsset::GbStage => include_bytes!("../assets/gb/stage.png"),
-            UiAsset::GbcStage => include_bytes!("../assets/gbc/stage.png"),
-            UiAsset::GbaStage => include_bytes!("../assets/gba/stage.png"),
-            UiAsset::FcStage => include_bytes!("../assets/fc/stage.png"),
-            UiAsset::SfcStage => include_bytes!("../assets/sfc/stage.png"),
-            UiAsset::MdStage => include_bytes!("../assets/md/stage.png"),
-        }
-    }
+    use super::{embedded, AssetError, UiAsset};
 
     pub fn install_root(_root: &std::path::Path) -> bool {
         true
@@ -111,10 +155,11 @@ mod storage {
     use super::{AssetError, UiAsset};
 
     static ROOT: OnceLock<PathBuf> = OnceLock::new();
-    static CACHE: [OnceLock<Result<Vec<u8>, AssetError>>; 6] = [const { OnceLock::new() }; 6];
+    static CACHE: [OnceLock<Result<Vec<u8>, AssetError>>; UiAsset::ALL.len()] =
+        [const { OnceLock::new() }; UiAsset::ALL.len()];
 
-    /// Point the provider at `<card>/System/linkSlot/assets`.  Called once at
-    /// device startup, before any UI face can be requested.
+    /// Point the provider at `<card>/System/linkSlot/assets/ui`. Called once
+    /// at device startup, before any UI face can be requested.
     pub fn install_root(root: &Path) -> bool {
         ROOT.set(root.to_path_buf()).is_ok()
     }
@@ -148,8 +193,8 @@ mod storage {
     }
 }
 
-/// Configure the external-asset root.  A no-op for embedded desktop builds.
-/// `assets_root` is `<card>/System/linkSlot/assets`.
+/// Configure `<card>/System/linkSlot/assets/ui` for the external-assets build.
+/// A no-op for embedded desktop builds.
 pub fn install_root(assets_root: &Path) -> bool {
     storage::install_root(assets_root)
 }
@@ -159,8 +204,33 @@ pub fn get(id: UiAsset) -> Result<&'static [u8], AssetError> {
     storage::get(id)
 }
 
-/// Decode a picker stage, or return a correctly-sized opaque plate when the
-/// card asset is absent/corrupt.  The picker stays usable and never panics.
+fn placeholder(id: UiAsset, rgba: [u8; 4]) -> CartFace {
+    let (w, h) = id.dimensions();
+    CartFace {
+        rgba: rgba.repeat((w * h) as usize),
+        w,
+        h,
+    }
+}
+
+/// Decode optional art, or return a correctly-sized transparent face if the
+/// card asset is absent/corrupt. Missing overlays/boards therefore disappear
+/// cleanly instead of painting opaque rectangles or panicking.
+pub fn face_or_placeholder(id: UiAsset) -> CartFace {
+    if let Ok(bytes) = get(id) {
+        if let Some((rgba, w, h)) = crate::decode_bytes(bytes) {
+            return CartFace { rgba, w, h };
+        }
+        eprintln!(
+            "slot-ui: 外置素材解码失败 {}；使用透明占位图",
+            id.relative_path()
+        );
+    }
+    placeholder(id, [0, 0, 0, 0])
+}
+
+/// Picker stages are opaque photographs; a missing stage shows a neutral plate
+/// of the original dimensions so the rest of the picker stays usable.
 pub fn stage_face_or_placeholder(id: UiAsset) -> CartFace {
     if let Ok(bytes) = get(id) {
         if let Some((rgba, w, h)) = crate::decode_bytes(bytes) {
@@ -171,16 +241,7 @@ pub fn stage_face_or_placeholder(id: UiAsset) -> CartFace {
             id.relative_path()
         );
     }
-    placeholder_stage(id)
-}
-
-fn placeholder_stage(id: UiAsset) -> CartFace {
-    let (w, h) = id.dimensions();
-    CartFace {
-        rgba: vec![56, 50, 48, 255].repeat((w * h) as usize),
-        w,
-        h,
-    }
+    placeholder(id, [56, 50, 48, 255])
 }
 
 #[cfg(test)]
@@ -192,42 +253,40 @@ mod tests {
         #[cfg(feature = "external-assets")]
         let _asset_root = {
             // Other library tests exercise the embedded layout; this focused
-            // test supplies a tiny card-root tree for the real disk path.
+            // test supplies a temporary card tree for the real disk path.
             let temp = tempfile::tempdir().unwrap();
+            let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
             for id in UiAsset::ALL {
                 let target = temp.path().join(id.relative_path());
                 std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-                let source = match id {
-                    UiAsset::GbStage => "gb/stage.png",
-                    UiAsset::GbcStage => "gbc/stage.png",
-                    UiAsset::GbaStage => "gba/stage.png",
-                    UiAsset::FcStage => "fc/stage.png",
-                    UiAsset::SfcStage => "sfc/stage.png",
-                    UiAsset::MdStage => "md/stage.png",
-                };
-                std::fs::copy(
-                    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                        .join("assets")
-                        .join(source),
-                    target,
-                )
-                .unwrap();
+                std::fs::copy(assets.join(id.relative_path()), target).unwrap();
             }
             assert!(install_root(temp.path()));
             temp
         };
         for id in UiAsset::ALL {
-            let bytes = get(id).expect("picker stage should be available");
+            let bytes = get(*id).expect("optional art should be available");
             assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n", "{id:?}");
+            let (w, h) = id.dimensions();
+            assert_eq!(&bytes[16..24], &[w.to_be_bytes(), h.to_be_bytes()].concat());
         }
     }
 
     #[test]
-    fn missing_stage_falls_back_to_the_original_dimensions() {
+    fn missing_stage_is_an_opaque_original_size_plate() {
         let (w, h) = UiAsset::GbStage.dimensions();
-        let face = placeholder_stage(UiAsset::GbStage);
+        let face = placeholder(UiAsset::GbStage, [56, 50, 48, 255]);
         assert_eq!((face.w, face.h), (w, h));
         assert_eq!(face.rgba.len(), (w * h * 4) as usize);
         assert!(face.rgba.chunks_exact(4).all(|px| px == [56, 50, 48, 255]));
+    }
+
+    #[test]
+    fn missing_overlay_is_transparent_and_keeps_pixel_coordinates_safe() {
+        let (w, h) = UiAsset::SwapGbcMgbaOn.dimensions();
+        let face = placeholder(UiAsset::SwapGbcMgbaOn, [0, 0, 0, 0]);
+        assert_eq!((face.w, face.h), (w, h));
+        assert_eq!(face.rgba.len(), (w * h * 4) as usize);
+        assert!(face.rgba.iter().all(|byte| *byte == 0));
     }
 }

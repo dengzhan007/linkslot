@@ -22,51 +22,99 @@ from pathlib import Path
 UI = "ui"
 WEB = "web"
 
-# destination relative to System/linkSlot/assets -> (source relative to repo,
-# category).  Keep in sync with crates/slot-ui/src/assets.rs and
-# crates/slot/src/web/disk_assets.rs.
+# UI paths are relative to crates/slot-ui/assets and are copied to
+# System/linkSlot/assets/ui/<same path>.  Keep in sync with UiAsset in
+# crates/slot-ui/src/assets.rs.  The UI font, shelf cartridge art, icon font
+# and the default first-frame cabinet wallpaper deliberately stay embedded.
+UI_FILES = [
+    "gb/stage.png",
+    "gbc/stage.png",
+    "gba/stage.png",
+    "fc/stage.png",
+    "sfc/stage.png",
+    "md/stage.png",
+    "gba/extension.png",
+    "gba/extension_bright.png",
+    "gba/extension_bright_armgba_mgba.png",
+    "gba/extension_bright_mgba_gpsp.png",
+    "gba/extension_bright_only_gpsp.png",
+    "gba/extension_bright_only_armgba.png",
+    "gba/extension_bright_only_mgba_top.png",
+    "gba/extension_bright_only_mgba_bottom.png",
+    "gba/extension_bright_bare.png",
+    "gba/extension_bright_leds.png",
+    "gba/stage_leds.png",
+    "gba/stage_led_cloud.png",
+    "gba/stage_led_cloud_sweep.png",
+    "gba/stage_shell_mask.png",
+    "gba/chip.png",
+    "gba/socket.png",
+    "gbc/extension.png",
+    "gbc/ext_armgba.png",
+    "gbc/ext_gpsp.png",
+    "gbc/ext_gpsp_blank.png",
+    "gbc/stage_shell_mask.png",
+    "gbc/chip_label_mgba.png",
+    "gbc/chip_label_blank.png",
+    "sfc/extension.png",
+    "sfc/extension_snes9x.png",
+    "sfc/extension_bare.png",
+    "sfc/stage_shell_mask.png",
+    "sfc/chip_snes9x.png",
+    "sfc/chip_supafaust.png",
+    "fc/extension.png",
+    "fc/stage_shell_mask.png",
+    "md/extension.png",
+    "md/cloud_gba.png",
+    "md/chip_base.png",
+    "md/socket_base.png",
+    "swap/gba_armgba_off.png",
+    "swap/gba_armgba_on.png",
+    "swap/gba_gpsp_off.png",
+    "swap/gba_gpsp_on.png",
+    "swap/gba_mgba_off.png",
+    "swap/gba_mgba_on.png",
+    "swap/gbc_armgba_off.png",
+    "swap/gbc_armgba_on.png",
+    "swap/gbc_gpsp_off.png",
+    "swap/gbc_gpsp_on.png",
+    "swap/gbc_mgba_off.png",
+    "swap/gbc_mgba_on.png",
+    "swap/glow.png",
+    "swap/sfc_snes9x_off.png",
+    "swap/sfc_snes9x_on.png",
+    "swap/sfc_supafaust_off.png",
+    "swap/sfc_supafaust_on.png",
+    "swap/shadow.png",
+    "swap/socket_qfp.png",
+]
+
+# Web paths are relative to crates/slot/src/web and copied to
+# System/linkSlot/assets/web/<same path>.  Keep in sync with disk_assets.rs.
+WEB_FILES = [
+    "static/index.html",
+    "static/app.css",
+    "static/app.js",
+    "static/icon.svg",
+    "play_page/play.html",
+    "play_page/play.css",
+    "play_page/play.js",
+    "play_data/loader.js",
+    "play_data/emulator.min.js",
+    "play_data/emulator.min.css",
+    "play_data/version.json",
+    "play_data/localization/zh-CN.json",
+    "play_data/compression/extract7z.js",
+    "play_data/compression/extractzip.js",
+    "play_data/cores/mgba-legacy-wasm.data",
+    "play_data/cores/gambatte-legacy-wasm.data",
+    "play_data/cores/fceumm-legacy-wasm.data",
+]
+
+# destination relative to System/linkSlot/assets -> (source relative to repo, category)
 CATALOG: dict[str, tuple[str, str]] = {
-    "ui/gb/stage.png": ("crates/slot-ui/assets/gb/stage.png", UI),
-    "ui/gbc/stage.png": ("crates/slot-ui/assets/gbc/stage.png", UI),
-    "ui/gba/stage.png": ("crates/slot-ui/assets/gba/stage.png", UI),
-    "ui/fc/stage.png": ("crates/slot-ui/assets/fc/stage.png", UI),
-    "ui/sfc/stage.png": ("crates/slot-ui/assets/sfc/stage.png", UI),
-    "ui/md/stage.png": ("crates/slot-ui/assets/md/stage.png", UI),
-    "web/static/index.html": ("crates/slot/src/web/static/index.html", WEB),
-    "web/static/app.css": ("crates/slot/src/web/static/app.css", WEB),
-    "web/static/app.js": ("crates/slot/src/web/static/app.js", WEB),
-    "web/static/icon.svg": ("crates/slot/src/web/static/icon.svg", WEB),
-    "web/play_page/play.html": ("crates/slot/src/web/play_page/play.html", WEB),
-    "web/play_page/play.css": ("crates/slot/src/web/play_page/play.css", WEB),
-    "web/play_page/play.js": ("crates/slot/src/web/play_page/play.js", WEB),
-    "web/play_data/loader.js": ("crates/slot/src/web/play_data/loader.js", WEB),
-    "web/play_data/emulator.min.js": ("crates/slot/src/web/play_data/emulator.min.js", WEB),
-    "web/play_data/emulator.min.css": ("crates/slot/src/web/play_data/emulator.min.css", WEB),
-    "web/play_data/version.json": ("crates/slot/src/web/play_data/version.json", WEB),
-    "web/play_data/localization/zh-CN.json": (
-        "crates/slot/src/web/play_data/localization/zh-CN.json",
-        WEB,
-    ),
-    "web/play_data/compression/extract7z.js": (
-        "crates/slot/src/web/play_data/compression/extract7z.js",
-        WEB,
-    ),
-    "web/play_data/compression/extractzip.js": (
-        "crates/slot/src/web/play_data/compression/extractzip.js",
-        WEB,
-    ),
-    "web/play_data/cores/mgba-legacy-wasm.data": (
-        "crates/slot/src/web/play_data/cores/mgba-legacy-wasm.data",
-        WEB,
-    ),
-    "web/play_data/cores/gambatte-legacy-wasm.data": (
-        "crates/slot/src/web/play_data/cores/gambatte-legacy-wasm.data",
-        WEB,
-    ),
-    "web/play_data/cores/fceumm-legacy-wasm.data": (
-        "crates/slot/src/web/play_data/cores/fceumm-legacy-wasm.data",
-        WEB,
-    ),
+    **{f"ui/{rel}": (f"crates/slot-ui/assets/{rel}", UI) for rel in UI_FILES},
+    **{f"web/{rel}": (f"crates/slot/src/web/{rel}", WEB) for rel in WEB_FILES},
 }
 
 ASSETS_REL = Path("System/linkSlot/assets")

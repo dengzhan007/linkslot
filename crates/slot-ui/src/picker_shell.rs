@@ -7,6 +7,7 @@
 //! shelf front faces. PCB pixels are never touched: only pixels outside the inner board bounds
 //! (or a dedicated neutral GBA interior layer) are recoloured.
 
+use crate::assets::UiAsset;
 use crate::cart::CartFace;
 
 /// Re-tint neutral/canonical plastic pixels of a baked stage in place.
@@ -54,11 +55,11 @@ pub(crate) fn tint_plastic(
 /// The original photo's luminance drives the same corner-to-highlight curve as
 /// [`tint_plastic`], so the opened interior, clips and bosses share the cart's assigned
 /// plastic colour while every masked-out PCB, chip and metal pixel stays byte-identical.
-pub(crate) fn tint_photographic_shell(face: &mut CartFace, colour: [u8; 3], mask_png: &[u8]) {
-    let (mask, mask_w, mask_h) =
-        crate::art::decode_bytes(mask_png).expect("embedded picker shell mask must decode");
+pub(crate) fn tint_photographic_shell(face: &mut CartFace, colour: [u8; 3], mask_png: UiAsset) {
+    let mask = crate::assets::face_or_placeholder(mask_png);
+    let (mask_w, mask_h) = (mask.w, mask.h);
     debug_assert_eq!((face.w, face.h), (mask_w, mask_h));
-    for (dst, m) in face.rgba.chunks_exact_mut(4).zip(mask.chunks_exact(4)) {
+    for (dst, m) in face.rgba.chunks_exact_mut(4).zip(mask.rgba.chunks_exact(4)) {
         let coverage = m[3] as f32 / 255.0;
         if coverage <= 0.0 || dst[3] == 0 {
             continue;

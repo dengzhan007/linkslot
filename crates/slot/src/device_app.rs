@@ -106,10 +106,10 @@ pub fn run() {
     // Fast-Resume（检测到有正在运行的卡带）把字体、bootlogo、日志同步和菜单
     // 贴图推迟到游戏首帧之后；普通启动仍走完整的开机优化流程。
     let root = slot_model::resolve_root(None, std::env::var_os("SLOT_ROOT").map(PathBuf::from));
-    // Large picker stages live beside the full font on the card in device
-    // builds; nothing is read here.  Each stage is loaded once, lazily, when
-    // its picker is actually opened (never before the first frame).
-    let _ = slot_ui::assets::install_root(&root.join("System/linkSlot/assets"));
+    // Large optional picker/swap sprites live on the card under assets/ui in
+    // device builds; nothing is read here.  Each is loaded once, lazily, by
+    // the post-first-frame UI-face worker or when its picker is opened.
+    let _ = slot_ui::assets::install_root(&root.join("System/linkSlot/assets/ui"));
     let fast_resume_target = slot::boot_intro::fast_resume_target(&root);
     let fast_resume = fast_resume_target.is_some();
     let mut deferred: Option<PathBuf> = None;
