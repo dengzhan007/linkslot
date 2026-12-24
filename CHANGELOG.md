@@ -11,6 +11,7 @@
 - **PaperPlane 退出交接熄屏**：电源请求交接前 `set_backlight(0)`，避免约1.6秒卸载期间面板滞留最后一帧；Power/重启行为契约不变。
 - **发布防回归**：镜像注入脚本现在将 payload 复制到临时目录，并自动重新生成与实际字节/二进制构建身份一致的 `linkSlot/version.json`，校验版本、commit、linkslot与quickboot哈希；不再继承旧 1.4.0/dev-016 清单。Cargo `quickboot` profile（`opt-level=z`、LTO、strip、panic=abort）与构建脚本/清单同步。
 - **已知限制**：上游 `regulatory.db` 未打包只产生无线监管域告警，不阻断 WiFi/DHCP/当前联网；上游诊断脚本缺少可选 `/run/paperplane/sdtune` 为正常提示，未擅自改上游；异常断电可能仍损正在写的文件/日志，FAT 修复只回收未干净关机产生的日志碎片；完整货架仍未达到上游1.7s黑屏首帧口径，M3软件轻量交互首屏未立项。最终镜像/哈希与验证见下方构建记录。
+- **正式 RG34XX 构建（2026-12-24 08:21，基于 `9cdd70d`）**：新镜像 `artifacts/paperplane-linkslot-rg34xx-1.5.0.img.xz`，**217,263,640 B**，SHA-256 `912584925026b95b7c5dedca829562cb9131a7920b868966bc160eb25816369b`；arm64 `linkslot` 45,860,784 B SHA `ddf0dd9a…5665`（容器 `--init-root` 实测 `linkslot 1.5.0 (9cdd70d)`）、`slot-bootanim` 541,360 B SHA `1fb120cd…b99ae`、`slot-quickboot` 336,480 B SHA `43f07e73…1c19c8`（实测 `slot-quickboot 1.5.0 protocol=1 frame=320x240 rle_bytes=11848`）。注入时自动生成清单 `version=1.5.0 commit=9cdd70d files=95 quickboot=True`；解包验证 SHA/xz/rootfs/BOOT逐字节及清单四关键哈希全部通过（`MANIFEST_V150_OK`、`VERIFY_RG34XX_OK`）。**未真机刷写；完整实测待下一份日志。**
 
 ## 未发布（12/24 审计后续：注入时重生成版本清单、未配置云同步不调用 linksave cache）
 - **修复 `version.json` 过期根因（交付流程缺陷）**：此前手工复用旧 `target/pp-payload` 做 RG34XX 镜像，二进制更新了但卡侧清单仍是 1.4.0/c5daf39/dev-016，且未列 quickboot。升级 `paperplane/scripts/inject-official-image.sh`：
