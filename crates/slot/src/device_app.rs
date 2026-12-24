@@ -244,7 +244,6 @@ pub fn run() {
         frontend.set_cpu_performance(slot_store::CpuPerformanceMode::Max);
         frontend.drive_emulator();
         frontend.prestart_fast_resume();
-        slot::boot_time::mark("fast-resume prestart requested");
     } else {
         frontend.prebake_boot_faces();
     }
@@ -340,10 +339,6 @@ pub fn run() {
     let mut pending_fast_resume_faces = fast_resume;
     let mut pending_font_changed = false;
     let fast_resume_wait_start = Instant::now();
-    let mut fast_resume_hold_marked = false;
-    // A control directory alone is not proof of a picture: only hold the
-    // first swap for the helper's v1 ready report (validated fb0 present).
-    let quickboot_present = quickboot.as_ref().is_some_and(|qb| qb.ready().is_some());
     loop {
         pacer.wait();
         let began = Instant::now();
@@ -467,34 +462,18 @@ pub fn run() {
             game_marked = true;
             slot::boot_time::mark("first game frame");
         }
-        // On Fast-Resume keep the current startup picture on /dev/fb0 until
-        // the first real game frame is ready: either BaseOS's final BIOS frame
-        // or PaperPlane's slot-quickboot brand frame.  Without the quickboot
-        // case the brand picture was replaced by a loading/blank GL frame
-        // before the resumed game appeared.  Still capped at 3 s after the
-        // loop starts in case the core fails or falls back to the shelf.
-        let has_startup_frame = boot_intro_active || quickboot_present;
+        // On Fast-Resume after a boot animation, keep the final BIOS frame on
+        // /dev/fb0 instead of swapping an empty black frame while the emulator
+        // finishes ROM/state loading (capped at 3 s in case the core fails).
         let hold_black_swap = !ui_frame
             && fast_resume
-            && has_startup_frame
+            && boot_intro_active
             && !game_marked
             && (frontend.app().is_inserting() || gameplay_unobstructed)
             && fast_resume_wait_start.elapsed() < Duration::from_secs(3);
         if hold_black_swap {
-            if !fast_resume_hold_marked {
-                fast_resume_hold_marked = true;
-                slot::boot_time::mark("fast-resume hold startup frame");
-            }
             std::thread::sleep(Duration::from_millis(8));
             continue;
-        }
-        if !ui_frame
-            && fast_resume
-            && has_startup_frame
-            && !game_marked
-            && fast_resume_hold_marked
-        {
-            slot::boot_time::mark("fast-resume hold released before game frame");
         }
         frontend.render(&mut compositor, window);
         if first_render {

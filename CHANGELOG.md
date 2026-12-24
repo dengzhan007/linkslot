@@ -1,5 +1,12 @@
 # Changelog
 
+## 未发布（事故纠正：第三次仍黑屏，完整回退全部运行时实验到首版 `9cdd70d`；前两次根因结论作废）
+- **新真机证据（`日志 (1).zip` SHA `6e8e7834…4382` + `video_20261224_101017.mp4` 6.434s）**：运行确为回退版 `linkslot 1.5.0 (1fca9b9)`；视频约2.0s显示品牌快启、持续到约6.0s后约6.4s变黑，未出现书架。三次正常关机，`frontend exits rc=0`（15.93/5.29/6.21s），无panic/OOM/GPU fault/FAT损坏。**关键反证：本次日志五个程序 `gl cache: hit` 全部命中**，`glcache` 已恢复；因此“Mesa禁用导致唯一黑屏原因”以及“首次miss/no binary就是根因”的判断均不成立，向用户致歉。
+- **第二次成果与边界**：Mesa实验版确实把EGL调用降到8.3ms、首UI到uptime3.05s，但黑屏；第三版回退Mesa后，GBM surface创建重新出现约2.1s随机池等待（`kms: output→kms: gbm surface`），EGL调用本身仍约8.3ms，完整首帧更慢（约uptime4.74–5.74s）且仍黑。故不能把随机池等待与黑屏混为同一原因；第三版仅回退了其中一个变量，并未完成全回滚。
+- **完整运行时回退**：把 `crates/slot-gfx/src/kms.rs`（e273a53新增的KMS modules/card/output/gbm/egl call打点）、`crates/slot/src/device_app.rs`（db68519的quickboot_present/Fast-Resume首帧保持与新打点）、`paperplane/frontend/overlay/frontend/linkslot/start.sh`（e273a53的Mesa unset/注释）恢复为构建首个v1.5.0时的 `9cdd70d` 版本；`git diff 9cdd70d --` 三个运行时文件为空。当前不再声称具体是打点扰动还是Fast-Resume改动触发，只保留事实：这些是相对曾可正常使用的首版仅剩的运行时差异，必须全部撤出。`card/test-paperplane-launch.sh`保留静态断言禁止向完整GL前端设置Mesa禁用环境，但不再要求unset。
+- **产物处置**：第三版 `1fca9b9` SHA `b386dc4b…713b` 也确认黑屏，已从 `artifacts/` 移至忽略隔离目录 `target/pp-image-out/rg34xx-v150-BAD-1fca9b9.img.xz`，不得交付。首版 `9cdd70d` 备份SHA `912584925026b95b7c5dedca829562cb9131a7920b868966bc160eb25816369b`保留，可作临时回退；是否能在本轮真机恢复显示仍需再次真机验证。
+- **下一步**：需按与 `9cdd70d` 完全相同的运行时重新构建并核对关键二进制/脚本哈希；新镜像验证能显示完整书架后，才可逐项单独复测优化，不得把打点、Fast-Resume保持、Mesa实验捆绑成一次发布。当前只完成代码回退/脚本检查，尚未重建新包或真机确认。
+
 ## 未发布（RG34XX v1.5.0 第三次构建：2026-12-24 10:03，黑屏回归修复版，基于 `1fca9b9`）
 - **版本仍为 1.5.0，必须替换坏的第二版**：本镜像撤销 `MESA_SHADER_CACHE_DISABLE=true MESA_DISK_CACHE_MULTI_FILE=false` 对完整 GLES 前端的导出，改用主动 `unset`恢复Mesa默认缓存并清除父环境继承值；保留 Fast-Resume 首帧保持、KMS分段打点、Mesa驱动自有 `glcache`、此前全部启动/Web修复。第二版 `db68519` 的SHA `05d31e18…a4c0` 已确认黑屏，不应使用；构建准备时 `artifacts/` 已无该文件（外部已移走），未覆盖坏文件；已知可显示的首版备份 `target/pp-image-out/rg34xx-v150-9cdd70d.img.xz` 仍在。
 - **arm64 重编译（rust:1.96-bullseye，SLOT_GIT_HASH=1fca9b9 DIRTY=0 BUILD_DATE=2026-12-24）**：
