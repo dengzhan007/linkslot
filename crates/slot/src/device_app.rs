@@ -151,9 +151,34 @@ fn open_surface(
     Err(last.unwrap_or_else(|| slot_gfx::GfxError::Context("no display backend".into())))
 }
 
+/// Snapshot H700 cpufreq policy0 into the buffered boot trace so fast vs slow
+/// boots can be compared without adding SD card writes during startup.
+fn log_cpu_state(tag: &str) {
+    #[cfg(target_os = "linux")]
+    {
+        let read = |name: &str| -> String {
+            std::fs::read_to_string(format!(
+                "/sys/devices/system/cpu/cpufreq/policy0/{name}"
+            ))
+            .map(|v| v.trim().to_string())
+            .unwrap_or_else(|_| "?".into())
+        };
+        let cur = read("scaling_cur_freq");
+        let min = read("scaling_min_freq");
+        let max = read("scaling_max_freq");
+        let gov = read("scaling_governor");
+        slot::boot_time::mark(&format!(
+            "cpu {tag} cur={cur} min={min} max={max} gov={gov}"
+        ));
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = tag;
+}
+
 pub fn run() {
     slot_gfx::set_boot_hook(slot::boot_time::mark);
     slot::boot_time::mark("start");
+    log_cpu_state("init");
     let paperplane = slot_device::paperplane::is_paperplane();
     if paperplane {
         eprintln!(
@@ -248,6 +273,7 @@ pub fn run() {
     };
     slot_ui::set_canvas(slot::screen::boot_canvas(pre_window));
     frontend.set_cpu_performance(slot_store::CpuPerformanceMode::Max);
+    log_cpu_state("boost");
     if fast_resume {
         frontend.drive_emulator();
         frontend.prestart_fast_resume();
