@@ -63,6 +63,13 @@ export AGS_RUN=/run/linkslot
 export AGS_CARD="$PAPERPLANE_GAMES"
 export SLOT_PLATFORM=paperplane
 export PAPERPLANE_REQUEST PAPERPLANE_RUN PAPERPLANE_BUILD_ID
+# Mesa creates a shader-cache object even when caching is disabled; that path
+# reads /dev/urandom, which on PaperPlane's Linux 7.2 can block EGL startup
+# until the kernel random pool is ready (~uptime 4.1 s in the 2026-12-24
+# v1.5.0 logs).  Upstream paperplane/start.sh exports these exact two words
+# until the pool is ready.  linkSlot keeps using its own program-binary cache
+# on GAMES (glcache); only Mesa's private disk-cache layer is suppressed.
+export MESA_SHADER_CACHE_DISABLE=true MESA_DISK_CACHE_MULTI_FILE=false
 
 # PaperPlane's logger treats $PAPERPLANE_RUN/diag as the "Diagnostic logs"
 # setting and writes a full startup record after the first frame.  linkSlot

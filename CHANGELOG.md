@@ -1,5 +1,10 @@
 # Changelog
 
+## 未发布（真机 v1.5.0 启动复核：参考上游禁用 Mesa 磁盘缓存的 urandom 门槛）
+- **新日志证据（`Desktop.zip`，linkslot1.5.0/9cdd70d，0游戏，4次正常关机）**：快启首帧 uptime **0.920/0.960s**；完整 UI 进程内 **3388.5/3440.2ms**、uptime **4.65/4.70s**。空库修复生效：`scan:list 427.2ms → scan 427.4ms`（原约1296ms），但 `boot faces prebake done 913ms → egl initialize 2976.5ms` 暴露约 **2063ms** 新等待；内核 `Initialized panfrost uptime≈2.204s` 已完成，而 `random: crng init done` 在 uptime **4.075–4.115s**，EGL完成约4.24–4.31s，高度吻合 getrandom 等 crng。M2未触发（0游戏）。
+- **参考上游修复方向**：上游 `paperplane-menu/frontend/.../paperplane/start.sh` 明确导出 `MESA_SHADER_CACHE_DISABLE=true MESA_DISK_CACHE_MULTI_FILE=false`，注释说明 Mesa 即使禁用/创建缓存对象也会读 `/dev/urandom`，Linux7.2随机池未就绪时拖慢前端/游戏启动。本仓库 `paperplane/frontend/overlay/frontend/linkslot/start.sh` 在 PaperPlane 环境补上同样两项；不禁用 linkSlot 自有 `GAMES glcache`，不改内核熵、不复制上游 `MALLOC_ARENA_MAX=1`（避免影响 linkSlot 多线程分配）。**取舍/风险**：Mesa内部磁盘缓存被禁用，回退到自有程序二进制缓存，极端情况下首次 GL 程序加载可能略慢或缓存行为不同；需新镜像确认 `kms: egl initialize call → egl initialize` 是否不再等到 crng，未真机前不保证提速数值。
+- **KMS 分段打点**：`crates/slot-gfx/src/kms.rs::open` 新增内存缓冲 marks `kms: modules`、`kms: card`、`kms: output`、`kms: gbm surface`、`kms: egl initialize call`，用于下份日志直接区分模块/GBM/Mesa EGL 等待；不打卡、不改变渲染/时序逻辑。当前已交付 v1.5.0 镜像尚未包含本提交，需重新构建验证。
+
 ## v1.5.0（2026-12-24）
 **开机快启与真实货架优化、Web 地址弹窗退出修复、发布元数据修正。**
 

@@ -764,11 +764,14 @@ impl KmsSurface {
     fn open(target: KmsTarget, hint: (u32, u32), libs: EglLibs) -> Result<Self, GfxError> {
         // mainline: Panfrost is a module nobody loads at boot; kmsro needs it.
         ensure_panfrost_module();
+        crate::boot_mark::mark("kms: modules");
         let EglLibs { egl, gles } = libs;
         let kms = KmsLib::load()?;
         let (drm_fd, card) = open_display_card().map_err(with_dri)?;
+        crate::boot_mark::mark("kms: card");
         eprintln!("slot: kms card {card} ({})", dri_snapshot());
         let output = pick_output(&kms, drm_fd.as_raw_fd(), target, Some(hint)).map_err(with_dri)?;
+        crate::boot_mark::mark("kms: output");
         let (w, h) = (output.mode.hdisplay as u32, output.mode.vdisplay as u32);
         eprintln!(
             "slot: kms output connector={} crtc={} mode {}x{}@{}",
@@ -798,6 +801,7 @@ impl KmsSurface {
             )));
         }
         eprintln!("slot: kms gbm surface {w}x{h} ok");
+        crate::boot_mark::mark("kms: gbm surface");
 
         let cleanup = |gbm_surface: *mut c_void, gbm_device: *mut c_void| unsafe {
             (kms.surface_destroy)(gbm_surface);
@@ -813,6 +817,9 @@ impl KmsSurface {
                         .into(),
                 )));
             }
+            // Distinguishes Mesa's EGL initialization (where getrandom can
+            // wait for the kernel pool) from the module/GBM setup above.
+            crate::boot_mark::mark("kms: egl initialize call");
             if (egl.initialize)(display, std::ptr::null_mut(), std::ptr::null_mut()) == 0 {
                 let err = egl.fail("eglInitialize");
                 cleanup(gbm_surface, gbm_device);
