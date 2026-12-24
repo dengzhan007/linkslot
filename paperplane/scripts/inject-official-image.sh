@@ -161,12 +161,23 @@ rc=0
 e2fsck -fy "$TMP/system-a.ext4" >/dev/null 2>&1 || rc=$?
 [ "$rc" -le 1 ] || { echo "e2fsck failed rc=$rc" >&2; exit 1; }
 
-mcopy -i "$TMP/boot.fat" -s "$PAYLOAD" ::/linkslot
+# Pack the first-boot payload as a single uncompressed tar on BOOT so first-boot
+# extraction is sequential instead of hundreds of random FAT32 file copies.
+tar -cf "$TMP/linkslot.tar" -C "$PAYLOAD" System linkSlot
+mcopy -i "$TMP/boot.fat" "$TMP/linkslot.tar" ::/linkslot.tar
 
 python3 - "$IMG" "$TMP" "${SLOT_UBOOT_BIN:-}" <<'PY'
 import os, struct, sys
 img, tmp, uboot = sys.argv[1], sys.argv[2], sys.argv[3]
 with open(img, 'r+b') as f:
+    # Give every built image a fresh non-zero MBR Disk Signature (bytes 440..444)
+    # so Windows does not reuse a cached MountMgr entry from official PaperPlane v0.1.0.
+    sig = os.urandom(4)
+    while sig == b'\x00\x00\x00\x00':
+        sig = os.urandom(4)
+    f.seek(440)
+    f.write(sig)
+    print(f"set fresh MBR disk signature: 0x{int.from_bytes(sig, 'little'):08x}")
     if uboot:
         blob = open(uboot, 'rb').read()
         limit = (32768 - 16) * 512
