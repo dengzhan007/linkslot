@@ -179,6 +179,9 @@ impl DevicePlatform {
         self.set_backlight(0);
         let _ = Command::new("sync").status();
         release_logs();
+        if command.trim() == "poweroff" {
+            crate::axp::configure_short_press_power_on(Some(&self.root));
+        }
         match slot_device::paperplane::write_request(&path, command) {
             Ok(()) => eprintln!(
                 "slot: {command}: PaperPlane request written to {}",
