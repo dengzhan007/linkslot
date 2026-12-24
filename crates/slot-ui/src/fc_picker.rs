@@ -18,7 +18,6 @@ use crate::art;
 use crate::cart::CartFace;
 use crate::text;
 
-const STAGE_PNG: &[u8] = include_bytes!("../assets/fc/stage.png");
 const STAGE_SHELL_MASK_PNG: &[u8] = include_bytes!("../assets/fc/stage_shell_mask.png");
 const EXTENSION_PNG: &[u8] = include_bytes!("../assets/fc/extension.png");
 
@@ -230,7 +229,7 @@ pub fn stage_face_for_sync(
     skin_png: Option<&[u8]>,
     fallback_label: Option<&str>,
 ) -> CartFace {
-    let mut face = decode_asset(STAGE_PNG);
+    let mut face = crate::assets::stage_face_or_placeholder(crate::assets::UiAsset::FcStage);
     let mark = link_save_face();
     // Stage texture is 2× logical. Centre the wordmark face on the ROM DIP's screen centre.
     let ox = (ROM_TITLE_CX * 2.0 - mark.w as f32 / 2.0).round() as u32;

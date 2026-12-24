@@ -554,7 +554,7 @@ fn route_inner(shared: &Shared, request: &Request) -> Response {
     match request.method {
         Method::Get | Method::Head => {
             let theme = slot_store::Theme::read(&shared.root).preset.as_str();
-            assets::route_with_theme(&request.path, theme)
+            assets::route_from_root(&shared.root, &request.path, theme)
         }
         _ => Response::error(405, "不支持的请求方法"),
     }

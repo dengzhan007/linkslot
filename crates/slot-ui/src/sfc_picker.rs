@@ -24,7 +24,6 @@ use slot_store::{Cart, Core};
 use crate::art;
 use crate::cart::CartFace;
 
-const STAGE_PNG: &[u8] = include_bytes!("../assets/sfc/stage.png");
 const STAGE_SHELL_MASK_PNG: &[u8] = include_bytes!("../assets/sfc/stage_shell_mask.png");
 const EXTENSION_PNG: &[u8] = include_bytes!("../assets/sfc/extension.png");
 const EXTENSION_SNES9X_PNG: &[u8] = include_bytes!("../assets/sfc/extension_snes9x.png");
@@ -174,7 +173,7 @@ pub fn stage_face_for_sync(
     skin_png: Option<&[u8]>,
     fallback_label: Option<&str>,
 ) -> CartFace {
-    let mut face = decode_asset(STAGE_PNG);
+    let mut face = crate::assets::stage_face_or_placeholder(crate::assets::UiAsset::SfcStage);
     let mark = link_save_face();
     // Texture-local top-left of the warm SFC capsule wordmark, at 2× logical density.
     // Capsule centre is screen (341,314) → stage-local (458,404).

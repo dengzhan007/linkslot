@@ -24,7 +24,6 @@ use crate::gbc_picker::{
 };
 use crate::text;
 
-const STAGE_PNG: &[u8] = include_bytes!("../assets/gba/stage.png");
 const EXTENSION_PNG: &[u8] = include_bytes!("../assets/gba/extension.png");
 const BRIGHT_EXTENSION_PNG: &[u8] = include_bytes!("../assets/gba/extension_bright.png");
 const BRIGHT_ARM_MGBA_PNG: &[u8] = include_bytes!("../assets/gba/extension_bright_armgba_mgba.png");
@@ -590,7 +589,7 @@ pub fn decode_sync_pcb_gba(bytes: &[u8]) -> Option<CartFace> {
 /// the baked `云存档` lettering with a clean dark epoxy nameplate, and stamps the plugin's own
 /// name there in neutral ink. The same fallback face is reused (scaled) by every photo board.
 pub fn fallback_sync_qfp_face(label: &str) -> CartFace {
-    let stage = decode_asset(STAGE_PNG);
+    let stage = crate::assets::stage_face_or_placeholder(crate::assets::UiAsset::GbaStage);
     let (w, h) = (SYNC_PCB_GBA_W, SYNC_PCB_GBA_H);
     let mut face = CartFace {
         rgba: vec![0; (w * h * 4) as usize],
@@ -788,7 +787,7 @@ fn fitted_active_core_px(label: &str) -> f32 {
 /// Artwork-only GBA stage: the active-core LED window is transparent until runtime lights it;
 /// the fixed cloud-save lens carries its unlit frosted glass colour, with labels baked on top.
 pub fn stage_face_unlit(_cart: &Cart, active: Core) -> CartFace {
-    let mut face = decode_asset(STAGE_PNG);
+    let mut face = crate::assets::stage_face_or_placeholder(crate::assets::UiAsset::GbaStage);
     let label_px = fitted_active_core_px(active.chip_text());
     stamp_centered_ink(
         &mut face,

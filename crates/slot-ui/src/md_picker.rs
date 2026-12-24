@@ -28,7 +28,6 @@ use crate::art;
 use crate::cart::CartFace;
 use crate::text;
 
-const STAGE_PNG: &[u8] = include_bytes!("../assets/md/stage.png");
 const CHIP_BASE_PNG: &[u8] = include_bytes!("../assets/md/chip_base.png");
 const SOCKET_BASE_PNG: &[u8] = include_bytes!("../assets/md/socket_base.png");
 const EXTENSION_PNG: &[u8] = include_bytes!("../assets/md/extension.png");
@@ -269,7 +268,7 @@ pub fn link_save_face() -> CartFace {
 /// Opened MD cartridge stage: original charcoal shell mouldings around the new PCB,
 /// with the fixed `LinkSave` wordmark in the horizontal ROM bay. The game name is never drawn.
 pub fn stage_face(cart: &Cart) -> CartFace {
-    let mut face = decode_asset(STAGE_PNG);
+    let mut face = crate::assets::stage_face_or_placeholder(crate::assets::UiAsset::MdStage);
     crate::picker_shell::tint_plastic(
         &mut face,
         crate::shell::shell_for(cart).colour,

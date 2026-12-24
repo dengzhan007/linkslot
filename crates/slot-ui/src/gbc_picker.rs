@@ -34,7 +34,6 @@ use crate::art;
 use crate::cart::CartFace;
 use crate::text;
 
-const STAGE_PNG: &[u8] = include_bytes!("../assets/gbc/stage.png");
 const STAGE_SHELL_MASK_PNG: &[u8] = include_bytes!("../assets/gbc/stage_shell_mask.png");
 const CHIP_LABEL_MGBA_PNG: &[u8] = include_bytes!("../assets/gbc/chip_label_mgba.png");
 const CHIP_LABEL_BLANK_PNG: &[u8] = include_bytes!("../assets/gbc/chip_label_blank.png");
@@ -325,7 +324,7 @@ pub fn stage_face_for_sync(
     skin_png: Option<&[u8]>,
     fallback_label: Option<&str>,
 ) -> CartFace {
-    let mut face = decode_asset(STAGE_PNG);
+    let mut face = crate::assets::stage_face_or_placeholder(crate::assets::UiAsset::GbcStage);
     if !uses_native_clear_shell(cart) {
         tint_photographic_shell(
             &mut face,
@@ -448,7 +447,7 @@ pub fn extension_chip_face(core: Core) -> CartFace {
 /// halo, lights the slate-blue body with a soft cyan travelling band and fades back into the
 /// original lit mint LED as the long-press preview completes.
 pub fn cloud_led_sweep_frames() -> Vec<CartFace> {
-    let stage = decode_asset(STAGE_PNG);
+    let stage = crate::assets::stage_face_or_placeholder(crate::assets::UiAsset::GbcStage);
     let (w, h) = (CLOUD_LED_TEX_W, CLOUD_LED_TEX_H);
     let mut frames = Vec::with_capacity(CLOUD_LED_SWEEP_FRAMES);
     for frame in 0..CLOUD_LED_SWEEP_FRAMES {
