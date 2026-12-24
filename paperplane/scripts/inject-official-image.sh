@@ -15,6 +15,14 @@
 # QUICKBOOT_BIN should be the quickboot-profile slot-quickboot binary.  Without
 # it the image still boots (start.sh falls back to the card-side development
 # copy), but the faster read-only-rootfs startup layer is unavailable.
+#
+# PAYLOAD_DIR's linkSlot/version.json is REGENERATED from the exact payload
+# copied to BOOT (never inherited from an older build).  Pass the same build
+# identity as the binaries through the environment:
+#   SLOT_GIT_HASH=<short commit>   (default: clean git HEAD in this checkout)
+#   SLOT_BUILD_DATE=YYYY-MM-DD     (default: today UTC)
+#   SLOT_BUILD_DEV=dev-NNN         (optional; omit for an integrated DEV image)
+#   SLOT_UPSTREAM=slot-1.6.0       (optional schema compatibility value)
 # Needs xz, e2fsprogs (debugfs, e2fsck), mtools, python3, sed.  Run on Linux
 # (e.g. a debian:trixie-slim --platform linux/arm64 container).
 set -eu
@@ -24,15 +32,82 @@ set -eu
 }
 BASE=$1
 OUT=$2
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+REPO=$(cd "$SCRIPT_DIR/../.." && pwd)
 START=$(cd "$(dirname "$3")" && pwd)/$(basename "$3")
-PAYLOAD=$(cd "$4" && pwd)
+PAYLOAD_SOURCE=$(cd "$4" && pwd)
 QUICKBOOT=""
 if [ $# -eq 5 ]; then
 	QUICKBOOT=$(cd "$(dirname "$5")" && pwd)/$(basename "$5")
 	[ -s "$QUICKBOOT" ] || { echo "quickboot binary missing: $QUICKBOOT" >&2; exit 2; }
 fi
+VERSION_JSON="$REPO/build/version_json.py"
+[ -f "$VERSION_JSON" ] || { echo "version manifest generator missing: $VERSION_JSON" >&2; exit 2; }
+PROJECT_VERSION=$(awk -F'"' '/^version = /{print $2; exit}' "$REPO/Cargo.toml")
+[ -n "$PROJECT_VERSION" ] || { echo "cannot read workspace version from Cargo.toml" >&2; exit 2; }
+COMMIT="${SLOT_GIT_HASH:-}"
+DIRTY="${SLOT_GIT_DIRTY:-}"
+if [ -z "$COMMIT" ] && command -v git >/dev/null 2>&1 &&
+	git -C "$REPO" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+	COMMIT=$(git -C "$REPO" rev-parse --short HEAD)
+	if [ -z "$DIRTY" ]; then
+		if git -C "$REPO" diff --quiet --ignore-submodules -- && git -C "$REPO" diff --cached --quiet --ignore-submodules --; then
+			DIRTY=0
+		else
+			DIRTY=1
+		fi
+	fi
+fi
+[ -n "$COMMIT" ] || {
+	echo "cannot determine payload commit; set SLOT_GIT_HASH to the commit used to build linkslot" >&2
+	exit 2
+}
+case "$DIRTY" in 1 | true | dirty) COMMIT="${COMMIT}-dirty" ;; esac
+BUILD_DATE="${SLOT_BUILD_DATE:-$(date -u +%Y-%m-%d)}"
+UPSTREAM="${SLOT_UPSTREAM:-slot-1.6.0}"
+DEV="${SLOT_BUILD_DEV:-}"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
+
+# Never mutate the source payload and never trust its possibly stale manifest:
+# BOOT receives a metadata snapshot generated from the bytes actually injected.
+PAYLOAD="$TMP/payload"
+cp -a "$PAYLOAD_SOURCE" "$PAYLOAD"
+if [ -n "$QUICKBOOT" ]; then
+	PAYLOAD_QUICKBOOT="$PAYLOAD/System/linkSlot/bin/slot-quickboot"
+	[ -s "$PAYLOAD_QUICKBOOT" ] || {
+		echo "payload lacks System/linkSlot/bin/slot-quickboot (build it before injection)" >&2
+		exit 2
+	}
+	cmp -s "$QUICKBOOT" "$PAYLOAD_QUICKBOOT" || {
+		echo "rootfs quickboot and card-side payload quickboot differ" >&2
+		exit 2
+	}
+fi
+if [ -n "$DEV" ]; then
+	python3 "$VERSION_JSON" --dir "$PAYLOAD" --version "$PROJECT_VERSION" \
+		--commit "$COMMIT" --upstream "$UPSTREAM" --build-date "$BUILD_DATE" --dev "$DEV"
+else
+	python3 "$VERSION_JSON" --dir "$PAYLOAD" --version "$PROJECT_VERSION" \
+		--commit "$COMMIT" --upstream "$UPSTREAM" --build-date "$BUILD_DATE"
+fi
+python3 - "$PAYLOAD" "$PROJECT_VERSION" "$COMMIT" "$QUICKBOOT" <<'PY'
+import hashlib, json, os, sys
+root, version, commit, quickboot = sys.argv[1:]
+manifest = json.load(open(os.path.join(root, "linkSlot", "version.json"), encoding="utf-8"))
+assert manifest["version"] == version, (manifest["version"], version)
+assert manifest["commit"] == commit, (manifest["commit"], commit)
+files = manifest["files"]
+required = ["System/linkSlot/bin/linkslot"]
+if quickboot:
+    required.append("System/linkSlot/bin/slot-quickboot")
+for name in required:
+    path = os.path.join(root, *name.split("/"))
+    assert os.path.isfile(path), f"manifest required file missing: {name}"
+    digest = hashlib.sha256(open(path, "rb").read()).hexdigest()
+    assert files.get(name) == "sha256:" + digest, f"manifest digest mismatch: {name}"
+print(f"payload manifest version={version} commit={commit} files={len(files)} quickboot={bool(quickboot)}")
+PY
 
 cp "$BASE" "$TMP/base.img.xz"
 xz -dk "$TMP/base.img.xz"

@@ -1,5 +1,15 @@
 # Changelog
 
+## 未发布（12/24 审计后续：注入时重生成版本清单、未配置云同步不调用 linksave cache）
+- **修复 `version.json` 过期根因（交付流程缺陷）**：此前手工复用旧 `target/pp-payload` 做 RG34XX 镜像，二进制更新了但卡侧清单仍是 1.4.0/c5daf39/dev-016，且未列 quickboot。升级 `paperplane/scripts/inject-official-image.sh`：
+  - 复制 `PAYLOAD_DIR` 到注入临时目录，绝不改源 payload、绝不信任其中的旧清单；在注入前用 `build/version_json.py` 从实际将写入 BOOT 的全部文件重新计算 manifest。
+  - 版本从 `Cargo.toml` workspace version 读取；构建身份用 `SLOT_GIT_HASH`（缺省读取 clean git HEAD，脏树追加 `-dirty`）、`SLOT_BUILD_DATE`、可选 `SLOT_BUILD_DEV`、`SLOT_UPSTREAM`，需与编译链接码时身份一致。
+  - 第五参数 quickboot 必须与 payload 内 `System/linkSlot/bin/slot-quickboot` 逐字节一致；manifest 后置校验版本/commit/linkslot与quickboot哈希，错误立即退出2，不再产出自相矛盾的镜像。
+  - 已把本地 `target/pp-payload/linkslot/linkSlot/version.json` 重建为实际旧镜像二进制身份：version1.4.6 / commit25b11e0 / build2026-12-23 / 95 files，含 linkslot/bootanim/quickboot/launch哈希；该目录被忽略，**不代表已重新打包**。
+  - 最小夹具验证：注入脚本在复制 base 前已生成 `version=1.4.6 commit=test123 files=2 quickboot=True` manifest；quickboot不一致夹具退出2并明确报错；`sh -n`通过。
+- **修复未配置 WebDAV 的 linksave 报错噪声**：日志 `[error] cache result=error config webdav.url 不能为空` 来自 Web 页面打开后 `/api/sync` 的 `read_caches → engine_caches → linksave cache query`，并非启动扫描或后台同步本身。`crates/slot/src/web/api.rs::read_caches` 在 active `config.webdav.url.trim().is_empty()` 时直接返回本地缓存文件视图，不再调用引擎解析空配置；已配置 URL 的行为不变。新增 `unconfigured_sync_uses_local_cache_view_without_probing_linksave` 测试。
+- **不改/不可恢复项**：① 已截断的旧 `system-00005.*` 是未干净关机后的 FAT 修复结果，日志内容无法恢复；本次已有软件修复减少网页退出卡住→强制断电的诱因，但不能保证任何异常断电不损文件。② `regulatory.db` 是官方 PaperPlane rootfs/内核监管数据库固件缺失，不影响本次 WiFi/DHCP/时间同步；直接塞入不同监管域数据库可能改变 AP/信道行为，未擅自修改上游 rootfs。③ `/run/paperplane/sdtune` 缺失是上游诊断脚本对可选 SD调参缓存的正常提示，不需要修复。④ Web 弹窗/B退出修复与空库 SQLite 跳过见上一条 `ccaf03a`，均待下一次重新构建生效。
+
 ## 未发布（12/24 真机日志修复：空库仍同步开 SQLite、Web 地址弹窗关闭健壮性）
 - **新镜像实际开机数据（`rg34xx_20261224074901_log.zip`，运行 `25b11e0`，0 个游戏）**：
   - 正常启动样本（`slot.log.1`）：快启层 `first_present_uptime=0.960s`、自身绘制 `8.8 ms`；完整 UI `first ui frame` 进程内 **2902.8 ms / uptime 4.17s**。旧空库基线 3877.4 ms / uptime 5.15s，完整货架约快 **0.98s**。

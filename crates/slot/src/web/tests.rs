@@ -1947,6 +1947,16 @@ fn sync_info_shape() {
 }
 
 #[test]
+fn unconfigured_sync_uses_local_cache_view_without_probing_linksave() {
+    let mut config = crate::linkcfg::LinkConfig::default();
+    assert!(!super::api::sync_storage_configured(&config));
+    config.webdav.url = "   ".into();
+    assert!(!super::api::sync_storage_configured(&config));
+    config.webdav.url = "https://nas.example/dav".into();
+    assert!(super::api::sync_storage_configured(&config));
+}
+
+#[test]
 fn web_upload_limit_defaults_to_512_and_is_saved_per_game_card() {
     let dir = rom_fixture();
     let shared = test_support::test_shared(dir.path().to_path_buf());
