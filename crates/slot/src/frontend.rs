@@ -142,6 +142,76 @@ impl FacesLang {
 /// CPU-side rasterised/decoded RGBA buffers for the initial shelf frame.
 /// Built before the EGL surface opens (e.g. while BaseOS's boot animation is
 /// playing) so `upload_boot_faces` only pays for `glTexImage2D`.
+/// Tiny subset of menu textures needed to open the power menu immediately on
+/// frame 1 without waiting for the full background `UiFaces` rasterisation.
+struct PrebakedPowerFaces {
+    shutdown: Vec<UndoFace>,
+    power_cards: [UndoFace; 2],
+    power_labels: Vec<[UndoFace; 2]>,
+    power_icons: Vec<[CartFace; 2]>,
+    power_title: UndoFace,
+    power_panel: UndoFace,
+}
+
+impl PrebakedPowerFaces {
+    fn build(lang: Language) -> Self {
+        Self {
+            shutdown: PowerChoice::ALL
+                .iter()
+                .map(|c| {
+                    menu_face(match c {
+                        PowerChoice::Restart => slot_i18n::t(lang, "device.app.power.restarting"),
+                        PowerChoice::PowerOff => {
+                            slot_i18n::t(lang, "device.app.power.powering_off")
+                        }
+                        PowerChoice::Repair => slot_i18n::t(lang, "device.app.power.repairing"),
+                    })
+                })
+                .collect(),
+            power_cards: [false, true].map(slot_ui::power_card_face),
+            power_labels: PowerChoice::ALL
+                .iter()
+                .map(|c| [false, true].map(|lit| slot_ui::power_label_face(*c, lit, lang)))
+                .collect(),
+            power_icons: PowerChoice::ALL
+                .iter()
+                .map(|c| [false, true].map(|lit| slot_ui::power_icon_face(*c, lit, lang)))
+                .collect(),
+            power_title: slot_ui::power_title_face(lang),
+            power_panel: slot_ui::power_panel_face(),
+        }
+    }
+
+    fn upload(self, app: &mut App, compositor: &mut Compositor) {
+        let mut up = |f: UndoFace| (compositor.create_texture(f.w, f.h, &f.rgba), f.w, f.h);
+        let lines = self.shutdown.into_iter().map(&mut up).collect();
+        let power_cards = self.power_cards.map(&mut up);
+        let power_labels = self
+            .power_labels
+            .into_iter()
+            .map(|v| v.map(&mut up))
+            .collect();
+        let power_icons = self
+            .power_icons
+            .into_iter()
+            .map(|v| {
+                v.map(|f| {
+                    up(UndoFace {
+                        rgba: f.rgba,
+                        w: f.w,
+                        h: f.h,
+                    })
+                })
+            })
+            .collect();
+        let power_title = up(self.power_title);
+        let power_panel = up(self.power_panel);
+        app.set_shutdown_faces(lines);
+        app.set_power_menu_faces(power_cards, power_labels, power_icons, power_title);
+        app.set_power_panel_face(power_panel);
+    }
+}
+
 struct PrebakedBootFaces {
     canvas: slot_ui::Canvas,
     lang: Language,
@@ -160,6 +230,7 @@ struct PrebakedBootFaces {
     backdrop: UndoFace,
     vignette: UndoFace,
     wallpaper: Option<Vec<u8>>,
+    power: Option<PrebakedPowerFaces>,
 }
 
 pub struct Frontend {
@@ -1302,6 +1373,7 @@ impl Frontend {
             .as_deref()
             .and_then(wallpaper_face)
             .or_else(|| Some(slot_ui::cabinet_wallpaper_face().rgba));
+        let power = Some(PrebakedPowerFaces::build(lang));
         self.prebaked_boot = Some(PrebakedBootFaces {
             canvas,
             lang,
@@ -1320,6 +1392,7 @@ impl Frontend {
             backdrop,
             vignette,
             wallpaper,
+            power,
         });
         crate::boot_time::mark("boot faces prebake done");
     }
@@ -1574,6 +1647,9 @@ impl Frontend {
                 .set_wifi_face(wifi_id, p.wifi.w, p.wifi.h);
             let bt_id = compositor.create_texture(p.bt.w, p.bt.h, &p.bt.rgba);
             self.session.app_mut().set_bt_face(bt_id, p.bt.w, p.bt.h);
+            if let Some(power) = p.power.take() {
+                power.upload(self.session.app_mut(), compositor);
+            }
         } else {
             let icons = Icon::ALL
                 .iter()
@@ -1754,23 +1830,6 @@ impl Frontend {
     /// 这些纹理的 CPU 光栅化 + 主线程上传合计约 250 ms，以前卡在书架首帧
     /// 前面。现在留到首帧上屏后一次性补齐；若某页在补齐前被打开，绘制侧
     /// 会走「没有贴图」的降级路径，最多一帧。
-    /// Kick off menu/overlay UI face rasterisation on a low-priority worker
-    /// before the first GL frame so the power menu and game menu are ready as
-    /// soon as the shelf appears (no blank dark backdrop while waiting for
-    /// `ui faces` to finish after boot).
-    pub fn prebake_ui_faces_async(&mut self) {
-        if self.ui_faces.is_some() {
-            return;
-        }
-        let lang = self.session.app().language();
-        if let Some(generation) = self.faces_lang.want(lang) {
-            if let Some(rx) = self.spawn_ui_faces(lang, generation) {
-                self.ui_faces = Some(rx);
-            } else {
-                self.faces_lang.abandon();
-            }
-        }
-    }
 
     pub fn upload_deferred_faces(&mut self, compositor: &mut Compositor) {
         crate::boot_time::mark("deferred faces start");
