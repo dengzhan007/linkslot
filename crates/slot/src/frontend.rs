@@ -1207,15 +1207,7 @@ impl Frontend {
     /// nothing at boot).
     fn platform_shadow_pairs(&self) -> Vec<(slot_store::Platform, slot_store::CartModel)> {
         use slot_store::{CartModel, Platform};
-        let mut pairs = Vec::from([
-            (Platform::Gba, CartModel::default()),
-            (Platform::Gb, CartModel::default()),
-            (Platform::Gbc, CartModel::default()),
-            (Platform::Fc, CartModel::default()),
-            (Platform::Fc, CartModel::Nes),
-            (Platform::Sfc, CartModel::default()),
-            (Platform::Md, CartModel::default()),
-        ]);
+        let mut pairs = Vec::new();
         for cart in self.session.app().carts() {
             // 街机 / NeoGeo 借 MD 的卡面，背板也只做一份。
             let platform = match cart.platform {
@@ -1226,6 +1218,9 @@ impl Frontend {
             if !pairs.contains(&pair) {
                 pairs.push(pair);
             }
+        }
+        if pairs.is_empty() {
+            pairs.push((Platform::Gba, CartModel::default()));
         }
         pairs
     }

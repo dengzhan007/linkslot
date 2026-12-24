@@ -73,6 +73,10 @@ log() {
 warm_binary() {
 	boot_trace "pre-read binary start"
 	[ -f "$SLOT_BIN" ] || { boot_trace "pre-read binary missing"; return 0; }
+	if [ "${PAPERPLANE:-0}" = 1 ]; then
+		boot_trace "pre-read binary done (skipped on paperplane)"
+		return 0
+	fi
 	size=$(file_size "$SLOT_BIN")
 	if [ "$size" -gt 0 ]; then
 		dd if="$SLOT_BIN" of=/dev/null bs=1048576 count=1 2>/dev/null

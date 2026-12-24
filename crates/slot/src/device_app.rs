@@ -196,10 +196,13 @@ pub fn run() {
     slot::boot_time::mark("audio sink");
     // 着色器二进制缓存：首启编译并写卡，之后的启动直接加载（Mali 支持时）。
     slot_gfx::set_program_cache(root.join("linkSlot/Metadata/glcache"));
+    let warm_card = root.join(slot_store::cart_meta::DB_FILE).is_file();
     if !fast_resume {
-        slot::boot_time::mark("warm start");
-        slot::root::warm(&root);
-        slot::boot_time::mark("warm done");
+        if !warm_card {
+            slot::boot_time::mark("warm start");
+            slot::root::warm(&root);
+            slot::boot_time::mark("warm done");
+        }
         slot::app::App::prefetch_boot_io(&root);
         slot::boot_time::mark("boot io done");
     }
@@ -552,6 +555,9 @@ pub fn run() {
                     .name("slot-bootlogo".into())
                     .spawn(move || {
                         lower_thread_priority();
+                        if warm_card {
+                            slot::root::warm(&card);
+                        }
                         slot::core::warm_core_cache(&card, warm_core);
                         slot::boot_time::mark("bootlogo start");
                         slot::bootlogo::refresh(&card);
