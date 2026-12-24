@@ -115,12 +115,12 @@ fn note_first_present(
 /// the first attempt can run while Panfrost's render node or a DRM master
 /// release is still settling.
 fn open_surface(
-    egl_libs: Option<std::thread::JoinHandle<Result<slot_gfx::EglLibs, slot_gfx::GfxError>>>,
+    preload: Option<std::thread::JoinHandle<Result<slot_gfx::NativePreload, slot_gfx::GfxError>>>,
 ) -> Result<NativeSurface, slot_gfx::GfxError> {
     let mut last: Option<slot_gfx::GfxError> = None;
-    if let Some(handle) = egl_libs {
+    if let Some(handle) = preload {
         match handle.join() {
-            Ok(Ok(libs)) => match NativeSurface::new_with_libs(libs) {
+            Ok(Ok(preloaded)) => match NativeSurface::new_with_preload(preloaded) {
                 Ok(surface) => return Ok(surface),
                 Err(e) => {
                     eprintln!("slot: {e}");
@@ -189,7 +189,7 @@ pub fn run() {
     // 时间把卡上的目录/配置/主题读进 OS 缓存，稍后 App::boot 再读就是内存。
     let egl_libs = std::thread::Builder::new()
         .name("slot-egl-libs".into())
-        .spawn(slot_gfx::EglLibs::load)
+        .spawn(NativeSurface::preload)
         .ok();
     // 音频设备在后台打开：立刻拿到 ring，ALSA 的 ~1.4 s 装载不再卡在启动链上。
     let sink = slot::audio::deferred_opened_sink();
@@ -524,6 +524,7 @@ pub fn run() {
             ui_frame = true;
             boot_boost_until = Some(Instant::now() + BOOT_BOOST_CAP);
             slot::boot_time::mark("first ui frame");
+            slot_device::paperplane::mark_menu_first_draw();
             note_first_present(
                 quickboot.as_ref(),
                 &mut quickboot_published,
