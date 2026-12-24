@@ -247,24 +247,24 @@ pub fn run() {
         pre_panel
     };
     slot_ui::set_canvas(slot::screen::boot_canvas(pre_window));
+    frontend.set_cpu_performance(slot_store::CpuPerformanceMode::Max);
     if fast_resume {
-        frontend.set_cpu_performance(slot_store::CpuPerformanceMode::Max);
         frontend.drive_emulator();
         frontend.prestart_fast_resume();
     } else {
         frontend.prebake_boot_faces();
+        frontend.prebake_ui_faces_async();
     }
-    // PaperPlane Route B: put an interactive CPU-rendered shelf frame on screen
-    // via a pure-DRM dumb buffer immediately after prebake — before waiting on
-    // Panfrost/Mesa EGL initialization, shader compilation, or FBO setup.
-    // Keep the dumb FB scanning out on the CRTC until the first GL `swap()`
-    // atomically switches scanout, avoiding any black frame during handoff.
+    // PaperPlane Route B (opt-in via `SLOT_EARLY_DUMB=1`): putting a partial
+    // cart-only dumb buffer on screen while Mesa `eglInitialize` is still
+    // running shows bare cartridges without the shelf/UI for ~2 s and contends
+    // with DRM/CPU init.  Default to letting `slot-quickboot` hold the splash
+    // straight into the complete GL shelf UI.
     let mut menu_first_draw_marked = false;
     let early_dumb_enabled = paperplane
         && !fast_resume
-        && !std::env::var("SLOT_EARLY_DUMB")
-            .is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false" | "no"))
-        && !root.join("linkSlot/early_dumb.off").is_file();
+        && std::env::var("SLOT_EARLY_DUMB")
+            .is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true" | "yes"));
     let mut early_dumb: Option<slot_gfx::KmsDumbDisplay> = None;
     if early_dumb_enabled {
         match slot_gfx::KmsDumbDisplay::open_panel() {
