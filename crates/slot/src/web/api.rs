@@ -1041,14 +1041,6 @@ fn read_caches(root: &Path, config: &crate::linkcfg::LinkConfig) -> Vec<Value> {
     // engine from before `cache query`) falls back to reading the files, so the
     // list never goes blank just because the probe failed.
     let files = cache_files(root, config);
-    // No remote URL means sync has never been configured.  Do not ask LinkSave
-    // to parse the empty config just to render this page: it returns a config
-    // error (and writes `cache result=error` to linksave.log) even though an
-    // unconfigured sync method is a normal first-use state.  The local cache
-    // file view above is the complete answer in that case.
-    if !sync_storage_configured(config) {
-        return files;
-    }
     if let Some(mut units) = engine_caches(root) {
         // LinkSave 0.0.4 added a `kind` field to the cache's remote reference
         // but `cache query` compares the raw struct, so every entry written by
@@ -1079,10 +1071,6 @@ fn read_caches(root: &Path, config: &crate::linkcfg::LinkConfig) -> Vec<Value> {
         return units;
     }
     files
-}
-
-pub(super) fn sync_storage_configured(config: &crate::linkcfg::LinkConfig) -> bool {
-    !config.webdav.url.trim().is_empty()
 }
 
 /// Parse `linkSlot/Config/cache/*.json` without the engine (fallback + the

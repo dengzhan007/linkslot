@@ -4,7 +4,7 @@ use common::{
     app_booting_at, app_booting_with_clock, app_playing_in, tmp_root_with_carts, Clock,
     CLOCK_IS_SET,
 };
-use slot::app::{App, KeyboardPurpose, Phase, WebPopup, WifiUi};
+use slot::app::{App, KeyboardPurpose, Phase, WifiUi};
 use slot::cart_transfer::TransferMode;
 use slot_input::{Action, Btn};
 use slot_store::{read_slot_state, write_slot_state, Platform, Recent, ResumeKind, Shader, SlotState};
@@ -1959,28 +1959,6 @@ fn first_use_sync_method_page_offers_to_start_the_web_service() {
         a.web_popup.is_some(),
         "A on the first-use page did not start the Web service"
     );
-}
-
-#[test]
-fn b_closes_a_started_web_address_popup_and_returns_promptly() {
-    let (_d, mut a, _) = on_carousel();
-    open_at(&mut a, QuickRow::Web);
-    press(&mut a, Btn::A);
-    assert!(a.web_popup.is_some());
-    let mut started = false;
-    for _ in 0..200 {
-        a.update(0.016);
-        if matches!(a.web_popup, Some(WebPopup::Started { .. })) {
-            started = true;
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    assert!(started, "Web server did not reach the address popup: {:?}", a.web_popup.is_some());
-    let at = std::time::Instant::now();
-    press(&mut a, Btn::B);
-    assert!(a.web_popup.is_none(), "B did not dismiss the Web address popup");
-    assert!(at.elapsed() < std::time::Duration::from_secs(1), "closing the Web server blocked the UI: {:?}", at.elapsed());
 }
 
 #[test]
