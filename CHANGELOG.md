@@ -1,5 +1,11 @@
 # Changelog
 
+## 未发布（PaperPlane Fast-Resume 首帧保持：品牌快启画面直切游戏帧）
+- **问题**：PaperPlane 无实播 BIOS 动画时 `boot_intro_active=false`，原 Fast-Resume 的 `hold_black_swap` 不生效；主循环可能在核心/ROM/状态仍在加载时先提交空帧或加载 UI，提前终止 `slot-quickboot` 并让品牌画面闪成非游戏画面，随后才出现游戏首帧。视觉上像“快启画面结束了但游戏还没开始”，并增加不必要的首次 GL 提交。
+- **修复**：`crates/slot/src/device_app.rs` 将首次 swap 保持条件从仅 `boot_intro_active` 扩为 `boot_intro_active || quickboot_present`。`quickboot_present` 必须读到 helper 的有效 v1 `ready` 报告；仅存在控制目录、helper失败/不支持的 fb0 时不会空等。游戏首帧 `step_emulator` 返回真实新帧并渲染后再提交；保持上限仍为循环开始后3秒，核心失败/回退书架/插入态不再应保持时立即释放，不改变存档恢复、核心加载或错误路径。
+- **新增内存打点**：`fast-resume prestart requested`、`fast-resume hold startup frame`、超时/回退时的 `fast-resume hold released before game frame`。现有 `load resume.state` / `load core` / `load rom` 是从核心 worker 发出的毫秒/u uptime序列，`first game frame` 是真帧，`first ui frame`+`slot: quickboot` 是提交上屏，可用于下一次真机拆解“上电→Resume加载→首帧可玩”。打点延续首帧前缓冲、不增加vfat写。
+- **取舍/边界**：Fast-Resume 无实播 BIOS 动画时，PaperPlane 用户将看到品牌快启图一直保持到第一帧游戏画面（或3秒兜底），不再看到中途加载UI；前3秒内打开菜单/存档失败回退会按状态条件释放。若 MESA随机池修复未消除 GPU 等待，首帧上限仍受显示初始化约束；需新镜像加真实保存的 resume 状态真机测量，当前没有 PaperPlane Fast-Resume 实测秒数，不能承诺达到上游 Resume 预估的3–5秒。普通启动路径 `boot_intro_active=false && quickboot_present=true` 但 `fast_resume=false` 不受本保持条件影响，仍按正常换场在首UI提交后退出helper。
+
 ## 未发布（真机 v1.5.0 启动复核：参考上游禁用 Mesa 磁盘缓存的 urandom 门槛）
 - **新日志证据（`Desktop.zip`，linkslot1.5.0/9cdd70d，0游戏，4次正常关机）**：快启首帧 uptime **0.920/0.960s**；完整 UI 进程内 **3388.5/3440.2ms**、uptime **4.65/4.70s**。空库修复生效：`scan:list 427.2ms → scan 427.4ms`（原约1296ms），但 `boot faces prebake done 913ms → egl initialize 2976.5ms` 暴露约 **2063ms** 新等待；内核 `Initialized panfrost uptime≈2.204s` 已完成，而 `random: crng init done` 在 uptime **4.075–4.115s**，EGL完成约4.24–4.31s，高度吻合 getrandom 等 crng。M2未触发（0游戏）。
 - **参考上游修复方向**：上游 `paperplane-menu/frontend/.../paperplane/start.sh` 明确导出 `MESA_SHADER_CACHE_DISABLE=true MESA_DISK_CACHE_MULTI_FILE=false`，注释说明 Mesa 即使禁用/创建缓存对象也会读 `/dev/urandom`，Linux7.2随机池未就绪时拖慢前端/游戏启动。本仓库 `paperplane/frontend/overlay/frontend/linkslot/start.sh` 在 PaperPlane 环境补上同样两项；不禁用 linkSlot 自有 `GAMES glcache`，不改内核熵、不复制上游 `MALLOC_ARENA_MAX=1`（避免影响 linkSlot 多线程分配）。**取舍/风险**：Mesa内部磁盘缓存被禁用，回退到自有程序二进制缓存，极端情况下首次 GL 程序加载可能略慢或缓存行为不同；需新镜像确认 `kms: egl initialize call → egl initialize` 是否不再等到 crng，未真机前不保证提速数值。
