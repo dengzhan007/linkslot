@@ -2,7 +2,7 @@
   "schema": 1,
   "language": "zh-CN",
   "strings": {
-    "web.about.embedded": "本页面与静态资源全部内嵌在 slot 程序中，不加载任何外部字体、脚本或 CDN 资源。",
+    "web.about.embedded": "本页面不加载任何在线字体、脚本或 CDN 资源；桌面版随程序内嵌，设备版的页面资源随卡包提供。",
     "web.about.license": "许可证",
     "web.about.licenseTail": " 发布。",
     "web.about.logClear": "日志清理",

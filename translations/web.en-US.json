@@ -2,7 +2,7 @@
   "schema": 1,
   "language": "en-US",
   "strings": {
-    "web.about.embedded": "This page and its assets are embedded in the slot binary; no external fonts, scripts or CDN resources are loaded.",
+    "web.about.embedded": "This page loads no online fonts, scripts or CDN resources; desktop assets are embedded in the binary and device assets ship with the SD card package.",
     "web.about.license": "Licence",
     "web.about.licenseTail": ".",
     "web.about.logClear": "Log cleanup",

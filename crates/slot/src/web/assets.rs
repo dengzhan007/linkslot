@@ -328,6 +328,18 @@ mod tests {
     }
 
     #[test]
+    fn version_labels_append_the_validated_dev_suffix() {
+        assert!(APP_JS.contains("function slotVersionLabel(status, leadingV)"));
+        assert!(APP_JS.contains("var dev = status.slot_dev ? '-' + status.slot_dev : '';"));
+        assert!(APP_JS.contains("$('aboutSlot').textContent = slotVersionLabel(status, false);"));
+        assert!(APP_JS.contains("$('ovVersion').textContent = slotVersionLabel(status, true);"));
+        assert!(APP_JS.contains("$('slotVersion').textContent = slotVersionLabel(status, true);"));
+        // The two visible formats are 1.4.6-dev-004 (About) and
+        // v1.4.6-dev-004 (header/overview); release statuses have no suffix.
+        assert!(APP_JS.contains("return prefix + status.slot + dev;"));
+    }
+
+    #[test]
     fn the_game_detail_page_shows_a_separate_square_box_front() {
         // Box front artwork is its own asset: it must not replace the wide
         // cartridge-label cover in the detail dialog.
