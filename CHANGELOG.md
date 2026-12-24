@@ -1,5 +1,13 @@
 # Changelog
 
+## 未发布（RG34XX v1.5.0 第二次构建：2026-12-24 09:21，基于 `db68519`）
+- **版本仍为 1.5.0（用户未要求再升版本）**：加入 `e273a53`（参考上游禁用 Mesa 启动期磁盘缓存两项环境变量 + KMS/EGL 分段打点）与 `db68519`（PaperPlane Fast-Resume 无BIOS动画时，品牌快启画面保持到第一帧真实游戏帧 + Resume打点）。前一版 `9cdd70d` 镜像备份到忽略目录 `target/pp-image-out/rg34xx-v150-9cdd70d.img.xz`（SHA `91258492…369b`），不交付。
+- **arm64 产物（rust:1.96-bullseye，SLOT_GIT_HASH=db68519 DIRTY=0 BUILD_DATE=2026-12-24）**：
+  - `linkslot`：**45,873,368 B**，SHA-256 `a341dac58e80d660ded58ede125286ceaa7a4d5769118829dbbd296f22cece43`；容器实际 `--init-root` 输出 `slot: version: linkslot 1.5.0 (db68519)`；二进制含 `kms: egl initialize call`、`fast-resume hold startup frame`、`fast-resume prestart requested`、`slot: web: stop finished in`。
+  - `slot-bootanim`：541,360 B SHA `1fb120cde847397f06b49a8b4c86c59ff4bf9aed22453bba5114bd57f33b99ae`（与首版相同）；`slot-quickboot`：336,480 B SHA `43f07e739fd709b87f1dbe967e19f7d277d85e1c14d500b67630d00c6e1c19c8`（与首版相同，实测 `1.5.0 protocol=1 frame=320x240 rle_bytes=11848`）。
+- **最新交付镜像**：`artifacts/paperplane-linkslot-rg34xx-1.5.0.img.xz`，**217,265,804 B**，mtime 2026-12-24 09:21:09；SHA-256 `05d31e187d10dc31e88293fdef6ef5949cf8d65e58ec85ff4cd744a6b955a4c0`；`.sha256`同目录相对路径。同名文件已更新为第二版，请以新SHA区分。
+- **校验**：`sha256sum -c`、`xz -t`通过；自动生成清单 `version=1.5.0 commit=db68519 build=2026-12-24 files=95 quickboot=True`；解包 `extlinux` 为 `frontend=linkslot pp_screen=720x480`。rootfs `/frontend/linkslot/start.sh` 0755/**8,119 B** SHA `87ae4f21706099bb28a3bcb3f2bf9622a944060c0180c643367c56d04f48d115`，含 `MESA_SHADER_CACHE_DISABLE=true MESA_DISK_CACHE_MULTI_FILE=false`、quickboot与回退开关，无 `uptime_now()` 重定义；`/frontend/linkslot/bin/slot-quickboot`同构建产物。BOOT内 linkslot SHA `a341dac5…ce43`、bootanim/quickboot/launch与上表或构建产物一致；清单四关键文件哈希匹配，`MANIFEST_V150_OK`、`VERIFY_RG34XX_OK`。**未真机刷写；随机池门槛是否消除、完整UI最终耗时、Fast-Resume到游戏首帧均待新真机日志确认。**
+
 ## 未发布（PaperPlane Fast-Resume 首帧保持：品牌快启画面直切游戏帧）
 - **问题**：PaperPlane 无实播 BIOS 动画时 `boot_intro_active=false`，原 Fast-Resume 的 `hold_black_swap` 不生效；主循环可能在核心/ROM/状态仍在加载时先提交空帧或加载 UI，提前终止 `slot-quickboot` 并让品牌画面闪成非游戏画面，随后才出现游戏首帧。视觉上像“快启画面结束了但游戏还没开始”，并增加不必要的首次 GL 提交。
 - **修复**：`crates/slot/src/device_app.rs` 将首次 swap 保持条件从仅 `boot_intro_active` 扩为 `boot_intro_active || quickboot_present`。`quickboot_present` 必须读到 helper 的有效 v1 `ready` 报告；仅存在控制目录、helper失败/不支持的 fb0 时不会空等。游戏首帧 `step_emulator` 返回真实新帧并渲染后再提交；保持上限仍为循环开始后3秒，核心失败/回退书架/插入态不再应保持时立即释放，不改变存档恢复、核心加载或错误路径。
@@ -22,7 +30,7 @@
 - **PaperPlane 退出交接熄屏**：电源请求交接前 `set_backlight(0)`，避免约1.6秒卸载期间面板滞留最后一帧；Power/重启行为契约不变。
 - **发布防回归**：镜像注入脚本现在将 payload 复制到临时目录，并自动重新生成与实际字节/二进制构建身份一致的 `linkSlot/version.json`，校验版本、commit、linkslot与quickboot哈希；不再继承旧 1.4.0/dev-016 清单。Cargo `quickboot` profile（`opt-level=z`、LTO、strip、panic=abort）与构建脚本/清单同步。
 - **已知限制**：上游 `regulatory.db` 未打包只产生无线监管域告警，不阻断 WiFi/DHCP/当前联网；上游诊断脚本缺少可选 `/run/paperplane/sdtune` 为正常提示，未擅自改上游；异常断电可能仍损正在写的文件/日志，FAT 修复只回收未干净关机产生的日志碎片；完整货架仍未达到上游1.7s黑屏首帧口径，M3软件轻量交互首屏未立项。最终镜像/哈希与验证见下方构建记录。
-- **正式 RG34XX 构建（2026-12-24 08:21，基于 `9cdd70d`）**：新镜像 `artifacts/paperplane-linkslot-rg34xx-1.5.0.img.xz`，**217,263,640 B**，SHA-256 `912584925026b95b7c5dedca829562cb9131a7920b868966bc160eb25816369b`；arm64 `linkslot` 45,860,784 B SHA `ddf0dd9a…5665`（容器 `--init-root` 实测 `linkslot 1.5.0 (9cdd70d)`）、`slot-bootanim` 541,360 B SHA `1fb120cd…b99ae`、`slot-quickboot` 336,480 B SHA `43f07e73…1c19c8`（实测 `slot-quickboot 1.5.0 protocol=1 frame=320x240 rle_bytes=11848`）。注入时自动生成清单 `version=1.5.0 commit=9cdd70d files=95 quickboot=True`；解包验证 SHA/xz/rootfs/BOOT逐字节及清单四关键哈希全部通过（`MANIFEST_V150_OK`、`VERIFY_RG34XX_OK`）。**未真机刷写；完整实测待下一份日志。**
+- **首版 RG34XX 构建（2026-12-24 08:21，基于 `9cdd70d`；已被第二次构建替代，仅历史记录）**：首版镜像217,263,640 B，SHA-256 `912584925026b95b7c5dedca829562cb9131a7920b868966bc160eb25816369b`，备份在忽略目录；arm64 linkslot 45,860,784 B SHA `ddf0dd9a…5665`。首版未包含后续 Mesa 环境规避与 Fast-Resume 首帧保持，不应与最新同名文件混淆。
 
 ## 未发布（12/24 审计后续：注入时重生成版本清单、未配置云同步不调用 linksave cache）
 - **修复 `version.json` 过期根因（交付流程缺陷）**：此前手工复用旧 `target/pp-payload` 做 RG34XX 镜像，二进制更新了但卡侧清单仍是 1.4.0/c5daf39/dev-016，且未列 quickboot。升级 `paperplane/scripts/inject-official-image.sh`：
