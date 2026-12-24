@@ -253,7 +253,6 @@ pub fn run() {
         frontend.prestart_fast_resume();
     } else {
         frontend.prebake_boot_faces();
-        frontend.prebake_ui_faces_async();
     }
     // PaperPlane Route B (opt-in via `SLOT_EARLY_DUMB=1`): putting a partial
     // cart-only dumb buffer on screen while Mesa `eglInitialize` is still
