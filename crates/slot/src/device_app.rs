@@ -207,6 +207,11 @@ pub fn run() {
     let mut quickboot_published = false;
     let mut deferred: Option<PathBuf> = None;
     slot::boot_time::mark("root resolved");
+    let intro_cfg = slot::boot_intro::read_config(&root);
+    let intro_wanted = intro_cfg.mode == slot::boot_intro::BootIntroMode::GbaBios
+        && (!intro_cfg.fast_resume_only || fast_resume)
+        && slot::boot_intro::cache_ready(&root);
+    let paperplane_intro_active = paperplane && intro_wanted;
     // 扫描是最长的一条卡 I/O，必须在 `slot-egl-libs` 的 `dlopen` 之前拉起并跑起来，
     // 否则 glibc 的 `_dl_load_lock` 会把新线程的启动一直卡到 `egl libs` 装载完成（~400 ms）。
     // Fast-Resume 时跳过全盘目录签名与 400+ 游戏元数据刷新，直接校验目标 ROM 存在后复用缓存，
@@ -266,22 +271,42 @@ pub fn run() {
     } else {
         None
     };
-    let egl_libs = if early_dumb_enabled {
+    let egl_libs = if early_dumb_enabled && !paperplane_intro_active {
         None
     } else {
         spawn_egl_preload()
     };
-    // 音频设备在后台打开：立刻拿到 ring，ALSA 的 ~1.4 s 装载不再卡在启动链上。
-    // PaperPlane 直进书架无开机 BIOS 动画音频，把 ALSA 打开推迟到首帧上屏后，
-    // 避免与首帧抢占 CPU/IO；BaseOS（含 GBA BIOS 开机动画）与 Fast-Resume
-    // 保持立刻后台打开，确保开机动画和游戏首帧出声不受影响。
-    let (sink, mut audio_gate) = if early_dumb_enabled {
+    // 音频设备在后台打开：立刻拿到 ring，ALSA 的装载不再卡在启动链上。
+    // PaperPlane 直进书架且未开启开机 BIOS 动画时，把 ALSA 打开推迟到首帧上屏后，
+    // 避免与首帧抢占 CPU/IO；开启 GBA BIOS 开机动画（含 PaperPlane 前端内置动画
+    // 与 BaseOS）或 Fast-Resume 时立刻后台打开，确保开机动画与游戏首帧正常出声。
+    let (sink, mut audio_gate) = if early_dumb_enabled && !paperplane_intro_active {
         let (s, g) = slot::audio::deferred_opened_sink_gated();
         (s, Some(g))
     } else {
         (slot::audio::deferred_opened_sink(), None)
     };
     slot::boot_time::mark("audio sink");
+    let (mut paperplane_intro, mut preopened_dumb) = if paperplane_intro_active {
+        match slot_gfx::KmsDumbDisplay::open_panel() {
+            Ok(dumb) => match slot::boot_intro::PaperPlaneIntroPlayer::spawn(
+                root.clone(),
+                intro_cfg.clone(),
+                dumb,
+                sink.ring(),
+                fast_resume,
+            ) {
+                Ok(player) => (Some(player), None),
+                Err(dumb) => (None, Some(dumb)),
+            },
+            Err(err) => {
+                eprintln!("slot: boot intro dumb display skipped: {err}");
+                (None, None)
+            }
+        }
+    } else {
+        (None, None)
+    };
     // 着色器二进制缓存：首启编译并写卡，之后的启动直接加载（Mali 支持时）。
     slot_gfx::set_program_cache(root.join("linkSlot/Metadata/glcache"));
     let warm_card = root.join(slot_store::cart_meta::DB_FILE).is_file();
@@ -303,13 +328,9 @@ pub fn run() {
     // the GBA BIOS intro is a BaseOS-only feature until a PaperPlane player
     // exists, so never wait for it or hold frames for it here.
     let boot_intro_active = if paperplane {
-        false
+        paperplane_intro.is_some()
     } else {
-        let intro_cfg = slot::boot_intro::read_config(&root);
-        slot::boot_intro::is_anim_running()
-            || (intro_cfg.mode == slot::boot_intro::BootIntroMode::GbaBios
-                && (!intro_cfg.fast_resume_only || fast_resume)
-                && slot::boot_intro::cache_ready(&root))
+        slot::boot_intro::is_anim_running() || intro_wanted
     };
     // Platform, Session/App, and input do not touch /dev/fb0 or OpenGL, so
     // build them while EGL dlopen and BaseOS's framebuffer boot animation are
@@ -352,7 +373,18 @@ pub fn run() {
     // on `slot-egl-libs`, then seamlessly promote `Compositor` to OpenGL with
     // atomic CRTC handoff.  Disable via `SLOT_EARLY_DUMB=0` if needed.
     let mut menu_first_draw_marked = false;
-    let mut early_dumb = if early_dumb_enabled {
+    let intro_finished_dumb = paperplane_intro.take().and_then(|p| p.finish());
+    let intro_ran = intro_finished_dumb.is_some();
+    let mut egl_pending = egl_libs;
+    let mut egl_spawned = egl_pending.is_some();
+    let egl_ready_now = egl_pending.as_ref().is_some_and(|h| h.is_finished());
+    // When the frontend BIOS intro ran and EGL preload already finished (or on
+    // Fast-Resume), keep `early_dumb` only for zero-flash atomic CRTC handoff
+    // straight into OpenGL instead of routing through the software compositor.
+    let use_soft_compositor = early_dumb_enabled && !(intro_ran && egl_ready_now);
+    let mut early_dumb = if let Some(dumb) = intro_finished_dumb.or_else(|| preopened_dumb.take()) {
+        Some(dumb)
+    } else if use_soft_compositor {
         match slot_gfx::KmsDumbDisplay::open_panel() {
             Ok(dumb) => Some(dumb),
             Err(err) => {
@@ -363,10 +395,10 @@ pub fn run() {
     } else {
         None
     };
-    let mut egl_pending = egl_libs;
-    let mut egl_spawned = egl_pending.is_some();
     let mut surface: Option<NativeSurface> = None;
-    let (window, mut compositor, mut drawn) = if let Some(dumb) = early_dumb.as_ref() {
+    let (window, mut compositor, mut drawn) = if let Some(dumb) =
+        early_dumb.as_ref().filter(|_| use_soft_compositor)
+    {
         let window = dumb.size();
         let canvas = slot::screen::boot_canvas(window);
         slot_ui::set_canvas(canvas);
