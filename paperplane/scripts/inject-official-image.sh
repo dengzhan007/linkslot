@@ -10,8 +10,9 @@
 #                  /frontend/linkslot/bin/slot-quickboot (0755) and changes the
 #                  kernel command line word frontend=paperplane -> frontend=linkslot
 #   BOOT FAT32:    copies PAYLOAD_DIR (containing linkSlot's System/ and linkSlot/,
-#                  i.e. the linkSlot card package) into /linkslot/; the injected
-#                  start.sh copies it to the new GAMES partition on first boot.
+#                  i.e. the linkSlot card package) into /linkslot.tar and installs
+#                  Open-GAMES.bat at the BOOT root for one-click Windows GAMES mount;
+#                  the injected start.sh extracts the payload to GAMES on first boot.
 # QUICKBOOT_BIN should be the quickboot-profile slot-quickboot binary.  Without
 # it the image still boots (start.sh falls back to the card-side development
 # copy), but the faster read-only-rootfs startup layer is unavailable.
@@ -166,20 +167,22 @@ e2fsck -fy "$TMP/system-a.ext4" >/dev/null 2>&1 || rc=$?
 tar -cf "$TMP/linkslot.tar" -C "$PAYLOAD" System linkSlot
 mcopy -i "$TMP/boot.fat" "$TMP/linkslot.tar" ::/linkslot.tar
 
+# Copy Windows one-click GAMES drive-letter helper to BOOT root with CRLF endings.
+OPEN_GAMES_BAT="$SCRIPT_DIR/Open-GAMES.bat"
+if [ -f "$OPEN_GAMES_BAT" ]; then
+	python3 - "$OPEN_GAMES_BAT" "$TMP/Open-GAMES.bat" <<'PY'
+import sys
+data = open(sys.argv[1], 'rb').read().replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')
+open(sys.argv[2], 'wb').write(data)
+PY
+	mcopy -i "$TMP/boot.fat" "$TMP/Open-GAMES.bat" ::/Open-GAMES.bat
+	echo "BOOT added /Open-GAMES.bat"
+fi
+
 python3 - "$IMG" "$TMP" "${SLOT_UBOOT_BIN:-}" <<'PY'
 import os, struct, sys
 img, tmp, uboot = sys.argv[1], sys.argv[2], sys.argv[3]
 with open(img, 'r+b') as f:
-    # Give every built image a fresh non-zero MBR Disk Signature (bytes 440..444)
-    # so Windows does not reuse a cached MountMgr entry from official PaperPlane v0.1.0.
-    # Leave p1 type as built (0x0b) so PaperPlane's first-boot ppgrow check
-    # (p1_p2_not_as_built) passes; start.sh hides p1 -> 0x83 after GAMES is created.
-    sig = os.urandom(4)
-    while sig == b'\x00\x00\x00\x00':
-        sig = os.urandom(4)
-    f.seek(440)
-    f.write(sig)
-    print(f"set fresh MBR disk signature: 0x{int.from_bytes(sig, 'little'):08x}")
     if uboot:
         blob = open(uboot, 'rb').read()
         limit = (32768 - 16) * 512
