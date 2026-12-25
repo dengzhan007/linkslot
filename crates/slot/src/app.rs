@@ -4371,9 +4371,11 @@ impl App {
 
     pub fn boot(root: &Path) -> Self {
         crate::root::ensure(root);
-        let purged = crate::root::purge_legacy_carts(root);
-        if purged > 0 {
-            eprintln!("slot: carts: removed {purged} legacy stock nameplate(s)");
+        if !crate::root::defer_warm() {
+            let purged = crate::root::purge_legacy_carts(root);
+            if purged > 0 {
+                eprintln!("slot: carts: removed {purged} legacy stock nameplate(s)");
+            }
         }
         crate::boot_time::mark("root ready");
         // A theme pack is resolved before anything rasterises: the label font
