@@ -37,11 +37,17 @@ for _led in /sys/class/leds/*; do
 done
 
 
-# Pre-load Panfrost in parallel with GAMES mount and binary startup so
-# /dev/dri/renderD128 is ready before KMS/EGL initialization needs it.
+# Pre-load Panfrost and stream Mesa's 20 MB libgallium megadriver sequentially
+# into the Linux page cache in parallel with GAMES mount and linkslot startup,
+# so gbm_create_device() doesn't stall on cold SDHC major page faults later.
 if [ -d /lib/modules ] && [ ! -e /dev/dri/renderD128 ]; then
 	(/bin/busybox modprobe panfrost || modprobe panfrost) >/dev/null 2>&1 &
 fi
+(cat /usr/lib/aarch64-linux-gnu/libgallium-*.so \
+	/usr/lib/aarch64-linux-gnu/libEGL_mesa.so.* \
+	/usr/lib/aarch64-linux-gnu/gbm/dri_gbm.so \
+	/usr/lib/aarch64-linux-gnu/libdrm.so.* \
+	/usr/lib/aarch64-linux-gnu/libgbm.so.* >/dev/null 2>&1) &
 . /lib/paperplane/common.sh
 
 LOG_DIR="${PAPERPLANE_GAMES:-}/linkSlot/Logs"
@@ -162,13 +168,11 @@ fi
 QUICKBOOT=/frontend/linkslot/bin/slot-quickboot
 [ -x "$QUICKBOOT" ] || QUICKBOOT="$SLOT_ROOT/System/linkSlot/bin/slot-quickboot"
 
-# Refresh MBR Disk Signature (bytes 440..443) once after first-boot ppgrow
-# finishes creating GAMES (p3). Right after Rufus flashes the image, Windows
-# mounts the card under the image's build-time Disk Signature when only BOOT
-# (p1) exists; refreshing the signature in Rust (zero BusyBox applet deps)
-# ensures Windows sees the expanded card (BOOT + GAMES) as a fresh disk and
-# auto-assigns a drive letter to GAMES. The persistent log file also acts as
-# the one-shot marker so subsequent boots skip this with a single stat.
+# Refresh MBR Disk Signature (bytes 440..443) and hide BOOT (p1: 0x0b->0x1b)
+# once after first-boot ppgrow finishes creating GAMES (p3). On Windows
+# removable media, BOOT (p1) otherwise claims the auto-mount slot and leaves
+# GAMES (p3) without a drive letter; hiding p1 makes GAMES the first and only
+# Windows-visible partition while U-Boot and Linux continue to read p1 normally.
 MBR_LOG="$SLOT_ROOT/linkSlot/Logs/firstboot-mbr.log"
 if [ ! -f "$MBR_LOG" ] && [ -x "$QUICKBOOT" ]; then
 	card_partition 3
