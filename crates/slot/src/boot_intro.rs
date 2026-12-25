@@ -449,6 +449,8 @@ impl PaperPlaneIntroPlayer {
                 if let Some(mut pcm) = wav_pcm {
                     if effective_vol > 0 {
                         crate::audio::volume::apply(&mut pcm, effective_vol);
+                        let peak = pcm.iter().fold(0i32, |m, &s| m.max((s as i32).abs()));
+                        let total_frames = pcm.len() / 2;
                         let stop = stop_audio.clone();
                         let _ = std::thread::Builder::new()
                             .name("slot-boot-intro-audio".into())
@@ -458,15 +460,21 @@ impl PaperPlaneIntroPlayer {
                                 let wait_start = Instant::now();
                                 while ring.sample_rate() == 0
                                     && !stop.load(std::sync::atomic::Ordering::Relaxed)
-                                    && wait_start.elapsed() < Duration::from_millis(2500)
+                                    && wait_start.elapsed() < Duration::from_millis(3500)
                                 {
                                     std::thread::sleep(Duration::from_millis(5));
                                 }
+                                let wait_ms = wait_start.elapsed().as_millis();
                                 let rate = ring.sample_rate();
                                 if rate == 0 {
-                                    eprintln!("slot: boot intro audio skipped (ring rate=0)");
+                                    eprintln!(
+                                        "slot: boot intro audio skipped (ring rate=0 after {wait_ms} ms, frames={total_frames}, peak={peak})"
+                                    );
                                     return;
                                 }
+                                eprintln!(
+                                    "slot: boot intro audio start (rate={rate}, wait={wait_ms} ms, frames={total_frames}, peak={peak})"
+                                );
                                 ring.clear_priming();
                                 // Pace pushes manually instead of calling `Ring::push_blocking`:
                                 // `AlsaSink` opens the PCM device lazily on the first non-zero
@@ -505,14 +513,24 @@ impl PaperPlaneIntroPlayer {
                                                 (tail[f * 2 + 1] as f32 * g) as i16;
                                         }
                                         ring.push(&tail);
+                                        eprintln!(
+                                            "slot: boot intro audio faded out at frame {}/{}",
+                                            pos / 2,
+                                            total_frames
+                                        );
                                         return;
                                     }
                                     let end = (pos + CHUNK_SAMPLES).min(pcm.len());
                                     ring.push(&pcm[pos..end]);
                                     pos = end;
                                 }
+                                eprintln!("slot: boot intro audio done ({total_frames} frames)");
                             });
+                    } else {
+                        eprintln!("slot: boot intro audio skipped (effective_vol=0)");
                     }
+                } else {
+                    eprintln!("slot: boot intro audio skipped (no wav pcm)");
                 }
 
                 let expected_pixels = (src_w as usize) * (src_h as usize);
