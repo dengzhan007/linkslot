@@ -276,6 +276,22 @@ mod mbr {
             }
         }
 
+        // Hide BOOT (p1) from Windows (0x0b->0x1b, 0x0c->0x1c) so GAMES (p3)
+        // becomes the first and only Windows-visible FAT32 partition on the
+        // removable SD card. U-Boot and Linux ignore the 0x10 hidden bit.
+        let mut p1_hidden = false;
+        match mbr[PART_OFF + 4] {
+            0x0b => {
+                mbr[PART_OFF + 4] = 0x1b;
+                p1_hidden = true;
+            }
+            0x0c => {
+                mbr[PART_OFF + 4] = 0x1c;
+                p1_hidden = true;
+            }
+            _ => {}
+        }
+
         let new_sig = read_random_sig(old_sig);
         let new_u32 = u32::from_le_bytes(new_sig);
         mbr[SIG_OFF..SIG_OFF + 4].copy_from_slice(&new_sig);
@@ -317,12 +333,12 @@ mod mbr {
 
         let parts_after = format_partitions(&mbr);
         let report = format!(
-            "status=ok\ndisk={}\nold_sig=0x{old_u32:08x}\nnew_sig=0x{new_u32:08x}\np3_unhidden={p3_unhidden}\n{parts_after}",
+            "status=ok\ndisk={}\nold_sig=0x{old_u32:08x}\nnew_sig=0x{new_u32:08x}\np1_hidden={p1_hidden}\np3_unhidden={p3_unhidden}\n{parts_after}",
             disk.display()
         );
         write_log(log_path, &report);
         Ok(format!(
-            "refreshed {} disk sig 0x{old_u32:08x} -> 0x{new_u32:08x} (p3_unhidden={p3_unhidden})",
+            "refreshed {} disk sig 0x{old_u32:08x} -> 0x{new_u32:08x} (p1_hidden={p1_hidden} p3_unhidden={p3_unhidden})",
             disk.display()
         ))
     }
@@ -332,13 +348,13 @@ mod mbr {
         use super::*;
 
         #[test]
-        fn refreshes_sig_and_unhides_fat32_p3() {
+        fn refreshes_sig_hides_p1_and_unhides_fat32_p3() {
             let dir = tempfile::tempdir().unwrap();
             let disk = dir.path().join("disk.img");
             let log = dir.path().join("firstboot-mbr.log");
             let mut mbr = [0u8; MBR_LEN];
             mbr[SIG_OFF..SIG_OFF + 4].copy_from_slice(&0x1234_5678u32.to_le_bytes());
-            mbr[PART_OFF + 4] = 0x0c; // p1 BOOT
+            mbr[PART_OFF + 4] = 0x0b; // p1 BOOT
             mbr[PART_OFF + 16 + 4] = 0x83; // p2 SYSTEM-A
             let p3 = PART_OFF + 32;
             mbr[p3 + 4] = 0x1c; // hidden FAT32 LBA
@@ -354,10 +370,12 @@ mod mbr {
             assert_eq!(updated.len(), MBR_LEN);
             assert_ne!(&updated[SIG_OFF..SIG_OFF + 4], &0x1234_5678u32.to_le_bytes());
             assert_ne!(&updated[SIG_OFF..SIG_OFF + 4], &[0, 0, 0, 0]);
+            assert_eq!(updated[PART_OFF + 4], 0x1b);
             assert_eq!(updated[p3 + 4], 0x0c);
             assert_eq!(&updated[510..512], &[0x55, 0xAA]);
             let log_text = fs::read_to_string(&log).unwrap();
             assert!(log_text.contains("status=ok"));
+            assert!(log_text.contains("p1_hidden=true"));
             assert!(log_text.contains("p3_unhidden=true"));
         }
     }
