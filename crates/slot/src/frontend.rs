@@ -4008,14 +4008,30 @@ impl Frontend {
     }
 
     pub fn render(&mut self, compositor: &mut Compositor, window: (u32, u32)) {
+        static FIRST_RENDER_PROBED: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        let probe = !FIRST_RENDER_PROBED.swap(true, std::sync::atomic::Ordering::Relaxed);
+        if probe {
+            crate::boot_time::mark("render: start");
+        }
         compositor.fit(window);
-        self.compose(compositor);
+        self.compose_inner(compositor, probe);
+        if probe {
+            crate::boot_time::mark("render: end_frame start");
+        }
         compositor.end_frame(window);
+        if probe {
+            crate::boot_time::mark("render: end_frame done");
+        }
         // 截图读的是刚 blit 到默认帧缓冲的那一帧；必须在 present/swap 之前。
         self.session.capture_shot(compositor, window);
     }
 
     pub fn compose(&mut self, compositor: &mut Compositor) {
+        self.compose_inner(compositor, false);
+    }
+
+    fn compose_inner(&mut self, compositor: &mut Compositor, probe: bool) {
         // One language for every panel this call re-rasterises, so a switch
         // mid-frame cannot mix the two.
         let lang = self.session.app().language();
@@ -4098,7 +4114,13 @@ impl Frontend {
         if self.session.app_mut().take_platform_shadows_dirty() {
             self.ensure_platform_shadows(compositor);
         }
+        if probe {
+            crate::boot_time::mark("render: cart_sync");
+        }
         sync_clock(self.session.app_mut(), compositor, &mut self.clocks);
+        if probe {
+            crate::boot_time::mark("render: clock");
+        }
         sync_about(self.session.app_mut(), compositor, &mut self.about);
         sync_quick_clock(self.session.app_mut(), compositor, &mut self.quick_clock);
         sync_core_picker(
@@ -4206,6 +4228,9 @@ impl Frontend {
         self.sync_arcade_loading(compositor);
         self.sync_service(compositor);
         self.sync_transfer(compositor);
+        if probe {
+            crate::boot_time::mark("render: sync_misc");
+        }
         self.draws.clear();
         self.session.app().draw(&mut self.draws);
         if self.session.app().power_menu().is_some() || self.session.app().shutting_down() {
@@ -4609,7 +4634,13 @@ impl Frontend {
         self.draw_mod_choice(compositor);
         self.draw_upgrade(compositor);
         self.draw_ons_install(compositor);
+        if probe {
+            crate::boot_time::mark("render: overlays");
+        }
         compositor.draw_list(&self.draws);
+        if probe {
+            crate::boot_time::mark("render: draw_list");
+        }
     }
 
     fn draw_ons_install(&mut self, compositor: &mut Compositor) {
