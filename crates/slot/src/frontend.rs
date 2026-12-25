@@ -1336,44 +1336,75 @@ impl Frontend {
         crate::boot_time::mark("boot faces prebake start");
         let canvas = slot_ui::canvas();
         let lang = self.session.app().language();
-        let paper = Self::decode_paper();
         let ink = slot_ui::switch_style::ink();
-        let icons = Icon::ALL
-            .iter()
-            .map(|i| icon_face(*i, HUD_ICON_PX, ink))
-            .collect();
-        let alert = icon_face(Icon::Alert, ALERT_PX, ALERT_INK);
-        let hint = set_clock_hint_face(lang);
-        let cart_shadow = cart_shadow();
-        let gb_notched = gb_cart_shadow(GbShell::Notched);
-        let gb_rounded = gb_cart_shadow(GbShell::Rounded);
-        let platform_shadows = self
-            .platform_shadow_pairs()
-            .into_iter()
-            .map(|(platform, model)| (platform, model, cart_shadow_for(platform, model)))
-            .collect();
-        let bolt = icon_face(Icon::Charging, BOLT_PX, ink);
-        let star = slot_ui::favorite_star_face();
-        let wifi = slot_ui::wifi_face(slot_ui::WIFI_PX, ink);
-        let bt = slot_ui::bt_face(slot_ui::BT_PX, ink);
-        let backdrop = slot_ui::shelf_backdrop_face();
-        let vignette = slot_ui::wallpaper_vignette_face();
+        let shadow_pairs = self.platform_shadow_pairs();
         self.session.app_mut().reload_wallpaper_effects();
         let app = self.session.app();
         let seed = app.wall_secs().unsigned_abs();
         let root = app.root().map(Path::to_path_buf);
-        let picked = root
-            .as_deref()
-            .and_then(|root| crate::theme_pack::active(root).and_then(|pack| pack.wallpaper()))
-            .or_else(|| root.as_deref().and_then(|root| wallpaper::pick(root, seed)));
-        // No theme-pack / `Wallpapers/` image: the built-in cabinet scene is
-        // baked here too, otherwise the pre-baked boot path would boot to the
-        // flat ground and never reach `upload_wallpaper`'s fallback.
-        let wallpaper = picked
-            .as_deref()
-            .and_then(wallpaper_face)
-            .or_else(|| Some(slot_ui::cabinet_wallpaper_face().rgba));
-        let power = Some(PrebakedPowerFaces::build(lang));
+        // Parallelize independent CPU face bakes across cores (H700 has 4).
+        let (
+            wallpaper,
+            (backdrop, vignette),
+            (paper, cart_shadow, gb_notched, gb_rounded, platform_shadows),
+            (icons, alert, hint, bolt, star, wifi, bt, power),
+        ) = std::thread::scope(|s| {
+            let h_wall = s.spawn(|| {
+                let picked = root
+                    .as_deref()
+                    .and_then(|root| {
+                        crate::theme_pack::active(root).and_then(|pack| pack.wallpaper())
+                    })
+                    .or_else(|| root.as_deref().and_then(|root| wallpaper::pick(root, seed)));
+                // No theme-pack / `Wallpapers/` image: the built-in cabinet scene is
+                // baked here too, otherwise the pre-baked boot path would boot to the
+                // flat ground and never reach `upload_wallpaper`'s fallback.
+                picked
+                    .as_deref()
+                    .and_then(wallpaper_face)
+                    .or_else(|| Some(slot_ui::cabinet_wallpaper_face().rgba))
+            });
+            let h_bg = s.spawn(|| {
+                (
+                    slot_ui::shelf_backdrop_face(),
+                    slot_ui::wallpaper_vignette_face(),
+                )
+            });
+            let h_shadows = s.spawn(|| {
+                let paper = Self::decode_paper();
+                let cart_shadow = cart_shadow();
+                let gb_notched = gb_cart_shadow(GbShell::Notched);
+                let gb_rounded = gb_cart_shadow(GbShell::Rounded);
+                let platform_shadows = shadow_pairs
+                    .into_iter()
+                    .map(|(platform, model)| (platform, model, cart_shadow_for(platform, model)))
+                    .collect();
+                (
+                    paper,
+                    cart_shadow,
+                    gb_notched,
+                    gb_rounded,
+                    platform_shadows,
+                )
+            });
+            let icons = Icon::ALL
+                .iter()
+                .map(|i| icon_face(*i, HUD_ICON_PX, ink))
+                .collect();
+            let alert = icon_face(Icon::Alert, ALERT_PX, ALERT_INK);
+            let hint = set_clock_hint_face(lang);
+            let bolt = icon_face(Icon::Charging, BOLT_PX, ink);
+            let star = slot_ui::favorite_star_face();
+            let wifi = slot_ui::wifi_face(slot_ui::WIFI_PX, ink);
+            let bt = slot_ui::bt_face(slot_ui::BT_PX, ink);
+            let power = Some(PrebakedPowerFaces::build(lang));
+            (
+                h_wall.join().expect("prebake wallpaper"),
+                h_bg.join().expect("prebake backdrop"),
+                h_shadows.join().expect("prebake shadows"),
+                (icons, alert, hint, bolt, star, wifi, bt, power),
+            )
+        });
         self.prebaked_boot = Some(PrebakedBootFaces {
             canvas,
             lang,
