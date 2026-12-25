@@ -42,6 +42,7 @@ rustls-pemfile = "2"
 webpki-roots = "1"
 mlua = { version = "0.11", default-features = false }
 roxmltree = "0.21"
+allsorts = { version = "0.17", default-features = false, features = ["flate2_rust"] }
 
 [profile.device]
 inherits = "release"
