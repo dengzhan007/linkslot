@@ -455,67 +455,86 @@ fn blit_tex(
     let v_start_fp =
         ((((y0 as f64 + 0.5 - y as f64) / h as f64) * sh as f64 - 0.5) * 65536.0).round() as i64;
     let dv_fp = dv.round() as i64;
-    let mut v_fp = v_start_fp;
-    for yy in y0..y1 {
-        let y_i = (v_fp >> 16) as isize;
-        let wy1 = ((v_fp >> 8) & 0xff) as u32;
-        let wy0 = 256 - wy1;
-        let iy0 = y_i.clamp(0, max_y) as usize;
-        let iy1 = (y_i + 1).clamp(0, max_y) as usize;
-        v_fp += dv_fp;
+    let bilinear_rows = |dst_slice: &mut [u8], y_start: usize, y_end: usize| {
+        let mut v_fp = v_start_fp + ((y_start - y0) as i64) * dv_fp;
+        for yy in y_start..y_end {
+            let y_i = (v_fp >> 16) as isize;
+            let wy1 = ((v_fp >> 8) & 0xff) as u32;
+            let wy0 = 256 - wy1;
+            let iy0 = y_i.clamp(0, max_y) as usize;
+            let iy1 = (y_i + 1).clamp(0, max_y) as usize;
+            v_fp += dv_fp;
 
-        let row0 = &tex.rgba[iy0 * sw * 4..(iy0 + 1) * sw * 4];
-        let row1 = &tex.rgba[iy1 * sw * 4..(iy1 + 1) * sw * 4];
-        let drow = &mut dst[yy * dw * 4..(yy + 1) * dw * 4];
-        let mut u_fp = u_start_fp;
-        for xx in x0..x1 {
-            let x_i = (u_fp >> 16) as isize;
-            let wx1 = ((u_fp >> 8) & 0xff) as u32;
-            let wx0 = 256 - wx1;
-            let ix0 = x_i.clamp(0, max_x) as usize * 4;
-            let ix1 = (x_i + 1).clamp(0, max_x) as usize * 4;
-            u_fp += du_fp;
+            let row0 = &tex.rgba[iy0 * sw * 4..(iy0 + 1) * sw * 4];
+            let row1 = &tex.rgba[iy1 * sw * 4..(iy1 + 1) * sw * 4];
+            let d_off = (yy - y_start) * dw * 4;
+            let drow = &mut dst_slice[d_off..d_off + dw * 4];
+            let mut u_fp = u_start_fp;
+            for xx in x0..x1 {
+                let x_i = (u_fp >> 16) as isize;
+                let wx1 = ((u_fp >> 8) & 0xff) as u32;
+                let wx0 = 256 - wx1;
+                let ix0 = x_i.clamp(0, max_x) as usize * 4;
+                let ix1 = (x_i + 1).clamp(0, max_x) as usize * 4;
+                u_fp += du_fp;
 
-            let a00 = row0[ix0 + 3] as u32;
-            let a10 = row0[ix1 + 3] as u32;
-            let a01 = row1[ix0 + 3] as u32;
-            let a11 = row1[ix1 + 3] as u32;
-            if (a00 | a10 | a01 | a11) == 0 {
-                continue;
+                let a00 = row0[ix0 + 3] as u32;
+                let a10 = row0[ix1 + 3] as u32;
+                let a01 = row1[ix0 + 3] as u32;
+                let a11 = row1[ix1 + 3] as u32;
+                if (a00 | a10 | a01 | a11) == 0 {
+                    continue;
+                }
+                let w00 = wx0 * wy0;
+                let w10 = wx1 * wy0;
+                let w01 = wx0 * wy1;
+                let w11 = wx1 * wy1;
+                let sa = (a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11 + 32_768) >> 16;
+                if sa == 0 {
+                    continue;
+                }
+                let r = (row0[ix0] as u32 * w00
+                    + row0[ix1] as u32 * w10
+                    + row1[ix0] as u32 * w01
+                    + row1[ix1] as u32 * w11
+                    + 32_768)
+                    >> 16;
+                let g = (row0[ix0 + 1] as u32 * w00
+                    + row0[ix1 + 1] as u32 * w10
+                    + row1[ix0 + 1] as u32 * w01
+                    + row1[ix1 + 1] as u32 * w11
+                    + 32_768)
+                    >> 16;
+                let b = (row0[ix0 + 2] as u32 * w00
+                    + row0[ix1 + 2] as u32 * w10
+                    + row1[ix0 + 2] as u32 * w01
+                    + row1[ix1 + 2] as u32 * w11
+                    + 32_768)
+                    >> 16;
+                let a = if alpha_u8 == 255 {
+                    sa
+                } else {
+                    div255(sa * alpha_u8)
+                };
+                blend_pixel(&mut drow[xx * 4..xx * 4 + 4], r, g, b, a);
             }
-            let w00 = wx0 * wy0;
-            let w10 = wx1 * wy0;
-            let w01 = wx0 * wy1;
-            let w11 = wx1 * wy1;
-            let sa = (a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11 + 32_768) >> 16;
-            if sa == 0 {
-                continue;
-            }
-            let r = (row0[ix0] as u32 * w00
-                + row0[ix1] as u32 * w10
-                + row1[ix0] as u32 * w01
-                + row1[ix1] as u32 * w11
-                + 32_768)
-                >> 16;
-            let g = (row0[ix0 + 1] as u32 * w00
-                + row0[ix1 + 1] as u32 * w10
-                + row1[ix0 + 1] as u32 * w01
-                + row1[ix1 + 1] as u32 * w11
-                + 32_768)
-                >> 16;
-            let b = (row0[ix0 + 2] as u32 * w00
-                + row0[ix1 + 2] as u32 * w10
-                + row1[ix0 + 2] as u32 * w01
-                + row1[ix1 + 2] as u32 * w11
-                + 32_768)
-                >> 16;
-            let a = if alpha_u8 == 255 {
-                sa
-            } else {
-                div255(sa * alpha_u8)
-            };
-            blend_pixel(&mut drow[xx * 4..xx * 4 + 4], r, g, b, a);
         }
+    };
+    let rows = y1 - y0;
+    let span = x1 - x0;
+    let dst_band = &mut dst[y0 * dw * 4..y1 * dw * 4];
+    if span * rows >= 16_384 && rows >= 16 {
+        let chunk_rows = rows.div_ceil(4);
+        let chunk_bytes = chunk_rows * dw * 4;
+        std::thread::scope(|s| {
+            for (i, band) in dst_band.chunks_mut(chunk_bytes).enumerate() {
+                let ys = y0 + i * chunk_rows;
+                let ye = (ys + chunk_rows).min(y1);
+                s.spawn(move || bilinear_rows(band, ys, ye));
+            }
+        });
+    } else {
+        bilinear_rows(dst_band, y0, y1);
     }
 }
 
