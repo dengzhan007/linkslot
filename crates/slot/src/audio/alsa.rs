@@ -1,4 +1,5 @@
 use std::ffi::{c_char, c_int, c_uint, c_void, CStr, CString};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread::JoinHandle;
@@ -20,6 +21,9 @@ const LATENCY_US: c_uint = 40_000;
 
 const PERIOD_FRAMES: usize = 512;
 
+const EAGAIN: c_int = 11;
+const WRITE_STALL_TIMEOUT: Duration = Duration::from_millis(450);
+
 // Keep the codec/amp open across a browsing session: closing three seconds
 // after the last UI sound and reopening on the next one cycled the amplifier
 // constantly (and clicked).  Game audio never stays silent this long.
@@ -36,13 +40,17 @@ const HDMI_DEVICES: [&str; 2] = ["plughw:CARD=ahubhdmi,DEV=0", "plughw:ahubhdmi"
 /// then tries the HDMI card before falling back to the normal device chain.
 pub const HDMI_ENV: &str = "SLOT_AUDIO_HDMI";
 
-/// Card ids whose id or description mentions HDMI in `/proc/asound/cards`.
-///
-/// The file's card lines look like ` 1 [sun50ihdmi     ]: simple-card - ...`:
-/// the number precedes the bracketed id, and the description follows the
-/// colon after the closing bracket.
-pub fn hdmi_cards_from_proc(text: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
+static LOGGED_CARDS: AtomicBool = AtomicBool::new(false);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AlsaCard {
+    index: u32,
+    id: String,
+    is_hdmi: bool,
+}
+
+fn cards_from_proc(text: &str) -> Vec<AlsaCard> {
+    let mut out = Vec::new();
     for line in text.lines() {
         let Some(open) = line.find('[') else {
             continue;
@@ -54,6 +62,9 @@ pub fn hdmi_cards_from_proc(text: &str) -> Vec<String> {
         if before.is_empty() || !before.chars().all(|c| c.is_ascii_digit()) {
             continue;
         }
+        let Ok(index) = before.parse::<u32>() else {
+            continue;
+        };
         let id = line[open + 1..open + close].trim().to_string();
         if id.is_empty() {
             continue;
@@ -63,32 +74,104 @@ pub fn hdmi_cards_from_proc(text: &str) -> Vec<String> {
             .trim_start_matches(':')
             .trim();
         let hay = format!("{id} {rest}").to_ascii_lowercase();
-        if hay.contains("hdmi") && !out.contains(&id) {
-            out.push(id);
+        let is_hdmi = hay.contains("hdmi");
+        out.push(AlsaCard { index, id, is_hdmi });
+    }
+    out
+}
+
+fn format_cards(cards: &[AlsaCard]) -> String {
+    if cards.is_empty() {
+        return "none".to_string();
+    }
+    cards
+        .iter()
+        .map(|c| {
+            if c.is_hdmi {
+                format!("{}[{}:hdmi]", c.index, c.id)
+            } else {
+                format!("{}[{}]", c.index, c.id)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Card ids whose id or description mentions HDMI in `/proc/asound/cards`.
+///
+/// The file's card lines look like ` 1 [sun50ihdmi     ]: simple-card - ...`:
+/// the number precedes the bracketed id, and the description follows the
+/// colon after the closing bracket.
+pub fn hdmi_cards_from_proc(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for card in cards_from_proc(text) {
+        if card.is_hdmi && !out.contains(&card.id) {
+            out.push(card.id);
         }
     }
     out
 }
 
-fn hdmi_devices() -> Vec<String> {
-    let text = std::fs::read_to_string("/proc/asound/cards").unwrap_or_default();
-    let mut names = Vec::new();
-    for id in hdmi_cards_from_proc(&text) {
-        names.push(format!("plughw:CARD={id},DEV=0"));
-        names.push(format!("plughw:{id}"));
+fn push_unique(out: &mut Vec<String>, name: String) {
+    if !out.contains(&name) {
+        out.push(name);
     }
-    for fixed in HDMI_DEVICES {
-        names.push(fixed.to_string());
-    }
-    names
 }
 
-fn fallback_devices(hdmi: bool) -> Vec<String> {
+fn has_user_asoundrc() -> bool {
+    let Some(home) = std::env::var_os("HOME") else {
+        return false;
+    };
+    let path = PathBuf::from(home).join(".asoundrc");
+    matches!(std::fs::metadata(path), Ok(m) if m.len() > 0)
+}
+
+fn candidate_devices_for(hdmi: bool, cards: &[AlsaCard], has_asoundrc: bool) -> Vec<String> {
     let mut names = Vec::new();
+    let non_hdmi: Vec<&AlsaCard> = cards.iter().filter(|c| !c.is_hdmi).collect();
+    let card0_is_hdmi = cards.iter().any(|c| c.index == 0 && c.is_hdmi);
+
     if hdmi {
-        names.extend(hdmi_devices());
+        for card in cards.iter().filter(|c| c.is_hdmi) {
+            push_unique(&mut names, format!("plughw:CARD={},DEV=0", card.id));
+            push_unique(&mut names, format!("plughw:{}", card.id));
+        }
+        for fixed in HDMI_DEVICES {
+            push_unique(&mut names, fixed.to_string());
+        }
+        for dev in DEVICES {
+            push_unique(&mut names, dev.to_string());
+        }
+        for card in &non_hdmi {
+            push_unique(&mut names, format!("plughw:CARD={},DEV=0", card.id));
+            push_unique(&mut names, format!("plughw:{},0", card.index));
+        }
+        return names;
     }
-    names.extend(DEVICES.iter().map(|s| s.to_string()));
+
+    // On mainline H700 kernels (PaperPlane), HDMI audio can probe as card 0
+    // while the internal speaker codec is card 1. Opening `plug:default` then
+    // succeeds against card 0 and stalls forever in `snd_pcm_writei` when no
+    // HDMI sink is attached. Prefer non-HDMI hardware cards first unless the
+    // user has a custom ~/.asoundrc (e.g. Bluetooth audio).
+    if card0_is_hdmi && !has_asoundrc && !non_hdmi.is_empty() {
+        for card in &non_hdmi {
+            push_unique(&mut names, format!("plughw:CARD={},DEV=0", card.id));
+            push_unique(&mut names, format!("plughw:{},0", card.index));
+        }
+        for dev in DEVICES {
+            push_unique(&mut names, dev.to_string());
+        }
+        return names;
+    }
+
+    for dev in DEVICES {
+        push_unique(&mut names, dev.to_string());
+    }
+    for card in &non_hdmi {
+        push_unique(&mut names, format!("plughw:CARD={},DEV=0", card.id));
+        push_unique(&mut names, format!("plughw:{},0", card.index));
+    }
     names
 }
 
@@ -97,6 +180,8 @@ type PcmSetParams =
     unsafe extern "C" fn(*mut c_void, c_int, c_int, c_uint, c_uint, c_int, c_uint) -> c_int;
 type PcmWritei = unsafe extern "C" fn(*mut c_void, *const c_void, u64) -> i64;
 type PcmRecover = unsafe extern "C" fn(*mut c_void, c_int, c_int) -> c_int;
+type PcmWait = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
+type PcmNonblock = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
 type PcmDrop = unsafe extern "C" fn(*mut c_void) -> c_int;
 type PcmClose = unsafe extern "C" fn(*mut c_void) -> c_int;
 type StrError = unsafe extern "C" fn(c_int) -> *const c_char;
@@ -107,6 +192,8 @@ struct Alsa {
     set_params: PcmSetParams,
     writei: PcmWritei,
     recover: PcmRecover,
+    wait: Option<PcmWait>,
+    nonblock: Option<PcmNonblock>,
     drop: PcmDrop,
     close: PcmClose,
     strerror: StrError,
@@ -127,6 +214,9 @@ impl Alsa {
                     .map_err(|e| AudioError::Device(format!("{}: {e}", $name)))?
             };
         }
+        let wait: Option<PcmWait> = unsafe { lib.get(b"snd_pcm_wait\0").ok().map(|s| *s) };
+        let nonblock: Option<PcmNonblock> =
+            unsafe { lib.get(b"snd_pcm_nonblock\0").ok().map(|s| *s) };
         let config_free: Option<ConfigFree> = unsafe {
             lib.get(b"snd_config_update_free_global\0")
                 .ok()
@@ -138,6 +228,8 @@ impl Alsa {
                 set_params: get!("snd_pcm_set_params"),
                 writei: get!("snd_pcm_writei"),
                 recover: get!("snd_pcm_recover"),
+                wait,
+                nonblock,
                 drop: get!("snd_pcm_drop"),
                 close: get!("snd_pcm_close"),
                 strerror: get!("snd_strerror"),
@@ -157,7 +249,7 @@ impl Alsa {
         }
     }
 
-    fn open_pcm(&self, rate: u32) -> Result<*mut c_void, AudioError> {
+    fn open_pcm(&self, rate: u32, skip: &[String]) -> Result<(*mut c_void, String), AudioError> {
         crate::boot_intro::wait_anim_done(Duration::from_secs(7));
         // The Bluetooth route rewrites $HOME/.asoundrc between opens; drop the
         // cached tree so this open sees it. Safe here: every close() has
@@ -167,7 +259,19 @@ impl Alsa {
         }
         let mut last = AudioError::NoDevice;
         let hdmi = std::env::var_os(HDMI_ENV).is_some();
-        for name in fallback_devices(hdmi) {
+        let proc_text = std::fs::read_to_string("/proc/asound/cards").unwrap_or_default();
+        let cards = cards_from_proc(&proc_text);
+        let has_asoundrc = has_user_asoundrc();
+        if !LOGGED_CARDS.swap(true, Ordering::Relaxed) {
+            eprintln!(
+                "slot: audio cards: {} (asoundrc={has_asoundrc})",
+                format_cards(&cards)
+            );
+        }
+        for name in candidate_devices_for(hdmi, &cards, has_asoundrc) {
+            if skip.contains(&name) {
+                continue;
+            }
             let Ok(cname) = CString::new(name.as_str()) else {
                 continue;
             };
@@ -193,8 +297,11 @@ impl Alsa {
                 last = AudioError::Config(format!("{name}: {}", self.message(err)));
                 continue;
             }
+            if let Some(nonblock) = self.nonblock {
+                let _ = unsafe { nonblock(pcm, 1) };
+            }
             eprintln!("slot: audio {name} at {rate} Hz");
-            return Ok(pcm);
+            return Ok((pcm, name));
         }
         Err(last)
     }
@@ -278,9 +385,18 @@ impl AudioSink for AlsaSink {
     }
 }
 
+enum WriteOutcome {
+    Ok,
+    Stalled,
+    Error,
+    Stopped,
+}
+
 struct Playback {
     alsa: Alsa,
     pcm: Option<*mut c_void>,
+    pcm_name: Option<String>,
+    stalled: Vec<String>,
     rate: u32,
     failing: bool,
 }
@@ -291,6 +407,8 @@ fn play(ring: &Arc<Ring>, sample_rate: u32) -> Result<Playback, AudioError> {
     Ok(Playback {
         alsa,
         pcm: None,
+        pcm_name: None,
+        stalled: Vec::new(),
         rate: sample_rate,
         failing: false,
     })
@@ -310,13 +428,17 @@ impl Playback {
                     self.release();
                     eprintln!("slot: audio released after silence");
                 }
-                (None, true) => match self.alsa.open_pcm(self.rate) {
-                    Ok(pcm) => {
+                (None, true) => match self.alsa.open_pcm(self.rate, &self.stalled) {
+                    Ok((pcm, name)) => {
                         eprintln!("slot: audio reopened at {:.1} ms", crate::boot_time::ms());
                         self.pcm = Some(pcm);
+                        self.pcm_name = Some(name);
                         self.failing = false;
                     }
                     Err(e) => {
+                        if !self.stalled.is_empty() {
+                            self.stalled.clear();
+                        }
                         if !self.failing {
                             eprintln!("slot: audio: {e}, retrying");
                             self.failing = true;
@@ -329,13 +451,28 @@ impl Playback {
             match self.pcm {
                 Some(pcm) => {
                     pace.reset();
-                    if !self.write(pcm, &buf) {
-                        // A Bluetooth transport can disappear between writes.
-                        // Drop the PCM and let the top of the loop open the
-                        // fallback chain again (bluealsa, then speaker) instead
-                        // of killing the audio thread for the whole session.
-                        self.release();
-                        std::thread::sleep(Duration::from_millis(200));
+                    match self.write(pcm, &buf, stop) {
+                        WriteOutcome::Ok => {}
+                        WriteOutcome::Stopped => break,
+                        WriteOutcome::Stalled => {
+                            if let Some(name) = self.pcm_name.take() {
+                                eprintln!(
+                                    "slot: audio: write stalled on {name}, switching device"
+                                );
+                                if !self.stalled.contains(&name) {
+                                    self.stalled.push(name);
+                                }
+                            }
+                            self.release();
+                        }
+                        WriteOutcome::Error => {
+                            // A Bluetooth transport can disappear between writes.
+                            // Drop the PCM and let the top of the loop open the
+                            // fallback chain again (bluealsa, then speaker) instead
+                            // of killing the audio thread for the whole session.
+                            self.release();
+                            std::thread::sleep(Duration::from_millis(200));
+                        }
                     }
                 }
                 None => std::thread::sleep(pace.wait(Instant::now())),
@@ -343,9 +480,13 @@ impl Playback {
         }
     }
 
-    fn write(&self, pcm: *mut c_void, buf: &[i16]) -> bool {
+    fn write(&self, pcm: *mut c_void, buf: &[i16], stop: &AtomicBool) -> WriteOutcome {
         let mut written = 0;
+        let mut last_progress = Instant::now();
         while written < PERIOD_FRAMES {
+            if stop.load(Ordering::Relaxed) {
+                return WriteOutcome::Stopped;
+            }
             let at = written * CHANNELS as usize;
             let frames = unsafe {
                 (self.alsa.writei)(
@@ -354,20 +495,40 @@ impl Playback {
                     (PERIOD_FRAMES - written) as u64,
                 )
             };
-            if frames < 0 {
-                let err = unsafe { (self.alsa.recover)(pcm, frames as c_int, 1) };
-                if err < 0 {
-                    eprintln!("slot: audio: {}", self.alsa.message(err));
-                    return false;
+            if frames > 0 {
+                written += frames as usize;
+                last_progress = Instant::now();
+                continue;
+            }
+            if frames == 0 || frames == -(EAGAIN as i64) {
+                if last_progress.elapsed() >= WRITE_STALL_TIMEOUT {
+                    return WriteOutcome::Stalled;
+                }
+                if let Some(wait_fn) = self.alsa.wait {
+                    let rc = unsafe { wait_fn(pcm, 100) };
+                    if rc < 0 {
+                        let err = unsafe { (self.alsa.recover)(pcm, rc, 1) };
+                        if err < 0 {
+                            eprintln!("slot: audio: {}", self.alsa.message(err));
+                            return WriteOutcome::Error;
+                        }
+                    }
+                } else {
+                    std::thread::sleep(Duration::from_millis(10));
                 }
                 continue;
             }
-            written += frames as usize;
+            let err = unsafe { (self.alsa.recover)(pcm, frames as c_int, 1) };
+            if err < 0 {
+                eprintln!("slot: audio: {}", self.alsa.message(err));
+                return WriteOutcome::Error;
+            }
         }
-        true
+        WriteOutcome::Ok
     }
 
     fn release(&mut self) {
+        self.pcm_name = None;
         if let Some(pcm) = self.pcm.take() {
             unsafe {
                 (self.alsa.drop)(pcm);
@@ -390,24 +551,31 @@ mod tests {
     #[test]
     fn host_mode_prefers_hdmi_before_the_default_devices() {
         let strings = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let normal = fallback_devices(false);
+        let normal = candidate_devices_for(false, &[], false);
         assert_eq!(normal, strings(&DEVICES));
 
-        let host = fallback_devices(true);
+        let host = candidate_devices_for(true, &[], false);
         let defaults = strings(&DEVICES);
         let static_hdmi = strings(&HDMI_DEVICES);
         let split = host.len() - defaults.len();
         assert_eq!(&host[split..], &defaults[..]);
         let hdmi_prefix = &host[..split];
-        assert!(
-            hdmi_prefix.len() >= static_hdmi.len(),
-            "HDMI prefix {hdmi_prefix:?} misses the static fallbacks"
-        );
-        assert_eq!(
-            &hdmi_prefix[hdmi_prefix.len() - static_hdmi.len()..],
-            &static_hdmi[..],
-            "the static BaseOS HDMI names must precede the defaults"
-        );
+        assert_eq!(hdmi_prefix, &static_hdmi[..]);
+    }
+
+    #[test]
+    fn non_hdmi_card_is_preferred_when_card0_is_hdmi() {
+        let mainline = " 0 [sun50ihdmi      ]: simple-card - HDMI\n 1 [sun50iaudio     ]: simple-card - sun50i-audio\n";
+        let cards = cards_from_proc(mainline);
+        let candidates = candidate_devices_for(false, &cards, false);
+        assert_eq!(candidates[0], "plughw:CARD=sun50iaudio,DEV=0");
+        assert_eq!(candidates[1], "plughw:1,0");
+        assert!(candidates.contains(&"plug:default".to_string()));
+
+        // A user .asoundrc (e.g. Bluetooth) keeps `plug:default` first.
+        let with_asoundrc = candidate_devices_for(false, &cards, true);
+        assert_eq!(with_asoundrc[0], "plug:default");
+        assert!(with_asoundrc.contains(&"plughw:CARD=sun50iaudio,DEV=0".to_string()));
     }
 
     #[test]
