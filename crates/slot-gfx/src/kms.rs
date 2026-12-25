@@ -971,6 +971,7 @@ impl KmsPrepared {
                 output: std::ptr::read(&this.output),
                 current_fb: None,
                 current_bo: std::ptr::null_mut(),
+                pending_flip: None,
                 presented: false,
                 flip_timeout_logged: false,
             })
@@ -991,6 +992,7 @@ pub struct KmsSurface {
     output: Output,
     current_fb: Option<u32>,
     current_bo: *mut c_void,
+    pending_flip: Option<(u32, *mut c_void)>,
     presented: bool,
     flip_timeout_logged: bool,
 }
@@ -1051,9 +1053,32 @@ impl KmsSurface {
         }
     }
 
-    /// Present one GBM front buffer through DRM.  Returns after the page flip
-    /// completed (or, on the very first frame, after `drmModeSetCrtc`).
+    /// Wait for any in-flight page flip queued by the previous frame to land
+    /// on vblank, then retire the superseded framebuffer and GBM buffer.
+    unsafe fn finish_pending_flip(&mut self) {
+        let Some((fb, bo)) = self.pending_flip.take() else {
+            return;
+        };
+        self.wait_flip(fb as u64);
+        let fd = self.drm_fd.as_raw_fd();
+        if let Some(old) = self.current_fb.replace(fb) {
+            (self.kms.drm.rm_fb)(fd, old);
+        }
+        if !self.current_bo.is_null() {
+            (self.kms.release_buffer)(self.gbm_surface, self.current_bo);
+        }
+        self.current_bo = bo;
+    }
+
+    /// Present one GBM front buffer through DRM.
+    ///
+    /// Pipelined one frame deep: any page flip queued by the previous swap is
+    /// retired here (after `eglSwapBuffers` has already kicked the new frame
+    /// to Panfrost), and the new flip is submitted without waiting for vblank.
+    /// That lets CPU emulation and GL submission for frame N+1 overlap with
+    /// Panfrost rendering frame N instead of serializing CPU + GPU + vblank.
     unsafe fn present_current(&mut self) -> Result<(), GfxError> {
+        self.finish_pending_flip();
         let fd = self.drm_fd.as_raw_fd();
         let bo = (self.kms.lock_front_buffer)(self.gbm_surface);
         if bo.is_null() {
@@ -1125,7 +1150,8 @@ impl KmsSurface {
                     return Err(GfxError::Context(format!("drmModePageFlip/SetCrtc: {err}")));
                 }
             } else {
-                self.wait_flip(fb as u64);
+                self.pending_flip = Some((fb, bo));
+                return Ok(());
             }
         }
 
@@ -1244,6 +1270,7 @@ impl Surface for KmsSurface {
 impl Drop for KmsSurface {
     fn drop(&mut self) {
         unsafe {
+            self.finish_pending_flip();
             (self.egl.make_current)(
                 self.display,
                 std::ptr::null_mut(),
