@@ -160,14 +160,14 @@ fi
 [ -f "$SLOT_ROOT/System/linkSlot/shell/launch.sh" ] ||
 	cannot_start "linkSlot payload missing on GAMES (BOOT:/linkslot copy failed?)"
 
-# GBA BIOS boot animation (design §4.9): PaperPlane has no baseos-boot-anim;
-# the card-side helper draws the baked SBAN frames on fb0 (DRM fbdev
-# emulation) and plays the WAV, then exits.  It returns at once when the
-# animation is disabled, missing or unreadable, so it never blocks the boot.
-BOOTANIM="$SLOT_ROOT/System/linkSlot/bin/slot-bootanim"
-if [ -x "$BOOTANIM" ] && [ -r "$SLOT_ROOT/linkSlot/Config/boot_intro.conf" ]; then
-	log "running slot-bootanim"
-	"$BOOTANIM" --root "$SLOT_ROOT" </dev/null >/dev/null 2>&1 || log "slot-bootanim exited $?"
+# GBA BIOS boot animation is rendered directly inside `slot` (PaperPlaneIntroPlayer)
+# with full shader, color-correction, mask, aspect-fit fill, and ALSA support.
+# Suppress the static quickboot splash when GBA BIOS mode is enabled and baked
+# so the static logo never flashes ahead of the BIOS animation.
+if [ -f "$SLOT_ROOT/linkSlot/Metadata/gba_boot.anim" ] &&
+	grep -Eq '^[[:space:]]*mode[[:space:]]*=[[:space:]]*gba_bios([[:space:]]|$)' \
+		"$SLOT_ROOT/linkSlot/Config/boot_intro.conf" 2>/dev/null; then
+	[ -d "$QB_RUN" ] && : > "$QB_RUN/bootanim.played" 2>/dev/null || true
 fi
 
 # M1 display-only fast splash: prefer the tiny binary on the read-only rootfs;
