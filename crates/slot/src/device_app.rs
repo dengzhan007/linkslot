@@ -632,7 +632,11 @@ pub fn run() {
         {
             slot_store::CpuPerformanceMode::Max
         } else if let Some(mode) = game_mode {
-            mode
+            if paperplane && mode == slot_store::CpuPerformanceMode::Eco {
+                slot_store::CpuPerformanceMode::Balanced
+            } else {
+                mode
+            }
         } else if frontend.app().in_arcade_ui() {
             slot_store::CpuPerformanceMode::Balanced
         } else {
