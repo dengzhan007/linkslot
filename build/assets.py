@@ -5,9 +5,11 @@
     python3 build/assets.py verify --dir artifacts/linkslot \
         --binary artifacts/linkslot/System/linkSlot/bin/linkslot
 
-Only the audited non-first-frame resources are listed here.  The UI font
+Only the audited non-first-frame resources are listed here.  The narrow UI
 subset, first-shelf cartridge faces and the generated mod documentation stay
-in the executable on purpose.
+in the executable on purpose.  The wide host-only font (SlotHost-UI.ttf) is a
+standalone card file, not part of optional-ui.pak; host mode loads it on
+demand and handheld boot never reads it.
 """
 
 from __future__ import annotations
@@ -111,10 +113,19 @@ WEB_FILES = [
     "play_data/cores/fceumm-legacy-wasm.data",
 ]
 
+# Wide host/TV UI font: only --host needs it; kept out of the handheld ELF and
+# out of optional-ui.pak.  Pin the expected bytes/hash as a release guard.
+HOST_FONT_REL = "fonts/SlotHost-UI.ttf"
+HOST_FONT_SOURCE = "crates/slot-host/assets/SlotSimplifiedChinese-ui.ttf"
+HOST_FONT_SIZE = 2_126_260
+HOST_FONT_SHA256 = "17364dd335f23c61b79a92fbf0eb679cae47d1bcacded8f56654f3969d5cef51"
+HOST_CATEGORY = "host-font"
+
 # destination relative to System/linkSlot/assets -> (source relative to repo, category)
 CATALOG: dict[str, tuple[str, str]] = {
     **{f"ui/{rel}": (f"crates/slot-ui/assets/{rel}", UI) for rel in UI_FILES},
     **{f"web/{rel}": (f"crates/slot/src/web/{rel}", WEB) for rel in WEB_FILES},
+    HOST_FONT_REL: (HOST_FONT_SOURCE, HOST_CATEGORY),
 }
 
 ASSETS_REL = Path("System/linkSlot/assets")
@@ -332,6 +343,40 @@ def verify(out: Path, binary: Path | None) -> int:
             failures += 1
         else:
             print(f"ok   {binary.name}: none of the {len(CATALOG)} external assets remain embedded")
+    host_font = assets_root / HOST_FONT_REL
+    if not host_font.is_file():
+        print(f"FAIL missing host UI font: {HOST_FONT_REL}", file=sys.stderr)
+        failures += 1
+    else:
+        blob = host_font.read_bytes()
+        if len(blob) != HOST_FONT_SIZE or hashlib.sha256(blob).hexdigest() != HOST_FONT_SHA256:
+            print(
+                f"FAIL host UI font size/hash mismatch: {HOST_FONT_REL} ({len(blob)} B)",
+                file=sys.stderr,
+            )
+            failures += 1
+        else:
+            print(
+                f"ok   host UI font verified: {HOST_FONT_REL} ({HOST_FONT_SIZE:,} B, {HOST_FONT_SHA256[:12]}…)"
+            )
+    version_file = out / "linkSlot/version.json"
+    if version_file.is_file():
+        try:
+            version = json.loads(version_file.read_text(encoding="utf-8"))
+            host_rel = "System/linkSlot/assets/" + HOST_FONT_REL
+            listed = version.get("files", {}).get(host_rel)
+            want = f"sha256:{HOST_FONT_SHA256}"
+            if listed != want:
+                print(
+                    f"FAIL version.json missing/wrong host font entry: {host_rel} -> {listed}",
+                    file=sys.stderr,
+                )
+                failures += 1
+            else:
+                print(f"ok   version.json lists {host_rel}")
+        except (OSError, ValueError) as error:
+            print(f"FAIL invalid version.json: {error}", file=sys.stderr)
+            failures += 1
     if failures:
         return 1
     total = sum(entry["size"] for entry in entries)

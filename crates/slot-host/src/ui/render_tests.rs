@@ -17,6 +17,16 @@ impl TempRoot {
         ));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).unwrap();
+        #[cfg(not(feature = "embedded-font"))]
+        {
+            let font = path.join("System/linkSlot/assets/fonts/SlotHost-UI.ttf");
+            fs::create_dir_all(font.parent().unwrap()).unwrap();
+            fs::write(
+                &font,
+                include_bytes!("../../assets/SlotSimplifiedChinese-ui.ttf"),
+            )
+            .unwrap();
+        }
         TempRoot(path)
     }
 }

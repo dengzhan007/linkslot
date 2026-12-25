@@ -7,6 +7,10 @@ license.workspace = true
 description = "Host-mode (TV / docked) hardware switching and native multi-platform home UI for linkSlot"
 publish = false
 
+[features]
+default = ["embedded-font"]
+embedded-font = []
+
 [dependencies]
 fontdue.workspace = true
 libc.workspace = true

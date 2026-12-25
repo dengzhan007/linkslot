@@ -7,7 +7,7 @@ license.workspace = true
 
 [features]
 default = ["host"]
-host = ["dep:winit", "dep:cpal", "dep:gilrs", "slot-gfx/host"]
+host = ["dep:winit", "dep:cpal", "dep:gilrs", "slot-gfx/host", "slot-host/embedded-font"]
 external-assets = ["slot-ui/external-assets"]
 device = ["slot-gfx/device", "linkplay/device", "external-assets"]
 
@@ -25,7 +25,7 @@ slot-state-lock = { path = "../slot-state-lock" }
 slot-ui = { path = "../slot-ui" }
 slot-mods = { path = "../slot-mods" }
 slot-model = { path = "../slot-model" }
-slot-host = { path = "../slot-host" }
+slot-host = { path = "../slot-host", default-features = false }
 winit = { workspace = true, optional = true }
 cpal = { workspace = true, optional = true }
 gilrs = { workspace = true, optional = true }

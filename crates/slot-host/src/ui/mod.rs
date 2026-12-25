@@ -327,6 +327,24 @@ impl HostSession {
         root: impl Into<PathBuf>,
         resolution: HostResolution,
     ) -> Result<Self, String> {
+        #[cfg(feature = "embedded-font")]
+        let text = TextRenderer::new().map_err(|err| err.to_string())?;
+        #[cfg(not(feature = "embedded-font"))]
+        {
+            let root = root.into();
+            return Self::load_with_card_font(root, resolution);
+        }
+        #[cfg(feature = "embedded-font")]
+        Self::load_with_resolution_and_text(root, resolution, text)
+    }
+
+    /// Core constructor with an explicitly supplied text renderer.  The caller
+    /// owns font loading/probing; this never touches a global font cache.
+    pub fn load_with_resolution_and_text(
+        root: impl Into<PathBuf>,
+        resolution: HostResolution,
+        text: TextRenderer,
+    ) -> Result<Self, String> {
         let mut library = HostLibrary::load(root);
         if library.is_empty() {
             if let Some(first) = HostPlatform::ALL
@@ -340,7 +358,6 @@ impl HostSession {
         let selected = library.initial_selection();
         let mut platform_memory = [0usize; HostPlatform::COUNT];
         platform_memory[library.platform().index()] = selected;
-        let text = TextRenderer::new().map_err(|err| err.to_string())?;
         let background = match resolution {
             HostResolution::P720 => render::build_background(),
             HostResolution::P1080 => render::build_background_scaled(resolution.scale()),
@@ -371,6 +388,20 @@ impl HostSession {
             last_power: None,
             last_output_height: None,
         })
+    }
+
+    /// Device host-mode entry: read the wide host font from
+    /// `<root>/System/linkSlot/assets/fonts/SlotHost-UI.ttf` and normalise the
+    /// root to an owned path before constructing the session.
+    pub fn load_with_card_font(
+        root: impl Into<PathBuf>,
+        resolution: HostResolution,
+    ) -> Result<Self, String> {
+        let root = root.into();
+        let font_path = root.join(text::HOST_UI_FONT_REL);
+        let text = TextRenderer::from_file(&font_path)
+            .map_err(|err| format!("{}: {err}", font_path.display()))?;
+        Self::load_with_resolution_and_text(root, resolution, text)
     }
 
     pub fn resolution(&self) -> HostResolution {
@@ -1408,6 +1439,19 @@ mod tests {
             ));
             let _ = fs::remove_dir_all(&path);
             fs::create_dir_all(&path).unwrap();
+            #[cfg(not(feature = "embedded-font"))]
+            {
+                // Device-style builds read the wide host face from the card.
+                // Seed the test root with the same asset so every existing
+                // session test exercises the external-font path.
+                let font = path.join(text::HOST_UI_FONT_REL);
+                fs::create_dir_all(font.parent().unwrap()).unwrap();
+                fs::write(
+                    &font,
+                    include_bytes!("../../assets/SlotSimplifiedChinese-ui.ttf"),
+                )
+                .unwrap();
+            }
             TempRoot(path)
         }
     }
@@ -1462,6 +1506,17 @@ mod tests {
 
     fn install_core(root: &Path, id: &str) {
         library::install_core_artifact(root, id);
+    }
+
+    #[test]
+    fn missing_card_font_is_reported_with_its_path() {
+        let tmp = TempRoot::new("missing-font");
+        let font = tmp.0.join(text::HOST_UI_FONT_REL);
+        let _ = fs::remove_file(&font);
+        let err = HostSession::load_with_card_font(&tmp.0, HostResolution::P720)
+            .err()
+            .expect("missing card font must fail, never fall back silently");
+        assert!(err.contains("SlotHost-UI.ttf"), "error lost path: {err}");
     }
 
     #[test]

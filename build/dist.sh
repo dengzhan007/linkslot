@@ -292,10 +292,14 @@ run cp "$BUILD/linkslot/linksave-ext" "$OUT/System/linkSlot/bin/linksave_ext"
 # left in an old output directory.
 run rm -f "$OUT/System/linkSlot/bin/linkdock"
 run cp -R "$ROOT/card/System/." "$OUT/System/"
-# 完整字体只在首帧之后由前端从卡上按需解析，开机只解析内嵌的 2.1 MB 子集。
+# 完整字体只在首帧之后由前端从卡上按需解析，开机只解析内嵌的 0.37 MB 子集。
 run mkdir -p "$OUT/System/linkSlot/assets/fonts"
 run cp "$ROOT/crates/slot-ui/assets/SlotSimplifiedChinese.ttf" \
 	"$OUT/System/linkSlot/assets/fonts/SlotSimplifiedChinese.ttf"
+# TV host 专属宽字体：独立文件、不预读、不随手持启动解析；assets.py 安装/校验
+# 清单与 SHA-256，并反内嵌扫描主 ELF。回退可在 slot 依赖临时启用 embedded-font。
+run cp "$ROOT/crates/slot-host/assets/SlotSimplifiedChinese-ui.ttf" \
+	"$OUT/System/linkSlot/assets/fonts/SlotHost-UI.ttf"
 # Large picker stages and the Web manager/Play bundles are loaded on demand
 # from the card, not embedded in the device linkslot ELF.
 run python3 "$ROOT/build/assets.py" install --root "$ROOT" --out "$OUT"
