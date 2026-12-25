@@ -28,6 +28,7 @@ mod power;
 mod program_cache;
 mod quad;
 mod shaders;
+mod soft;
 mod surface;
 mod system;
 
