@@ -1,4 +1,4 @@
-use std::ffi::{c_char, c_int, c_uint, c_void, CStr, CString};
+use std::ffi::{c_char, c_int, c_long, c_uint, c_void, CStr, CString};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -40,7 +40,24 @@ const HDMI_DEVICES: [&str; 2] = ["plughw:CARD=ahubhdmi,DEV=0", "plughw:ahubhdmi"
 /// then tries the HDMI card before falling back to the normal device chain.
 pub const HDMI_ENV: &str = "SLOT_AUDIO_HDMI";
 
+const SND_CTL_ELEM_IFACE_MIXER: c_int = 2;
+const SND_CTL_ELEM_TYPE_BOOLEAN: c_int = 1;
+const SND_CTL_ELEM_TYPE_INTEGER: c_int = 2;
+
+/// H700 mainline (`sun4i-codec` / `sun50i-h616-codec`) mixer controls that
+/// PaperPlaneOS leaves unconfigured until the frontend runs. Written in the
+/// same order as `paperplane-menu`'s `pp_h700_audio_setup()` so ASoC DAPM
+/// powers the DAC/Line-Out/Speaker path only after levels are set.
+const PAPERPLANE_H700_MIXER_CONTROLS: [(&str, c_long); 5] = [
+    ("Line Out Playback Switch", 1),
+    ("DAC Playback Volume", 63),
+    ("Line Out Playback Volume", 31),
+    ("DAC Playback Switch", 1),
+    ("Speaker Switch", 1),
+];
+
 static LOGGED_CARDS: AtomicBool = AtomicBool::new(false);
+static MIXER_INITED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AlsaCard {
@@ -268,6 +285,7 @@ impl Alsa {
                 format_cards(&cards)
             );
         }
+        self.init_paperplane_mixer(&cards);
         for name in candidate_devices_for(hdmi, &cards, has_asoundrc) {
             if skip.contains(&name) {
                 continue;
@@ -304,6 +322,132 @@ impl Alsa {
             return Ok((pcm, name));
         }
         Err(last)
+    }
+
+    fn init_paperplane_mixer(&self, cards: &[AlsaCard]) {
+        if !slot_device::paperplane::is_paperplane() {
+            return;
+        }
+        if MIXER_INITED.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        type CtlOpen = unsafe extern "C" fn(*mut *mut c_void, *const c_char, c_int) -> c_int;
+        type CtlClose = unsafe extern "C" fn(*mut c_void) -> c_int;
+        type SizeOf = unsafe extern "C" fn() -> usize;
+        type ElemIdSetIface = unsafe extern "C" fn(*mut c_void, c_int);
+        type ElemIdSetName = unsafe extern "C" fn(*mut c_void, *const c_char);
+        type ElemInfoSetId = unsafe extern "C" fn(*mut c_void, *const c_void);
+        type ElemInfo = unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int;
+        type ElemInfoGetCount = unsafe extern "C" fn(*const c_void) -> c_uint;
+        type ElemInfoGetType = unsafe extern "C" fn(*const c_void) -> c_int;
+        type ElemInfoGetMax = unsafe extern "C" fn(*const c_void) -> c_long;
+        type ElemValueSetId = unsafe extern "C" fn(*mut c_void, *const c_void);
+        type ElemValueSetBool = unsafe extern "C" fn(*mut c_void, c_uint, c_long);
+        type ElemValueSetInt = unsafe extern "C" fn(*mut c_void, c_uint, c_long);
+        type ElemWrite = unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int;
+
+        macro_rules! opt_sym {
+            ($ty:ty, $name:literal) => {
+                match unsafe { self._lib.get::<$ty>(concat!($name, "\0").as_bytes()) } {
+                    Ok(s) => *s,
+                    Err(_) => return,
+                }
+            };
+        }
+
+        let ctl_open = opt_sym!(CtlOpen, "snd_ctl_open");
+        let ctl_close = opt_sym!(CtlClose, "snd_ctl_close");
+        let id_sizeof = opt_sym!(SizeOf, "snd_ctl_elem_id_sizeof");
+        let id_set_iface = opt_sym!(ElemIdSetIface, "snd_ctl_elem_id_set_interface");
+        let id_set_name = opt_sym!(ElemIdSetName, "snd_ctl_elem_id_set_name");
+        let info_sizeof = opt_sym!(SizeOf, "snd_ctl_elem_info_sizeof");
+        let info_set_id = opt_sym!(ElemInfoSetId, "snd_ctl_elem_info_set_id");
+        let elem_info = opt_sym!(ElemInfo, "snd_ctl_elem_info");
+        let info_get_count = opt_sym!(ElemInfoGetCount, "snd_ctl_elem_info_get_count");
+        let info_get_type = opt_sym!(ElemInfoGetType, "snd_ctl_elem_info_get_type");
+        let info_get_max = opt_sym!(ElemInfoGetMax, "snd_ctl_elem_info_get_max");
+        let val_sizeof = opt_sym!(SizeOf, "snd_ctl_elem_value_sizeof");
+        let val_set_id = opt_sym!(ElemValueSetId, "snd_ctl_elem_value_set_id");
+        let val_set_bool = opt_sym!(ElemValueSetBool, "snd_ctl_elem_value_set_boolean");
+        let val_set_int = opt_sym!(ElemValueSetInt, "snd_ctl_elem_value_set_integer");
+        let elem_write = opt_sym!(ElemWrite, "snd_ctl_elem_write");
+
+        let card_idx = cards
+            .iter()
+            .find(|c| !c.is_hdmi)
+            .map(|c| c.index)
+            .unwrap_or(0);
+        let ctl_name = format!("hw:{card_idx}");
+        let Ok(c_ctl_name) = CString::new(ctl_name.as_str()) else {
+            return;
+        };
+        let mut ctl: *mut c_void = std::ptr::null_mut();
+        let rc = unsafe { ctl_open(&mut ctl, c_ctl_name.as_ptr(), 0) };
+        if rc < 0 || ctl.is_null() {
+            eprintln!(
+                "slot: audio mixer open {ctl_name} failed: {}",
+                self.message(rc)
+            );
+            return;
+        }
+
+        let id_len = unsafe { id_sizeof() }.div_ceil(8).max(1);
+        let info_len = unsafe { info_sizeof() }.div_ceil(8).max(1);
+        let val_len = unsafe { val_sizeof() }.div_ceil(8).max(1);
+        let mut ok_count = 0usize;
+
+        for (name, target) in PAPERPLANE_H700_MIXER_CONTROLS {
+            let Ok(cname) = CString::new(name) else {
+                continue;
+            };
+            let mut id_buf = vec![0u64; id_len];
+            let mut info_buf = vec![0u64; info_len];
+            let mut val_buf = vec![0u64; val_len];
+            let id_ptr = id_buf.as_mut_ptr() as *mut c_void;
+            let info_ptr = info_buf.as_mut_ptr() as *mut c_void;
+            let val_ptr = val_buf.as_mut_ptr() as *mut c_void;
+            unsafe {
+                id_set_iface(id_ptr, SND_CTL_ELEM_IFACE_MIXER);
+                id_set_name(id_ptr, cname.as_ptr());
+                info_set_id(info_ptr, id_ptr);
+                if elem_info(ctl, info_ptr) < 0 {
+                    continue;
+                }
+                let count = info_get_count(info_ptr).clamp(1, 8);
+                let kind = info_get_type(info_ptr);
+                val_set_id(val_ptr, id_ptr);
+                match kind {
+                    SND_CTL_ELEM_TYPE_BOOLEAN => {
+                        let v = if target != 0 { 1 } else { 0 };
+                        for i in 0..count {
+                            val_set_bool(val_ptr, i, v);
+                        }
+                    }
+                    SND_CTL_ELEM_TYPE_INTEGER => {
+                        let max_v = info_get_max(info_ptr);
+                        let v = if max_v > 0 { target.min(max_v) } else { target };
+                        for i in 0..count {
+                            val_set_int(val_ptr, i, v);
+                        }
+                    }
+                    _ => continue,
+                }
+                let wrc = elem_write(ctl, val_ptr);
+                if wrc >= 0 {
+                    ok_count += 1;
+                } else {
+                    eprintln!(
+                        "slot: audio mixer {name} write failed: {}",
+                        self.message(wrc)
+                    );
+                }
+            }
+        }
+        unsafe { ctl_close(ctl) };
+        eprintln!(
+            "slot: audio mixer {ctl_name} initialized ({ok_count}/{} controls)",
+            PAPERPLANE_H700_MIXER_CONTROLS.len()
+        );
     }
 }
 
@@ -399,6 +543,7 @@ struct Playback {
     stalled: Vec<String>,
     rate: u32,
     failing: bool,
+    fail_streak: u32,
 }
 
 fn play(ring: &Arc<Ring>, sample_rate: u32) -> Result<Playback, AudioError> {
@@ -411,6 +556,7 @@ fn play(ring: &Arc<Ring>, sample_rate: u32) -> Result<Playback, AudioError> {
         stalled: Vec::new(),
         rate: sample_rate,
         failing: false,
+        fail_streak: 0,
     })
 }
 
@@ -452,7 +598,9 @@ impl Playback {
                 Some(pcm) => {
                     pace.reset();
                     match self.write(pcm, &buf, stop) {
-                        WriteOutcome::Ok => {}
+                        WriteOutcome::Ok => {
+                            self.fail_streak = 0;
+                        }
                         WriteOutcome::Stopped => break,
                         WriteOutcome::Stalled => {
                             if let Some(name) = self.pcm_name.take() {
@@ -463,6 +611,7 @@ impl Playback {
                                     self.stalled.push(name);
                                 }
                             }
+                            MIXER_INITED.store(false, Ordering::Relaxed);
                             self.release();
                         }
                         WriteOutcome::Error => {
@@ -470,8 +619,11 @@ impl Playback {
                             // Drop the PCM and let the top of the loop open the
                             // fallback chain again (bluealsa, then speaker) instead
                             // of killing the audio thread for the whole session.
+                            MIXER_INITED.store(false, Ordering::Relaxed);
                             self.release();
-                            std::thread::sleep(Duration::from_millis(200));
+                            let backoff_ms = 200u64 << self.fail_streak.min(3);
+                            self.fail_streak = self.fail_streak.saturating_add(1);
+                            std::thread::sleep(Duration::from_millis(backoff_ms));
                         }
                     }
                 }
