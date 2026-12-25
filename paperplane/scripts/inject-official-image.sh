@@ -178,6 +178,15 @@ with open(img, 'r+b') as f:
     f.seek(440)
     f.write(sig)
     print(f"set fresh MBR disk signature: 0x{int.from_bytes(sig, 'little'):08x}")
+    # Mark BOOT (p1) MBR type as 0x83 (Linux) right in the flashed image so
+    # Windows never pops up BOOT on flash or after first boot; U-Boot and Linux
+    # still mount p1 as FAT32 normally.
+    f.seek(446 + 4)
+    p1_type = f.read(1)[0]
+    if p1_type in (0x0b, 0x0c, 0x1b, 0x1c):
+        f.seek(446 + 4)
+        f.write(bytes([0x83]))
+        print(f"hid BOOT p1 MBR type from Windows: 0x{p1_type:02x} -> 0x83")
     if uboot:
         blob = open(uboot, 'rb').read()
         limit = (32768 - 16) * 512
