@@ -18,6 +18,9 @@ use std::time::{Duration, Instant};
 const DEBOUNCE: Duration = Duration::from_millis(500);
 const CHUNK_BYTES: usize = 256 * 1024;
 const MAX_ROM_BYTES: u64 = 32 * 1024 * 1024;
+/// Escape hatch for A/B measurement or emergency rollback of the Fast-Resume
+/// page-cache warm without rebuilding: `SLOT_FAST_ROM_PREFETCH=0`.
+const FAST_ROM_PREFETCH_ENV: &str = "SLOT_FAST_ROM_PREFETCH";
 
 #[derive(Default)]
 struct State {
@@ -79,6 +82,85 @@ impl Drop for RomWarmer {
         s.due_at = None;
         s.generation = s.generation.wrapping_add(1);
         wake.notify_all();
+    }
+}
+
+/// One-shot, debounce-free page-cache warm of the Fast-Resume target ROM.
+///
+/// The resume state already names the target at boot start. Loading it into
+/// the page cache on a low-priority worker while the App is still being
+/// constructed overlaps the card read with work that does not touch the ROM.
+/// The emulator still opens the same file through libretro; this never feeds
+/// bytes to the core or changes save/resume semantics.
+///
+/// Disabled when `SLOT_FAST_ROM_PREFETCH` is `0`, `false`, `off` or `no`.
+pub fn warm_fast_resume(rom: &Path) {
+    let enabled = std::env::var_os(FAST_ROM_PREFETCH_ENV)
+        .map(|value| {
+            let value = value.to_string_lossy();
+            !matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "0" | "false" | "off" | "no"
+            )
+        })
+        .unwrap_or(true);
+    if !enabled {
+        return;
+    }
+    let Ok(meta) = std::fs::metadata(rom) else {
+        return;
+    };
+    if !meta.is_file() || !prefetchable_len(meta.len()) {
+        return;
+    }
+    let path = rom.to_path_buf();
+    let expected = meta.len();
+    let _ = thread::Builder::new()
+        .name("slot-fast-rom-warm".into())
+        .spawn(move || {
+            #[cfg(target_os = "linux")]
+            unsafe {
+                libc::nice(10);
+            }
+            crate::boot_time::mark("fast rom warm start");
+            let started = Instant::now();
+            let mut buf = vec![0u8; CHUNK_BYTES];
+            let (read, complete) = stream_file_into_cache(&path, &mut buf);
+            crate::boot_time::mark("fast rom warm done");
+            crate::boot_time::note(
+                "fast rom warm",
+                format!(
+                    "read {read}/{expected} bytes complete={complete} in {:.1} ms",
+                    started.elapsed().as_secs_f64() * 1e3
+                ),
+            );
+        });
+}
+
+fn prefetchable_len(len: u64) -> bool {
+    len > 0 && len <= MAX_ROM_BYTES
+}
+
+/// Stream a regular ROM-sized file through `buf` into the OS page cache.
+/// Returns `(bytes_read, reached_eof)`.
+fn stream_file_into_cache(path: &Path, buf: &mut [u8]) -> (u64, bool) {
+    let Ok(mut file) = File::open(path) else {
+        return (0, false);
+    };
+    let Ok(meta) = file.metadata() else {
+        return (0, false);
+    };
+    if !meta.is_file() || !prefetchable_len(meta.len()) {
+        return (0, false);
+    }
+    let expected = meta.len();
+    let mut total = 0u64;
+    loop {
+        match file.read(buf) {
+            Ok(0) => return (total, total == expected),
+            Ok(n) => total += n as u64,
+            Err(_) => return (total, false),
+        }
     }
 }
 
@@ -168,5 +250,19 @@ mod tests {
         warmer.set_focus(Some(&rom));
         warmer.set_focus(None);
         drop(warmer);
+    }
+
+    #[test]
+    fn fast_resume_prefetch_streams_the_complete_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let rom = dir.path().join("resume.gba");
+        let body: Vec<u8> = (0..(CHUNK_BYTES + 123)).map(|i| i as u8).collect();
+        std::fs::write(&rom, &body).unwrap();
+        let mut buf = vec![0u8; CHUNK_BYTES];
+        let (read, complete) = stream_file_into_cache(&rom, &mut buf);
+        assert_eq!(read, body.len() as u64);
+        assert!(complete);
+        assert!(!prefetchable_len(0));
+        assert!(!prefetchable_len(MAX_ROM_BYTES + 1));
     }
 }
