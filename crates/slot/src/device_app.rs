@@ -24,6 +24,13 @@ const DEFER_FRAMES: u32 = 8;
 const BOOT_BOOST_CAP: Duration = Duration::from_secs(3);
 
 struct Pacer {
+    /// Late-start pacing sleeps until `work + MARGIN` before the next vblank.
+    /// `work` only measures CPU command submission, which works on BaseOS's
+    /// triple-buffered Mali fbdev driver but starves PaperPlane's KMS/GBM +
+    /// Panfrost pipeline (where `drmModePageFlip` waits for the GPU fence
+    /// before latching vblank), causing frames to miss 60 Hz and drop to
+    /// 30 fps. On PaperPlane, let `KmsSurface::swap()` pace directly on vblank.
+    enabled: bool,
     last_return: Option<Instant>,
     period: Duration,
     work: Duration,
@@ -36,6 +43,7 @@ const WORK_WINDOW: usize = 32;
 impl Pacer {
     fn new() -> Self {
         Pacer {
+            enabled: !slot_device::paperplane::is_paperplane(),
             last_return: None,
             period: Duration::from_micros(16_760),
             work: Duration::from_millis(4),
@@ -45,6 +53,9 @@ impl Pacer {
     }
 
     fn wait(&self) {
+        if !self.enabled {
+            return;
+        }
         let Some(last) = self.last_return else {
             return;
         };
