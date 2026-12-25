@@ -81,6 +81,8 @@ use crate::web::WebServer;
 use crate::wifi_job::{self, WifiJob, WifiMsg, WifiStatus};
 use crate::bt_job::{self, BtDevice, BtJob, BtKind, BtMsg};
 
+mod rom_hash;
+
 /// Retry a failed automatic SNTP lookup this often while Wi-Fi stays up.
 /// How many times a host may fail to arm its listener before the pair is
 /// declared dead (a port another copy holds fails instantly, forever).
@@ -10352,138 +10354,6 @@ impl App {
         }
     }
 
-    /// Persist SHA-256 values the background index finished since the last
-    /// frame.  `set_sha256` re-checks the file stamp, so a ROM replaced after
-    /// the worker read it is not labelled with the old content.
-    fn persist_rom_sha_updates(&mut self) {
-        let updates = self.rom_index.take_sha_updates();
-        if updates.is_empty() {
-            return;
-        }
-        let Some(root) = self.root.as_deref() else {
-            return;
-        };
-        let updates: Vec<_> = updates
-            .into_iter()
-            .map(|update| (update.path, update.sha256, update.size, update.mtime))
-            .collect();
-        let _ = slot_store::cart_meta::set_sha256_many(root, &updates);
-    }
-
-    /// Start the background content-hash index for the current shelves.
-    pub fn start_rom_index(&mut self) {
-        let Some(root) = self.root.clone() else {
-            return;
-        };
-        let carts: Vec<PathBuf> = self
-            .shelves
-            .iter()
-            .flat_map(|(_, shelf)| shelf.carts.iter())
-            .map(|cart| cart.rom.clone())
-            .collect();
-        self.rom_index.start(&root, carts);
-    }
-
-    /// Find the local cart for a peer's announced game.
-    pub fn app_find_follow(&mut self, game: &crate::cable::GameStart) -> Option<String> {
-        self.find_follow_cart_named(game.platform, game.core, game.rom, &game.name)
-    }
-
-    /// A joiner pressing A over a different cart on the four-seat page.
-    pub fn room_follow_host(&mut self) -> bool {
-        if self.link_client_id() == Some(0) || !self.link_capacity.is_four() {
-            return false;
-        }
-        let Some(host) = self.peer_game().cloned() else {
-            return false;
-        };
-        let Some(stem) = self.app_find_follow(&host) else {
-            return false;
-        };
-        if self.follow_game(&stem, host.core).is_err() {
-            return false;
-        }
-        self.room_ready = false;
-        self.close_room_panel();
-        true
-    }
-
-    /// A cart's SHA-256, from the persisted index when possible.
-    pub fn cart_hash(&self, stem: &str, path: &Path) -> Digest {
-        if let Some(hash) = self.rom_index.hash(path) {
-            return hash;
-        }
-        if let Some(hash) = self.rom_hashes.get(stem) {
-            return *hash;
-        }
-        rom_id::digest_file(path).unwrap_or([0u8; 32])
-    }
-
-    /// Find the cart the peer is playing: same machine, same ROM **content**.
-    ///
-    /// Once the background index is running this touches only memory; the
-    /// fallback below exists for the desktop host and for tests that boot an
-    /// `App` without a session.
-    pub fn find_follow_cart(&mut self, platform: u8, _core: u8, rom: Digest) -> Option<String> {
-        let want = Platform::ALL
-            .into_iter()
-            .find(|candidate| candidate.index() as u8 == platform)?;
-        let carts: Vec<(String, PathBuf)> = self
-            .shelves
-            .iter()
-            .flat_map(|(_, shelf)| shelf.carts.iter())
-            .filter(|cart| cart.platform == want)
-            .map(|cart| (cart.stem.clone(), cart.rom.clone()))
-            .collect();
-        for (stem, path) in carts {
-            let hash = match self.rom_index.hash(&path) {
-                Some(hash) => Some(hash),
-                None if self.rom_hashes.contains_key(&stem) => {
-                    self.rom_hashes.get(&stem).copied()
-                }
-                None => {
-                    let hash = rom_id::digest_file(&path).unwrap_or([0u8; 32]);
-                    self.rom_hashes.insert(stem.clone(), hash);
-                    Some(hash)
-                }
-            };
-            if hash == Some(rom) {
-                return Some(stem);
-            }
-        }
-        None
-    }
-
-    /// The hash match above, then a name fallback for a cart the index has not
-    /// reached yet. A name is only trusted while that cart's content hash is
-    /// unknown; once the index knows it, a same-name different ROM must not
-    /// be silently followed.
-    pub fn find_follow_cart_named(
-        &mut self,
-        platform: u8,
-        core: u8,
-        rom: Digest,
-        name: &str,
-    ) -> Option<String> {
-        if let Some(stem) = self.find_follow_cart(platform, core, rom) {
-            return Some(stem);
-        }
-        if !self.rom_index.started() {
-            return None;
-        }
-        let want = Platform::ALL
-            .into_iter()
-            .find(|candidate| candidate.index() as u8 == platform)?;
-        self.shelves
-            .iter()
-            .flat_map(|(_, shelf)| shelf.carts.iter())
-            .find(|cart| {
-                cart.platform == want
-                    && cart.stem.eq_ignore_ascii_case(name)
-                    && self.rom_index.hash(&cart.rom).is_none()
-            })
-            .map(|cart| cart.stem.clone())
-    }
 
     /// Switch to the peer's cart: leave the current game, then insert theirs.
     ///
