@@ -27,7 +27,7 @@ use sha2::{Digest, Sha256};
 const CARD_FACE: &str = "System/linkSlot/assets/fonts/SlotSimplifiedChinese.ttf";
 const BOOT_SUBSET_FILE: &str = "linkSlot/Metadata/font-boot.ttf";
 const BOOT_SUBSET_SIG: &str = "linkSlot/Metadata/font-boot.sig";
-const SIG_VERSION: &str = "v1";
+const SIG_VERSION: &str = "v2";
 
 #[derive(Debug, Clone)]
 struct ActiveSource {
@@ -215,9 +215,13 @@ pub fn collect_required_chars(extra_texts: &[String]) -> BTreeSet<char> {
             insert_char_and_upper(&mut chars, ch);
         }
     }
-    // UI literals outside i18n JSON
-    for ch in "中文切换脚本编码成就解锁开关无默认街机卡带正在载入已插卡自由游玩投币游玩"
-        .chars()
+    // UI literals outside i18n JSON (playtime, clock, shelf headers, about credits, etc.)
+    for ch in concat!(
+        "中文切换脚本编码成就解锁开关无默认街机卡带正在载入已插卡自由游玩投币游玩",
+        "不足分钟小时年月日天前刚刚昨天秒次未知设备游戏库最近文件夹模式",
+        "泡面仲冬临沧的十一月林中一滴水无聊的乌贼免费使用本软件完全禁止倒卖如为付费购买请立即退款",
+    )
+    .chars()
     {
         insert_char_and_upper(&mut chars, ch);
     }
@@ -428,7 +432,7 @@ mod tests {
             },
         )
         .expect("fontdue parses subset");
-        for ch in ['A', '9', '超', '级', '宝', '石', '中', '文'] {
+        for ch in ['A', '9', '超', '级', '宝', '石', '中', '文', '足', '分', '钟', '小', '时'] {
             assert_ne!(
                 parsed.lookup_glyph_index(ch),
                 0,
