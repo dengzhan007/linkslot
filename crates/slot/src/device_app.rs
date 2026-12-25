@@ -175,36 +175,6 @@ fn log_cpu_state(tag: &str) {
     let _ = tag;
 }
 
-fn spawn_mesa_readahead() {
-    #[cfg(target_os = "linux")]
-    {
-        let _ = std::thread::Builder::new()
-            .name("slot-mesa-warm".into())
-            .spawn(|| {
-                use std::os::unix::io::AsRawFd;
-                let Ok(entries) = std::fs::read_dir("/usr/lib/aarch64-linux-gnu") else {
-                    return;
-                };
-                for entry in entries.flatten() {
-                    let name = entry.file_name();
-                    let Some(s) = name.to_str() else { continue };
-                    if s.starts_with("libgallium-") && s.ends_with(".so") {
-                        if let Ok(file) = std::fs::File::open(entry.path()) {
-                            unsafe {
-                                libc::posix_fadvise(
-                                    file.as_raw_fd(),
-                                    0,
-                                    0,
-                                    libc::POSIX_FADV_WILLNEED,
-                                );
-                            }
-                        }
-                        break;
-                    }
-                }
-            });
-    }
-}
 
 pub fn run() {
     slot_gfx::set_boot_hook(slot::boot_time::mark);
@@ -240,12 +210,6 @@ pub fn run() {
         deferred = Some(root.clone());
     } else {
         spawn_fonts();
-    }
-    // On PaperPlane/Mesa, trigger sequential kernel readahead on the 20 MB
-    // libgallium megadriver after linkslot's ELF is already in RAM, avoiding
-    // demand-paged SDHC stalls inside gbm_create_device() without slowing start.sh.
-    if paperplane {
-        spawn_mesa_readahead();
     }
     // GPU 用户态库的装载（dlopen，H700 上约 0.4 s）放后台；主线程先用这段
     // 时间把卡上的目录/配置/主题读进 OS 缓存，稍后 App::boot 再读就是内存。
