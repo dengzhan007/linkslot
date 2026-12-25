@@ -5,6 +5,7 @@ use slot_model::CpuPerformanceMode;
 
 /// H700 policy0 的 cpufreq sysfs 目录。
 pub const CPUFREQ_POLICY: &str = "devices/system/cpu/cpufreq/policy0";
+const PAPERPLANE_GPU_GOVERNOR: &str = "class/devfreq/1800000.gpu/governor";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FrequencyPlan {
@@ -77,15 +78,18 @@ pub fn plan(
 /// cpufreq 状态：启动时探测一次合法频点/governor，写入去重。
 pub struct CpuFreq {
     dir: PathBuf,
+    gpu_gov: PathBuf,
     freqs: Vec<u32>,
     governors: Vec<String>,
     paperplane: bool,
+    gpu_boosted: bool,
     applied: Option<CpuPerformanceMode>,
 }
 
 impl CpuFreq {
     pub fn probe(sysfs: &Path) -> Self {
         let dir = sysfs.join(CPUFREQ_POLICY);
+        let gpu_gov = sysfs.join(PAPERPLANE_GPU_GOVERNOR);
         let freqs = fs::read_to_string(dir.join("scaling_available_frequencies"))
             .map(|s| {
                 s.split_whitespace()
@@ -98,14 +102,25 @@ impl CpuFreq {
             .unwrap_or_default();
         CpuFreq {
             dir,
+            gpu_gov,
             freqs,
             governors,
             paperplane: slot_device::paperplane::is_paperplane(),
+            gpu_boosted: false,
             applied: None,
         }
     }
 
     pub fn set(&mut self, mode: CpuPerformanceMode) {
+        // On PaperPlane H700, Panfrost's devfreq device (`1800000.gpu`) appears
+        // after `modprobe panfrost` and defaults to `simple_ondemand` (420 MHz
+        // floor). Switch it to `performance` (696 MHz) once available so active
+        // GPU frames finish well before vblank (runtime PM still suspends the
+        // GPU when idle).
+        if self.paperplane && !self.gpu_boosted && fs::write(&self.gpu_gov, "performance\n").is_ok()
+        {
+            self.gpu_boosted = true;
+        }
         // PaperPlaneOS uses Mesa Panfrost instead of the closed-source Mali
         // blob; capping the shelf or light cores at Eco (792 MHz) starves
         // Panfrost command submission and drops shelf animation frames.
