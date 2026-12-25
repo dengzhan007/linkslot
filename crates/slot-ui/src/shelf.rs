@@ -113,6 +113,10 @@ pub struct Shelf {
     pub index: usize,
     pub scroll: f32,
     faces: Vec<Option<TexId>>,
+    /// Incoming face drawn over the base face during a generated-label
+    /// crossfade (placeholder/fallback underneath, full-face on top).
+    face_overlays: Vec<Option<TexId>>,
+    overlay_alpha: f32,
     shadow: Option<TexId>,
     gb_shadow: Option<TexId>,
     gbc_shadow: Option<TexId>,
@@ -131,6 +135,8 @@ impl Shelf {
         Shelf {
             shells: carts.iter().map(|_| OnceLock::new()).collect(),
             faces: vec![None; carts.len()],
+            face_overlays: vec![None; carts.len()],
+            overlay_alpha: 1.0,
             carts,
             index: 0,
             scroll: 0.0,
@@ -210,12 +216,60 @@ impl Shelf {
         self.faces.get_mut(i).and_then(|f| f.replace(tex))
     }
 
+    pub fn has_overlays(&self) -> bool {
+        self.face_overlays.iter().any(Option::is_some)
+    }
+
+    pub fn face_overlay(&self, i: usize) -> Option<TexId> {
+        self.face_overlays.get(i).copied().flatten()
+    }
+
+    pub fn set_face_overlay(&mut self, i: usize, tex: TexId) -> Option<TexId> {
+        self.face_overlays
+            .get_mut(i)
+            .and_then(|f| f.replace(tex))
+    }
+
+    pub fn take_face_overlay(&mut self, i: usize) -> Option<TexId> {
+        self.face_overlays.get_mut(i).and_then(Option::take)
+    }
+
+    pub fn set_overlay_alpha(&mut self, alpha: f32) {
+        self.overlay_alpha = alpha.clamp(0.0, 1.0);
+    }
+
+    pub fn overlay_alpha(&self) -> f32 {
+        self.overlay_alpha
+    }
+
     pub fn take_face(&mut self, i: usize) -> Option<TexId> {
         self.faces.get_mut(i).and_then(Option::take)
     }
 
+    pub fn take_face_with_overlay(&mut self, i: usize) -> (Option<TexId>, Option<TexId>) {
+        (self.take_face(i), self.take_face_overlay(i))
+    }
+
+    pub fn take_all_overlays(&mut self) -> Vec<TexId> {
+        self.face_overlays.iter_mut().filter_map(Option::take).collect()
+    }
+
     pub fn take_faces(&mut self) -> Vec<TexId> {
         self.faces.iter_mut().filter_map(Option::take).collect()
+    }
+
+    /// Promote every incoming overlay to the base face and return the old
+    /// base textures (placeholders / fallback faces) for recycling.
+    pub fn finish_overlays(&mut self) -> Vec<TexId> {
+        let mut old = Vec::new();
+        for i in 0..self.faces.len() {
+            if let Some(overlay) = self.take_face_overlay(i) {
+                if let Some(previous) = self.set_face(i, overlay) {
+                    old.push(previous);
+                }
+            }
+        }
+        old
     }
 
     pub fn on_screen(&self) -> Vec<usize> {
@@ -569,6 +623,23 @@ impl Shelf {
                     }
                 }
             });
+            if let Some(overlay) = self.face_overlay(i) {
+                if self.face(i).is_some() {
+                    let overlay_alpha = alpha * dim * self.overlay_alpha;
+                    if overlay_alpha > 0.0 {
+                        // Same rect/transform as the base face; only the title
+                        // pixels differ, so the overlay reads as a title fade.
+                        out.push(Draw::Tex {
+                            x,
+                            y,
+                            w,
+                            h,
+                            tex: overlay,
+                            alpha: overlay_alpha,
+                        });
+                    }
+                }
+            }
         }
     }
 }

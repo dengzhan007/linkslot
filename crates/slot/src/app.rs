@@ -2597,6 +2597,13 @@ pub struct App {
     folder_anim: Option<FolderAnim>,
     invalidated_faces: Vec<TexId>,
     face_generation: u64,
+    /// Desired title mode for generated cart labels and the round counter the
+    /// cart-face workers use to notice a mode/font rebuild.
+    cart_label_mode: slot_ui::LabelTitleMode,
+    cart_label_revision: u64,
+    /// While true, rebuilt generated faces are staged as overlays over the
+    /// held base face instead of replacing it immediately.
+    cart_overlay_staging: bool,
     /// The backing plates behind the shelf's side cartridges, uploaded once at
     /// boot.  A shelf rebuilt by `restock` or `reload_shelves` starts without
     /// them, so the ids live here and are re-applied to every new shelf.
@@ -3259,7 +3266,10 @@ type FaceKey = (Platform, PathBuf);
 /// Take every uploaded cover off a shelf, keyed by the cart they belong to, so
 /// a new filtered shelf can keep the covers it still needs and return the rest
 /// to the texture pool instead of leaking them.
-fn drain_faces(shelf: &mut Shelf) -> Vec<(FaceKey, TexId)> {
+fn drain_faces(shelf: &mut Shelf, dropped: &mut Vec<TexId>) -> Vec<(FaceKey, TexId)> {
+    // Promote any transition overlay so the kept face is the newest one; the
+    // replaced placeholders go back to the texture pool.
+    dropped.extend(shelf.finish_overlays());
     let mut faces = Vec::new();
     for index in 0..shelf.carts.len() {
         let key = (shelf.carts[index].platform, shelf.carts[index].rom.clone());
@@ -3847,6 +3857,9 @@ impl App {
             folder_anim: None,
             invalidated_faces: Vec::new(),
             face_generation: 0,
+            cart_label_mode: slot_ui::LabelTitleMode::Full,
+            cart_label_revision: 0,
+            cart_overlay_staging: false,
             cart_shadow_face: None,
             gb_shadow_face: None,
             gbc_shadow_face: None,
@@ -4881,6 +4894,7 @@ impl App {
         let Some(mut view) = self.folder_view.take() else {
             return Vec::new();
         };
+        let mut stale = view.shelf.finish_overlays();
         let mut faces = Vec::new();
         for index in 0..view.shelf.carts.len() {
             let key = (
@@ -4891,6 +4905,7 @@ impl App {
                 faces.push((key, tex));
             }
         }
+        self.invalidated_faces.append(&mut stale);
         faces
     }
 
@@ -4950,8 +4965,10 @@ impl App {
         for &(platform, model, face) in source.platform_shadows() {
             shelf.set_platform_shadow(platform, model, face);
         }
+        let mut stale_faces = Vec::new();
         let faces = match self.folder_view.take() {
             Some(mut view) => {
+                stale_faces.extend(view.shelf.finish_overlays());
                 let mut faces = Vec::new();
                 for index in 0..view.shelf.carts.len() {
                     let key = (
@@ -4964,9 +4981,9 @@ impl App {
                 }
                 faces
             }
-            None => drain_faces(&mut self.shelves[rack_at].1),
+            None => drain_faces(&mut self.shelves[rack_at].1, &mut stale_faces),
         };
-        let mut free = Vec::new();
+        let mut free = stale_faces;
         for (key, tex) in faces {
             match shelf
                 .carts
@@ -5061,6 +5078,8 @@ impl App {
 
     fn restore_folder_mode(&mut self) {
         if let Some(mut view) = self.folder_view.take() {
+            let stale = view.shelf.finish_overlays();
+            self.invalidated_faces.extend(stale);
             self.invalidated_faces.extend(view.shelf.take_faces());
         }
         self.folder_mode = false;
@@ -9086,6 +9105,14 @@ impl App {
     }
 
     pub fn set_faces(&mut self, faces: Vec<TexId>) {
+        let mut stale = Vec::new();
+        for (_, shelf) in &mut self.shelves {
+            stale.extend(shelf.take_all_overlays());
+        }
+        if let Some(view) = &mut self.folder_view {
+            stale.extend(view.shelf.take_all_overlays());
+        }
+        self.invalidated_faces.extend(stale);
         let mut faces = faces.into_iter();
         for (_, shelf) in &mut self.shelves {
             let n = shelf.carts.len();
@@ -9105,6 +9132,17 @@ impl App {
     }
 
     pub fn face_wants(&self) -> Vec<FaceWant> {
+        self.face_wants_all()
+            .into_iter()
+            .filter(|w| self.face_tex(w.shelf, w.index).is_none())
+            .collect()
+    }
+
+    /// Every cart near the cursor/neighbour shelves, held or not, in the same
+    /// priority order as [`face_wants`].  The cart-face worker uses this to
+    /// rebuild held faces after a font/label-mode round without touching the
+    /// rest of the library.
+    pub fn face_wants_all(&self) -> Vec<FaceWant> {
         let here = self.shelf();
         let screen = here.on_screen();
         let shelf_key = if self.folder_mode {
@@ -9124,7 +9162,6 @@ impl App {
         );
         wants
             .into_iter()
-            .filter(|(at, i)| self.face_tex(*at, *i).is_none())
             .map(|(shelf, index)| FaceWant {
                 shelf,
                 index,
@@ -9137,6 +9174,90 @@ impl App {
         self.face_generation
     }
 
+    pub(crate) fn face_tex_at(&self, shelf: usize, index: usize) -> Option<TexId> {
+        self.face_tex(shelf, index)
+    }
+
+    pub(crate) fn face_overlay_at(&self, shelf: usize, index: usize) -> Option<TexId> {
+        if shelf == FOLDER_VIEW_SHELF {
+            return self.folder_view.as_ref()?.shelf.face_overlay(index);
+        }
+        self.shelves.get(shelf)?.1.face_overlay(index)
+    }
+
+    pub fn cart_label_mode(&self) -> slot_ui::LabelTitleMode {
+        self.cart_label_mode
+    }
+
+    pub fn cart_label_revision(&self) -> u64 {
+        self.cart_label_revision
+    }
+
+    pub fn cart_face_overlay_staging(&self) -> bool {
+        self.cart_overlay_staging
+    }
+
+    /// Start a cart-label rebuild round in `mode`, keeping the faces currently
+    /// on screen as the outgoing layer when `stage_overlays` is true.
+    pub fn begin_cart_label_rebuild(
+        &mut self,
+        mode: slot_ui::LabelTitleMode,
+        stage_overlays: bool,
+    ) {
+        self.cart_label_mode = mode;
+        self.cart_label_revision = self.cart_label_revision.wrapping_add(1);
+        self.cart_overlay_staging = stage_overlays;
+        self.set_cart_overlay_alpha(if stage_overlays { 0.0 } else { 1.0 });
+    }
+
+    pub fn end_cart_overlay_staging(&mut self) {
+        self.cart_overlay_staging = false;
+        self.set_cart_overlay_alpha(1.0);
+    }
+
+    pub fn set_cart_overlay_alpha(&mut self, alpha: f32) {
+        for (_, shelf) in &mut self.shelves {
+            shelf.set_overlay_alpha(alpha);
+        }
+        if let Some(view) = &mut self.folder_view {
+            view.shelf.set_overlay_alpha(alpha);
+        }
+    }
+
+    pub fn has_cart_face_overlays(&self) -> bool {
+        self.shelves.iter().any(|(_, shelf)| shelf.has_overlays())
+            || self
+                .folder_view
+                .as_ref()
+                .is_some_and(|view| view.shelf.has_overlays())
+    }
+
+    pub fn set_cart_face_overlay(
+        &mut self,
+        shelf: usize,
+        index: usize,
+        tex: TexId,
+    ) -> Option<TexId> {
+        if shelf == FOLDER_VIEW_SHELF {
+            return self.folder_view.as_mut()?.shelf.set_face_overlay(index, tex);
+        }
+        self.shelves.get_mut(shelf)?.1.set_face_overlay(index, tex)
+    }
+
+    /// Promote every staged overlay to the base face, clear the staging flag,
+    /// and return the replaced base textures for recycling.
+    pub fn finish_cart_overlay_transition(&mut self) -> Vec<TexId> {
+        let mut old = Vec::new();
+        for (_, shelf) in &mut self.shelves {
+            old.extend(shelf.finish_overlays());
+        }
+        if let Some(view) = &mut self.folder_view {
+            old.extend(view.shelf.finish_overlays());
+        }
+        self.cart_overlay_staging = false;
+        old
+    }
+
     pub(crate) fn take_invalidated_faces(&mut self) -> Vec<TexId> {
         std::mem::take(&mut self.invalidated_faces)
     }
@@ -9146,9 +9267,11 @@ impl App {
         let mut faces = Vec::new();
         for (_, shelf) in &mut self.shelves {
             faces.extend(shelf.take_faces());
+            faces.extend(shelf.take_all_overlays());
         }
         if let Some(view) = &mut self.folder_view {
             faces.extend(view.shelf.take_faces());
+            faces.extend(view.shelf.take_all_overlays());
         }
         self.invalidated_faces.extend(faces);
         // Keep the current PCB/lid face alive while the frontend rebuilds the
@@ -9341,10 +9464,24 @@ impl App {
     }
 
     pub fn set_cart_face(&mut self, shelf: usize, index: usize, tex: TexId) -> Option<TexId> {
-        if shelf == FOLDER_VIEW_SHELF {
-            return self.folder_view.as_mut()?.shelf.set_face(index, tex);
+        let (old, stray) = if shelf == FOLDER_VIEW_SHELF {
+            let Some(view) = self.folder_view.as_mut() else {
+                return None;
+            };
+            (
+                view.shelf.set_face(index, tex),
+                view.shelf.take_face_overlay(index),
+            )
+        } else {
+            let Some((_, shelf)) = self.shelves.get_mut(shelf) else {
+                return None;
+            };
+            (shelf.set_face(index, tex), shelf.take_face_overlay(index))
+        };
+        if let Some(stray) = stray {
+            self.invalidated_faces.push(stray);
         }
-        self.shelves.get_mut(shelf)?.1.set_face(index, tex)
+        old
     }
 
     pub fn shed_faces(&mut self) -> Vec<TexId> {
@@ -9363,7 +9500,9 @@ impl App {
             };
             for i in 0..shelf.carts.len() {
                 if !keep.contains(&i) {
-                    shed.extend(shelf.take_face(i));
+                    let (base, overlay) = shelf.take_face_with_overlay(i);
+                    shed.extend(base);
+                    shed.extend(overlay);
                 }
             }
         }
@@ -9371,7 +9510,9 @@ impl App {
             let keep = view.shelf.around(FACE_KEEP);
             for i in 0..view.shelf.carts.len() {
                 if !keep.contains(&i) {
-                    shed.extend(view.shelf.take_face(i));
+                    let (base, overlay) = view.shelf.take_face_with_overlay(i);
+                    shed.extend(base);
+                    shed.extend(overlay);
                 }
             }
         }

@@ -231,10 +231,75 @@ pub fn game_title_compact(title: &str) -> UndoFace {
     face
 }
 
+/// Light loading skeleton for the centred game title: two warm-grey rounded
+/// capsules (long bar + gap + short bar) with a soft horizontal highlight.
+/// Contains no text; width and height match the corresponding title face so it
+/// can be drawn in the same rect and crossfaded with the real title.
+///
+/// Normal face (h=58): capsules are 11 px tall; compact face (h=24): 8 px.
+/// The caller applies the breathing/shared fade alpha through `Draw::Tex.alpha`.
+pub fn title_skeleton(compact: bool) -> UndoFace {
+    let w = shelf_title_w();
+    let h = if compact {
+        SHELF_TITLE_COMPACT_H
+    } else {
+        SHELF_TITLE_H
+    };
+    let mut face = kb::blank(w, h, [0, 0, 0, 0]);
+    let capsule_h = if compact { 8.0 } else { 11.0 };
+    let (long_w, gap, short_w) = (79.0, 7.0, 21.0);
+    let total_w = long_w + gap + short_w;
+    let left = (w as f32 - total_w) / 2.0;
+    let top = (h as f32 - capsule_h) / 2.0;
+    let warm = [205.0, 196.0, 186.0];
+    let base_alpha = 0.125;
+    let highlight = 0.19;
+
+    let mut paint = |x: f32, cw: f32| {
+        let x0 = x.floor().max(0.0) as u32;
+        let x1 = (x + cw).ceil().min(w as f32) as u32;
+        let y0 = top.floor().max(0.0) as u32;
+        let y1 = (top + capsule_h).ceil().min(h as f32) as u32;
+        for py in y0..y1 {
+            for px in x0..x1 {
+                let cx = px as f32 + 0.5;
+                let cy = py as f32 + 0.5;
+                let coverage = capsule_coverage(cx, cy, x, top, cw, capsule_h);
+                if coverage <= 0.0 {
+                    continue;
+                }
+                let u = ((cx - x) / cw).clamp(0.0, 1.0);
+                // Soft shimmer across the capsule; static, not animated.
+                let bump = (std::f32::consts::PI * u).sin().powi(2);
+                let alpha = (base_alpha + highlight * bump) * coverage;
+                let at = ((py * w + px) * 4) as usize;
+                face.rgba[at] = warm[0] as u8;
+                face.rgba[at + 1] = warm[1] as u8;
+                face.rgba[at + 2] = warm[2] as u8;
+                face.rgba[at + 3] = (alpha * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    };
+    paint(left, long_w);
+    paint(left + long_w + gap, short_w);
+    face
+}
+
+/// Anti-aliased coverage for a horizontal capsule (rounded rect with r=h/2).
+fn capsule_coverage(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32) -> f32 {
+    let r = h / 2.0;
+    let cx = x + w / 2.0;
+    let cy = y + r;
+    let half = (w / 2.0 - r).max(0.0);
+    let dx = (px - cx).abs() - half;
+    let dy = py - cy;
+    let distance = (dx.max(0.0).powi(2) + dy * dy).sqrt() - r;
+    (0.5 - distance).clamp(0.0, 1.0)
+}
+
 /// The centred title above the selected cart: game name on top, platform and
 /// playtime on the meta line.
-pub fn game_title(title: &str, meta: &str) -> UndoFace {
-    let w = shelf_title_w();
+pub fn game_title(title: &str, meta: &str) -> UndoFace {    let w = shelf_title_w();
     let mut face = kb::blank(w, SHELF_TITLE_H, [0, 0, 0, 0]);
     if title.is_empty() && meta.is_empty() {
         return face;
@@ -370,5 +435,93 @@ mod tests {
                 );
             });
         }
+    }
+
+    #[test]
+    fn the_title_skeleton_matches_the_title_band_and_stays_within_two_capsules() {
+        use crate::canvas::{with_canvas, Canvas};
+
+        for canvas in [Canvas::WIDE, Canvas::STANDARD, Canvas::SQUARE] {
+            with_canvas(canvas, || {
+                for compact in [false, true] {
+                    let band = if compact {
+                        game_title_compact("宝可梦·皮卡丘")
+                    } else {
+                        game_title("宝可梦·皮卡丘", "")
+                    };
+                    let face = title_skeleton(compact);
+                    assert_eq!((face.w, face.h), (band.w, band.h), "{canvas} compact={compact}");
+
+                    let (mut left, mut right, mut top, mut bottom) = (face.w, 0, face.h, 0);
+                    let mut max_alpha = 0u8;
+                    let mut any = false;
+                    for y in 0..face.h {
+                        for x in 0..face.w {
+                            let at = ((y * face.w + x) * 4) as usize;
+                            let alpha = face.rgba[at + 3];
+                            if alpha == 0 {
+                                continue;
+                            }
+                            any = true;
+                            assert_eq!(
+                                &face.rgba[at..at + 3],
+                                &[205, 196, 186],
+                                "skeleton must use the warm-grey ink"
+                            );
+                            max_alpha = max_alpha.max(alpha);
+                            left = left.min(x);
+                            right = right.max(x);
+                            top = top.min(y);
+                            bottom = bottom.max(y);
+                        }
+                    }
+                    assert!(any, "skeleton must not be empty");
+                    // Capsules have transparent breathing room all around.
+                    assert!(left > 0 && right + 1 < face.w, "skeleton overflows horizontally");
+                    assert!(top > 0 && bottom + 1 < face.h, "skeleton overflows vertically");
+                    let cx = (left + right + 1) as f32 / 2.0;
+                    let cy = (top + bottom + 1) as f32 / 2.0;
+                    assert!(
+                        (cx - face.w as f32 / 2.0).abs() <= 1.5,
+                        "{canvas} compact={compact}: skeleton centre x {cx} vs {}",
+                        face.w as f32 / 2.0
+                    );
+                    assert!(
+                        (cy - face.h as f32 / 2.0).abs() <= 1.5,
+                        "{canvas} compact={compact}: skeleton centre y {cy} vs {}",
+                        face.h as f32 / 2.0
+                    );
+                    let expected_h = if compact { 8 } else { 11 };
+                    let got_h = bottom - top + 1;
+                    assert!(
+                        got_h.abs_diff(expected_h) <= 1,
+                        "{canvas} compact={compact}: capsule height {got_h}, expected {expected_h}"
+                    );
+                    assert!(
+                        max_alpha <= 81,
+                        "skeleton highlight must stay subtle, got alpha {max_alpha}"
+                    );
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn the_title_skeleton_has_exactly_two_capsules_and_no_text() {
+        let face = title_skeleton(false);
+        // Count the runs of inked columns; two bars separated by a gap.
+        let mut runs = 0;
+        let mut in_run = false;
+        for x in 0..face.w {
+            let inked = (0..face.h).any(|y| {
+                let at = ((y * face.w + x) * 4) as usize;
+                face.rgba[at + 3] > 0
+            });
+            if inked && !in_run {
+                runs += 1;
+            }
+            in_run = inked;
+        }
+        assert_eq!(runs, 2, "skeleton should be long bar + short bar");
     }
 }
