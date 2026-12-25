@@ -5,20 +5,29 @@
 use std::collections::BTreeMap;
 use std::f32::consts::TAU;
 use std::fs;
+#[cfg(feature = "media-inprocess")]
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "media-inprocess")]
 use symphonia::core::audio::SampleBuffer;
+#[cfg(feature = "media-inprocess")]
 use symphonia::core::codecs::DecoderOptions;
+#[cfg(feature = "media-inprocess")]
 use symphonia::core::errors::Error as SymphoniaError;
+#[cfg(feature = "media-inprocess")]
 use symphonia::core::formats::FormatOptions;
+#[cfg(feature = "media-inprocess")]
 use symphonia::core::io::MediaSourceStream;
+#[cfg(feature = "media-inprocess")]
 use symphonia::core::meta::MetadataOptions;
+#[cfg(feature = "media-inprocess")]
 use symphonia::core::probe::Hint;
 
 pub const SWITCH_SFX_HZ: u32 = 48_000;
 pub const MAX_UPLOAD_BYTES: usize = 1024 * 1024; // 1 MiB
+#[cfg(feature = "media-inprocess")]
 const MAX_CLIP_SECS: f32 = 2.0;
 const CONFIG_REL: &str = "linkSlot/Config/switch_sfx.json";
 const CUSTOM_DIR_REL: &str = "linkSlot/Config/switch_sfx";
@@ -599,6 +608,7 @@ pub fn encode_wav_mono_48k(samples: &[i16]) -> Vec<u8> {
 }
 
 /// Decodes an uploaded WAV/OGG/MP3 clip into 48 kHz mono `i16` (capped at 2s).
+#[cfg(feature = "media-inprocess")]
 pub fn decode_custom_audio(bytes: &[u8], hint_ext: Option<&str>) -> Result<Vec<i16>, String> {
     let cursor = Cursor::new(bytes.to_vec());
     let mss = MediaSourceStream::new(Box::new(cursor), Default::default());
@@ -706,6 +716,50 @@ pub fn decode_custom_audio(bytes: &[u8], hint_ext: Option<&str>) -> Result<Vec<i
         .into_iter()
         .map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16)
         .collect())
+}
+
+#[cfg(all(not(feature = "media-inprocess"), feature = "media-helper"))]
+pub fn decode_custom_audio(bytes: &[u8], hint_ext: Option<&str>) -> Result<Vec<i16>, String> {
+    use crate::media_helper::{idle_timeout, run_helper_input, HelperMessage};
+    let mut args: Vec<std::ffi::OsString> = vec!["decode-sfx".into(), "--stdin".into()];
+    if let Some(ext) = hint_ext {
+        args.push("--hint".into());
+        args.push(ext.into());
+    }
+    let mut pcm: Option<Vec<i16>> = None;
+    let result = run_helper_input(&args, bytes, idle_timeout(), |message| match message {
+        HelperMessage::Frame(header, payload)
+            if header.kind == linkslot_media::proto::KIND_SFX_PCM =>
+        {
+            if payload.len() % 2 != 0 {
+                return Err("media helper bad SFX PCM payload".into());
+            }
+            pcm = Some(
+                payload
+                    .chunks_exact(2)
+                    .map(|b| i16::from_le_bytes([b[0], b[1]]))
+                    .collect(),
+            );
+            Ok(true)
+        }
+        _ => Ok(true),
+    });
+    match result {
+        Ok(_) => pcm.ok_or_else(|| "音频文件未能解码出有效采样".to_string()),
+        Err(err) => {
+            if err.contains("media helper missing") || err.contains("failed to start") {
+                eprintln!("slot: sfx: {err}");
+                Err(format!("音效解码组件缺失（linkslot-media）：{err}"))
+            } else {
+                Err(err)
+            }
+        }
+    }
+}
+
+#[cfg(not(any(feature = "media-inprocess", feature = "media-helper")))]
+pub fn decode_custom_audio(_bytes: &[u8], _hint_ext: Option<&str>) -> Result<Vec<i16>, String> {
+    Err("当前构建未启用音效解码组件".to_string())
 }
 
 // ---------------------------------------------------------------------------

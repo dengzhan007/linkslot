@@ -1256,6 +1256,7 @@ version = "1.4.7"
 dependencies = [
  "mp4",
  "openh264",
+ "symphonia",
 ]
 
 [[package]]

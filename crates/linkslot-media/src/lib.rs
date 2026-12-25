@@ -6,7 +6,11 @@
 pub mod proto;
 
 #[cfg(feature = "codec")]
+mod audio;
+#[cfg(feature = "codec")]
 mod video;
 
+#[cfg(feature = "codec")]
+pub use audio::{decode_custom_audio, TrackDecoder};
 #[cfg(feature = "codec")]
 pub use video::{decode_video_frames, validate_video_bytes, FRAME_MS, MAX_FRAMES, TIMED_FRAME_MS};

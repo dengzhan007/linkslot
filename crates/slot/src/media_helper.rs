@@ -8,7 +8,9 @@ use std::ffi::OsString;
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -194,6 +196,20 @@ pub fn run_helper_with_io(
     args: &[OsString],
     input: Option<&[u8]>,
     idle: Duration,
+    on_message: impl FnMut(HelperMessage) -> Result<bool, String>,
+) -> Result<HelperEnd, String> {
+    run_helper_with_io_cancel(path, args, input, idle, None, on_message)
+}
+
+/// Like [`run_helper_with_io`], with an external cooperative cancel flag
+/// checked at ≤50 ms granularity so a streaming child can be stopped even
+/// while it is blocked waiting for its next decoded packet.
+pub fn run_helper_with_io_cancel(
+    path: &Path,
+    args: &[OsString],
+    input: Option<&[u8]>,
+    idle: Duration,
+    cancel: Option<&Arc<AtomicBool>>,
     mut on_message: impl FnMut(HelperMessage) -> Result<bool, String>,
 ) -> Result<HelperEnd, String> {
     if !path.is_file() {
@@ -260,17 +276,37 @@ pub fn run_helper_with_io(
     };
 
     let mut end = Ok(HelperEnd::Done);
+    let mut last_progress = Instant::now();
     loop {
+        if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            end = Ok(HelperEnd::Cancelled);
+            break;
+        }
         let Some(rx) = stream.rx.as_ref() else {
             break;
         };
-        let message = match rx.recv_timeout(idle) {
+        let wait = if cancel.is_some() {
+            idle.min(Duration::from_millis(50))
+        } else {
+            idle
+        };
+        let message = match rx.recv_timeout(wait) {
             Ok(Ok(message)) => message,
             Ok(Err(err)) => {
                 end = Err(err);
                 break;
             }
             Err(RecvTimeoutError::Timeout) => {
+                if cancel.is_some() {
+                    if last_progress.elapsed() >= idle {
+                        end = Err(format!(
+                            "media helper idle timeout after {} ms",
+                            idle.as_millis()
+                        ));
+                        break;
+                    }
+                    continue;
+                }
                 end = Err(format!(
                     "media helper idle timeout after {} ms",
                     idle.as_millis()
@@ -282,6 +318,7 @@ pub fn run_helper_with_io(
                 break;
             }
         };
+        last_progress = Instant::now();
         match message {
             HelperMessage::Done => {
                 end = Ok(HelperEnd::Done);
@@ -326,6 +363,22 @@ pub fn run_helper_input(
     on_message: impl FnMut(HelperMessage) -> Result<bool, String>,
 ) -> Result<HelperEnd, String> {
     run_helper_with_io(&helper_path(), args, Some(input), idle, on_message)
+}
+
+pub fn run_helper_cancellable(
+    args: &[OsString],
+    idle: Duration,
+    cancel: &Arc<AtomicBool>,
+    on_message: impl FnMut(HelperMessage) -> Result<bool, String>,
+) -> Result<HelperEnd, String> {
+    run_helper_with_io_cancel(
+        &helper_path(),
+        args,
+        None,
+        idle,
+        Some(cancel),
+        on_message,
+    )
 }
 
 /// Resolve `SLOT_MEDIA_HELPER` and check the configured path exists; callers

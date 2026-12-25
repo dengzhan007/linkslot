@@ -98,3 +98,40 @@
 
 **未验证 / 风险**
 - 未真机测 helper 冷启动/首帧额外延迟（预算 ≤300 ms）、取消后无僵尸、丢失/崩溃 fallback 观感、持续播放帧率节奏；未真机测 Web 上传交互。helper 缺失时视频封面降级与上传明确错误已由自动/临时测试覆盖。
+
+## W3b：Symphonia BGM helper + probe（已完成代码与静态测量；真机音频预算待验证）
+
+**实现**
+- `crates/linkslot-media/src/audio.rs`（新）：从原 `slot/src/audio/bgm.rs` / `switch_sfx.rs` 原样迁出 `TrackDecoder`（symphonia 解码 + 48 kHz 立体声重采样分块）与 `decode_custom_audio`（自定义音效剪裁），附 4 个独立单测。
+- `crates/linkslot-media/src/main.rs`：新增 `bgm --path --out-rate --channels --packet-frames`（默认 48k/2/512，输出 `KIND_PCM` f32 LE 分块，EOF 后 `DONE`，stdin EOF 取消，≤512 MiB 普通文件限制）、`probe-bgm --path`（真实解码首个立体声块并返回 `KIND_PROBE_INFO` JSON `source_rate/channels` + `DONE`）、`decode-sfx --stdin [--hint EXT]`（≤1 MiB，输出 `KIND_SFX_PCM` i16 LE + `DONE`）。
+- `crates/slot/Cargo.toml`：`symphonia` 改 optional 并只在 `media-inprocess` 启用；`device` 不含 codec 依赖；`crates/linkslot-media` 的 `codec` feature 启用 symphonia。
+- `crates/slot/src/media_helper.rs`：新增 `run_helper_with_io_cancel` / `run_helper_cancellable`，外部 `AtomicBool` 取消在 ≤50 ms 粒度检查，idle 计时按真实进展更新；保留原无 cancel 接口。
+- `crates/slot/src/audio/bgm.rs`：原进程内 `TrackDecoder`/解码实现 feature-gate 到 `media-inprocess`；仅 `media-helper` 时新增 `MediaTrack`（每轨单 helper，读取线程→有界 `sync_channel`，支持首块预读、`recv_chunk`、`shutdown`/Drop 取消并回收）与 `probe_bgm_file`（走 `probe-bgm`，helper 缺失明确报“BGM 解码组件缺失（linkslot-media）”）；worker 统一经 `DecodeSource` 打开。
+- `crates/slot/src/audio/switch_sfx.rs`：原 `decode_custom_audio` feature-gate 到 `media-inprocess`；`media-helper` 时走 `decode-sfx --stdin`，helper 缺失明确报“音效解码组件缺失”，保持原仅支持格式与错误语义。
+- 回退：设备构建临时启用 `media-inprocess`（或直接 revert 本 W3b 提交回到 W3a `60030ff`）即恢复主进程内 Symphonia，不影响视频 helper 与 Web 协议。
+
+**测试**
+- `cargo test -p linkslot-media`：6 passed（协议 + 视频 + 校验 + WAV/流式 BGM/自定义 SFX 解码）。
+- `cargo test -p slot --lib audio::bgm::tests`：7 passed（默认进程内）；`--no-default-features --features host,media-helper` 同 7 passed（含 `bgm_worker_streams_decoded_chunks_in_both_backends`，真实 debug helper 进程）。
+- `cargo test -p slot --lib audio::switch_sfx::tests`：7 passed（两种后端）。
+- 此前 Web 上传 `background_music_probe_accepts_playable_wav_and_rejects_junk`、`custom_profile_and_wav_upload_roundtrip` 在 helper 模式通过。
+- 本机 debug helper 实测（非真机）：`bgm` 启动到首包 PCM 中位 **6.0 ms**（7 次：24.4/7.1/6.0/5.6/5.9/5.8/6.5 ms）；`probe-bgm` 8.9 ms；远低于 300 ms 预算，但 arm64 真机冷启动/连续播放 underrun/爆音未测。
+
+**arm64 device 静态测量（release，未出包）**
+| 指标 | W3a 后 | W3b 后 | 变化 |
+|---|---:|---:|---:|
+| slot 未剥离 | 22,576,496 B | 21,409,024 B | -1,167,472 B |
+| slot `strip --strip-unneeded` | 18,387,000 B | 17,377,080 B | **-1,009,920 B（-0.963 MiB）** |
+| stripped SHA-256 | `9cfe7f86…610602d2` | `a2167424e00870c24b66e78bb193eb37fe6caf5fbe06b399b1a84cb5cf231537` | — |
+| `linkslot-media` 未剥离 / stripped | 1,530,240 / 1,209,144 B | 2,993,544 / **2,464,832 B** | 未剥离 +1,463,304 / stripped +1,255,688 B |
+| helper stripped SHA-256 | `5b470a31…` | `8174d4e4cf661dc44100deb47f0c036b6685970ad716b03fe93eb662a6c3f711` | — |
+- 段变化：`.text` 11,353,392 → 11,058,416 B（-294,976）；`.rodata` 3,758,672 → 3,682,944 B（-75,728）；`.eh_frame` 1,264,720 → 1,219,496 B（-45,224）；`.gcc_except_table` 458,568 → 451,740 B（-6,828）；`.data.rel.ro` 313,088 → 297,392 B（-15,696）。
+- `nm -C`：主 ELF 中 `symphonia` 匹配 **0**（W3a 为 482），helper 中 **482**；`Wels/openh264/mp4::` 仍为 0。主 ELF `NEEDED` 无 `libstdc++.so.6`，helper 保留（symphonia/openh264 的 C++ 依赖只在 helper）。
+- `cargo tree -e features -p slot --no-default-features --features device` 不再出现 openh264/mp4/symphonia。
+- 预读理论节省：主 ELF -1,009,920 B，正常 23.8 MB/s ≈ 42 ms，慢卡 13 MB/s ≈ 78 ms；helper 增大 1.26 MB 但仅卡上按需启动、不进 `launch.sh` 预读。W1→W3b 累计可信主 ELF：21,299,256 → 17,377,080 B（-3,922,176 B，-3.74 MiB）。
+- 回退：见上（`media-inprocess` 或 revert）。
+
+**未验证 / 风险**
+- 未真机验证 BGM 首播/切歌从请求到首包 PCM ≤300 ms、连续播放零新增 underrun/爆音；仅主机 debug helper 启动延迟与时延结构验证。按设计“预算不满足则不保留”的门槛，本项需真机验收；当前保留代码但可通过 feature 一键回退到 W3a。
+- 未真机验证 helper 缺失时书架静默降级、Web 上传返回明确“BGM 解码组件缺失”错误、切歌取消无残留 helper 进程。
+- 未执行整包 `build/dist.sh`（用户未说「构建」）；版本号未改。

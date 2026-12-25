@@ -11,7 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use linkslot_media::proto::{
-    encode_message, Header, KIND_DONE, KIND_ERROR, KIND_FRAME, KIND_PROBE_INFO, MAX_PAYLOAD, VERSION,
+    encode_message, Header, KIND_DONE, KIND_ERROR, KIND_FRAME, KIND_PCM, KIND_PROBE_INFO,
+    KIND_SFX_PCM, MAX_PAYLOAD, VERSION,
 };
 use linkslot_media::{FRAME_MS, MAX_FRAMES, TIMED_FRAME_MS};
 
@@ -42,6 +43,9 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         "video" => run_video(&args[1..]),
         "probe-video" => run_probe_video(&args[1..]),
+        "bgm" => run_bgm(&args[1..]),
+        "probe-bgm" => run_probe_bgm(&args[1..]),
+        "decode-sfx" => run_decode_sfx(&args[1..]),
         other => Err(format!("unknown subcommand {other}")),
     }
 }
@@ -197,6 +201,8 @@ fn run_probe_video(args: &[String]) -> Result<(), String> {
             let header = Header::new(KIND_PROBE_INFO, 0, 0, 0, 0, 0, payload.len() as u32);
             let message = encode_message(&header, payload)?;
             out.write_all(&message).map_err(|e| e.to_string())?;
+            out.write_all(&Header::new(KIND_DONE, 0, 0, 0, 0, 0, 0).encode())
+                .map_err(|e| e.to_string())?;
             out.flush().map_err(|e| e.to_string())?;
             Ok(())
         }
@@ -214,5 +220,171 @@ fn send_error<W: Write>(out: &mut W, message: &str) {
     if let Ok(bytes) = encode_message(&header, &payload[..len]) {
         let _ = out.write_all(&bytes);
         let _ = out.flush();
+    }
+}
+
+
+fn arg_value(args: &[String], name: &str) -> Result<Option<String>, String> {
+    let Some(pos) = args.iter().position(|arg| arg == name) else {
+        return Ok(None);
+    };
+    args.get(pos + 1)
+        .cloned()
+        .map(Some)
+        .ok_or_else(|| format!("{name} requires a value"))
+}
+
+fn run_bgm(args: &[String]) -> Result<(), String> {
+    let path = PathBuf::from(
+        arg_value(args, "--path")?.ok_or_else(|| "bgm requires --path".to_string())?,
+    );
+    if !path.is_absolute() {
+        return Err(format!("bgm path must be absolute: {}", path.display()));
+    }
+    let out_rate: u32 = arg_value(args, "--out-rate")?
+        .unwrap_or_else(|| "48000".into())
+        .parse()
+        .map_err(|_| "invalid --out-rate".to_string())?;
+    let channels: u16 = arg_value(args, "--channels")?
+        .unwrap_or_else(|| "2".into())
+        .parse()
+        .map_err(|_| "invalid --channels".to_string())?;
+    let packet: usize = arg_value(args, "--packet-frames")?
+        .unwrap_or_else(|| "512".into())
+        .parse()
+        .map_err(|_| "invalid --packet-frames".to_string())?;
+    if !(1..=65535).contains(&out_rate) || !(1..=2).contains(&channels) || packet == 0 || packet > 4096 {
+        return Err("invalid bgm audio parameters".into());
+    }
+    let meta = std::fs::metadata(&path).map_err(|e| format!("stat {}: {e}", path.display()))?;
+    if !meta.is_file() || meta.len() > 512 * 1024 * 1024 {
+        return Err(format!("bgm file unavailable or too large: {}", path.display()));
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel_stdin = cancel.clone();
+    let _watcher = std::thread::Builder::new()
+        .name("media-stdin-cancel".into())
+        .spawn(move || {
+            let mut stdin = std::io::stdin();
+            let mut buf = [0u8; 64];
+            loop {
+                match stdin.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+            cancel_stdin.store(true, Ordering::Relaxed);
+        });
+    let mut decoder = linkslot_media::TrackDecoder::open(&path)?;
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    let mut buf = Vec::new();
+    let mut seq: u32 = 0;
+    let mut total_frames: u64 = 0;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let frames = decoder.read_stereo(out_rate, packet, &mut buf);
+        if frames == 0 {
+            if !cancel.load(Ordering::Relaxed) {
+                let _ = out.write_all(&Header::new(KIND_DONE, 0, 0, 0, 0, 0, 0).encode());
+                let _ = out.flush();
+            }
+            return Ok(());
+        }
+        let payload: Vec<u8> = if channels == 2 {
+            buf.iter().flat_map(|s| s.to_le_bytes()).collect()
+        } else {
+            buf.chunks_exact(2)
+                .flat_map(|pair| ((pair[0] + pair[1]) * 0.5).to_le_bytes())
+                .collect()
+        };
+        if payload.len() > MAX_PAYLOAD as usize {
+            send_error(&mut out, "pcm packet exceeds protocol payload limit");
+            return Err("pcm packet exceeds protocol payload limit".into());
+        }
+        let pts = (total_frames.saturating_mul(1000) / u64::from(out_rate)) as u32;
+        let header = Header::new(KIND_PCM, seq, pts, 0, channels, 0, payload.len() as u32);
+        let message = encode_message(&header, &payload)?;
+        out.write_all(&message).map_err(|e| format!("stdout closed: {e}"))?;
+        out.flush().map_err(|e| format!("stdout flush: {e}"))?;
+        total_frames += frames as u64;
+        seq = seq.wrapping_add(1);
+    }
+    Ok(())
+}
+
+fn run_probe_bgm(args: &[String]) -> Result<(), String> {
+    let path = PathBuf::from(
+        arg_value(args, "--path")?.ok_or_else(|| "probe-bgm requires --path".to_string())?,
+    );
+    if !path.is_absolute() {
+        return Err(format!("probe-bgm path must be absolute: {}", path.display()));
+    }
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    let mut decoder = match linkslot_media::TrackDecoder::open(&path) {
+        Ok(decoder) => decoder,
+        Err(err) => {
+            send_error(&mut out, &err);
+            return Ok(());
+        }
+    };
+    let mut samples = Vec::new();
+    let frames = decoder.read_stereo(48_000, 512, &mut samples);
+    if frames == 0 || samples.is_empty() {
+        send_error(&mut out, "音频文件无法解码出有效声音");
+        return Ok(());
+    }
+    let payload = format!(
+        "{{\"source_rate\":{},\"channels\":{}}}",
+        decoder.src_rate, decoder.channels
+    );
+    let header = Header::new(KIND_PROBE_INFO, 0, 0, 0, 0, 0, payload.len() as u32);
+    let message = encode_message(&header, payload.as_bytes())?;
+    out.write_all(&message).map_err(|e| e.to_string())?;
+    out.write_all(&Header::new(KIND_DONE, 0, 0, 0, 0, 0, 0).encode())
+        .map_err(|e| e.to_string())?;
+    out.flush().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn run_decode_sfx(args: &[String]) -> Result<(), String> {
+    if !args.iter().any(|arg| arg == "--stdin") {
+        return Err("decode-sfx requires --stdin".into());
+    }
+    let hint = arg_value(args, "--hint")?;
+    const MAX_SFX_BYTES: u64 = 1024 * 1024;
+    let mut body = Vec::new();
+    std::io::stdin()
+        .take(MAX_SFX_BYTES + 1)
+        .read_to_end(&mut body)
+        .map_err(|e| format!("read sfx body: {e}"))?;
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    if body.len() as u64 > MAX_SFX_BYTES {
+        send_error(&mut out, "音频文件超过 1 MB 上限，请使用短提示音");
+        return Ok(());
+    }
+    match linkslot_media::decode_custom_audio(&body, hint.as_deref()) {
+        Ok(pcm) => {
+            let payload: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
+            if payload.len() > MAX_PAYLOAD as usize {
+                send_error(&mut out, "音频过长，超过协议上限");
+                return Ok(());
+            }
+            let header = Header::new(KIND_SFX_PCM, 0, 0, 0, 1, 0, payload.len() as u32);
+            let message = encode_message(&header, &payload)?;
+            out.write_all(&message).map_err(|e| e.to_string())?;
+            out.write_all(&Header::new(KIND_DONE, 0, 0, 0, 0, 0, 0).encode())
+                .map_err(|e| e.to_string())?;
+            out.flush().map_err(|e| e.to_string())?;
+            Ok(())
+        }
+        Err(reason) => {
+            send_error(&mut out, &reason);
+            Ok(())
+        }
     }
 }
