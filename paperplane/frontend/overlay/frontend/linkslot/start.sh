@@ -37,17 +37,11 @@ for _led in /sys/class/leds/*; do
 done
 
 
-# Pre-load Panfrost and stream Mesa's 20 MB libgallium megadriver sequentially
-# into the Linux page cache in parallel with GAMES mount and linkslot startup,
-# so gbm_create_device() doesn't stall on cold SDHC major page faults later.
+# Pre-load Panfrost in parallel with GAMES mount; Mesa libgallium readahead is
+# triggered inside linkslot after ELF load so it doesn't contend on the SDHC bus.
 if [ -d /lib/modules ] && [ ! -e /dev/dri/renderD128 ]; then
 	(/bin/busybox modprobe panfrost || modprobe panfrost) >/dev/null 2>&1 &
 fi
-(cat /usr/lib/aarch64-linux-gnu/libgallium-*.so \
-	/usr/lib/aarch64-linux-gnu/libEGL_mesa.so.* \
-	/usr/lib/aarch64-linux-gnu/gbm/dri_gbm.so \
-	/usr/lib/aarch64-linux-gnu/libdrm.so.* \
-	/usr/lib/aarch64-linux-gnu/libgbm.so.* >/dev/null 2>&1) &
 . /lib/paperplane/common.sh
 
 LOG_DIR="${PAPERPLANE_GAMES:-}/linkSlot/Logs"
