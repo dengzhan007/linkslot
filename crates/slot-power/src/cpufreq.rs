@@ -5,12 +5,20 @@ use slot_model::CpuPerformanceMode;
 
 /// H700 policy0 的 cpufreq sysfs 目录。
 pub const CPUFREQ_POLICY: &str = "devices/system/cpu/cpufreq/policy0";
-const PAPERPLANE_GPU_GOVERNOR: &str = "class/devfreq/1800000.gpu/governor";
+/// PaperPlane H700 Panfrost GPU devfreq sysfs 目录。
+pub const PAPERPLANE_GPU_DEVFREQ: &str = "class/devfreq/1800000.gpu";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FrequencyPlan {
     pub min_khz: u32,
     pub max_khz: u32,
+    pub governor: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GpuFrequencyPlan {
+    pub min_hz: u32,
+    pub max_hz: u32,
     pub governor: String,
 }
 
@@ -21,6 +29,21 @@ pub fn target_range(mode: CpuPerformanceMode) -> (u32, u32, &'static [&'static s
         CpuPerformanceMode::Balanced => (600_000, 1_008_000, &["ondemand", "schedutil"]),
         CpuPerformanceMode::Performance => (1_008_000, 1_200_000, &["ondemand", "schedutil"]),
         CpuPerformanceMode::Max => (1_512_000, 1_512_000, &["performance"]),
+    }
+}
+
+/// PaperPlane H700 Panfrost GPU 四档目标频点区间（Hz）与 governor 优先顺序。
+/// 实机可用频点：420 / 456 / 504 / 552 / 600 / 696 MHz。
+pub fn gpu_target_range(mode: CpuPerformanceMode) -> (u32, u32, &'static [&'static str]) {
+    match mode {
+        CpuPerformanceMode::Eco => (420_000_000, 552_000_000, &["simple_ondemand", "performance"]),
+        CpuPerformanceMode::Balanced => {
+            (420_000_000, 696_000_000, &["simple_ondemand", "performance"])
+        }
+        CpuPerformanceMode::Performance => {
+            (552_000_000, 696_000_000, &["simple_ondemand", "performance"])
+        }
+        CpuPerformanceMode::Max => (696_000_000, 696_000_000, &["performance", "simple_ondemand"]),
     }
 }
 
@@ -75,21 +98,51 @@ pub fn plan(
     }
 }
 
-/// cpufreq 状态：启动时探测一次合法频点/governor，写入去重。
+/// 用探测到的 GPU devfreq 合法频点/governor 生成写入计划。
+pub fn gpu_plan(
+    mode: CpuPerformanceMode,
+    available_freqs: &[u32],
+    available_governors: &[String],
+) -> GpuFrequencyPlan {
+    let (lo, hi, preferred) = gpu_target_range(mode);
+    let mut min_hz = align_frequency(lo, available_freqs);
+    let mut max_hz = align_frequency(hi, available_freqs);
+    if max_hz < min_hz {
+        let mid = align_frequency((lo + hi) / 2, available_freqs);
+        min_hz = mid;
+        max_hz = mid;
+    }
+    let governor = choose_governor(preferred, available_governors)
+        .unwrap_or("simple_ondemand")
+        .to_string();
+    GpuFrequencyPlan {
+        min_hz,
+        max_hz,
+        governor,
+    }
+}
+
+/// cpufreq 与 PaperPlane GPU devfreq 状态：探测合法频点/governor，写入去重。
 pub struct CpuFreq {
     dir: PathBuf,
-    gpu_gov: PathBuf,
+    gpu_dir: PathBuf,
     freqs: Vec<u32>,
     governors: Vec<String>,
+    gpu_freqs: Vec<u32>,
+    gpu_governors: Vec<String>,
     paperplane: bool,
-    gpu_boosted: bool,
     applied: Option<CpuPerformanceMode>,
+    gpu_applied: Option<CpuPerformanceMode>,
 }
 
 impl CpuFreq {
     pub fn probe(sysfs: &Path) -> Self {
+        Self::probe_with_platform(sysfs, slot_device::paperplane::is_paperplane())
+    }
+
+    fn probe_with_platform(sysfs: &Path, paperplane: bool) -> Self {
         let dir = sysfs.join(CPUFREQ_POLICY);
-        let gpu_gov = sysfs.join(PAPERPLANE_GPU_GOVERNOR);
+        let gpu_dir = sysfs.join(PAPERPLANE_GPU_DEVFREQ);
         let freqs = fs::read_to_string(dir.join("scaling_available_frequencies"))
             .map(|s| {
                 s.split_whitespace()
@@ -102,25 +155,82 @@ impl CpuFreq {
             .unwrap_or_default();
         CpuFreq {
             dir,
-            gpu_gov,
+            gpu_dir,
             freqs,
             governors,
-            paperplane: slot_device::paperplane::is_paperplane(),
-            gpu_boosted: false,
+            gpu_freqs: Vec::new(),
+            gpu_governors: Vec::new(),
+            paperplane,
             applied: None,
+            gpu_applied: None,
         }
     }
 
-    pub fn set(&mut self, mode: CpuPerformanceMode) {
-        // On PaperPlane H700, Panfrost's devfreq device (`1800000.gpu`) appears
-        // after `modprobe panfrost` and defaults to `simple_ondemand` (420 MHz
-        // floor). Switch it to `performance` (696 MHz) once available so active
-        // GPU frames finish well before vblank (runtime PM still suspends the
-        // GPU when idle).
-        if self.paperplane && !self.gpu_boosted && fs::write(&self.gpu_gov, "performance\n").is_ok()
-        {
-            self.gpu_boosted = true;
+    fn probe_gpu_if_needed(&mut self) -> bool {
+        if !self.gpu_freqs.is_empty() {
+            return true;
         }
+        let Ok(raw_freqs) = fs::read_to_string(self.gpu_dir.join("available_frequencies")) else {
+            return false;
+        };
+        let freqs: Vec<u32> = raw_freqs
+            .split_whitespace()
+            .filter_map(|v| v.parse::<u32>().ok())
+            .collect();
+        if freqs.is_empty() {
+            return false;
+        }
+        let governors = fs::read_to_string(self.gpu_dir.join("available_governors"))
+            .map(|s| s.split_whitespace().map(str::to_string).collect())
+            .unwrap_or_default();
+        self.gpu_freqs = freqs;
+        self.gpu_governors = governors;
+        true
+    }
+
+    fn set_gpu(&mut self, mode: CpuPerformanceMode) {
+        if !self.paperplane {
+            return;
+        }
+        // On PaperPlane H700, Panfrost's devfreq node (`1800000.gpu`) appears
+        // after `modprobe panfrost`, so probe lazily until it exists.
+        if !self.probe_gpu_if_needed() {
+            return;
+        }
+        if self.gpu_applied == Some(mode) {
+            return;
+        }
+        let gp = gpu_plan(mode, &self.gpu_freqs, &self.gpu_governors);
+        let write = |name: &str, value: u32| {
+            let _ = fs::write(self.gpu_dir.join(name), format!("{value}\n"));
+        };
+        let _ = fs::write(self.gpu_dir.join("governor"), format!("{}\n", gp.governor));
+        // devfreq uses 0 to mean "uncapped"; only raise max_freq first when an
+        // active non-zero cap is below the new min_freq.
+        let current_max = fs::read_to_string(self.gpu_dir.join("max_freq"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .filter(|&v| v > 0)
+            .or_else(|| {
+                self.gpu_applied
+                    .map(|old| gpu_plan(old, &self.gpu_freqs, &self.gpu_governors).max_hz)
+            });
+        let raise_max_first = match current_max {
+            Some(cur_max) => gp.min_hz > cur_max,
+            None => false,
+        };
+        if raise_max_first {
+            write("max_freq", gp.max_hz);
+            write("min_freq", gp.min_hz);
+        } else {
+            write("min_freq", gp.min_hz);
+            write("max_freq", gp.max_hz);
+        }
+        self.gpu_applied = Some(mode);
+    }
+
+    pub fn set(&mut self, mode: CpuPerformanceMode) {
+        self.set_gpu(mode);
         // PaperPlaneOS uses Mesa Panfrost instead of the closed-source Mali
         // blob; capping the shelf or light cores at Eco (792 MHz) starves
         // Panfrost command submission and drops shelf animation frames.
@@ -204,6 +314,51 @@ mod tests {
     }
 
     #[test]
+    fn gpu_plans_follow_four_tiers() {
+        let freqs = [
+            420_000_000,
+            456_000_000,
+            504_000_000,
+            552_000_000,
+            600_000_000,
+            696_000_000,
+        ];
+        let govs = governors(&["simple_ondemand", "performance"]);
+        assert_eq!(
+            gpu_plan(CpuPerformanceMode::Eco, &freqs, &govs),
+            GpuFrequencyPlan {
+                min_hz: 420_000_000,
+                max_hz: 552_000_000,
+                governor: "simple_ondemand".to_string(),
+            }
+        );
+        assert_eq!(
+            gpu_plan(CpuPerformanceMode::Balanced, &freqs, &govs),
+            GpuFrequencyPlan {
+                min_hz: 420_000_000,
+                max_hz: 696_000_000,
+                governor: "simple_ondemand".to_string(),
+            }
+        );
+        assert_eq!(
+            gpu_plan(CpuPerformanceMode::Performance, &freqs, &govs),
+            GpuFrequencyPlan {
+                min_hz: 552_000_000,
+                max_hz: 696_000_000,
+                governor: "simple_ondemand".to_string(),
+            }
+        );
+        assert_eq!(
+            gpu_plan(CpuPerformanceMode::Max, &freqs, &govs),
+            GpuFrequencyPlan {
+                min_hz: 696_000_000,
+                max_hz: 696_000_000,
+                governor: "performance".to_string(),
+            }
+        );
+    }
+
+    #[test]
     fn governor_fallback() {
         let govs = governors(&["schedutil", "performance"]);
         assert_eq!(
@@ -229,7 +384,7 @@ mod tests {
             "ondemand schedutil performance",
         )
         .unwrap();
-        let mut cpu = CpuFreq::probe(dir.path());
+        let mut cpu = CpuFreq::probe_with_platform(dir.path(), false);
         cpu.set(CpuPerformanceMode::Balanced);
         // 去重：改文件内容后重复设置不应被覆盖。
         fs::write(policy.join("scaling_max_freq"), "1").unwrap();
@@ -246,6 +401,92 @@ mod tests {
         assert_eq!(
             fs::read_to_string(policy.join("scaling_min_freq")).unwrap(),
             "1512000"
+        );
+    }
+
+    #[test]
+    fn paperplane_gpu_devfreq_lazy_probe_and_tier_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = dir.path().join(CPUFREQ_POLICY);
+        fs::create_dir_all(&policy).unwrap();
+        fs::write(
+            policy.join("scaling_available_frequencies"),
+            "480000 600000 1008000 1200000 1512000",
+        )
+        .unwrap();
+        fs::write(
+            policy.join("scaling_available_governors"),
+            "ondemand performance",
+        )
+        .unwrap();
+
+        let mut cpu = CpuFreq::probe_with_platform(dir.path(), true);
+        // Panfrost not loaded yet: no panic, CPU still applied.
+        cpu.set(CpuPerformanceMode::Eco);
+
+        // Simulate `modprobe panfrost` creating the devfreq sysfs node later.
+        let gpu = dir.path().join(PAPERPLANE_GPU_DEVFREQ);
+        fs::create_dir_all(&gpu).unwrap();
+        fs::write(
+            gpu.join("available_frequencies"),
+            "420000000 456000000 504000000 552000000 600000000 696000000",
+        )
+        .unwrap();
+        fs::write(
+            gpu.join("available_governors"),
+            "simple_ondemand performance",
+        )
+        .unwrap();
+        fs::write(gpu.join("max_freq"), "0\n").unwrap();
+
+        cpu.set(CpuPerformanceMode::Eco);
+        assert_eq!(
+            fs::read_to_string(gpu.join("governor")).unwrap().trim(),
+            "simple_ondemand"
+        );
+        assert_eq!(
+            fs::read_to_string(gpu.join("min_freq")).unwrap().trim(),
+            "420000000"
+        );
+        assert_eq!(
+            fs::read_to_string(gpu.join("max_freq")).unwrap().trim(),
+            "552000000"
+        );
+
+        // Dedup: repeated Eco call does not rewrite.
+        fs::write(gpu.join("max_freq"), "1\n").unwrap();
+        cpu.set(CpuPerformanceMode::Eco);
+        assert_eq!(
+            fs::read_to_string(gpu.join("max_freq")).unwrap().trim(),
+            "1"
+        );
+
+        cpu.set(CpuPerformanceMode::Performance);
+        assert_eq!(
+            fs::read_to_string(gpu.join("governor")).unwrap().trim(),
+            "simple_ondemand"
+        );
+        assert_eq!(
+            fs::read_to_string(gpu.join("min_freq")).unwrap().trim(),
+            "552000000"
+        );
+        assert_eq!(
+            fs::read_to_string(gpu.join("max_freq")).unwrap().trim(),
+            "696000000"
+        );
+
+        cpu.set(CpuPerformanceMode::Max);
+        assert_eq!(
+            fs::read_to_string(gpu.join("governor")).unwrap().trim(),
+            "performance"
+        );
+        assert_eq!(
+            fs::read_to_string(gpu.join("min_freq")).unwrap().trim(),
+            "696000000"
+        );
+        assert_eq!(
+            fs::read_to_string(gpu.join("max_freq")).unwrap().trim(),
+            "696000000"
         );
     }
 }
