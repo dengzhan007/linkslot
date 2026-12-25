@@ -50,6 +50,7 @@ inherits = "release"
 # device's splash screen. The working v0.7.x packages were non-LTO builds.
 lto = false
 codegen-units = 1
+strip = "symbols"
 
 # The linkSlot CLI is a separate, small binary built for the handheld: optimise
 # it for size and strip symbols, without touching the frontend's own profiles.
