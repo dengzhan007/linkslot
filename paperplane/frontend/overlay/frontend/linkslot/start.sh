@@ -36,9 +36,7 @@ for _led in /sys/class/leds/*; do
 	esac
 done
 
-
-# Pre-load Panfrost in parallel with GAMES mount; Mesa libgallium readahead is
-# triggered inside linkslot after ELF load so it doesn't contend on the SDHC bus.
+# Pre-load Panfrost in parallel with GAMES mount.
 if [ -d /lib/modules ] && [ ! -e /dev/dri/renderD128 ]; then
 	(/bin/busybox modprobe panfrost || modprobe panfrost) >/dev/null 2>&1 &
 fi
@@ -159,29 +157,6 @@ if [ ! -f "$SLOT_ROOT/System/linkSlot/shell/launch.sh" ]; then
 	mkdir -p "$SLOT_ROOT/Games" "$SLOT_ROOT/linkSlot/Logs" 2>/dev/null || true
 fi
 
-QUICKBOOT=/frontend/linkslot/bin/slot-quickboot
-[ -x "$QUICKBOOT" ] || QUICKBOOT="$SLOT_ROOT/System/linkSlot/bin/slot-quickboot"
-
-# Refresh MBR Disk Signature (bytes 440..443) and hide BOOT (p1: 0x0b->0x1b)
-# once after first-boot ppgrow finishes creating GAMES (p3). On Windows
-# removable media, BOOT (p1) otherwise claims the auto-mount slot and leaves
-# GAMES (p3) without a drive letter; hiding p1 makes GAMES the first and only
-# Windows-visible partition while U-Boot and Linux continue to read p1 normally.
-MBR_LOG="$SLOT_ROOT/linkSlot/Logs/firstboot-mbr.log"
-if [ ! -f "$MBR_LOG" ] && [ -x "$QUICKBOOT" ]; then
-	card_partition 3
-	_disk="${PART_DEV%p3}"
-	if [ -z "${_disk:-}" ] || [ "$_disk" = "${PART_DEV:-}" ] || [ ! -b "$_disk" ]; then
-		_disk=/dev/mmcblk0
-	fi
-	if [ -b "$_disk" ]; then
-		_mbr_msg=$("$QUICKBOOT" --refresh-mbr-sig "$_disk" --log "$MBR_LOG" 2>&1 || true)
-		log "mbr-sig: ${_mbr_msg:-done}"
-	else
-		log "mbr-sig: skipped (no block device $_disk)"
-	fi
-fi
-
 [ -f "$SLOT_ROOT/System/linkSlot/shell/launch.sh" ] ||
 	cannot_start "linkSlot payload missing on GAMES (BOOT:/linkslot copy failed?)"
 
@@ -200,6 +175,8 @@ fi
 # the binary warm-up and full frontend, never wait for it to paint.  Missing or
 # unsupported fb0 is harmless: linkslot simply starts without a helper.
 # Keep the GBA BIOS tail intact and honor both runtime rollback switches.
+QUICKBOOT=/frontend/linkslot/bin/slot-quickboot
+[ -x "$QUICKBOOT" ] || QUICKBOOT="$SLOT_ROOT/System/linkSlot/bin/slot-quickboot"
 if [ -n "${PAPERPLANE_RUN:-}" ] &&
 	[ "${SLOT_QUICKBOOT:-1}" != 0 ] &&
 	[ ! -e "$SLOT_ROOT/linkSlot/Config/fastboot.off" ] &&
