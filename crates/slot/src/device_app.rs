@@ -242,6 +242,30 @@ pub fn run() {
     // On PaperPlane early-soft shelf boots, defer Mesa/Panfrost `dlopen` until
     // right after Frame 1 is on screen: otherwise `libgallium` holds glibc's
     // `_dl_load_lock` and saturates SD I/O + CPU during App::boot / prebake.
+    // Probe panel canvas read-only right after `slot-fonts` so normal boots can
+    // overlap pure-canvas/root boot-face baking on 2 idle cores with
+    // `DevicePlatform::new`, `Frontend::boot_with`, and `DeviceInput::open`.
+    let pre_panel = NativeSurface::probe_panel_size();
+    let pre_window = if pre_panel.0 < pre_panel.1 {
+        (pre_panel.1, pre_panel.0)
+    } else {
+        pre_panel
+    };
+    let pre_canvas = slot::screen::boot_canvas(pre_window);
+    slot_ui::set_canvas(pre_canvas);
+    let mut early_prebake = if !fast_resume {
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        Some(slot::frontend::EarlyBootPrebake::spawn(
+            root.clone(),
+            pre_canvas,
+            seed,
+        ))
+    } else {
+        None
+    };
     let egl_libs = if early_dumb_enabled {
         None
     } else {
@@ -314,20 +338,14 @@ pub fn run() {
     // - Fast-Resume: enable driven mode and spawn the libretro core + ROM
     //   decompression + resume.state restore on the worker thread (pausing at
     //   frame 0 until the main loop calls step_emulator()).
-    let pre_panel = NativeSurface::probe_panel_size();
-    let pre_window = if pre_panel.0 < pre_panel.1 {
-        (pre_panel.1, pre_panel.0)
-    } else {
-        pre_panel
-    };
-    slot_ui::set_canvas(slot::screen::boot_canvas(pre_window));
+    slot_ui::set_canvas(pre_canvas);
     frontend.set_cpu_performance(slot_store::CpuPerformanceMode::Max);
     log_cpu_state("boost");
     if fast_resume {
         frontend.drive_emulator();
         frontend.prestart_fast_resume();
     } else {
-        frontend.prebake_boot_faces();
+        frontend.prebake_boot_faces_with(early_prebake.take());
     }
     // PaperPlane early software shelf UI: render the real, pixel-identical
     // shelf directly to a DRM dumb buffer while Mesa/Panfrost finishes loading
