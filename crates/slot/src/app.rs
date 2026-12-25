@@ -19438,18 +19438,15 @@ impl App {
         }
     }
 
-    /// Apply a `POST /api/clock` request with the live `Power`/state so the Web
+    /// Apply a decoded Web clock change with the live `Power`/state so the Web
     /// page does not race the app's own `slot.state` writer.
-    fn poll_web_clock(&mut self) {
-        let Some((utc, offset)) = self.web.as_ref().and_then(|web| web.take_clock_request()) else {
-            return;
-        };
+    fn apply_web_clock(&mut self, utc: i64, offset: i16) -> bool {
         // 2020-01-01 .. 2100-01-01, the same sanity range as the API.
         if !(1_577_836_800..=4_102_444_800).contains(&utc) {
-            return;
+            return false;
         }
         if !(slot_store::UTC_OFFSET_MIN..=slot_store::UTC_OFFSET_MAX).contains(&offset) {
-            return;
+            return false;
         }
         if let Some(power) = &mut self.power {
             power.set_clock(utc);
@@ -19464,6 +19461,15 @@ impl App {
         }
         self.persist();
         self.hud.toast(Toast::ClockSynced, self.now());
+        true
+    }
+
+    /// Apply a `POST /api/clock` request with the live `Power`/state.
+    fn poll_web_clock(&mut self) {
+        let Some((utc, offset)) = self.web.as_ref().and_then(|web| web.take_clock_request()) else {
+            return;
+        };
+        self.apply_web_clock(utc, offset);
     }
 
     /// Apply a Web background-music settings request to the live SlotState.
@@ -19478,6 +19484,163 @@ impl App {
         if let Some(request) = self.web.as_ref().and_then(|web| web.take_bgm_request()) {
             self.apply_web_bgm_request(request);
         }
+    }
+
+    fn render_web_cart_png(
+        &self,
+        cart: &slot_store::Cart,
+        template: bool,
+    ) -> Result<Vec<u8>, String> {
+        let face = if template {
+            let (label_w, label_h) = slot_ui::label_size(cart);
+            let label = vec![0u8; (label_w * label_h * 4) as usize];
+            slot_ui::cart_face_with(cart, Some(label))
+        } else {
+            slot_ui::cart_face(cart)
+        };
+        let mut out = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut out, face.w, face.h);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder
+                .write_header()
+                .map_err(|e| format!("生成前盖图片失败：{e}"))?;
+            writer
+                .write_image_data(&face.rgba)
+                .map_err(|e| format!("生成前盖图片失败：{e}"))?;
+        }
+        Ok(out)
+    }
+
+    /// Process helper IPC requests/events for one frame (non-blocking).  The
+    /// in-process backend returns no events, so this is a no-op there.
+    fn poll_web_ipc(&mut self) {
+        let events = match self.web.as_mut() {
+            Some(web) => web.drain_host_events(),
+            None => return,
+        };
+        for event in events {
+            match event {
+                slot_web_client::HostEvent::Request { id, request } => {
+                    let outcome: Result<Option<serde_json::Value>, String> = match request {
+                        slot_web_proto::StateRequest::ClockSet { utc, offset_min } => {
+                            if self.apply_web_clock(utc, offset_min) {
+                                Ok(None)
+                            } else {
+                                Err("设备时间或时区超出允许范围".to_string())
+                            }
+                        }
+                        slot_web_proto::StateRequest::BgmSettings { request } => {
+                            self.apply_web_bgm_request(request);
+                            Ok(None)
+                        }
+                        slot_web_proto::StateRequest::WallpaperEffects { parallax, vignette } => {
+                            self.wallpaper_parallax = parallax;
+                            self.wallpaper_vignette = vignette;
+                            if let Some(web) = self.web.as_ref() {
+                                web.set_wallpaper_effects(crate::web::settings::WallpaperEffects {
+                                    parallax,
+                                    vignette,
+                                });
+                            }
+                            Ok(None)
+                        }
+                        slot_web_proto::StateRequest::LedChanged => {
+                            if let Some(web) = self.web.as_ref() {
+                                web.bump_led_generation();
+                            }
+                            Ok(None)
+                        }
+                        slot_web_proto::StateRequest::LedPreview { request } => {
+                            match serde_json::from_value::<crate::led::PreviewRequest>(request) {
+                                Ok(request) => {
+                                    if let Some(web) = self.web.as_ref() {
+                                        web.queue_led_preview(request);
+                                    }
+                                    Ok(None)
+                                }
+                                Err(error) => Err(format!("预览参数无效：{error}")),
+                            }
+                        }
+                        slot_web_proto::StateRequest::SfxChanged { .. } => Ok(None),
+                        slot_web_proto::StateRequest::RenderCart { cart, template } => {
+                            self.render_web_cart_png(&cart, template).map(|png| {
+                                use base64::Engine as _;
+                                Some(serde_json::json!({
+                                    "png_base64": base64::engine::general_purpose::STANDARD.encode(png),
+                                }))
+                            })
+                        }
+                    };
+                    if let Some(web) = self.web.as_ref() {
+                        let reply = match outcome {
+                            Ok(data) => slot_web_proto::Reply {
+                                ok: true,
+                                error: None,
+                                code: None,
+                                data,
+                            },
+                            Err(error) => slot_web_proto::Reply {
+                                ok: false,
+                                error: Some(error),
+                                code: None,
+                                data: None,
+                            },
+                        };
+                        let _ = web.respond_reply(id, reply);
+                    }
+                }
+                slot_web_client::HostEvent::JobAcquire { id, job_id, kind: _ } => {
+                    let granted = self.web_writable()
+                        && !self.shutting_down()
+                        && !self.web.as_ref().is_some_and(|web| web.busy());
+                    if granted {
+                        if let Some(web) = self.web.as_ref() {
+                            web.mark_busy(job_id);
+                        }
+                    }
+                    if let Some(web) = self.web.as_ref() {
+                        let error = if granted {
+                            None
+                        } else {
+                            Some("设备当前不可写或正在执行其他操作".to_string())
+                        };
+                        let _ = web.respond_job(id, granted, error);
+                    }
+                }
+                slot_web_client::HostEvent::Fatal { message } => {
+                    self.handle_web_disconnected(Some(message));
+                    break;
+                }
+                slot_web_client::HostEvent::Disconnected => {
+                    self.handle_web_disconnected(None);
+                    break;
+                }
+            }
+        }
+    }
+
+    fn handle_web_disconnected(&mut self, detail: Option<String>) {
+        let library_changed = self
+            .web
+            .as_ref()
+            .is_some_and(|web| web.take_library_changed());
+        self.web_starting = None;
+        self.web_cancel = false;
+        if let Some(mut web) = self.web.take() {
+            web.stop();
+        }
+        self.wifi_activity_finished();
+        self.invalidate_shelf_playtime();
+        if library_changed {
+            self.refresh_library_after_web();
+        }
+        let message = match detail {
+            Some(detail) => format!("Web 服务错误：{detail}"),
+            None => "Web 服务已意外退出，请重新打开".to_string(),
+        };
+        self.web_popup = Some(WebPopup::Failed { message });
     }
 
     fn web_popup_input(&mut self, action: Action) {
@@ -19500,7 +19663,8 @@ impl App {
     }
 
     pub(crate) fn stop_web(&mut self) {
-        // Do not lose a clock request queued in the last frame before closing.
+        // Do not lose a clock/BGM/effects request received in the last frame.
+        self.poll_web_ipc();
         self.poll_web_clock();
         self.poll_web_bgm();
         self.poll_web_wallpaper_effects();
@@ -21184,6 +21348,7 @@ impl App {
         self.poll_import_packs();
         self.poll_web_start();
         if self.web.is_some() {
+            self.poll_web_ipc();
             self.poll_web_clock();
             self.poll_web_bgm();
             self.poll_web_wallpaper_effects();

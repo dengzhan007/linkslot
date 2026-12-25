@@ -6,12 +6,26 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
-default = ["host", "media-inprocess"]
+default = ["host", "media-inprocess", "web-inprocess"]
 host = ["dep:winit", "dep:cpal", "dep:gilrs", "slot-gfx/host", "slot-host/embedded-font"]
-media-inprocess = ["dep:openh264", "dep:mp4", "dep:symphonia"]
-media-helper = []
+media-inprocess = [
+    "dep:openh264",
+    "dep:mp4",
+    "dep:symphonia",
+    "slot-card-ops/media-inprocess",
+]
+media-helper = ["slot-card-ops/media-helper"]
 external-assets = ["slot-ui/external-assets"]
-device = ["slot-gfx/device", "linkplay/device", "external-assets", "media-helper"]
+web-inprocess = ["dep:linkslot-web"]
+web-helper = []
+device = [
+    "slot-gfx/device",
+    "linkplay/device",
+    "external-assets",
+    "media-helper",
+    "web-helper",
+    "slot-card-ops/device",
+]
 
 [dependencies]
 linkplay = { path = "../linkplay" }
@@ -29,6 +43,10 @@ linkslot-media = { path = "../linkslot-media", default-features = false }
 slot-mods = { path = "../slot-mods" }
 slot-model = { path = "../slot-model" }
 slot-host = { path = "../slot-host", default-features = false }
+slot-card-ops = { path = "../slot-card-ops", default-features = false }
+slot-web-proto = { path = "../slot-web-proto" }
+slot-web-client = { path = "../slot-web-client" }
+linkslot-web = { path = "../linkslot-web", default-features = false, features = ["cart-render"], optional = true }
 winit = { workspace = true, optional = true }
 cpal = { workspace = true, optional = true }
 gilrs = { workspace = true, optional = true }
@@ -56,6 +74,7 @@ mp4 = { version = "0.14.0", optional = true }
 symphonia = { version = "0.5", default-features = false, features = ["wav", "pcm", "ogg", "vorbis", "mp3"], optional = true }
 
 [dev-dependencies]
+slot-card-ops = { path = "../slot-card-ops", default-features = false, features = ["test-support"] }
 slot-gfx = { path = "../slot-gfx", default-features = false, features = ["test-support"] }
 tempfile = { workspace = true }
 png = { workspace = true }
