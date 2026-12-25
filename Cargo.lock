@@ -1251,6 +1251,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "linkslot-media"
+version = "1.4.7"
+dependencies = [
+ "mp4",
+ "openh264",
+]
+
+[[package]]
 name = "linux-raw-sys"
 version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2492,6 +2500,7 @@ dependencies = [
  "libc",
  "libloading",
  "linkplay",
+ "linkslot-media",
  "lz4_flex",
  "mp4",
  "openh264",

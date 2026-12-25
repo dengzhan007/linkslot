@@ -64,3 +64,37 @@
 - 未真机验证：TV host 首页/详情长标题/设置/搜索/BGM 路径中文无豆腐块；首次进入 host 额外耗时预算 ≤200 ms；退出 host 恢复 LCD/音频/背光；缺失/损坏字体注入时硬件保持原状；手持普通启动/Fast-Resume 预读与首帧实测。
 - 未实现/未执行正式整包 `build/dist.sh`（用户未说「构建」）。
 - 回滚：`git revert` 本 W1 提交，或设备依赖临时启用 `slot-host/embedded-font` 生成应急版本。
+
+## W3a：OpenH264/MP4 视频 helper（已完成；Symphonia 仍留主程序，待 W3b）
+
+**实现**
+- 新 crate `crates/linkslot-media`（默认 feature `codec` = `openh264` + `mp4`），输出独立二进制 `linkslot-media` 到 `System/linkSlot/bin/linkslot-media`；主 `slot` 以 `default-features=false` 只引用其零 codec 依赖的 `proto` 模块。
+- `crates/slot/Cargo.toml`：`openh264`/`mp4` 改 optional；`default = ["host","media-inprocess"]`；`media-inprocess = ["dep:openh264","dep:mp4"]`；`media-helper = []`；`device` 启用 `media-helper` 不启用 `media-inprocess`。
+- `crates/linkslot-media/src/proto.rs`：版本化 LSMV 小端协议（28 字节头：magic/version/kind/flags/seq/pts_ms/duration_ms/width/height/payload_len），max payload 921,600 B；校验 magic/version/flags/长度/frame RGBA 尺寸；kind 1 frame / 2 done / 3 error / 4 probe_info / 5 PCM / 6 SFX PCM。
+- `crates/linkslot-media/src/video.rs` + `main.rs`：`video` 复刻原 `intro_video` 的 15fps/180 帧弹窗与 30fps timed 流逻辑、PTS/duration/缩放/flush；stdin EOF watcher 取消；`probe-video --stdin` 复刻 Web 上传 MP4 校验（含 H.265/AV1/VP9 命名）。
+- `crates/slot/src/media_helper.rs`：轻量客户端（无 codec 依赖）；spawn/argv（不经 shell）、有界 2 消息同步通道背压、10 s idle 超时、畸形头/长度拒绝、callback 取消/断开时关闭 stdin→等待 150 ms→kill/wait→回收线程，防僵尸；helper 路径 `$SLOT_MEDIA_HELPER` 或当前可执行文件同目录 `linkslot-media`。
+- `crates/slot/src/intro_video.rs`：`media-inprocess` 保留桌面默认进程内 OpenH264/MP4；仅 `media-helper` 时走向 helper 客户端，缺失/失败记录一次并返回 `None/false`；`duration_ms` 改为无 mp4 依赖的只读 `moov/mvhd` 盒解析；`validate_video_bytes` 双后端接 Web 上传。
+- `crates/slot/src/web/roms.rs`：视频上传校验改调用 `intro_video::validate_video_bytes`。
+- `build/dist.sh` 构建/安装/strip `linkslot-media`（不加入 `launch.sh` 预读）；`build/verify.sh` 将 `linkslot-media` 纳入必需文件与架构/GLIBC 校验。
+
+**等价/行为测试**
+- `linkslot-media` 采样片输出与旧进程内基线哈希逐值一致：弹窗 177 帧 `(260×173)` RGBA FNV `3c1536c83d6d405c`、duration FNV `fe0c933e1307cb57`；timed 351 帧 RGBA `29011df287c7ce18`、meta `74569ffa53fdb992`；`decode_video_frames` 单元测试同样断言这些哈希；`carousel.mp4` duration_ms 自写解析为 `11634`（测试通过）。
+- 手工/临时测试通过真实 `linkslot-media.exe` 协议输出复核两组哈希；`slot` helper 后端经客户端跑同一采样得到相同哈希，取消后 2 帧即停并回收，缺失 helper 返回 false 并单次日志。
+- Web helper 模式上传校验测试 `a_video_the_handheld_cannot_play_is_rejected` 通过（真实 helper 进程；缺失时返回“媒体解码组件缺失”）。
+- `cargo test -q -p linkslot-media`：协议 2 + 视频 2 + 校验 1（共 4+ 测试，通过）；`cargo test -q -p slot --lib intro_video` 4 passed；`web` 视频上传默认/helper 模式通过；`cargo check -q --workspace --all-targets` 通过。
+
+**arm64 device 静态测量（release，未出包）**
+| 指标 | W1 后 | W3a 后 | 变化 |
+|---|---:|---:|---:|
+| slot 未剥离 | 23,547,264 B | 22,576,496 B | -970,768 B |
+| slot `strip --strip-unneeded` | 19,189,816 B | 18,387,000 B | **-802,816 B（-0.766 MiB）** |
+| stripped SHA-256 | `a0b14f52…e5b319` | `9cfe7f86d181f2232626e98bba4fe4042d57238c7f2a03fd32fbb7aa610602d2` | — |
+| `linkslot-media` 未剥离 / stripped | — | 1,530,240 / **1,209,144 B** | 新增 card-only |
+- `.text` 12,035,904 → 11,353,392 B（-682,512）；`.rodata` 3,796,976 → 3,758,672 B（-38,304）；`.eh_frame` 1,315,464 → 1,264,720 B；`.gcc_except_table` 458,524 → 458,568 B；`.data` 595,760 不变；`.data.rel.ro` 316,112 → 313,088 B。
+- 主 ELF 符号/字节：`nm -C` 中 `Wels`/`openh264`/`mp4::` 匹配 **0**（helper stripped 分别 545/18/182）；主 ELF `NEEDED` 去掉 `libstdc++.so.6`（helper 保留 `libstdc++.so.6`）。Symphonia 仍 482 处匹配，属 W3b 范围。
+- `cargo tree -e features -p slot --no-default-features --features device` 不再出现 openh264/mp4；Symphonia 仍在，W3b 移除。
+- 预读理论节省：主 ELF -802,816 B，正常 23.8 MB/s ≈ 34 ms，慢卡 13 MB/s ≈ 62 ms；整包总量增加 helper 1.21 MB，不在启动预读。
+- 回退：切回 `media-inprocess`（设备临时启用）即恢复进程内视频解码，不改业务逻辑。
+
+**未验证 / 风险**
+- 未真机测 helper 冷启动/首帧额外延迟（预算 ≤300 ms）、取消后无僵尸、丢失/崩溃 fallback 观感、持续播放帧率节奏；未真机测 Web 上传交互。helper 缺失时视频封面降级与上传明确错误已由自动/临时测试覆盖。

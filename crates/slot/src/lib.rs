@@ -55,6 +55,7 @@ pub mod link_trust;
 pub mod link_net;
 pub mod link_radio;
 pub mod network_time;
+pub mod media_helper;
 pub mod menu_diag;
 pub mod ons;
 pub mod link_screen;

@@ -1,11 +1,12 @@
 //! Tiny H.264-in-MP4 clip loader for the game-intro popup and host preview.
 //!
-//! The device build uses Cisco's OpenH264 (BSD) to decode the first H.264
-//! video track. The handheld popup keeps a small, 15 fps frame strip; the TV
-//! detail page uses the timed streaming path to play at up to 30 fps without
-//! the popup's frame-count cap. Audio is ignored. Linux and the Windows host
-//! decode for real; other hosts compile a stub so the crate stays
-//! dependency-light there.
+//! The desktop default decodes in process with OpenH264 (feature
+//! `media-inprocess`).  Device/helper builds (`media-helper`, without
+//! `media-inprocess`) stream the same frames from the optional `linkslot-media`
+//! helper process; the main ELF carries no H.264/MP4 codec symbols.  Audio is
+//! ignored.  `duration_ms` reads only the MP4 `mvhd` header in either mode.
+
+use std::path::Path;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VideoFrame {
@@ -34,21 +35,115 @@ pub enum VideoEvent {
     Done,
 }
 
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(all(feature = "media-inprocess", any(target_os = "linux", target_os = "windows")))]
 mod mp4_bitstream_converter;
 
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(all(feature = "media-inprocess", any(target_os = "linux", target_os = "windows")))]
 const FRAME_MS: u64 = 66;
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(all(feature = "media-inprocess", any(target_os = "linux", target_os = "windows")))]
 const MAX_FRAMES: usize = 180;
 /// Minimum spacing for the host detail player. Web uploads are capped at
 /// 30 fps, so 33 ms keeps every 29/30 fps frame while still sampling legacy
 /// 60 fps clips down to the playback budget.
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(all(feature = "media-inprocess", any(target_os = "linux", target_os = "windows")))]
 const TIMED_FRAME_MS: u64 = 33;
 
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-pub fn decode(path: &std::path::Path) -> Option<VideoClip> {
+// ---------------------------------------------------------------------------
+// duration_ms: minimal read-only MP4 box walker (`moov/mvhd`), no mp4 crate
+// ---------------------------------------------------------------------------
+
+/// Clip duration from the MP4 container (`mvhd`), used by the host detail
+/// page's progress bar before the decoder reaches the final frame.  Reads only
+/// box headers plus `mvhd` from disk instead of mapping the whole file.
+pub fn duration_ms(path: &Path) -> Option<u64> {
+    use std::fs::File;
+    use std::io::{Read, Seek, SeekFrom};
+
+    fn read_box_header(file: &mut File, pos: u64, end: u64) -> Option<(u64, [u8; 4], u64)> {
+        if pos + 8 > end {
+            return None;
+        }
+        file.seek(SeekFrom::Start(pos)).ok()?;
+        let mut buf = [0u8; 16];
+        file.read_exact(&mut buf[..8]).ok()?;
+        let size32 = u32::from_be_bytes(buf[0..4].try_into().ok()?);
+        let mut kind = [0u8; 4];
+        kind.copy_from_slice(&buf[4..8]);
+        let (header, size) = match size32 {
+            1 => {
+                file.read_exact(&mut buf[8..16]).ok()?;
+                (16u64, u64::from_be_bytes(buf[8..16].try_into().ok()?))
+            }
+            0 => (8u64, end.saturating_sub(pos)),
+            n => (8u64, u64::from(n)),
+        };
+        if size < header || pos.checked_add(size)? > end {
+            return None;
+        }
+        Some((header, kind, size))
+    }
+
+    let mut file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let mut pos = 0u64;
+    while pos + 8 <= len {
+        let (header, kind, size) = read_box_header(&mut file, pos, len)?;
+        if &kind == b"moov" {
+            let mut child = pos + header;
+            let end = pos + size;
+            while child + 8 <= end {
+                let (ch_header, ch_kind, ch_size) = read_box_header(&mut file, child, end)?;
+                if &ch_kind == b"mvhd" {
+                    let payload = child + ch_header;
+                    let avail = ch_size - ch_header;
+                    file.seek(SeekFrom::Start(payload)).ok()?;
+                    let mut head = [0u8; 4];
+                    file.read_exact(&mut head).ok()?;
+                    let version = head[0];
+                    let (timescale, duration) = if version == 0 {
+                        if avail < 20 {
+                            return None;
+                        }
+                        let mut rest = [0u8; 16];
+                        file.read_exact(&mut rest).ok()?;
+                        (
+                            u32::from_be_bytes(rest[8..12].try_into().ok()?) as u64,
+                            u32::from_be_bytes(rest[12..16].try_into().ok()?) as u64,
+                        )
+                    } else if version == 1 {
+                        if avail < 32 {
+                            return None;
+                        }
+                        let mut rest = [0u8; 28];
+                        file.read_exact(&mut rest).ok()?;
+                        (
+                            u32::from_be_bytes(rest[16..20].try_into().ok()?) as u64,
+                            u64::from_be_bytes(rest[20..28].try_into().ok()?),
+                        )
+                    } else {
+                        return None;
+                    };
+                    if timescale == 0 || duration == 0 {
+                        return None;
+                    }
+                    let ms = duration.checked_mul(1000)? / timescale;
+                    return (ms > 0).then_some(ms);
+                }
+                child += ch_size;
+            }
+            return None;
+        }
+        pos += size;
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// In-process backend (desktop default)
+// ---------------------------------------------------------------------------
+
+#[cfg(all(feature = "media-inprocess", any(target_os = "linux", target_os = "windows")))]
+pub fn decode(path: &Path) -> Option<VideoClip> {
     let mut frames = Vec::new();
     let mut width = 0;
     let mut height = 0;
@@ -83,9 +178,9 @@ pub fn decode(path: &std::path::Path) -> Option<VideoClip> {
 
 /// Decode frames incrementally. `on_frame` returns false when the consumer is
 /// gone (the popup was closed), which stops the worker early.
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(all(feature = "media-inprocess", any(target_os = "linux", target_os = "windows")))]
 pub fn decode_stream(
-    path: &std::path::Path,
+    path: &Path,
     mut on_frame: impl FnMut(Vec<u8>, u32, u32, u32) -> bool,
 ) -> bool {
     decode_frames(
@@ -96,21 +191,16 @@ pub fn decode_stream(
         MAX_FRAMES,
         false,
         |rgba, w, h, _pts_ms, duration_ms| {
-            on_frame(
-                rgba,
-                w,
-                h,
-                duration_ms.min(u64::from(u32::MAX)) as u32,
-            )
+            on_frame(rgba, w, h, duration_ms.min(u64::from(u32::MAX)) as u32)
         },
     )
 }
 
 /// Like [`decode_stream`], but scales the emitted RGBA frames to fit a custom
 /// bounding box. Keeps the handheld popup's 15 fps / 180-frame budget.
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(all(feature = "media-inprocess", any(target_os = "linux", target_os = "windows")))]
 pub fn decode_stream_sized(
-    path: &std::path::Path,
+    path: &Path,
     max_w: u32,
     max_h: u32,
     mut on_frame: impl FnMut(Vec<u8>, u32, u32, u32) -> bool,
@@ -123,23 +213,17 @@ pub fn decode_stream_sized(
         MAX_FRAMES,
         false,
         |rgba, w, h, _pts_ms, duration_ms| {
-            on_frame(
-                rgba,
-                w,
-                h,
-                duration_ms.min(u64::from(u32::MAX)) as u32,
-            )
+            on_frame(rgba, w, h, duration_ms.min(u64::from(u32::MAX)) as u32)
         },
     )
 }
 
 /// Stream a clip for real-time host playback: emit every source frame up to
 /// 30 fps, pass through the source timestamp and display duration (ms), and do
-/// not apply the popup's 180-frame cap. The consumer's bounded channel provides
-/// backpressure, so memory stays flat for clips of any length.
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+/// not apply the popup's 180-frame cap.
+#[cfg(all(feature = "media-inprocess", any(target_os = "linux", target_os = "windows")))]
 pub fn decode_stream_timed(
-    path: &std::path::Path,
+    path: &Path,
     max_w: u32,
     max_h: u32,
     on_frame: impl FnMut(Vec<u8>, u32, u32, u64, u64) -> bool,
@@ -155,61 +239,9 @@ pub fn decode_stream_timed(
     )
 }
 
-/// Clip duration from the MP4 container (`mvhd`), used by the host detail
-/// page's progress bar before the decoder reaches the final frame. Reads only
-/// the MP4 box headers from disk instead of slurping the whole file.
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-pub fn duration_ms(path: &std::path::Path) -> Option<u64> {
-    use std::fs::File;
-    use std::io::BufReader;
-    let file = File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    let reader = mp4::Mp4Reader::read_header(BufReader::new(file), len).ok()?;
-    let ms = reader.duration().as_millis() as u64;
-    (ms > 0).then_some(ms)
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "windows")))]
-pub fn decode(_path: &std::path::Path) -> Option<VideoClip> {
-    None
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "windows")))]
-pub fn decode_stream(
-    _path: &std::path::Path,
-    _on_frame: impl FnMut(Vec<u8>, u32, u32, u32) -> bool,
-) -> bool {
-    false
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "windows")))]
-pub fn decode_stream_sized(
-    _path: &std::path::Path,
-    _max_w: u32,
-    _max_h: u32,
-    _on_frame: impl FnMut(Vec<u8>, u32, u32, u32) -> bool,
-) -> bool {
-    false
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "windows")))]
-pub fn decode_stream_timed(
-    _path: &std::path::Path,
-    _max_w: u32,
-    _max_h: u32,
-    _on_frame: impl FnMut(Vec<u8>, u32, u32, u64, u64) -> bool,
-) -> bool {
-    false
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "windows")))]
-pub fn duration_ms(_path: &std::path::Path) -> Option<u64> {
-    None
-}
-
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(all(feature = "media-inprocess", any(target_os = "linux", target_os = "windows")))]
 fn decode_frames(
-    path: &std::path::Path,
+    path: &Path,
     max_w: u32,
     max_h: u32,
     min_frame_ms: u64,
@@ -356,7 +388,7 @@ fn decode_frames(
     kept > 0
 }
 
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(all(feature = "media-inprocess", any(target_os = "linux", target_os = "windows")))]
 fn fit_size(w: u32, h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
     let scale = (max_w as f32 / w as f32).min(max_h as f32 / h as f32);
     (
@@ -365,7 +397,7 @@ fn fit_size(w: u32, h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
     )
 }
 
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(all(feature = "media-inprocess", any(target_os = "linux", target_os = "windows")))]
 fn scale_rgba(src: &[u8], sw: u32, sh: u32, tw: u32, th: u32) -> Vec<u8> {
     if sw == tw && sh == th {
         return src.to_vec();
@@ -383,7 +415,317 @@ fn scale_rgba(src: &[u8], sw: u32, sh: u32, tw: u32, th: u32) -> Vec<u8> {
     out
 }
 
-#[cfg(all(test, any(target_os = "linux", target_os = "windows")))]
+#[cfg(feature = "media-inprocess")]
+pub fn validate_video_bytes(body: &[u8]) -> Option<String> {
+    let other_codec = |body: &[u8]| -> Option<&'static str> {
+        for window in body.windows(4) {
+            if window == b"hvc1" || window == b"hev1" {
+                return Some("H.265/HEVC");
+            }
+            if window == b"av01" {
+                return Some("AV1");
+            }
+            if window == b"vp09" {
+                return Some("VP9");
+            }
+        }
+        None
+    };
+    let reader = match mp4::Mp4Reader::read_header(std::io::Cursor::new(body), body.len() as u64) {
+        Ok(reader) => reader,
+        Err(_) => {
+            if let Some(codec) = other_codec(body) {
+                return Some(format!("视频是 {codec}；掌机只支持 H.264 MP4"));
+            }
+            return Some("无法解析 MP4，请使用标准 H.264 MP4".to_string());
+        }
+    };
+    let track = match reader
+        .tracks()
+        .values()
+        .find(|track| track.media_type().ok() == Some(mp4::MediaType::H264))
+    {
+        Some(track) => track,
+        None => {
+            if let Some(codec) = other_codec(body) {
+                return Some(format!("视频是 {codec}；掌机只支持 H.264 MP4"));
+            }
+            return Some("视频没有 H.264 视频轨；掌机只支持 H.264 MP4".to_string());
+        }
+    };
+    if track.video_profile().is_err() {
+        return Some(
+            "H.264 配置不受支持；掌机只支持 8-bit 4:2:0 的 Baseline/Main/High".to_string(),
+        );
+    }
+    let (width, height) = (track.width(), track.height());
+    if width == 0 || height == 0 {
+        return Some("视频分辨率无效".to_string());
+    }
+    if width > 640 || height > 480 {
+        return Some(format!(
+            "掌机只播放最大 640×480 的视频，当前 {width}×{height}；请先压缩"
+        ));
+    }
+    if track.sample_count() == 0 {
+        return Some("视频没有可播放的帧".to_string());
+    }
+    let fps = track.frame_rate();
+    if fps > 30.5 {
+        return Some(format!(
+            "掌机只播放 ≤ 30 fps 的视频，当前约 {fps:.0} fps；请先降帧"
+        ));
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// Helper backend (device build: no codec crates in the main ELF)
+// ---------------------------------------------------------------------------
+
+#[cfg(all(not(feature = "media-inprocess"), feature = "media-helper"))]
+mod helper_backend {
+    use super::*;
+    use crate::media_helper::{idle_timeout, run_helper, HelperEnd, HelperMessage};
+    use std::ffi::OsString;
+
+    fn video_args(
+        path: &Path,
+        max_w: u32,
+        max_h: u32,
+        fps: u32,
+        timed: bool,
+    ) -> Vec<OsString> {
+        let mut args: Vec<OsString> = vec![
+            "video".into(),
+            "--path".into(),
+            path.as_os_str().to_owned(),
+            "--max-width".into(),
+            max_w.max(1).to_string().into(),
+            "--max-height".into(),
+            max_h.max(1).to_string().into(),
+            "--max-fps".into(),
+            fps.to_string().into(),
+        ];
+        if timed {
+            args.push("--timed".into());
+        }
+        args
+    }
+
+    fn decode_video(
+        path: &Path,
+        max_w: u32,
+        max_h: u32,
+        fps: u32,
+        timed: bool,
+        mut on_frame: impl FnMut(Vec<u8>, u32, u32, u64, u64) -> bool,
+    ) -> bool {
+        let args = video_args(path, max_w, max_h, fps, timed);
+        let mut delivered = 0usize;
+        let result = run_helper(&args, idle_timeout(), |message| match message {
+            HelperMessage::Frame(header, payload) => {
+                let width = u32::from(header.width);
+                let height = u32::from(header.height);
+                delivered += 1;
+                let keep = on_frame(
+                    payload,
+                    width,
+                    height,
+                    u64::from(header.pts_ms),
+                    u64::from(header.duration_ms),
+                );
+                Ok(keep)
+            }
+            HelperMessage::ProbeInfo(_) => Ok(true),
+            HelperMessage::Done => Ok(true),
+        });
+        match result {
+            Ok(HelperEnd::Done | HelperEnd::Cancelled) => delivered > 0,
+            Err(err) => {
+                if !err.contains("cancelled") {
+                    eprintln!("slot: media: video preview unavailable: {err}");
+                }
+                false
+            }
+        }
+    }
+
+    pub fn decode(path: &Path) -> Option<VideoClip> {
+        let mut frames = Vec::new();
+        let (mut width, mut height) = (0u32, 0u32);
+        let ok = decode_video(path, 260, 220, 15, false, |rgba, w, h, _pts, duration| {
+            if width == 0 {
+                width = w;
+                height = h;
+            }
+            frames.push(VideoFrame {
+                rgba,
+                duration_ms: duration.min(u64::from(u32::MAX)) as u32,
+            });
+            true
+        });
+        if !ok || frames.is_empty() {
+            return None;
+        }
+        Some(VideoClip { frames, width, height })
+    }
+
+    pub fn decode_stream(
+        path: &Path,
+        mut on_frame: impl FnMut(Vec<u8>, u32, u32, u32) -> bool,
+    ) -> bool {
+        decode_video(path, 260, 220, 15, false, move |rgba, w, h, _pts, duration| {
+            on_frame(rgba, w, h, duration.min(u64::from(u32::MAX)) as u32)
+        })
+    }
+
+    pub fn decode_stream_sized(
+        path: &Path,
+        max_w: u32,
+        max_h: u32,
+        mut on_frame: impl FnMut(Vec<u8>, u32, u32, u32) -> bool,
+    ) -> bool {
+        decode_video(path, max_w, max_h, 15, false, move |rgba, w, h, _pts, duration| {
+            on_frame(rgba, w, h, duration.min(u64::from(u32::MAX)) as u32)
+        })
+    }
+
+    pub fn decode_stream_timed(
+        path: &Path,
+        max_w: u32,
+        max_h: u32,
+        mut on_frame: impl FnMut(Vec<u8>, u32, u32, u64, u64) -> bool,
+    ) -> bool {
+        decode_video(path, max_w, max_h, 30, true, move |rgba, w, h, pts, duration| {
+            on_frame(rgba, w, h, pts, duration)
+        })
+    }
+
+    pub fn validate_video_bytes(body: &[u8]) -> Option<String> {
+        use crate::media_helper::{run_helper_input, HelperMessage};
+        let args: Vec<std::ffi::OsString> = vec!["probe-video".into(), "--stdin".into()];
+        match run_helper_input(&args, body, idle_timeout(), |message| match message {
+            HelperMessage::ProbeInfo(_) => Ok(true),
+            HelperMessage::Frame(..) => Ok(true),
+            HelperMessage::Done => Ok(true),
+        }) {
+            Ok(_) => None,
+            Err(err) => {
+                if err.contains("media helper missing") || err.contains("failed to start") {
+                    eprintln!("slot: media: {err}");
+                    Some(format!("媒体解码组件缺失（linkslot-media）：{err}"))
+                } else {
+                    Some(err)
+                }
+            }
+        }
+    }
+}
+
+#[cfg(all(not(feature = "media-inprocess"), feature = "media-helper"))]
+pub use helper_backend::{
+    decode, decode_stream, decode_stream_sized, decode_stream_timed, validate_video_bytes,
+};
+
+// ---------------------------------------------------------------------------
+// No-op stubs (feature set without a usable target backend)
+// ---------------------------------------------------------------------------
+
+#[cfg(all(
+    not(any(feature = "media-inprocess", feature = "media-helper")),
+    any(target_os = "linux", target_os = "windows")
+))]
+pub fn decode(_path: &Path) -> Option<VideoClip> {
+    None
+}
+
+#[cfg(all(
+    feature = "media-inprocess",
+    not(any(target_os = "linux", target_os = "windows"))
+))]
+pub fn decode(_path: &Path) -> Option<VideoClip> {
+    None
+}
+
+#[cfg(all(
+    not(any(feature = "media-inprocess", feature = "media-helper")),
+    any(target_os = "linux", target_os = "windows")
+))]
+pub fn decode_stream(_path: &Path, _on_frame: impl FnMut(Vec<u8>, u32, u32, u32) -> bool) -> bool {
+    false
+}
+
+#[cfg(all(
+    feature = "media-inprocess",
+    not(any(target_os = "linux", target_os = "windows"))
+))]
+pub fn decode_stream(_path: &Path, _on_frame: impl FnMut(Vec<u8>, u32, u32, u32) -> bool) -> bool {
+    false
+}
+
+#[cfg(all(
+    not(any(feature = "media-inprocess", feature = "media-helper")),
+    any(target_os = "linux", target_os = "windows")
+))]
+pub fn decode_stream_sized(
+    _path: &Path,
+    _max_w: u32,
+    _max_h: u32,
+    _on_frame: impl FnMut(Vec<u8>, u32, u32, u32) -> bool,
+) -> bool {
+    false
+}
+
+#[cfg(all(
+    feature = "media-inprocess",
+    not(any(target_os = "linux", target_os = "windows"))
+))]
+pub fn decode_stream_sized(
+    _path: &Path,
+    _max_w: u32,
+    _max_h: u32,
+    _on_frame: impl FnMut(Vec<u8>, u32, u32, u32) -> bool,
+) -> bool {
+    false
+}
+
+#[cfg(all(
+    not(any(feature = "media-inprocess", feature = "media-helper")),
+    any(target_os = "linux", target_os = "windows")
+))]
+pub fn decode_stream_timed(
+    _path: &Path,
+    _max_w: u32,
+    _max_h: u32,
+    _on_frame: impl FnMut(Vec<u8>, u32, u32, u64, u64) -> bool,
+) -> bool {
+    false
+}
+
+#[cfg(all(
+    feature = "media-inprocess",
+    not(any(target_os = "linux", target_os = "windows"))
+))]
+pub fn decode_stream_timed(
+    _path: &Path,
+    _max_w: u32,
+    _max_h: u32,
+    _on_frame: impl FnMut(Vec<u8>, u32, u32, u64, u64) -> bool,
+) -> bool {
+    false
+}
+
+#[cfg(not(any(feature = "media-inprocess", feature = "media-helper")))]
+pub fn validate_video_bytes(_body: &[u8]) -> Option<String> {
+    Some("当前构建未启用视频解码组件".to_string())
+}
+
+#[cfg(all(
+    test,
+    feature = "media-inprocess",
+    any(target_os = "linux", target_os = "windows")
+))]
 mod tests {
     #[test]
     fn decodes_the_bundled_h264_sample() {

@@ -23,6 +23,7 @@ warn() { printf '  warn %s\n' "$*"; }
 echo "==> 必需文件"
 for f in \
 	"System/linkSlot/bin/linkslot" "System/linkSlot/bin/linksave" "System/linkSlot/bin/linksave_ext" \
+	"System/linkSlot/bin/linkslot-media" \
 	"System/launch_frontend.sh" "System/linkSlot/shell/launch.sh" "System/linkSlot/shell/linkslot.sh" "System/linkSlot/shell/linkslot-net.sh" \
 	"System/linkSlot/licenses/linkslot-deps.txt" \
 	"README-ZH-CN.md" "linkSlot/version.json" "linkSlot/mods/README.txt"; do
@@ -69,7 +70,7 @@ check_binary() {
 		fi
 	fi
 }
-for bin in "$DIR/System/linkSlot/bin/linkslot" "$DIR/System/linkSlot/bin/linksave" "$DIR/System/linkSlot/bin/linksave_ext" "$DIR"/System/linkSlot/cores/*/*_libretro.so; do
+for bin in "$DIR/System/linkSlot/bin/linkslot" "$DIR/System/linkSlot/bin/linkslot-media" "$DIR/System/linkSlot/bin/linksave" "$DIR/System/linkSlot/bin/linksave_ext" "$DIR"/System/linkSlot/cores/*/*_libretro.so; do
 	[ -e "$bin" ] && check_binary "$bin"
 done
 

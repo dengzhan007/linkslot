@@ -206,6 +206,9 @@ cargo_build() {
 say "1/6 构建前端（release，不用 fat LTO）"
 cargo_build --release --target-dir "$BUILD" -p slot --no-default-features --features device
 [ "$DRY" = 1 ] || [ -f "$BUILD/release/slot" ] || die "缺少 $BUILD/release/slot"
+say "1b/6 构建可选媒体解码 helper（linkslot-media）"
+cargo_build --release --target-dir "$BUILD" -p linkslot-media
+[ "$DRY" = 1 ] || [ -f "$BUILD/release/linkslot-media" ] || die "缺少 $BUILD/release/linkslot-media"
 if [ "$DRY" = 0 ]; then
 	# Keep the linker output for crash symbolisation, but never put it on the
 	# card.  `.symtab`/`.strtab` are about 4.3 MB and are never read at runtime.
@@ -286,6 +289,9 @@ if [ "$DRY" = 0 ]; then
 	python3 "$ROOT/build/elf_report.py" --assert-stripped "$OUT/System/linkSlot/bin/linkslot" ||
 		die "linkslot 剥离校验失败"
 fi
+# 媒体 helper 只在首次视频/BGM 预览时按需启动；不加入 launch.sh 的预读 dd。
+run cp "$BUILD/release/linkslot-media" "$OUT/System/linkSlot/bin/linkslot-media"
+run strip --strip-unneeded "$OUT/System/linkSlot/bin/linkslot-media"
 run cp "$SYNC_BIN" "$OUT/System/linkSlot/bin/linksave"
 run cp "$BUILD/linkslot/linksave-ext" "$OUT/System/linkSlot/bin/linksave_ext"
 # Host mode is built into linkslot (`linkslot --host`); drop any stale binary
