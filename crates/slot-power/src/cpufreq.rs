@@ -32,16 +32,19 @@ pub fn target_range(mode: CpuPerformanceMode) -> (u32, u32, &'static [&'static s
     }
 }
 
-/// PaperPlane H700 Panfrost GPU 四档目标频点区间（Hz）与 governor 优先顺序。
+/// PaperPlane H700 Panfrost GPU 目标频点区间（Hz）与 governor 优先顺序。
 /// 实机可用频点：420 / 456 / 504 / 552 / 600 / 696 MHz。
+/// 仅在 Eco（主菜单静止）使用 simple_ondemand 420–552 MHz 省电降温；
+/// 任何游戏档（Balanced/Performance/Max）直接锁定 performance 696 MHz，
+/// 避免 H700 主线 Panfrost 游戏中途切频触发 `ccu_helper_wait_for_lock` 告警与掉帧卡音。
 pub fn gpu_target_range(mode: CpuPerformanceMode) -> (u32, u32, &'static [&'static str]) {
     match mode {
         CpuPerformanceMode::Eco => (420_000_000, 552_000_000, &["simple_ondemand", "performance"]),
         CpuPerformanceMode::Balanced => {
-            (420_000_000, 696_000_000, &["simple_ondemand", "performance"])
+            (696_000_000, 696_000_000, &["performance", "simple_ondemand"])
         }
         CpuPerformanceMode::Performance => {
-            (552_000_000, 696_000_000, &["simple_ondemand", "performance"])
+            (696_000_000, 696_000_000, &["performance", "simple_ondemand"])
         }
         CpuPerformanceMode::Max => (696_000_000, 696_000_000, &["performance", "simple_ondemand"]),
     }
@@ -132,7 +135,7 @@ pub struct CpuFreq {
     gpu_governors: Vec<String>,
     paperplane: bool,
     applied: Option<CpuPerformanceMode>,
-    gpu_applied: Option<CpuPerformanceMode>,
+    gpu_applied: Option<GpuFrequencyPlan>,
 }
 
 impl CpuFreq {
@@ -197,10 +200,10 @@ impl CpuFreq {
         if !self.probe_gpu_if_needed() {
             return;
         }
-        if self.gpu_applied == Some(mode) {
+        let gp = gpu_plan(mode, &self.gpu_freqs, &self.gpu_governors);
+        if self.gpu_applied.as_ref() == Some(&gp) {
             return;
         }
-        let gp = gpu_plan(mode, &self.gpu_freqs, &self.gpu_governors);
         let write = |name: &str, value: u32| {
             let _ = fs::write(self.gpu_dir.join(name), format!("{value}\n"));
         };
@@ -211,10 +214,7 @@ impl CpuFreq {
             .ok()
             .and_then(|s| s.trim().parse::<u32>().ok())
             .filter(|&v| v > 0)
-            .or_else(|| {
-                self.gpu_applied
-                    .map(|old| gpu_plan(old, &self.gpu_freqs, &self.gpu_governors).max_hz)
-            });
+            .or_else(|| self.gpu_applied.as_ref().map(|old| old.max_hz));
         let raise_max_first = match current_max {
             Some(cur_max) => gp.min_hz > cur_max,
             None => false,
@@ -226,17 +226,25 @@ impl CpuFreq {
             write("min_freq", gp.min_hz);
             write("max_freq", gp.max_hz);
         }
-        self.gpu_applied = Some(mode);
+        self.gpu_applied = Some(gp);
     }
 
     pub fn set(&mut self, mode: CpuPerformanceMode) {
         self.set_gpu(mode);
-        // PaperPlaneOS uses Mesa Panfrost instead of the closed-source Mali
-        // blob; capping the shelf or light cores at Eco (792 MHz) starves
-        // Panfrost command submission and drops shelf animation frames.
-        // Raise the floor to Balanced (600–1008 MHz ondemand) on PaperPlane.
-        let effective = if self.paperplane && mode == CpuPerformanceMode::Eco {
-            CpuPerformanceMode::Balanced
+        // PaperPlaneOS uses Mesa Panfrost + KMS/GBM instead of BaseOS's
+        // closed-source Mali blob, which adds CPU command-submission overhead.
+        // Step each tier up by one on PaperPlane so the shelf stays smooth
+        // (Eco -> Balanced 600–1008 MHz), light/medium cores do not peg at
+        // 1008 MHz (Balanced -> Performance 1008–1200 MHz), and heavy cores
+        // like mGBA / FBNeo run at full clock without ondemand lag
+        // (Performance -> Max 1512 MHz).
+        let effective = if self.paperplane {
+            match mode {
+                CpuPerformanceMode::Eco => CpuPerformanceMode::Balanced,
+                CpuPerformanceMode::Balanced => CpuPerformanceMode::Performance,
+                CpuPerformanceMode::Performance => CpuPerformanceMode::Max,
+                CpuPerformanceMode::Max => CpuPerformanceMode::Max,
+            }
         } else {
             mode
         };
@@ -314,7 +322,7 @@ mod tests {
     }
 
     #[test]
-    fn gpu_plans_follow_four_tiers() {
+    fn gpu_plans_follow_shelf_and_game_tiers() {
         let freqs = [
             420_000_000,
             456_000_000,
@@ -332,30 +340,20 @@ mod tests {
                 governor: "simple_ondemand".to_string(),
             }
         );
-        assert_eq!(
-            gpu_plan(CpuPerformanceMode::Balanced, &freqs, &govs),
-            GpuFrequencyPlan {
-                min_hz: 420_000_000,
-                max_hz: 696_000_000,
-                governor: "simple_ondemand".to_string(),
-            }
-        );
-        assert_eq!(
-            gpu_plan(CpuPerformanceMode::Performance, &freqs, &govs),
-            GpuFrequencyPlan {
-                min_hz: 552_000_000,
-                max_hz: 696_000_000,
-                governor: "simple_ondemand".to_string(),
-            }
-        );
-        assert_eq!(
-            gpu_plan(CpuPerformanceMode::Max, &freqs, &govs),
-            GpuFrequencyPlan {
-                min_hz: 696_000_000,
-                max_hz: 696_000_000,
-                governor: "performance".to_string(),
-            }
-        );
+        for mode in [
+            CpuPerformanceMode::Balanced,
+            CpuPerformanceMode::Performance,
+            CpuPerformanceMode::Max,
+        ] {
+            assert_eq!(
+                gpu_plan(mode, &freqs, &govs),
+                GpuFrequencyPlan {
+                    min_hz: 696_000_000,
+                    max_hz: 696_000_000,
+                    governor: "performance".to_string(),
+                }
+            );
+        }
     }
 
     #[test]
@@ -421,8 +419,12 @@ mod tests {
         .unwrap();
 
         let mut cpu = CpuFreq::probe_with_platform(dir.path(), true);
-        // Panfrost not loaded yet: no panic, CPU still applied.
+        // Panfrost not loaded yet: no panic, CPU still applied (Eco -> Balanced).
         cpu.set(CpuPerformanceMode::Eco);
+        assert_eq!(
+            fs::read_to_string(policy.join("scaling_max_freq")).unwrap(),
+            "1008000"
+        );
 
         // Simulate `modprobe panfrost` creating the devfreq sysfs node later.
         let gpu = dir.path().join(PAPERPLANE_GPU_DEVFREQ);
@@ -461,21 +463,8 @@ mod tests {
             "1"
         );
 
-        cpu.set(CpuPerformanceMode::Performance);
-        assert_eq!(
-            fs::read_to_string(gpu.join("governor")).unwrap().trim(),
-            "simple_ondemand"
-        );
-        assert_eq!(
-            fs::read_to_string(gpu.join("min_freq")).unwrap().trim(),
-            "552000000"
-        );
-        assert_eq!(
-            fs::read_to_string(gpu.join("max_freq")).unwrap().trim(),
-            "696000000"
-        );
-
-        cpu.set(CpuPerformanceMode::Max);
+        // Balanced in-game: GPU locks at performance 696 MHz, CPU steps up to Performance (1008–1200 MHz).
+        cpu.set(CpuPerformanceMode::Balanced);
         assert_eq!(
             fs::read_to_string(gpu.join("governor")).unwrap().trim(),
             "performance"
@@ -487,6 +476,30 @@ mod tests {
         assert_eq!(
             fs::read_to_string(gpu.join("max_freq")).unwrap().trim(),
             "696000000"
+        );
+        assert_eq!(
+            fs::read_to_string(policy.join("scaling_min_freq")).unwrap(),
+            "1008000"
+        );
+        assert_eq!(
+            fs::read_to_string(policy.join("scaling_max_freq")).unwrap(),
+            "1200000"
+        );
+
+        // Dedup across Balanced -> Performance -> Max: GPU plan is identical so no sysfs rewrite.
+        fs::write(gpu.join("max_freq"), "1\n").unwrap();
+        cpu.set(CpuPerformanceMode::Performance);
+        assert_eq!(
+            fs::read_to_string(gpu.join("max_freq")).unwrap().trim(),
+            "1"
+        );
+        assert_eq!(
+            fs::read_to_string(policy.join("scaling_governor")).unwrap(),
+            "performance"
+        );
+        assert_eq!(
+            fs::read_to_string(policy.join("scaling_min_freq")).unwrap(),
+            "1512000"
         );
     }
 }
