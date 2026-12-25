@@ -276,20 +276,14 @@ mod mbr {
             }
         }
 
-        // Hide BOOT (p1) from Windows (0x0b->0x1b, 0x0c->0x1c) so GAMES (p3)
-        // becomes the first and only Windows-visible FAT32 partition on the
-        // removable SD card. U-Boot and Linux ignore the 0x10 hidden bit.
+        // Mark BOOT (p1) as Linux type 0x83 in MBR so Windows MountMgr ignores
+        // p1 completely (Windows 10/11 still auto-mounts 0x1b hidden FAT32 on
+        // removable SD cards, leaving GAMES p3 without a drive letter). U-Boot
+        // and Linux mount p1 as FAT32 regardless of MBR type byte.
         let mut p1_hidden = false;
-        match mbr[PART_OFF + 4] {
-            0x0b => {
-                mbr[PART_OFF + 4] = 0x1b;
-                p1_hidden = true;
-            }
-            0x0c => {
-                mbr[PART_OFF + 4] = 0x1c;
-                p1_hidden = true;
-            }
-            _ => {}
+        if matches!(mbr[PART_OFF + 4], 0x0b | 0x0c | 0x1b | 0x1c) {
+            mbr[PART_OFF + 4] = 0x83;
+            p1_hidden = true;
         }
 
         let new_sig = read_random_sig(old_sig);
@@ -370,7 +364,7 @@ mod mbr {
             assert_eq!(updated.len(), MBR_LEN);
             assert_ne!(&updated[SIG_OFF..SIG_OFF + 4], &0x1234_5678u32.to_le_bytes());
             assert_ne!(&updated[SIG_OFF..SIG_OFF + 4], &[0, 0, 0, 0]);
-            assert_eq!(updated[PART_OFF + 4], 0x1b);
+            assert_eq!(updated[PART_OFF + 4], 0x83);
             assert_eq!(updated[p3 + 4], 0x0c);
             assert_eq!(&updated[510..512], &[0x55, 0xAA]);
             let log_text = fs::read_to_string(&log).unwrap();
