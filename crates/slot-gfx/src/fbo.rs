@@ -5,6 +5,7 @@ use crate::grade::blue_light_gain;
 use crate::pipeline::GamePass;
 use crate::quad::Quad;
 use crate::shaders::{BEZEL_FRAG, BLIT_FRAG, BLIT_VERT, TURN_VERT};
+use crate::soft::SoftCompositor;
 use crate::surface::{blit_rect, fill_rect, GfxError, Surface};
 
 pub const BACKDROP: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
@@ -17,31 +18,51 @@ struct Turn {
     size: (u32, u32),
 }
 
-pub struct Compositor {
+#[derive(Copy, Clone)]
+struct FrameState {
     canvas: Canvas,
-    fbo: gl::types::GLuint,
-    tex: gl::types::GLuint,
-    size: (u32, u32),
-    blit: gl::types::GLuint,
-    u_gain: gl::types::GLint,
-    u_blit_uv: gl::types::GLint,
     split: Option<f32>,
     gain: [f32; 3],
     shake: f32,
     fill_window: bool,
     lift: f32,
     screen: f32,
+    /// The overlay texture whose alpha is the glow's hole/wall mask, set every frame.
+    glow_mask: Option<TexId>,
+    /// Whether the current frame asks for the glow (the Reflective shader or a reflective
+    /// overlay). A missing overlay with this set uses the pass's all-transparent mask.
+    glow_enabled: bool,
+}
+
+impl FrameState {
+    fn new(canvas: Canvas) -> Self {
+        FrameState {
+            canvas,
+            split: None,
+            gain: blue_light_gain(0),
+            shake: 0.0,
+            fill_window: false,
+            lift: 1.0,
+            screen: 0.0,
+            glow_mask: None,
+            glow_enabled: false,
+        }
+    }
+}
+
+struct GlBackend {
+    fbo: gl::types::GLuint,
+    tex: gl::types::GLuint,
+    size: (u32, u32),
+    blit: gl::types::GLuint,
+    u_gain: gl::types::GLint,
+    u_blit_uv: gl::types::GLint,
     quad: Quad,
     game: GamePass,
     sprites: Sprites,
     /// Optional screen-glow (reflective overlay) pass. Missing on a driver that rejects its
     /// programs/FBO: the picture still renders normally without the effect.
     glow: Option<GlowPass>,
-    /// The overlay texture whose alpha is the glow's hole/wall mask, set every frame.
-    glow_mask: Option<TexId>,
-    /// Whether the current frame asks for the glow (the Reflective shader or a reflective
-    /// overlay). A missing overlay with this set uses the pass's all-transparent mask.
-    glow_enabled: bool,
     bezel_prog: gl::types::GLuint,
     u_bezel_gain: gl::types::GLint,
     u_bezel_alpha: gl::types::GLint,
@@ -49,8 +70,8 @@ pub struct Compositor {
     turn: Option<Turn>,
 }
 
-impl Compositor {
-    pub fn new(surface: &dyn Surface, canvas: Canvas) -> Result<Self, GfxError> {
+impl GlBackend {
+    fn new(surface: &dyn Surface, canvas: Canvas) -> Result<Self, GfxError> {
         crate::gl::load(surface);
         let blit = crate::shaders::program(BLIT_VERT, BLIT_FRAG)?;
         let bezel_prog = match crate::shaders::program(BLIT_VERT, BEZEL_FRAG) {
@@ -135,26 +156,17 @@ impl Compositor {
                 }
             };
 
-            Ok(Compositor {
-                canvas,
+            Ok(GlBackend {
                 fbo,
                 tex,
                 size: (canvas.w(), canvas.h()),
                 blit,
                 u_gain,
                 u_blit_uv,
-                split: None,
-                gain: blue_light_gain(0),
-                shake: 0.0,
-                fill_window: false,
-                lift: 1.0,
-                screen: 0.0,
                 quad: Quad::new(),
                 game,
                 sprites,
                 glow,
-                glow_mask: None,
-                glow_enabled: false,
                 bezel_prog,
                 u_bezel_gain,
                 u_bezel_alpha,
@@ -162,11 +174,6 @@ impl Compositor {
                 turn: None,
             })
         }
-    }
-
-    /// Wide 基线的合成器：测试与"720×480 语义"用。
-    pub fn wide(surface: &dyn Surface) -> Result<Self, GfxError> {
-        Self::new(surface, Canvas::WIDE)
     }
 
     unsafe fn release(
@@ -181,7 +188,7 @@ impl Compositor {
         gl::DeleteProgram(bezel);
     }
 
-    pub fn set_panel_turn(&mut self, panel: (u32, u32), ccw: bool) -> Result<(), GfxError> {
+    fn set_panel_turn(&mut self, panel: (u32, u32), ccw: bool) -> Result<(), GfxError> {
         let prog = crate::shaders::program(TURN_VERT, BLIT_FRAG)?;
         unsafe {
             gl::UseProgram(prog);
@@ -202,67 +209,37 @@ impl Compositor {
         Ok(())
     }
 
-    pub fn set_frame_size(&mut self, w: u32, h: u32) {
-        self.game.set_system(w, h);
-    }
-
-    pub fn upload_game(&mut self, xrgb8888: &[u8], w: u32, h: u32) {
-        self.game.upload(xrgb8888, w, h);
-    }
-
-    pub fn draw_game(&mut self) {
-        self.game.draw(&self.quad);
-    }
-
-    pub fn draw_list(&mut self, items: &[Draw]) {
-        let mut from = 0;
-        for (i, item) in items.iter().enumerate() {
-            match *item {
-                Draw::Game => {
-                    self.sprites.draw(&items[from..i], &self.quad);
-                    self.game.draw(&self.quad);
-                }
-                Draw::Glow => {
-                    self.sprites.draw(&items[from..i], &self.quad);
-                    self.draw_glow();
-                }
-                Draw::Shot { tex } => {
-                    self.sprites.draw(&items[from..i], &self.quad);
-                    if let Some(tex) = self.sprites.source(tex) {
-                        self.game.draw_still(tex, &self.quad);
-                    }
-                }
-                _ => continue,
-            }
-            from = i + 1;
+    fn set_bezel(&mut self, w: u32, h: u32, rgba: &[u8]) {
+        let stride = w as usize * 4;
+        let mut bottom_up = Vec::with_capacity(rgba.len());
+        for row in rgba.chunks_exact(stride).rev() {
+            bottom_up.extend_from_slice(row);
         }
-        self.sprites.draw(&items[from..], &self.quad);
-    }
-
-    /// Select (or clear) the reflective overlay whose alpha marks where the screen glow shows.
-    /// `None` disables the glow for this frame; a non-reflective overlay always passes `None`.
-    pub fn set_glow_mask(&mut self, mask: Option<TexId>) {
-        self.glow_mask = mask;
-    }
-
-    /// Enable the screen glow for this frame even without a reflective overlay (selecting the
-    /// Reflective shader). With no overlay mask the glow radiates around the whole window.
-    pub fn set_glow_enabled(&mut self, enabled: bool) {
-        self.glow_enabled = enabled;
+        let tex = crate::gl::texture(
+            w,
+            h,
+            gl::LINEAR,
+            gl::CLAMP_TO_EDGE,
+            gl::RGBA,
+            Some(&bottom_up),
+        );
+        if let Some(old) = self.bezel.replace(tex) {
+            unsafe { gl::DeleteTextures(1, &old) };
+        }
     }
 
     /// The screen glow ported from LUCKLUCK-SLOT: blur the current frame, extend its nearest
     /// edge outside the game window, fade with squared distance, and show only through the
     /// overlay's transparent holes. It never reads a previous frame.
-    fn draw_glow(&mut self) {
-        if !self.glow_enabled {
+    fn draw_glow(&mut self, state: &FrameState) {
+        if !state.glow_enabled {
             return;
         }
-        let Some(gain) = Some(self.screen.clamp(0.0, 1.0) * REFLECT_GAIN).filter(|g| *g > 0.0)
+        let Some(gain) = Some(state.screen.clamp(0.0, 1.0) * REFLECT_GAIN).filter(|g| *g > 0.0)
         else {
             return;
         };
-        let mask_tex = self
+        let mask_tex = state
             .glow_mask
             .and_then(|mask_id| self.sprites.source(mask_id))
             .filter(|tex| *tex != 0);
@@ -272,8 +249,8 @@ impl Compositor {
         let Some(glow) = self.glow.as_mut() else {
             return;
         };
-        let sx = self.size.0 as f32 / self.canvas.w() as f32;
-        let sy = self.size.1 as f32 / self.canvas.h() as f32;
+        let sx = self.size.0 as f32 / state.canvas.w() as f32;
+        let sy = self.size.1 as f32 / state.canvas.h() as f32;
         let win = [
             present.rect[0] * sx,
             present.rect[1] * sy,
@@ -294,66 +271,369 @@ impl Compositor {
         );
     }
 
+    fn blit_part(&self, x: i32, y: i32, w: i32, h: i32, uv: [f32; 4]) {
+        unsafe {
+            gl::Viewport(x, y, w, h);
+            gl::Uniform4f(self.u_blit_uv, uv[0], uv[1], uv[2], uv[3]);
+        }
+        self.quad.draw();
+    }
+
+    fn output(&mut self, state: &FrameState, window: (u32, u32), target: gl::types::GLuint) {
+        // 原生画布：1:1 全屏，抬屏/断屏这些"4:3 遮罩"特效一律不参与。
+        let native = state.canvas.is_native(window);
+        let framed = !native && state.canvas.is_wide() && crate::bezel::framed(window);
+        let (x, mut y, w, h) = if state.fill_window {
+            fill_rect(state.canvas, window, state.shake)
+        } else {
+            blit_rect(state.canvas, window, state.shake)
+        };
+        let drop = if framed {
+            crate::bezel::lifted_rect(window, state.lift).1
+        } else {
+            0
+        };
+        y -= drop;
+        unsafe {
+            gl::BindFramebuffer(gl::FRAMEBUFFER, target);
+            gl::Viewport(0, 0, window.0 as i32, window.1 as i32);
+            gl::ClearColor(0.0, 0.0, 0.0, 1.0);
+            gl::Clear(gl::COLOR_BUFFER_BIT);
+            gl::UseProgram(self.blit);
+            gl::ActiveTexture(gl::TEXTURE0);
+            gl::Uniform3f(self.u_gain, state.gain[0], state.gain[1], state.gain[2]);
+        }
+        unsafe { gl::BindTexture(gl::TEXTURE_2D, self.tex) };
+        let cut = state
+            .split
+            .filter(|_| framed && drop == 0)
+            .map(|c| (c * h as f32 / state.canvas.h() as f32).round() as i32)
+            .filter(|c| (1..h).contains(c));
+        match cut {
+            Some(cut) => {
+                let ch = h as f32;
+                let gap = window.1 as i32 - h;
+                let below = h - cut;
+                let top = window.1 as i32 - cut;
+                self.blit_part(
+                    x,
+                    top,
+                    w,
+                    cut,
+                    [0.0, below as f32 / ch, 1.0, cut as f32 / ch],
+                );
+                self.blit_part(x, 0, w, below, [0.0, 0.0, 1.0, below as f32 / ch]);
+                let row = (below as f32 + 0.5) / ch;
+                self.blit_part(x, below, w, gap, [0.0, row, 1.0, 0.0]);
+                unsafe { gl::Uniform4f(self.u_blit_uv, 0.0, 0.0, 1.0, 1.0) };
+            }
+            None => self.blit_part(x, y, w, h, [0.0, 0.0, 1.0, 1.0]),
+        }
+        // 旧遮罩只服务"非原生 + 4:3"那条兼容路径：它按 640×427 的旧取景开的
+        // 透明窗口，叠到原生 640×480 上会盖掉底部 53px（SP 的旧壳就是这样）。
+        let Some(bezel) = self.bezel.filter(|_| framed && state.screen > 0.0) else {
+            return;
+        };
+        let alpha = state.screen.clamp(0.0, 1.0);
+        unsafe {
+            gl::Viewport(0, -drop, window.0 as i32, window.1 as i32);
+            gl::UseProgram(self.bezel_prog);
+            gl::Uniform3f(
+                self.u_bezel_gain,
+                state.gain[0],
+                state.gain[1],
+                state.gain[2],
+            );
+            gl::Uniform1f(self.u_bezel_alpha, alpha);
+            gl::BindTexture(gl::TEXTURE_2D, bezel);
+            gl::Enable(gl::BLEND);
+            gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
+        }
+        self.quad.draw();
+        unsafe { gl::Disable(gl::BLEND) };
+    }
+}
+
+impl Drop for GlBackend {
+    fn drop(&mut self) {
+        unsafe {
+            gl::DeleteFramebuffers(1, &self.fbo);
+            gl::DeleteTextures(1, &self.tex);
+            gl::DeleteProgram(self.blit);
+            gl::DeleteProgram(self.bezel_prog);
+            if let Some(tex) = self.bezel {
+                gl::DeleteTextures(1, &tex);
+            }
+            if let Some(turn) = &self.turn {
+                gl::DeleteProgram(turn.prog);
+                if turn.fbo != 0 {
+                    gl::DeleteFramebuffers(1, &turn.fbo);
+                    gl::DeleteTextures(1, &turn.tex);
+                }
+            }
+        }
+    }
+}
+
+enum Backend {
+    Gl(Box<GlBackend>),
+    Software(SoftCompositor),
+}
+
+pub struct Compositor {
+    state: FrameState,
+    backend: Backend,
+}
+
+impl Compositor {
+    pub fn new(surface: &dyn Surface, canvas: Canvas) -> Result<Self, GfxError> {
+        let gl = GlBackend::new(surface, canvas)?;
+        Ok(Compositor {
+            state: FrameState::new(canvas),
+            backend: Backend::Gl(Box::new(gl)),
+        })
+    }
+
+    /// Create a zero-OpenGL CPU compositor for rendering the real shelf UI
+    /// onto a DRM dumb buffer while Mesa/EGL initializes in the background.
+    pub fn new_software(canvas: Canvas) -> Self {
+        Compositor {
+            state: FrameState::new(canvas),
+            backend: Backend::Software(SoftCompositor::new(canvas)),
+        }
+    }
+
+    /// Wide 基线的合成器：测试与"720×480 语义"用。
+    pub fn wide(surface: &dyn Surface) -> Result<Self, GfxError> {
+        Self::new(surface, Canvas::WIDE)
+    }
+
+    pub fn is_software(&self) -> bool {
+        matches!(self.backend, Backend::Software(_))
+    }
+
+    pub fn software_frame(&self) -> Option<(u32, u32, &[u8])> {
+        match &self.backend {
+            Backend::Software(soft) => Some(soft.frame()),
+            Backend::Gl(_) => None,
+        }
+    }
+
+    pub fn take_software_dirty(&mut self) -> bool {
+        match &mut self.backend {
+            Backend::Software(soft) => soft.take_dirty(),
+            Backend::Gl(_) => false,
+        }
+    }
+
+    /// Upgrade a software compositor in-place to OpenGL, uploading every live
+    /// texture in exact [`TexId`] index order so callers keep all handles valid.
+    pub fn promote_to_gl(&mut self, surface: &dyn Surface) -> Result<(), GfxError> {
+        if matches!(self.backend, Backend::Gl(_)) {
+            return Ok(());
+        }
+        let gl = GlBackend::new(surface, self.state.canvas)?;
+        let prev = std::mem::replace(&mut self.backend, Backend::Gl(Box::new(gl)));
+        let Backend::Software(soft) = prev else {
+            return Ok(());
+        };
+        let (textures, pending_paper, pending_bezel, pending_turn) = soft.into_parts();
+        let Backend::Gl(gl) = &mut self.backend else {
+            unreachable!();
+        };
+        for slot in textures {
+            match slot {
+                Some(tex) => {
+                    if tex.nearest {
+                        gl.sprites.create_texture_nearest(tex.w, tex.h, &tex.rgba);
+                    } else {
+                        gl.sprites.create_texture(tex.w, tex.h, &tex.rgba);
+                    }
+                }
+                None => {
+                    gl.sprites.push_deleted();
+                }
+            }
+        }
+        if let Some((size, gray)) = pending_paper {
+            gl.game.set_paper(size, &gray);
+        }
+        if let Some((w, h, rgba)) = pending_bezel {
+            gl.set_bezel(w, h, &rgba);
+        }
+        if let Some((panel, ccw)) = pending_turn {
+            gl.set_panel_turn(panel, ccw)?;
+        }
+        gl.game.set_power(self.state.screen);
+        Ok(())
+    }
+
+    pub fn set_panel_turn(&mut self, panel: (u32, u32), ccw: bool) -> Result<(), GfxError> {
+        match &mut self.backend {
+            Backend::Gl(gl) => gl.set_panel_turn(panel, ccw),
+            Backend::Software(soft) => {
+                soft.pending_turn = Some((panel, ccw));
+                Ok(())
+            }
+        }
+    }
+
+    pub fn set_frame_size(&mut self, w: u32, h: u32) {
+        if let Backend::Gl(gl) = &mut self.backend {
+            gl.game.set_system(w, h);
+        }
+    }
+
+    pub fn upload_game(&mut self, xrgb8888: &[u8], w: u32, h: u32) {
+        if let Backend::Gl(gl) = &mut self.backend {
+            gl.game.upload(xrgb8888, w, h);
+        }
+    }
+
+    pub fn draw_game(&mut self) {
+        if let Backend::Gl(gl) = &mut self.backend {
+            gl.game.draw(&gl.quad);
+        }
+    }
+
+    pub fn draw_list(&mut self, items: &[Draw]) {
+        match &mut self.backend {
+            Backend::Gl(gl) => {
+                let mut from = 0;
+                for (i, item) in items.iter().enumerate() {
+                    match *item {
+                        Draw::Game => {
+                            gl.sprites.draw(&items[from..i], &gl.quad);
+                            gl.game.draw(&gl.quad);
+                        }
+                        Draw::Glow => {
+                            gl.sprites.draw(&items[from..i], &gl.quad);
+                            gl.draw_glow(&self.state);
+                        }
+                        Draw::Shot { tex } => {
+                            gl.sprites.draw(&items[from..i], &gl.quad);
+                            if let Some(tex) = gl.sprites.source(tex) {
+                                gl.game.draw_still(tex, &gl.quad);
+                            }
+                        }
+                        _ => continue,
+                    }
+                    from = i + 1;
+                }
+                gl.sprites.draw(&items[from..], &gl.quad);
+            }
+            Backend::Software(soft) => {
+                soft.draw_list(items, self.state.gain);
+            }
+        }
+    }
+
+    /// Select (or clear) the reflective overlay whose alpha marks where the screen glow shows.
+    /// `None` disables the glow for this frame; a non-reflective overlay always passes `None`.
+    pub fn set_glow_mask(&mut self, mask: Option<TexId>) {
+        self.state.glow_mask = mask;
+    }
+
+    /// Enable the screen glow for this frame even without a reflective overlay (selecting the
+    /// Reflective shader). With no overlay mask the glow radiates around the whole window.
+    pub fn set_glow_enabled(&mut self, enabled: bool) {
+        self.state.glow_enabled = enabled;
+    }
+
     pub fn create_texture(&mut self, w: u32, h: u32, rgba: &[u8]) -> TexId {
-        self.sprites.create_texture(w, h, rgba)
+        match &mut self.backend {
+            Backend::Gl(gl) => gl.sprites.create_texture(w, h, rgba),
+            Backend::Software(soft) => soft.create_texture(w, h, rgba, false),
+        }
     }
 
     pub fn create_texture_nearest(&mut self, w: u32, h: u32, rgba: &[u8]) -> TexId {
-        self.sprites.create_texture_nearest(w, h, rgba)
+        match &mut self.backend {
+            Backend::Gl(gl) => gl.sprites.create_texture_nearest(w, h, rgba),
+            Backend::Software(soft) => soft.create_texture(w, h, rgba, true),
+        }
     }
 
     pub fn update_texture(&mut self, id: TexId, w: u32, h: u32, rgba: &[u8]) {
-        self.sprites.update_texture(id, w, h, rgba);
+        match &mut self.backend {
+            Backend::Gl(gl) => gl.sprites.update_texture(id, w, h, rgba),
+            Backend::Software(soft) => soft.update_texture(id, w, h, rgba),
+        }
     }
 
     pub fn delete_texture(&mut self, id: TexId) {
-        self.sprites.delete_texture(id);
+        match &mut self.backend {
+            Backend::Gl(gl) => gl.sprites.delete_texture(id),
+            Backend::Software(soft) => soft.delete_texture(id),
+        }
     }
 
     pub fn set_blue_light(&mut self, step: u8) {
-        self.gain = blue_light_gain(step);
+        self.state.gain = blue_light_gain(step);
     }
 
     pub fn set_screen_effect(&mut self, effect: crate::ScreenEffect) {
-        self.game.set_effect(effect);
+        if let Backend::Gl(gl) = &mut self.backend {
+            gl.game.set_effect(effect);
+        }
     }
 
     /// 帧混合档位：关闭 / 混合 / 液晶拖影。
     pub fn set_frame_blend(&mut self, blend: crate::FrameBlend) {
-        self.game.set_blend(blend);
+        if let Backend::Gl(gl) = &mut self.backend {
+            gl.game.set_blend(blend);
+        }
     }
 
     /// 帧混合使用的液晶响应曲线。
     pub fn set_frame_lcd(&mut self, lcd: crate::Lcd) {
-        self.game.set_lcd(lcd);
+        if let Backend::Gl(gl) = &mut self.backend {
+            gl.game.set_lcd(lcd);
+        }
     }
 
     pub fn set_picture(&mut self, rect: [f32; 4]) {
-        self.game.set_picture(rect);
+        if let Backend::Gl(gl) = &mut self.backend {
+            gl.game.set_picture(rect);
+        }
     }
 
     /// Keep the source aspect while filling the screen height (SFC/FC L1).
     pub fn set_screen_fit(&mut self, fit: bool) {
-        self.game.set_fit(fit);
+        if let Backend::Gl(gl) = &mut self.backend {
+            gl.game.set_fit(fit);
+        }
     }
 
     /// 目标矩形按裁剪后的画面算（GB/GBC 在非 Wide 画幅上保比铺满）。
     pub fn set_fit_from_picture(&mut self, on: bool) {
-        self.game.set_fit_from_picture(on);
+        if let Backend::Gl(gl) = &mut self.backend {
+            gl.game.set_fit_from_picture(on);
+        }
     }
 
     /// 按固定显示宽高比铺满（FC/SFC/MD 在非 Wide 画幅上的 4:3）。
     pub fn set_fit_aspect(&mut self, aspect: Option<f32>) {
-        self.game.set_fit_aspect(aspect);
+        if let Backend::Gl(gl) = &mut self.backend {
+            gl.game.set_fit_aspect(aspect);
+        }
     }
 
     pub fn set_paper(&mut self, size: u32, gray: &[u8]) {
-        self.game.set_paper(size, gray);
+        match &mut self.backend {
+            Backend::Gl(gl) => gl.game.set_paper(size, gray),
+            Backend::Software(soft) => {
+                soft.pending_paper = Some((size, gray.to_vec()));
+            }
+        }
     }
 
     pub fn fit(&mut self, window: (u32, u32)) {
-        let size = canvas_size(self.canvas, window);
-        if size == self.size {
+        let Backend::Gl(gl) = &mut self.backend else {
+            return;
+        };
+        let size = canvas_size(self.state.canvas, window);
+        if size == gl.size {
             return;
         }
         let tex = crate::gl::texture(
@@ -365,7 +645,7 @@ impl Compositor {
             None,
         );
         unsafe {
-            gl::BindFramebuffer(gl::FRAMEBUFFER, self.fbo);
+            gl::BindFramebuffer(gl::FRAMEBUFFER, gl.fbo);
             gl::FramebufferTexture2D(
                 gl::FRAMEBUFFER,
                 gl::COLOR_ATTACHMENT0,
@@ -374,43 +654,49 @@ impl Compositor {
                 0,
             );
             gl::BindFramebuffer(gl::FRAMEBUFFER, 0);
-            gl::DeleteTextures(1, &self.tex);
+            gl::DeleteTextures(1, &gl.tex);
         }
-        self.tex = tex;
-        self.size = size;
+        gl.tex = tex;
+        gl.size = size;
     }
 
     pub fn set_frame_split(&mut self, canvas_y: Option<f32>) {
-        self.split = canvas_y;
+        self.state.split = canvas_y;
     }
 
     pub fn set_frame_lift(&mut self, t: f32) {
-        self.lift = t;
+        self.state.lift = t;
     }
 
     pub fn set_screen_power(&mut self, t: f32) {
-        self.screen = t;
-        self.game.set_power(t);
+        self.state.screen = t;
+        if let Backend::Gl(gl) = &mut self.backend {
+            gl.game.set_power(t);
+        }
     }
 
     /// Host-game/TV output: allow fractional aspect-preserving scaling to the
     /// HDMI framebuffer window (1280x720 window renders the 720x480 canvas as
     /// 1080x720, filling TV height instead of a small centered 1x picture).
     pub fn set_fill_window(&mut self, on: bool) {
-        self.fill_window = on;
+        self.state.fill_window = on;
     }
 
     pub fn set_game_source_rect(&mut self, rect: [f32; 4]) {
-        self.game.set_source_rect(rect);
+        if let Backend::Gl(gl) = &mut self.backend {
+            gl.game.set_source_rect(rect);
+        }
     }
 
     /// Optional output rectangle for the game picture (arcade launch zoom).
     pub fn set_game_target_rect(&mut self, rect: Option<[f32; 4]>) {
-        self.game.set_target_rect(rect);
+        if let Backend::Gl(gl) = &mut self.backend {
+            gl.game.set_target_rect(rect);
+        }
     }
 
     pub fn set_shake(&mut self, dx: f32) {
-        self.shake = dx;
+        self.state.shake = dx;
     }
 
     pub fn read_default_frame(&self, window: (u32, u32)) -> Vec<u8> {
@@ -420,87 +706,93 @@ impl Compositor {
         if w == 0 || h == 0 {
             return Vec::new();
         }
-        let stride = w as usize * 4;
-        let mut buf = vec![0u8; stride * h as usize];
-        unsafe {
-            gl::BindFramebuffer(gl::FRAMEBUFFER, 0);
-            gl::PixelStorei(gl::PACK_ALIGNMENT, 1);
-            gl::ReadPixels(
-                0,
-                0,
-                w as i32,
-                h as i32,
-                gl::RGBA,
-                gl::UNSIGNED_BYTE,
-                buf.as_mut_ptr() as *mut std::ffi::c_void,
-            );
+        match &self.backend {
+            Backend::Gl(_) => {
+                let stride = w as usize * 4;
+                let mut buf = vec![0u8; stride * h as usize];
+                unsafe {
+                    gl::BindFramebuffer(gl::FRAMEBUFFER, 0);
+                    gl::PixelStorei(gl::PACK_ALIGNMENT, 1);
+                    gl::ReadPixels(
+                        0,
+                        0,
+                        w as i32,
+                        h as i32,
+                        gl::RGBA,
+                        gl::UNSIGNED_BYTE,
+                        buf.as_mut_ptr() as *mut std::ffi::c_void,
+                    );
+                }
+                let mut top_down = Vec::with_capacity(buf.len());
+                for row in buf.chunks_exact(stride).rev() {
+                    top_down.extend_from_slice(row);
+                }
+                top_down
+            }
+            Backend::Software(soft) => soft.frame().2.to_vec(),
         }
-        let mut top_down = Vec::with_capacity(buf.len());
-        for row in buf.chunks_exact(stride).rev() {
-            top_down.extend_from_slice(row);
-        }
-        top_down
     }
 
     pub fn read_frame(&self) -> Vec<u8> {
-        let (w, h) = self.size;
-        let stride = w as usize * 4;
-        let mut buf = vec![0u8; stride * h as usize];
-        unsafe {
-            gl::BindFramebuffer(gl::FRAMEBUFFER, self.fbo);
-            gl::PixelStorei(gl::PACK_ALIGNMENT, 1);
-            gl::ReadPixels(
-                0,
-                0,
-                w as i32,
-                h as i32,
-                gl::RGBA,
-                gl::UNSIGNED_BYTE,
-                buf.as_mut_ptr() as *mut std::ffi::c_void,
-            );
+        match &self.backend {
+            Backend::Gl(gl) => {
+                let (w, h) = gl.size;
+                let stride = w as usize * 4;
+                let mut buf = vec![0u8; stride * h as usize];
+                unsafe {
+                    gl::BindFramebuffer(gl::FRAMEBUFFER, gl.fbo);
+                    gl::PixelStorei(gl::PACK_ALIGNMENT, 1);
+                    gl::ReadPixels(
+                        0,
+                        0,
+                        w as i32,
+                        h as i32,
+                        gl::RGBA,
+                        gl::UNSIGNED_BYTE,
+                        buf.as_mut_ptr() as *mut std::ffi::c_void,
+                    );
+                }
+                let mut top_down = Vec::with_capacity(buf.len());
+                for row in buf.chunks_exact(stride).rev() {
+                    top_down.extend_from_slice(row);
+                }
+                top_down
+            }
+            Backend::Software(soft) => soft.frame().2.to_vec(),
         }
-        let mut top_down = Vec::with_capacity(buf.len());
-        for row in buf.chunks_exact(stride).rev() {
-            top_down.extend_from_slice(row);
-        }
-        top_down
     }
 
     pub fn begin_frame(&mut self) {
-        self.game.set_fbo_scale(
-            self.size.0 as f32 / self.canvas.w() as f32,
-            self.size.1 as f32 / self.canvas.h() as f32,
+        let Backend::Gl(gl) = &mut self.backend else {
+            return;
+        };
+        gl.game.set_fbo_scale(
+            gl.size.0 as f32 / self.state.canvas.w() as f32,
+            gl.size.1 as f32 / self.state.canvas.h() as f32,
         );
         unsafe {
-            gl::BindFramebuffer(gl::FRAMEBUFFER, self.fbo);
-            gl::Viewport(0, 0, self.size.0 as i32, self.size.1 as i32);
+            gl::BindFramebuffer(gl::FRAMEBUFFER, gl.fbo);
+            gl::Viewport(0, 0, gl.size.0 as i32, gl.size.1 as i32);
             gl::ClearColor(BACKDROP[0], BACKDROP[1], BACKDROP[2], BACKDROP[3]);
             gl::Clear(gl::COLOR_BUFFER_BIT);
         }
     }
 
     pub fn set_bezel(&mut self, w: u32, h: u32, rgba: &[u8]) {
-        let stride = w as usize * 4;
-        let mut bottom_up = Vec::with_capacity(rgba.len());
-        for row in rgba.chunks_exact(stride).rev() {
-            bottom_up.extend_from_slice(row);
-        }
-        let tex = crate::gl::texture(
-            w,
-            h,
-            gl::LINEAR,
-            gl::CLAMP_TO_EDGE,
-            gl::RGBA,
-            Some(&bottom_up),
-        );
-        if let Some(old) = self.bezel.replace(tex) {
-            unsafe { gl::DeleteTextures(1, &old) };
+        match &mut self.backend {
+            Backend::Gl(gl) => gl.set_bezel(w, h, rgba),
+            Backend::Software(soft) => {
+                soft.pending_bezel = Some((w, h, rgba.to_vec()));
+            }
         }
     }
 
     pub fn end_frame(&mut self, window: (u32, u32)) {
-        let Some(mut turn) = self.turn.take() else {
-            self.output(window, 0);
+        let Backend::Gl(gl) = &mut self.backend else {
+            return;
+        };
+        let Some(mut turn) = gl.turn.take() else {
+            gl.output(&self.state, window, 0);
             return;
         };
         if turn.size != window {
@@ -529,7 +821,7 @@ impl Compositor {
             }
             turn.size = window;
         }
-        self.output(window, turn.fbo);
+        gl.output(&self.state, window, turn.fbo);
         unsafe {
             gl::BindFramebuffer(gl::FRAMEBUFFER, 0);
             gl::Viewport(0, 0, turn.panel.0 as i32, turn.panel.1 as i32);
@@ -539,8 +831,8 @@ impl Compositor {
             gl::ActiveTexture(gl::TEXTURE0);
             gl::BindTexture(gl::TEXTURE_2D, turn.tex);
         }
-        self.quad.draw();
-        self.turn = Some(turn);
+        gl.quad.draw();
+        gl.turn = Some(turn);
     }
 
     /// Draw translucent layers onto the default framebuffer on top of the
@@ -552,10 +844,13 @@ impl Compositor {
         if items.is_empty() {
             return;
         }
-        let (x, y, w, h) = if self.fill_window {
-            fill_rect(self.canvas, window, self.shake)
+        let Backend::Gl(gl) = &mut self.backend else {
+            return;
+        };
+        let (x, y, w, h) = if self.state.fill_window {
+            fill_rect(self.state.canvas, window, self.state.shake)
         } else {
-            blit_rect(self.canvas, window, self.shake)
+            blit_rect(self.state.canvas, window, self.state.shake)
         };
         if w <= 0 || h <= 0 {
             return;
@@ -564,86 +859,7 @@ impl Compositor {
             gl::BindFramebuffer(gl::FRAMEBUFFER, 0);
             gl::Viewport(x, y, w, h);
         }
-        self.sprites.draw(items, &self.quad);
-    }
-
-    fn output(&mut self, window: (u32, u32), target: gl::types::GLuint) {
-        // 原生画布：1:1 全屏，抬屏/断屏这些"4:3 遮罩"特效一律不参与。
-        let native = self.canvas.is_native(window);
-        let framed = !native && self.canvas.is_wide() && crate::bezel::framed(window);
-        let (x, mut y, w, h) = if self.fill_window {
-            fill_rect(self.canvas, window, self.shake)
-        } else {
-            blit_rect(self.canvas, window, self.shake)
-        };
-        let drop = if framed {
-            crate::bezel::lifted_rect(window, self.lift).1
-        } else {
-            0
-        };
-        y -= drop;
-        unsafe {
-            gl::BindFramebuffer(gl::FRAMEBUFFER, target);
-            gl::Viewport(0, 0, window.0 as i32, window.1 as i32);
-            gl::ClearColor(0.0, 0.0, 0.0, 1.0);
-            gl::Clear(gl::COLOR_BUFFER_BIT);
-            gl::UseProgram(self.blit);
-            gl::ActiveTexture(gl::TEXTURE0);
-            gl::Uniform3f(self.u_gain, self.gain[0], self.gain[1], self.gain[2]);
-        }
-        unsafe { gl::BindTexture(gl::TEXTURE_2D, self.tex) };
-        let cut = self
-            .split
-            .filter(|_| framed && drop == 0)
-            .map(|c| (c * h as f32 / self.canvas.h() as f32).round() as i32)
-            .filter(|c| (1..h).contains(c));
-        match cut {
-            Some(cut) => {
-                let ch = h as f32;
-                let gap = window.1 as i32 - h;
-                let below = h - cut;
-                let top = window.1 as i32 - cut;
-                self.blit_part(
-                    x,
-                    top,
-                    w,
-                    cut,
-                    [0.0, below as f32 / ch, 1.0, cut as f32 / ch],
-                );
-                self.blit_part(x, 0, w, below, [0.0, 0.0, 1.0, below as f32 / ch]);
-                let row = (below as f32 + 0.5) / ch;
-                self.blit_part(x, below, w, gap, [0.0, row, 1.0, 0.0]);
-                unsafe { gl::Uniform4f(self.u_blit_uv, 0.0, 0.0, 1.0, 1.0) };
-            }
-            None => self.blit_part(x, y, w, h, [0.0, 0.0, 1.0, 1.0]),
-        }
-        // 旧遮罩只服务"非原生 + 4:3"那条兼容路径：它按 640×427 的旧取景开的
-        // 透明窗口，叠到原生 640×480 上会盖掉底部 53px（SP 的旧壳就是这样）。
-        let Some(bezel) = self.bezel.filter(|_| framed && self.screen > 0.0) else {
-            return;
-        };
-        let alpha = self.screen.clamp(0.0, 1.0);
-        unsafe {
-            gl::Viewport(0, -drop, window.0 as i32, window.1 as i32);
-            gl::UseProgram(self.bezel_prog);
-            gl::Uniform3f(self.u_bezel_gain, self.gain[0], self.gain[1], self.gain[2]);
-            gl::Uniform1f(self.u_bezel_alpha, alpha);
-            gl::BindTexture(gl::TEXTURE_2D, bezel);
-            gl::Enable(gl::BLEND);
-            gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
-        }
-        self.quad.draw();
-        unsafe { gl::Disable(gl::BLEND) };
-    }
-}
-
-impl Compositor {
-    fn blit_part(&self, x: i32, y: i32, w: i32, h: i32, uv: [f32; 4]) {
-        unsafe {
-            gl::Viewport(x, y, w, h);
-            gl::Uniform4f(self.u_blit_uv, uv[0], uv[1], uv[2], uv[3]);
-        }
-        self.quad.draw();
+        gl.sprites.draw(items, &gl.quad);
     }
 }
 
@@ -662,25 +878,4 @@ pub fn canvas_size(canvas: Canvas, window: (u32, u32)) -> (u32, u32) {
 
 pub fn canvas_size_wide(window: (u32, u32)) -> (u32, u32) {
     canvas_size(Canvas::WIDE, window)
-}
-
-impl Drop for Compositor {
-    fn drop(&mut self) {
-        unsafe {
-            gl::DeleteFramebuffers(1, &self.fbo);
-            gl::DeleteTextures(1, &self.tex);
-            gl::DeleteProgram(self.blit);
-            gl::DeleteProgram(self.bezel_prog);
-            if let Some(tex) = self.bezel {
-                gl::DeleteTextures(1, &tex);
-            }
-            if let Some(turn) = &self.turn {
-                gl::DeleteProgram(turn.prog);
-                if turn.fbo != 0 {
-                    gl::DeleteFramebuffers(1, &turn.fbo);
-                    gl::DeleteTextures(1, &turn.tex);
-                }
-            }
-        }
-    }
 }
