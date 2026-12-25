@@ -23,7 +23,7 @@ warn() { printf '  warn %s\n' "$*"; }
 echo "==> 必需文件"
 for f in \
 	"System/linkSlot/bin/linkslot" "System/linkSlot/bin/linksave" "System/linkSlot/bin/linksave_ext" \
-	"System/linkSlot/bin/linkslot-media" \
+	"System/linkSlot/bin/linkslot-media" "System/linkSlot/bin/linkslot-web" \
 	"System/launch_frontend.sh" "System/linkSlot/shell/launch.sh" "System/linkSlot/shell/linkslot.sh" "System/linkSlot/shell/linkslot-net.sh" \
 	"System/linkSlot/licenses/linkslot-deps.txt" \
 	"README-ZH-CN.md" "linkSlot/version.json" "linkSlot/mods/README.txt"; do
@@ -70,7 +70,7 @@ check_binary() {
 		fi
 	fi
 }
-for bin in "$DIR/System/linkSlot/bin/linkslot" "$DIR/System/linkSlot/bin/linkslot-media" "$DIR/System/linkSlot/bin/linksave" "$DIR/System/linkSlot/bin/linksave_ext" "$DIR"/System/linkSlot/cores/*/*_libretro.so; do
+for bin in "$DIR/System/linkSlot/bin/linkslot" "$DIR/System/linkSlot/bin/linkslot-web" "$DIR/System/linkSlot/bin/linkslot-media" "$DIR/System/linkSlot/bin/linksave" "$DIR/System/linkSlot/bin/linksave_ext" "$DIR"/System/linkSlot/cores/*/*_libretro.so; do
 	[ -e "$bin" ] && check_binary "$bin"
 done
 
@@ -81,11 +81,20 @@ if [ -f "$DIR/System/linkSlot/bin/linkslot" ] && command -v readelf >/dev/null 2
 	else
 		ok "linkslot 内部符号已剥离"
 	fi
+	for helper in linkslot-web linkslot-media; do
+		if [ -f "$DIR/System/linkSlot/bin/$helper" ]; then
+			if readelf -SW "$DIR/System/linkSlot/bin/$helper" 2>/dev/null | grep -q '] \.symtab '; then
+				bad "$helper 未剥离内部符号（.symtab 仍在）"
+			else
+				ok "$helper 内部符号已剥离"
+			fi
+		fi
+	done
 fi
 
 echo "==> 外置 UI / Web 资源与 host 字体"
 if [ -f "$DIR/System/linkSlot/bin/linkslot" ]; then
-	if python3 "$ROOT/build/assets.py" verify --dir "$DIR" --binary "$DIR/System/linkSlot/bin/linkslot"; then
+	if python3 "$ROOT/build/assets.py" verify --dir "$DIR" --binary "$DIR/System/linkSlot/bin/linkslot" --binary "$DIR/System/linkSlot/bin/linkslot-web"; then
 		ok "外置资源清单、host 字体哈希与反内嵌校验"
 	else
 		bad "外置资源清单/文件/反内嵌校验失败"

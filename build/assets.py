@@ -91,7 +91,7 @@ UI_FILES = [
     "swap/socket_qfp.png",
 ]
 
-# Web paths are relative to crates/slot/src/web and copied to
+# Web paths are relative to crates/linkslot-web/src/web and copied to
 # System/linkSlot/assets/web/<same path>.  Keep in sync with disk_assets.rs.
 WEB_FILES = [
     "static/index.html",
@@ -124,7 +124,7 @@ HOST_CATEGORY = "host-font"
 # destination relative to System/linkSlot/assets -> (source relative to repo, category)
 CATALOG: dict[str, tuple[str, str]] = {
     **{f"ui/{rel}": (f"crates/slot-ui/assets/{rel}", UI) for rel in UI_FILES},
-    **{f"web/{rel}": (f"crates/slot/src/web/{rel}", WEB) for rel in WEB_FILES},
+    **{f"web/{rel}": (f"crates/linkslot-web/src/web/{rel}", WEB) for rel in WEB_FILES},
     HOST_FONT_REL: (HOST_FONT_SOURCE, HOST_CATEGORY),
 }
 
@@ -252,7 +252,7 @@ def install(repo: Path, out: Path) -> int:
     return 0
 
 
-def verify(out: Path, binary: Path | None) -> int:
+def verify(out: Path, binaries: list[Path]) -> int:
     assets_root = out / ASSETS_REL
     manifest_path = assets_root / MANIFEST
     if not manifest_path.is_file():
@@ -327,7 +327,7 @@ def verify(out: Path, binary: Path | None) -> int:
             failures += 1
             continue
         logical_blobs[relative] = blob
-    if binary is not None:
+    for binary in binaries:
         image = binary.read_bytes()
         embedded = 0
         for relative in sorted(CATALOG):
@@ -395,11 +395,11 @@ def main(argv: list[str]) -> int:
     p_install.add_argument("--out", required=True, type=Path)
     p_verify = sub.add_parser("verify")
     p_verify.add_argument("--dir", required=True, type=Path)
-    p_verify.add_argument("--binary", type=Path)
+    p_verify.add_argument("--binary", action="append", default=[], type=Path)
     args = parser.parse_args(argv[1:])
     if args.command == "install":
         return install(args.root.resolve(), args.out.resolve())
-    return verify(args.dir.resolve(), args.binary.resolve() if args.binary else None)
+    return verify(args.dir.resolve(), [b.resolve() for b in args.binary])
 
 
 if __name__ == "__main__":

@@ -209,6 +209,9 @@ cargo_build --release --target-dir "$BUILD" -p slot --no-default-features --feat
 say "1b/6 构建可选媒体解码 helper（linkslot-media）"
 cargo_build --release --target-dir "$BUILD" -p linkslot-media
 [ "$DRY" = 1 ] || [ -f "$BUILD/release/linkslot-media" ] || die "缺少 $BUILD/release/linkslot-media"
+say "1c/6 构建按需 Web 服务（linkslot-web：external-assets + 无 codec/无 UI 渲染）"
+cargo_build --release --target-dir "$BUILD" -p linkslot-web --no-default-features --features device,external-assets,media-helper
+[ "$DRY" = 1 ] || [ -f "$BUILD/release/linkslot-web" ] || die "缺少 $BUILD/release/linkslot-web"
 if [ "$DRY" = 0 ]; then
 	# Keep the linker output for crash symbolisation, but never put it on the
 	# card.  `.symtab`/`.strtab` are about 4.3 MB and are never read at runtime.
@@ -292,6 +295,9 @@ fi
 # 媒体 helper 只在首次视频/BGM 预览时按需启动；不加入 launch.sh 的预读 dd。
 run cp "$BUILD/release/linkslot-media" "$OUT/System/linkSlot/bin/linkslot-media"
 run strip --strip-unneeded "$OUT/System/linkSlot/bin/linkslot-media"
+# linkslot-web 只在用户打开 Web 菜单时按需启动；严禁加入 launch.sh 的 dd 预读。
+run cp "$BUILD/release/linkslot-web" "$OUT/System/linkSlot/bin/linkslot-web"
+run strip --strip-unneeded "$OUT/System/linkSlot/bin/linkslot-web"
 run cp "$SYNC_BIN" "$OUT/System/linkSlot/bin/linksave"
 run cp "$BUILD/linkslot/linksave-ext" "$OUT/System/linkSlot/bin/linksave_ext"
 # Host mode is built into linkslot (`linkslot --host`); drop any stale binary
@@ -311,7 +317,8 @@ run cp "$ROOT/crates/slot-host/assets/SlotSimplifiedChinese-ui.ttf" \
 run python3 "$ROOT/build/assets.py" install --root "$ROOT" --out "$OUT"
 if [ "$DRY" = 0 ]; then
 	python3 "$ROOT/build/assets.py" verify --dir "$OUT" \
-		--binary "$OUT/System/linkSlot/bin/linkslot" ||
+		--binary "$OUT/System/linkSlot/bin/linkslot" \
+		--binary "$OUT/System/linkSlot/bin/linkslot-web" ||
 		die "外置资源清单/反内嵌校验失败"
 fi
 [ -d "$ROOT/card/linkSlot" ] && run cp -R "$ROOT/card/linkSlot/." "$OUT/linkSlot/"
