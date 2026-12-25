@@ -14,9 +14,9 @@ mod sim;
 
 pub use axp::configure_short_press_power_on;
 pub use device::{
-    card_kernel_lines, card_mount_in, has_bit, motor_change, read_only, read_only_in,
-    record_first_frame, rumble_node, stage_repair, take_repair_result, trace_first_frame,
-    uptime_seconds, CardMount, DevicePlatform,
+    apply_backlight_step, card_kernel_lines, card_mount_in, has_bit, motor_change, read_only,
+    read_only_in, record_first_frame, rumble_node, stage_repair, take_repair_result,
+    trace_first_frame, uptime_seconds, CardMount, DevicePlatform,
 };
 pub use motor::Motor;
 pub use power::Power;
