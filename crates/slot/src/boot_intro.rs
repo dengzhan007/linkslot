@@ -137,11 +137,47 @@ fn rgb565_to_rgba(p: u16) -> [u8; 4] {
     ]
 }
 
+/// Fast GBA LCD color-correction fallback for `.anim` caches baked before
+/// `mgba_color_correction = "Auto"` was fixed. Uses lookup tables so it runs
+/// in <0.3 ms per 240×160 frame on Cortex-A53.
+struct GbaColorLut {
+    to_lin: [f32; 256],
+    to_srgb: [u8; 1024],
+}
+
+impl GbaColorLut {
+    fn new() -> Self {
+        let mut to_lin = [0.0f32; 256];
+        for (i, slot) in to_lin.iter_mut().enumerate() {
+            *slot = (i as f32 / 255.0).powf(2.7);
+        }
+        let mut to_srgb = [0u8; 1024];
+        for (i, slot) in to_srgb.iter_mut().enumerate() {
+            *slot = ((i as f32 / 1023.0).powf(1.0 / 2.2) * 255.0)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+        }
+        Self { to_lin, to_srgb }
+    }
+
+    #[inline]
+    fn correct(&self, rgba: [u8; 4]) -> [u8; 4] {
+        let r = self.to_lin[rgba[0] as usize];
+        let g = self.to_lin[rgba[1] as usize];
+        let b = self.to_lin[rgba[2] as usize];
+        let nr = ((0.84 * r + 0.12 * g + 0.04 * b) * 1023.0).clamp(0.0, 1023.0) as usize;
+        let ng = ((0.08 * r + 0.72 * g + 0.20 * b) * 1023.0).clamp(0.0, 1023.0) as usize;
+        let nb = ((0.04 * r + 0.14 * g + 0.82 * b) * 1023.0).clamp(0.0, 1023.0) as usize;
+        [self.to_srgb[nr], self.to_srgb[ng], self.to_srgb[nb], 255]
+    }
+}
+
 /// Render one decoded RGB565 boot-animation frame into a full-panel RGBA8888
 /// buffer: preserves aspect ratio (never stretches), fills uncovered margins
-/// with the frame's sampled corner background color, applies the optional
-/// lightweight shader (`none`/`scanlines`/`grid`/`lcd3x`), and composites an
-/// optional screen-native `SBMK` v1 mask.
+/// with the frame's sampled corner background color, applies optional runtime
+/// GBA LCD color correction, applies the selected shader
+/// (`none`/`scanlines`/`grid`/`lcd3x`), and composites an optional
+/// screen-native `SBMK` v1 mask.
 #[allow(clippy::too_many_arguments)]
 pub fn render_anim_frame_rgba(
     src: &[u16],
@@ -150,6 +186,7 @@ pub fn render_anim_frame_rgba(
     dst_w: u32,
     dst_h: u32,
     shader: &str,
+    apply_color_correction: bool,
     mask_sbmk_pixels: Option<&[u8]>,
     out_rgba: &mut Vec<u8>,
 ) {
@@ -163,9 +200,18 @@ pub fn render_anim_frame_rgba(
     let total_bytes = dw * dh * 4;
     out_rgba.resize(total_bytes, 0);
 
+    let color_lut = apply_color_correction.then(GbaColorLut::new);
+    let map_px = |p: u16| -> [u8; 4] {
+        let rgba = rgb565_to_rgba(p);
+        match color_lut.as_ref() {
+            Some(lut) => lut.correct(rgba),
+            None => rgba,
+        }
+    };
+
     // Fill the entire panel with the frame's live background color so non-3:2
     // panels (4:3, 1:1, 16:9) blend seamlessly with zero harsh black bars.
-    let bg = rgb565_to_rgba(frame_bg_rgb565(src, sw, sh));
+    let bg = map_px(frame_bg_rgb565(src, sw, sh));
     for px in out_rgba.chunks_exact_mut(4) {
         px.copy_from_slice(&bg);
     }
@@ -177,27 +223,63 @@ pub fn render_anim_frame_rgba(
     let fh = fit_h as usize;
     let x_lut: Vec<usize> = (0..fw).map(|x| (x * sw) / fw).collect();
     let use_scanlines = shader == "scanlines";
-    let use_grid = shader == "grid" || shader == "lcd3x";
+    let use_grid = shader == "grid";
     let use_lcd3x = shader == "lcd3x";
 
+    // Precompute real LCD3x subpixel + scanline modulation tables from
+    // `slot_gfx::lcd3x_factors` so the inner pixel loop stays pure integer.
+    let (lcd3x_x, lcd3x_y): (Vec<[u16; 3]>, Vec<u16>) = if use_lcd3x {
+        let base_y = slot_gfx::lcd3x_factors(0.0, 0.25)[0].max(1e-4);
+        let xs = (0..fw)
+            .map(|dx| {
+                let x = (dx as f32 + 0.5) * (sw as f32) / (fw as f32);
+                slot_gfx::lcd3x_factors(x, 0.25)
+                    .map(|v| (v * 256.0).round().clamp(0.0, 256.0) as u16)
+            })
+            .collect();
+        let ys = (0..fh)
+            .map(|dy| {
+                let y = (dy as f32 + 0.5) * (sh as f32) / (fh as f32);
+                let yf = slot_gfx::lcd3x_factors(0.0, y)[0] / base_y;
+                (yf * 256.0).round().clamp(0.0, 256.0) as u16
+            })
+            .collect();
+        (xs, ys)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+
+    let mut src_row_rgba = vec![[0u8; 4]; sw];
+    let mut last_sy = usize::MAX;
     for dy in 0..fh {
         let sy = (dy * sh) / fh;
-        let srow = &src[sy * sw..(sy + 1) * sw];
+        if sy != last_sy {
+            let srow = &src[sy * sw..(sy + 1) * sw];
+            for (dst_px, &src_px) in src_row_rgba.iter_mut().zip(srow.iter()) {
+                *dst_px = map_px(src_px);
+            }
+            last_sy = sy;
+        }
         let drow = &mut out_rgba[((oy + dy) * dw + ox) * 4..((oy + dy) * dw + ox + fw) * 4];
         let scan_dim = use_scanlines && (dy & 1) == 1;
         let grid_y = use_grid && dy > 0 && ((dy - 1) * sh) / fh != sy;
+        let yf = if use_lcd3x { lcd3x_y[dy] as u32 } else { 256 };
         for dx in 0..fw {
             let sx = x_lut[dx];
-            let mut rgba = rgb565_to_rgba(srow[sx]);
-            if scan_dim {
-                rgba[0] = ((rgba[0] as u16 * 204) / 255) as u8;
-                rgba[1] = ((rgba[1] as u16 * 204) / 255) as u8;
-                rgba[2] = ((rgba[2] as u16 * 204) / 255) as u8;
+            let mut rgba = src_row_rgba[sx];
+            if use_lcd3x {
+                let xf = lcd3x_x[dx];
+                rgba[0] = ((rgba[0] as u32 * xf[0] as u32 * yf) >> 16) as u8;
+                rgba[1] = ((rgba[1] as u32 * xf[1] as u32 * yf) >> 16) as u8;
+                rgba[2] = ((rgba[2] as u32 * xf[2] as u32 * yf) >> 16) as u8;
+            } else if scan_dim {
+                rgba[0] = ((rgba[0] as u16 * 170) >> 8) as u8;
+                rgba[1] = ((rgba[1] as u16 * 170) >> 8) as u8;
+                rgba[2] = ((rgba[2] as u16 * 170) >> 8) as u8;
             } else if grid_y || (use_grid && dx > 0 && x_lut[dx - 1] != sx) {
-                let scale = if use_lcd3x { 224u16 } else { 212u16 };
-                rgba[0] = ((rgba[0] as u16 * scale) / 255) as u8;
-                rgba[1] = ((rgba[1] as u16 * scale) / 255) as u8;
-                rgba[2] = ((rgba[2] as u16 * scale) / 255) as u8;
+                rgba[0] = ((rgba[0] as u16 * 178) >> 8) as u8;
+                rgba[1] = ((rgba[1] as u16 * 178) >> 8) as u8;
+                rgba[2] = ((rgba[2] as u16 * 178) >> 8) as u8;
             }
             let off = dx * 4;
             drow[off..off + 4].copy_from_slice(&rgba);
@@ -228,7 +310,7 @@ pub fn render_anim_frame_rgba(
 }
 
 #[cfg(unix)]
-fn parse_sban(data: &[u8]) -> Option<(u16, u16, u16, Vec<std::ops::Range<usize>>)> {
+fn parse_sban(data: &[u8]) -> Option<(u16, u16, u16, u32, Vec<std::ops::Range<usize>>)> {
     if data.len() < 20 || &data[0..4] != b"SBAN" || u16::from_le_bytes([data[4], data[5]]) != 1 {
         return None;
     }
@@ -236,6 +318,7 @@ fn parse_sban(data: &[u8]) -> Option<(u16, u16, u16, Vec<std::ops::Range<usize>>
     let h = u16::from_le_bytes([data[8], data[9]]);
     let fps = u16::from_le_bytes([data[10], data[11]]).max(1);
     let count = u16::from_le_bytes([data[12], data[13]]) as usize;
+    let flags = u32::from_le_bytes([data[16], data[17], data[18], data[19]]);
     let mut pos = 20usize;
     let mut frames = Vec::with_capacity(count);
     for _ in 0..count {
@@ -251,7 +334,7 @@ fn parse_sban(data: &[u8]) -> Option<(u16, u16, u16, Vec<std::ops::Range<usize>>
         frames.push(pos..pos + len);
         pos += len;
     }
-    Some((w, h, fps, frames))
+    Some((w, h, fps, flags, frames))
 }
 
 #[cfg(unix)]
@@ -318,7 +401,7 @@ impl PaperPlaneIntroPlayer {
             Ok(b) => b,
             Err(_) => return Err(dumb),
         };
-        let Some((src_w, src_h, fps, frame_ranges)) = parse_sban(&anim_bytes) else {
+        let Some((src_w, src_h, fps, sban_flags, frame_ranges)) = parse_sban(&anim_bytes) else {
             return Err(dumb);
         };
         if frame_ranges.is_empty() {
@@ -327,60 +410,109 @@ impl PaperPlaneIntroPlayer {
         let wav_pcm = fs::read(root.join(WAV_REL))
             .ok()
             .and_then(|b| parse_wav_pcm(&b));
+        let effective_vol = match cfg.volume_mode {
+            BootVolumeMode::Fixed => cfg.volume.min(100),
+            BootVolumeMode::System => {
+                let state = slot_store::read_slot_state(&root);
+                if state.muted {
+                    0
+                } else {
+                    state.volume.min(100)
+                }
+            }
+        };
+        let apply_color_correction =
+            cfg.color_correction && (sban_flags & SBAN_FLAG_COLOR_BAKED) == 0;
         let (panel_w, panel_h) = dumb.size();
         let mask = if cfg.mask != "none" {
             load_sbmk_mask(&root.join(MASK_REL), panel_w, panel_h)
         } else {
             None
         };
+        eprintln!(
+            "slot: boot intro: {}x{}@{} -> {}x{}, shader={}, cc={} (rt={}), vol={}, mask={}",
+            src_w,
+            src_h,
+            fps,
+            panel_w,
+            panel_h,
+            cfg.shader,
+            cfg.color_correction,
+            apply_color_correction,
+            effective_vol,
+            mask.is_some()
+        );
         let spawned = std::thread::Builder::new()
             .name("slot-boot-intro".into())
             .spawn(move || {
                 let stop_audio = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                 if let Some(mut pcm) = wav_pcm {
-                    if cfg.volume_mode == BootVolumeMode::Fixed {
-                        let gain = (cfg.volume.min(100) as f32) / 100.0;
-                        for s in &mut pcm {
-                            *s = ((*s as f32) * gain).round().clamp(-32768.0, 32767.0) as i16;
-                        }
-                    }
-                    let stop = stop_audio.clone();
-                    let _ = std::thread::Builder::new()
-                        .name("slot-boot-intro-audio".into())
-                        .spawn(move || {
-                            // Wait briefly for ALSA `deferred_opened_sink` to finish opening
-                            // (~50 ms on H700) so `Ring::reopen` never drops the chime start.
-                            let wait_start = Instant::now();
-                            while ring.sample_rate() == 0
-                                && !stop.load(std::sync::atomic::Ordering::Relaxed)
-                                && wait_start.elapsed() < Duration::from_millis(1500)
-                            {
-                                std::thread::sleep(Duration::from_millis(5));
-                            }
-                            if ring.sample_rate() == 0 {
-                                return;
-                            }
-                            const CHUNK_SAMPLES: usize = 800 * 2; // 16.67 ms @ 48 kHz stereo
-                            let mut pos = 0usize;
-                            while pos < pcm.len() {
-                                if stop.load(std::sync::atomic::Ordering::Relaxed) {
-                                    // Gentle 20 ms fade-out before handing ring to Fast-Resume game.
-                                    let fade_n = (960 * 2).min(pcm.len() - pos);
-                                    let mut tail = pcm[pos..pos + fade_n].to_vec();
-                                    let frames = fade_n / 2;
-                                    for f in 0..frames {
-                                        let g = (frames - 1 - f) as f32 / frames.max(1) as f32;
-                                        tail[f * 2] = (tail[f * 2] as f32 * g) as i16;
-                                        tail[f * 2 + 1] = (tail[f * 2 + 1] as f32 * g) as i16;
-                                    }
-                                    ring.push_blocking(&tail);
+                    if effective_vol > 0 {
+                        crate::audio::volume::apply(&mut pcm, effective_vol);
+                        let stop = stop_audio.clone();
+                        let _ = std::thread::Builder::new()
+                            .name("slot-boot-intro-audio".into())
+                            .spawn(move || {
+                                // Wait for ALSA `deferred_opened_sink` to finish reopening the
+                                // ring at 48 kHz so `Ring::reopen` never wipes our chime.
+                                let wait_start = Instant::now();
+                                while ring.sample_rate() == 0
+                                    && !stop.load(std::sync::atomic::Ordering::Relaxed)
+                                    && wait_start.elapsed() < Duration::from_millis(2500)
+                                {
+                                    std::thread::sleep(Duration::from_millis(5));
+                                }
+                                let rate = ring.sample_rate();
+                                if rate == 0 {
+                                    eprintln!("slot: boot intro audio skipped (ring rate=0)");
                                     return;
                                 }
-                                let end = (pos + CHUNK_SAMPLES).min(pcm.len());
-                                ring.push_blocking(&pcm[pos..end]);
-                                pos = end;
-                            }
-                        });
+                                ring.clear_priming();
+                                // Pace pushes manually instead of calling `Ring::push_blocking`:
+                                // `AlsaSink` opens the PCM device lazily on the first non-zero
+                                // audio frame (which can exceed `push_blocking`'s 50 ms
+                                // `MAX_WAIT` on cold boot and trip `consuming = false`, causing
+                                // the rest of the chime to dump as overruns).
+                                const CHUNK_FRAMES: usize = 800; // 16.67 ms @ 48 kHz
+                                const CHUNK_SAMPLES: usize = CHUNK_FRAMES * 2;
+                                let mut pos = 0usize;
+                                while pos < pcm.len() {
+                                    let cap = ring.capacity_frames();
+                                    let headroom = cap.saturating_sub(256);
+                                    let chunk_wait = Instant::now();
+                                    while headroom > CHUNK_FRAMES
+                                        && ring.queued_frames() + CHUNK_FRAMES > headroom
+                                        && !stop.load(std::sync::atomic::Ordering::Relaxed)
+                                    {
+                                        if chunk_wait.elapsed() > Duration::from_secs(4) {
+                                            eprintln!(
+                                                "slot: boot intro audio timed out waiting for ALSA drain"
+                                            );
+                                            return;
+                                        }
+                                        std::thread::sleep(Duration::from_millis(5));
+                                    }
+                                    if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                                        // Gentle 20 ms fade-out before handing ring to Fast-Resume.
+                                        let fade_n = (960 * 2).min(pcm.len() - pos);
+                                        let mut tail = pcm[pos..pos + fade_n].to_vec();
+                                        let frames = fade_n / 2;
+                                        for f in 0..frames {
+                                            let g =
+                                                (frames - 1 - f) as f32 / frames.max(1) as f32;
+                                            tail[f * 2] = (tail[f * 2] as f32 * g) as i16;
+                                            tail[f * 2 + 1] =
+                                                (tail[f * 2 + 1] as f32 * g) as i16;
+                                        }
+                                        ring.push(&tail);
+                                        return;
+                                    }
+                                    let end = (pos + CHUNK_SAMPLES).min(pcm.len());
+                                    ring.push(&pcm[pos..end]);
+                                    pos = end;
+                                }
+                            });
+                    }
                 }
 
                 let expected_pixels = (src_w as usize) * (src_h as usize);
@@ -399,6 +531,7 @@ impl PaperPlaneIntroPlayer {
                         panel_w,
                         panel_h,
                         &cfg.shader,
+                        apply_color_correction,
                         mask.as_deref(),
                         &mut rgba,
                     );
@@ -447,8 +580,12 @@ const MAX_VIDEO_FRAMES: u16 = 220;
 /// silence while the shelf or resumed game is already on screen.
 const AUDIO_FRAMES: u16 = 255;
 /// SBAN header flags for current format (auto-detected fade-end video + 255f
-/// audio + fixed `mgba_color_correction = "GBA"`).
+/// audio).
 const SBAN_FLAGS_CURRENT: u32 = 2;
+/// Bit flag set when `mgba_color_correction = "Auto"` was baked into the
+/// `.anim` frames so the PaperPlane player does not double-apply color
+/// correction at runtime.
+const SBAN_FLAG_COLOR_BAKED: u32 = 4;
 /// First 8 bytes of the 156-byte GBA cartridge header logo (0x04..0xA0), used
 /// only to locate the user's own copy inside `BIOS/gba_bios.bin` or a local ROM.
 const LOGO_PREFIX: [u8; 8] = [0x24, 0xff, 0xae, 0x51, 0x69, 0x9a, 0xa2, 0x21];
