@@ -9,6 +9,7 @@ pub mod service;
 pub mod audio;
 pub mod bezel;
 pub mod boot_mods;
+pub mod boot_boost;
 pub mod boot_evidence;
 pub mod boot_time;
 pub mod boot_intro;

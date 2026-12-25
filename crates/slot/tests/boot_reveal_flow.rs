@@ -32,6 +32,21 @@ fn waiting_then_failed_falls_back_and_never_restarts_the_fade() {
     }
     assert_eq!(fallback, 1, "missing file must trigger the timeout/failure fallback");
     assert!(face.failed());
+    assert!(
+        !boot.full_font_ready(),
+        "a missing file must never mark the full-font Ready / early exit condition"
+    );
+    let boost_until = Some(Instant::now() + slot::boot_boost::BOOT_BOOST_CAP);
+    assert_eq!(
+        slot::boot_boost::boot_boost_state(
+            boost_until,
+            boost_until.unwrap(),
+            boot.full_font_ready(),
+            200,
+        ),
+        slot::boot_boost::BootBoostState::ExitedCap,
+        "failure/timeout keeps the 3 s cap as the only boost exit"
+    );
 
     let fade_start = Instant::now();
     assert!(title.begin_fallback(fade_start));

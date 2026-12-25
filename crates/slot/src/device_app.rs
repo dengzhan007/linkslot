@@ -1,6 +1,9 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use slot::boot_boost::{
+    boot_boost_state, full_face_spawn_allowed, BootBoostState, BOOT_BOOST_CAP, DEFER_FRAMES,
+};
 use slot::frontend::Frontend;
 use slot::input::DeviceInput;
 use slot_gfx::{Compositor, Draw, FbdevSurface, Surface};
@@ -13,15 +16,6 @@ const STEP_TIMEOUT: Duration = Duration::from_millis(12);
 const MARGIN: Duration = Duration::from_micros(1500);
 
 const LOG_SYNC: Duration = Duration::from_secs(5);
-
-/// Fast-Resume delays non-essential background work (fonts / boot-logo /
-/// log-sync / menu faces) until after the first game frames are on screen.
-const DEFER_FRAMES: u32 = 8;
-
-/// Hold CPU at Max during initial post-boot settling (font parse, deferred
-/// textures, bootlogo/Wi-Fi warmup) so neither Fast-Resume's opening seconds
-/// nor first shelf input gets starved by an immediate Frame-2 Eco drop.
-const BOOT_BOOST_CAP: Duration = Duration::from_secs(3);
 
 /// CPU-only boot splash pixels prepared off the main thread. The RGBA buffer is
 /// exactly what the old synchronous `draw_boot_splash` uploaded, so moving the
@@ -517,10 +511,14 @@ pub fn run() {
             game_mode = now_game;
         }
         let now_ff = frontend.fast_forwarding();
-        let boot_settling = boot_boost_until.is_some_and(|until| {
-            Instant::now() < until && !(full_font_ready && frame_no >= DEFER_FRAMES)
-        });
-        if boot_boost_until.is_some() && !boot_settling {
+        let boost_state =
+            boot_boost_state(boot_boost_until, Instant::now(), full_font_ready, frame_no);
+        let boot_settling = boost_state.settling();
+        let boost_exit = match boost_state {
+            BootBoostState::ExitedReady | BootBoostState::ExitedCap => Some(boost_state),
+            BootBoostState::Active | BootBoostState::Inactive => None,
+        };
+        if boost_exit.is_some() {
             boot_boost_until = None;
         }
         let wanted = if now_ff || boot_settling || frontend.app().is_inserting() {
@@ -537,6 +535,9 @@ pub fn run() {
         }
         if ui_frame {
             frontend.set_cpu_performance(wanted);
+        }
+        if let Some(reason) = boost_exit.and_then(BootBoostState::mark) {
+            slot::boot_time::mark(reason);
         }
         if frontend.restarting() {
             frontend.restart();
@@ -659,6 +660,20 @@ pub fn run() {
             boot_boost_until = Some(Instant::now() + BOOT_BOOST_CAP);
             slot::boot_time::mark("first ui frame");
         }
+        // Start the full-face worker as soon as the first UI frame is up on
+        // normal boot, even while the temporary Max boost is still active, so
+        // the parse overlaps the boost window instead of waiting it out.
+        if full_face.is_none()
+            && full_face_spawn_allowed(
+                ui_frame,
+                fast_resume,
+                frontend.app().is_inserting(),
+                boot_boost_until.is_some(),
+            )
+        {
+            full_face = Some(slot::font_load::FullFace::spawn(&root));
+            slot::boot_time::mark("full font spawn");
+        }
         // 菜单/联机/收藏页才用得到的贴图留到首帧之后补齐：它们的光栅化
         // 和上传以前卡在书架首帧前面（~250 ms）。
         if !deferred_faces {
@@ -688,19 +703,13 @@ pub fn run() {
                     .spawn(sync_log_writes);
             }
         }
-        if full_face.is_none()
-            && ui_frame
-            && !frontend.app().is_inserting()
-            && boot_boost_until.is_none()
-        {
-            full_face = Some(slot::font_load::FullFace::spawn(&root));
-        }
         if deferred_faces {
             rom_warmer.set_focus(frontend.app().focused_shelf_rom());
         }
         match boot_reveal.poll(full_face.as_ref(), Instant::now()) {
             slot::font_load::FullFaceUpdate::Ready => {
                 full_font_ready = true;
+                slot::boot_time::mark("full font ready");
                 if frontend.app().is_gameplay_unobstructed() {
                     pending_font_changed = true;
                 } else {
