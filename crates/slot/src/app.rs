@@ -4246,17 +4246,7 @@ impl App {
             .spawn(move || {
                 crate::boot_time::mark("scan thread start");
                 let _ = started_tx.send(());
-                let carts = scan_fast_resume(&root, &stem, platform).unwrap_or_default();
-                // The cache scan just validated the resume target. Start
-                // pulling its ROM into the OS page cache immediately; the
-                // scan result goes back to App::boot without waiting for I/O.
-                if let Some(cart) = carts
-                    .iter()
-                    .find(|cart| cart.stem == stem && cart.platform == platform)
-                {
-                    crate::rom_warm::warm_fast_resume(&cart.rom);
-                }
-                carts
+                scan_fast_resume(&root, &stem, platform).unwrap_or_default()
             });
         if let Ok(handle) = spawned {
             *slot = Some((key, handle));
