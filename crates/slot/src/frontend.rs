@@ -232,305 +232,113 @@ struct PrebakedBootFaces {
     wallpaper: Option<Vec<u8>>,
 }
 
-const BOOT_FACES_CACHE_MAGIC: &[u8; 4] = b"LBF1";
-const BOOT_FACES_CACHE_REL: &str = "linkSlot/Metadata/boot-faces.lz4";
-
-fn boot_faces_cache_key(
-    canvas: slot_ui::Canvas,
-    lang: Language,
+struct EarlyPrebakePartA {
+    wallpaper: Option<Vec<u8>>,
     ink: [u8; 3],
-    shadow_pairs: &[(slot_store::Platform, slot_store::CartModel)],
-    picked_wallpaper: Option<&Path>,
-) -> [u8; 32] {
-    use sha2::{Digest, Sha256};
+    icons: Vec<CartFace>,
+    alert: CartFace,
+    bolt: CartFace,
+    star: UndoFace,
+    wifi: CartFace,
+    bt: CartFace,
+    wall_ms: f64,
+    hud_ms: f64,
+}
 
-    let mut h = Sha256::new();
-    h.update(BOOT_FACES_CACHE_MAGIC);
-    let build = Build::current();
-    h.update(build.serial().as_bytes());
-    h.update([0u8]);
-    h.update(build.date.as_bytes());
-    h.update([0u8]);
-    h.update(format!("{canvas:?}|{lang:?}|{ink:?}|{shadow_pairs:?}").as_bytes());
-    h.update([0u8]);
-    h.update((Icon::ALL.len() as u32).to_le_bytes());
-    h.update(slot_ui::out_w().to_le_bytes());
-    h.update(slot_ui::out_h().to_le_bytes());
-    match picked_wallpaper {
-        Some(path) => {
-            h.update(b"wp:");
-            h.update(path.to_string_lossy().as_bytes());
-            h.update([0u8]);
-            if let Ok(meta) = std::fs::metadata(path) {
-                h.update(meta.len().to_le_bytes());
-                if let Ok(Ok(dur)) = meta
-                    .modified()
-                    .map(|t| t.duration_since(std::time::UNIX_EPOCH))
-                {
-                    h.update(dur.as_secs().to_le_bytes());
-                    h.update(dur.subsec_nanos().to_le_bytes());
+struct EarlyPrebakePartB {
+    vignette: UndoFace,
+    paper: Option<(u32, Vec<u8>)>,
+    cart_shadow: CartFace,
+    gb_notched: CartFace,
+    gb_rounded: CartFace,
+    backdrop: UndoFace,
+    ms: f64,
+}
+
+/// Pure-canvas/root boot textures pre-baked on two background threads while the
+/// main thread runs `DevicePlatform::new`, `Session::boot_with`, and
+/// `DeviceInput::open`, overlapping ~250 ms of single-threaded startup.
+pub struct EarlyBootPrebake {
+    canvas: slot_ui::Canvas,
+    part_a: Option<std::thread::JoinHandle<EarlyPrebakePartA>>,
+    part_b: Option<std::thread::JoinHandle<EarlyPrebakePartB>>,
+}
+
+impl EarlyBootPrebake {
+    pub fn spawn(root: PathBuf, canvas: slot_ui::Canvas, seed: u64) -> Self {
+        let part_a = std::thread::Builder::new()
+            .name("slot-prebake-a".into())
+            .spawn(move || {
+                slot_ui::set_canvas(canvas);
+                let t_wall = Instant::now();
+                let picked = crate::theme_pack::active(&root)
+                    .and_then(|pack| pack.wallpaper())
+                    .or_else(|| wallpaper::pick(&root, seed));
+                let wallpaper = picked
+                    .as_deref()
+                    .and_then(wallpaper_face)
+                    .or_else(|| Some(slot_ui::cabinet_wallpaper_face().rgba));
+                let wall_ms = t_wall.elapsed().as_secs_f64() * 1000.0;
+                let t_hud = Instant::now();
+                let ink = slot_ui::switch_style::ink();
+                let icons = Icon::ALL
+                    .iter()
+                    .map(|i| icon_face(*i, HUD_ICON_PX, ink))
+                    .collect();
+                let alert = icon_face(Icon::Alert, ALERT_PX, ALERT_INK);
+                let bolt = icon_face(Icon::Charging, BOLT_PX, ink);
+                let star = slot_ui::favorite_star_face();
+                let wifi = slot_ui::wifi_face(slot_ui::WIFI_PX, ink);
+                let bt = slot_ui::bt_face(slot_ui::BT_PX, ink);
+                let hud_ms = t_hud.elapsed().as_secs_f64() * 1000.0;
+                EarlyPrebakePartA {
+                    wallpaper,
+                    ink,
+                    icons,
+                    alert,
+                    bolt,
+                    star,
+                    wifi,
+                    bt,
+                    wall_ms,
+                    hud_ms,
                 }
-            }
+            })
+            .ok();
+        let part_b = std::thread::Builder::new()
+            .name("slot-prebake-b".into())
+            .spawn(move || {
+                slot_ui::set_canvas(canvas);
+                let t0 = Instant::now();
+                let vignette = slot_ui::wallpaper_vignette_face();
+                let paper = Frontend::decode_paper();
+                let cart_shadow = cart_shadow();
+                let gb_notched = gb_cart_shadow(GbShell::Notched);
+                let gb_rounded = gb_cart_shadow(GbShell::Rounded);
+                let backdrop = slot_ui::shelf_backdrop_face();
+                let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                EarlyPrebakePartB {
+                    vignette,
+                    paper,
+                    cart_shadow,
+                    gb_notched,
+                    gb_rounded,
+                    backdrop,
+                    ms,
+                }
+            })
+            .ok();
+        Self {
+            canvas,
+            part_a,
+            part_b,
         }
-        None => h.update(b"wp:builtin-cabinet"),
     }
-    h.finalize().into()
-}
-
-fn push_u32(out: &mut Vec<u8>, v: u32) {
-    out.extend_from_slice(&v.to_le_bytes());
-}
-
-fn push_bytes(out: &mut Vec<u8>, b: &[u8]) {
-    push_u32(out, b.len() as u32);
-    out.extend_from_slice(b);
-}
-
-fn push_face(out: &mut Vec<u8>, w: u32, h: u32, rgba: &[u8]) {
-    push_u32(out, w);
-    push_u32(out, h);
-    push_bytes(out, rgba);
-}
-
-fn read_u8(buf: &[u8], pos: &mut usize) -> Option<u8> {
-    let b = *buf.get(*pos)?;
-    *pos += 1;
-    Some(b)
-}
-
-fn read_u32(buf: &[u8], pos: &mut usize) -> Option<u32> {
-    let end = pos.checked_add(4)?;
-    let slice = buf.get(*pos..end)?;
-    *pos = end;
-    Some(u32::from_le_bytes(slice.try_into().ok()?))
-}
-
-fn read_bytes(buf: &[u8], pos: &mut usize) -> Option<Vec<u8>> {
-    let len = read_u32(buf, pos)? as usize;
-    let end = pos.checked_add(len)?;
-    let slice = buf.get(*pos..end)?;
-    *pos = end;
-    Some(slice.to_vec())
-}
-
-fn read_cart_face(buf: &[u8], pos: &mut usize) -> Option<CartFace> {
-    let w = read_u32(buf, pos)?;
-    let h = read_u32(buf, pos)?;
-    let rgba = read_bytes(buf, pos)?;
-    let expected = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
-    if rgba.len() != expected {
-        return None;
-    }
-    Some(CartFace { w, h, rgba })
-}
-
-fn read_undo_face(buf: &[u8], pos: &mut usize) -> Option<UndoFace> {
-    let w = read_u32(buf, pos)?;
-    let h = read_u32(buf, pos)?;
-    let rgba = read_bytes(buf, pos)?;
-    let expected = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
-    if rgba.len() != expected {
-        return None;
-    }
-    Some(UndoFace { w, h, rgba })
-}
-
-fn encode_boot_faces(faces: &PrebakedBootFaces) -> Vec<u8> {
-    let mut out = Vec::with_capacity(2 * 1024 * 1024);
-    match &faces.paper {
-        Some((w, buf)) => {
-            out.push(1);
-            push_u32(&mut out, *w);
-            push_bytes(&mut out, buf);
-        }
-        None => out.push(0),
-    }
-    push_u32(&mut out, faces.icons.len() as u32);
-    for f in &faces.icons {
-        push_face(&mut out, f.w, f.h, &f.rgba);
-    }
-    push_face(&mut out, faces.alert.w, faces.alert.h, &faces.alert.rgba);
-    push_face(&mut out, faces.hint.w, faces.hint.h, &faces.hint.rgba);
-    push_face(
-        &mut out,
-        faces.cart_shadow.w,
-        faces.cart_shadow.h,
-        &faces.cart_shadow.rgba,
-    );
-    push_face(
-        &mut out,
-        faces.gb_notched.w,
-        faces.gb_notched.h,
-        &faces.gb_notched.rgba,
-    );
-    push_face(
-        &mut out,
-        faces.gb_rounded.w,
-        faces.gb_rounded.h,
-        &faces.gb_rounded.rgba,
-    );
-    push_u32(&mut out, faces.platform_shadows.len() as u32);
-    for (_, _, s) in &faces.platform_shadows {
-        push_face(&mut out, s.w, s.h, &s.rgba);
-    }
-    push_face(&mut out, faces.bolt.w, faces.bolt.h, &faces.bolt.rgba);
-    push_face(&mut out, faces.star.w, faces.star.h, &faces.star.rgba);
-    push_face(&mut out, faces.wifi.w, faces.wifi.h, &faces.wifi.rgba);
-    push_face(&mut out, faces.bt.w, faces.bt.h, &faces.bt.rgba);
-    push_face(
-        &mut out,
-        faces.backdrop.w,
-        faces.backdrop.h,
-        &faces.backdrop.rgba,
-    );
-    push_face(
-        &mut out,
-        faces.vignette.w,
-        faces.vignette.h,
-        &faces.vignette.rgba,
-    );
-    match &faces.wallpaper {
-        Some(wp) => {
-            out.push(1);
-            push_bytes(&mut out, wp);
-        }
-        None => out.push(0),
-    }
-    out
-}
-
-fn decode_boot_faces(
-    payload: &[u8],
-    canvas: slot_ui::Canvas,
-    lang: Language,
-    shadow_pairs: &[(slot_store::Platform, slot_store::CartModel)],
-) -> Option<PrebakedBootFaces> {
-    let mut pos = 0usize;
-    let paper = match read_u8(payload, &mut pos)? {
-        0 => None,
-        1 => {
-            let w = read_u32(payload, &mut pos)?;
-            let buf = read_bytes(payload, &mut pos)?;
-            Some((w, buf))
-        }
-        _ => return None,
-    };
-    let icon_count = read_u32(payload, &mut pos)? as usize;
-    if icon_count != Icon::ALL.len() {
-        return None;
-    }
-    let mut icons = Vec::with_capacity(icon_count);
-    for _ in 0..icon_count {
-        icons.push(read_cart_face(payload, &mut pos)?);
-    }
-    let alert = read_cart_face(payload, &mut pos)?;
-    let hint = read_undo_face(payload, &mut pos)?;
-    let cart_shadow = read_cart_face(payload, &mut pos)?;
-    let gb_notched = read_cart_face(payload, &mut pos)?;
-    let gb_rounded = read_cart_face(payload, &mut pos)?;
-    let shadow_count = read_u32(payload, &mut pos)? as usize;
-    if shadow_count != shadow_pairs.len() {
-        return None;
-    }
-    let mut platform_shadows = Vec::with_capacity(shadow_count);
-    for &(platform, model) in shadow_pairs {
-        platform_shadows.push((platform, model, read_cart_face(payload, &mut pos)?));
-    }
-    let bolt = read_cart_face(payload, &mut pos)?;
-    let star = read_undo_face(payload, &mut pos)?;
-    let wifi = read_cart_face(payload, &mut pos)?;
-    let bt = read_cart_face(payload, &mut pos)?;
-    let backdrop = read_undo_face(payload, &mut pos)?;
-    let vignette = read_undo_face(payload, &mut pos)?;
-    let wallpaper = match read_u8(payload, &mut pos)? {
-        0 => None,
-        1 => Some(read_bytes(payload, &mut pos)?),
-        _ => return None,
-    };
-    if pos != payload.len() {
-        return None;
-    }
-    Some(PrebakedBootFaces {
-        canvas,
-        lang,
-        paper,
-        icons,
-        alert,
-        hint,
-        cart_shadow,
-        gb_notched,
-        gb_rounded,
-        platform_shadows,
-        bolt,
-        star,
-        wifi,
-        bt,
-        backdrop,
-        vignette,
-        wallpaper,
-    })
-}
-
-fn load_boot_faces_cache(
-    path: &Path,
-    expected_key: [u8; 32],
-    canvas: slot_ui::Canvas,
-    lang: Language,
-    shadow_pairs: &[(slot_store::Platform, slot_store::CartModel)],
-) -> Option<(PrebakedBootFaces, f64, f64, usize)> {
-    let t0 = Instant::now();
-    let data = std::fs::read(path).ok()?;
-    let read_ms = t0.elapsed().as_secs_f64() * 1000.0;
-    if data.len() < 36 || &data[0..4] != BOOT_FACES_CACHE_MAGIC || data[4..36] != expected_key {
-        return None;
-    }
-    let t1 = Instant::now();
-    let raw = lz4_flex::decompress_size_prepended(&data[36..]).ok()?;
-    let faces = decode_boot_faces(&raw, canvas, lang, shadow_pairs)?;
-    let dec_ms = t1.elapsed().as_secs_f64() * 1000.0;
-    Some((faces, read_ms, dec_ms, data.len()))
-}
-
-fn spawn_save_boot_faces_cache(path: PathBuf, key: [u8; 32], faces: PrebakedBootFaces) {
-    let _ = std::thread::Builder::new()
-        .name("slot-boot-cache".into())
-        .spawn(move || {
-            #[cfg(target_os = "linux")]
-            unsafe {
-                libc::nice(10);
-            }
-            let t0 = Instant::now();
-            let raw = encode_boot_faces(&faces);
-            let raw_len = raw.len();
-            drop(faces);
-            let compressed = lz4_flex::compress_prepend_size(&raw);
-            drop(raw);
-            let mut out = Vec::with_capacity(36 + compressed.len());
-            out.extend_from_slice(BOOT_FACES_CACHE_MAGIC);
-            out.extend_from_slice(&key);
-            out.extend_from_slice(&compressed);
-            drop(compressed);
-            if let Some(parent) = path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let tmp = path.with_extension("lz4.tmp");
-            if std::fs::write(&tmp, &out).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
-                eprintln!(
-                    "slot: prebake: cache saved ({} bytes from {} in {:.1}ms)",
-                    out.len(),
-                    raw_len,
-                    t0.elapsed().as_secs_f64() * 1000.0
-                );
-            } else {
-                let _ = std::fs::remove_file(&tmp);
-            }
-        });
 }
 
 pub struct Frontend {
     prebaked_boot: Option<PrebakedBootFaces>,
-    prebaked_boot_cache_miss: Option<(PathBuf, [u8; 32])>,
-    pending_boot_cache: Option<(PathBuf, [u8; 32], PrebakedBootFaces)>,
+    ui_faces_armed: bool,
     utility_tex: Option<TexId>,
     /// 游戏内「着色器 / 帧混合」黑框浮层贴图与上次绘制时的状态。
     shader_panel_tex: Option<TexId>,
@@ -873,8 +681,7 @@ impl Frontend {
             .set_power(Power::new(platform, DOZE_TIMEOUT));
         Frontend {
             prebaked_boot: None,
-            prebaked_boot_cache_miss: None,
-            pending_boot_cache: None,
+            ui_faces_armed: false,
             utility_tex: None, toast_logged: None,
             shader_panel_tex: None, shader_panel_shown: None,
             freeze_signature: 0, freeze_frames: 0, freeze_logged: false, source_hash: 0, utility_shown: None,
@@ -1670,6 +1477,10 @@ impl Frontend {
     }
 
     pub fn prebake_boot_faces(&mut self) {
+        self.prebake_boot_faces_with(None);
+    }
+
+    pub fn prebake_boot_faces_with(&mut self, early: Option<EarlyBootPrebake>) {
         crate::boot_time::mark("boot faces prebake start");
         // Ensure on-screen cart face baking is running on the cart worker pool
         // (idempotent if `prefetch_cart_faces` already started it earlier).
@@ -1679,6 +1490,67 @@ impl Frontend {
         let ink = slot_ui::switch_style::ink();
         let shadow_pairs = self.initial_platform_shadow_pairs();
         self.session.app_mut().reload_wallpaper_effects();
+        if let Some(early) = early.filter(|e| e.canvas == canvas) {
+            if let (Some(ha), Some(hb)) = (early.part_a, early.part_b) {
+                let t_tail = Instant::now();
+                let (platform_shadows, hint, joined) = std::thread::scope(|s| {
+                    let h_pshd = s.spawn(|| {
+                        slot_ui::set_canvas(canvas);
+                        shadow_pairs
+                            .iter()
+                            .copied()
+                            .map(|(platform, model)| {
+                                (platform, model, cart_shadow_for(platform, model))
+                            })
+                            .collect::<Vec<_>>()
+                    });
+                    let hint = set_clock_hint_face(lang);
+                    let t_join = Instant::now();
+                    let a = ha.join().ok();
+                    let b = hb.join().ok();
+                    let join_ms = t_join.elapsed().as_secs_f64() * 1000.0;
+                    let platform_shadows = h_pshd.join().expect("prebake platform shadows");
+                    (platform_shadows, hint, (a, b, join_ms))
+                });
+                if let (Some(mut a), Some(b), join_ms) = joined {
+                    if a.ink != ink {
+                        a.icons = Icon::ALL
+                            .iter()
+                            .map(|i| icon_face(*i, HUD_ICON_PX, ink))
+                            .collect();
+                        a.bolt = icon_face(Icon::Charging, BOLT_PX, ink);
+                        a.wifi = slot_ui::wifi_face(slot_ui::WIFI_PX, ink);
+                        a.bt = slot_ui::bt_face(slot_ui::BT_PX, ink);
+                    }
+                    let tail_ms = t_tail.elapsed().as_secs_f64() * 1000.0;
+                    eprintln!(
+                        "slot: prebake: early tail={tail_ms:.1}ms join={join_ms:.1}ms (bg wall={:.1}ms hud={:.1}ms b={:.1}ms)",
+                        a.wall_ms, a.hud_ms, b.ms
+                    );
+                    self.prebaked_boot = Some(PrebakedBootFaces {
+                        canvas,
+                        lang,
+                        paper: b.paper,
+                        icons: a.icons,
+                        alert: a.alert,
+                        hint,
+                        cart_shadow: b.cart_shadow,
+                        gb_notched: b.gb_notched,
+                        gb_rounded: b.gb_rounded,
+                        platform_shadows,
+                        bolt: a.bolt,
+                        star: a.star,
+                        wifi: a.wifi,
+                        bt: a.bt,
+                        backdrop: b.backdrop,
+                        vignette: b.vignette,
+                        wallpaper: a.wallpaper,
+                    });
+                    crate::boot_time::mark("boot faces prebake done");
+                    return;
+                }
+            }
+        }
         let app = self.session.app();
         let seed = app.wall_secs().unsigned_abs();
         let root = app.root().map(Path::to_path_buf);
@@ -1686,24 +1558,6 @@ impl Frontend {
             .as_deref()
             .and_then(|root| crate::theme_pack::active(root).and_then(|pack| pack.wallpaper()))
             .or_else(|| root.as_deref().and_then(|root| wallpaper::pick(root, seed)));
-        let cache_target = root.as_deref().map(|root| {
-            let path = root.join(BOOT_FACES_CACHE_REL);
-            let key = boot_faces_cache_key(canvas, lang, ink, &shadow_pairs, picked.as_deref());
-            (path, key)
-        });
-        if let Some((ref cache_path, key)) = cache_target {
-            if let Some((faces, read_ms, dec_ms, bytes)) =
-                load_boot_faces_cache(cache_path, key, canvas, lang, &shadow_pairs)
-            {
-                eprintln!(
-                    "slot: prebake: cache hit ({bytes} bytes, read={read_ms:.1}ms lz4={dec_ms:.1}ms)"
-                );
-                self.prebaked_boot = Some(faces);
-                self.prebaked_boot_cache_miss = None;
-                crate::boot_time::mark("boot faces prebake done");
-                return;
-            }
-        }
         // Parallelize independent CPU face bakes across cores (H700 has 4).
         // Power menu faces are no longer prebaked here: `UiFaces` builds them
         // right after frame 1, and `compose_inner` lazily builds them on demand
@@ -1796,7 +1650,6 @@ impl Frontend {
             vignette,
             wallpaper,
         });
-        self.prebaked_boot_cache_miss = cache_target;
         crate::boot_time::mark("boot faces prebake done");
     }
 
@@ -1981,17 +1834,6 @@ impl Frontend {
             self.cart_faces.sync(self.session.app_mut(), compositor);
         }
         crate::boot_time::mark("cart faces");
-        let generation = self.faces_lang.begin(lang);
-        match self.spawn_ui_faces(lang, generation) {
-            Some(rx) => self.ui_faces = Some(rx),
-            None => {
-                // No worker thread: build here so the menu still gets labels.
-                let faces = build_ui_faces(lang, slot_ui::canvas());
-                self.faces_lang.baked_now(lang);
-                self.place_ui_faces(compositor, faces);
-            }
-        }
-        crate::boot_time::mark("ui face build started");
         if let Some(p) = pre.as_ref() {
             use slot_store::Platform;
             let icons = p
@@ -2162,9 +2004,6 @@ impl Frontend {
             self.upload_wallpaper(compositor);
             crate::boot_time::mark("wallpaper");
         }
-        if let (Some(faces), Some((path, key))) = (pre, self.prebaked_boot_cache_miss.take()) {
-            self.pending_boot_cache = Some((path, key, faces));
-        }
         crate::boot_time::mark("shelf faces");
     }
 
@@ -2194,8 +2033,21 @@ impl Frontend {
                 crate::boot_time::mark("deferred faces");
             }
         }
-        if let Some((path, key, faces)) = self.pending_boot_cache.take() {
-            spawn_save_boot_faces_cache(path, key, faces);
+        self.ui_faces_armed = true;
+        if self.ui_faces.is_none() {
+            if let Some(generation) = self.faces_lang.want(lang) {
+                match self.spawn_ui_faces(lang, generation) {
+                    Some(rx) => {
+                        self.ui_faces = Some(rx);
+                        crate::boot_time::mark("ui face build started");
+                    }
+                    None => {
+                        let faces = build_ui_faces(lang, slot_ui::canvas());
+                        self.faces_lang.baked_now(lang);
+                        self.place_ui_faces(compositor, faces);
+                    }
+                }
+            }
         }
         if self.link_art.is_none() && !self.link_art_done {
             self.link_art = Some(LinkArtBuilder::spawn(lang));
@@ -2230,14 +2082,16 @@ impl Frontend {
         // Web page, which the app notices through the file's mtime.  Either way
         // the menu textures were rasterised in the old language and must be
         // rebuilt before the next frame is drawn.
-        let lang = self.session.app().language();
-        if let Some(generation) = self.faces_lang.want(lang) {
-            match self.spawn_ui_faces(lang, generation) {
-                Some(rx) => self.ui_faces = Some(rx),
-                None => {
-                    let faces = build_ui_faces(lang, slot_ui::canvas());
-                    self.faces_lang.baked_now(lang);
-                    self.place_ui_faces(compositor, faces);
+        if self.ui_faces_armed {
+            let lang = self.session.app().language();
+            if let Some(generation) = self.faces_lang.want(lang) {
+                match self.spawn_ui_faces(lang, generation) {
+                    Some(rx) => self.ui_faces = Some(rx),
+                    None => {
+                        let faces = build_ui_faces(lang, slot_ui::canvas());
+                        self.faces_lang.baked_now(lang);
+                        self.place_ui_faces(compositor, faces);
+                    }
                 }
             }
         }
