@@ -4246,7 +4246,21 @@ impl App {
             .spawn(move || {
                 crate::boot_time::mark("scan thread start");
                 let _ = started_tx.send(());
-                scan_fast_resume(&root, &stem, platform).unwrap_or_default()
+                let carts = scan_fast_resume(&root, &stem, platform).unwrap_or_default();
+                let prefetch = crate::rom_warm::FastRomPrefetch::from_env();
+                if prefetch.trigger() == Some(crate::rom_warm::FastRomTrigger::AfterScan) {
+                    if let Some(cart) = carts
+                        .iter()
+                        .find(|cart| cart.stem == stem && cart.platform == platform)
+                    {
+                        crate::rom_warm::trigger_fast_resume_prefetch(
+                            prefetch,
+                            crate::rom_warm::FastRomTrigger::AfterScan,
+                            &cart.rom,
+                        );
+                    }
+                }
+                carts
             });
         if let Ok(handle) = spawned {
             *slot = Some((key, handle));

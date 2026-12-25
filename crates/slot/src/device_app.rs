@@ -193,6 +193,7 @@ pub fn run() {
     let _ = slot_ui::assets::install_root(&root.join("System/linkSlot/assets/ui"));
     let fast_resume_target = slot::boot_intro::fast_resume_target(&root);
     let fast_resume = fast_resume_target.is_some();
+    let fast_rom_prefetch = slot::rom_warm::FastRomPrefetch::from_env();
     let mut deferred: Option<PathBuf> = None;
     slot::boot_time::mark("root resolved");
     // 扫描是最长的一条卡 I/O，必须在 `slot-egl-libs` 的 `dlopen` 之前拉起并跑起来，
@@ -299,9 +300,24 @@ pub fn run() {
     };
     slot_ui::set_canvas(slot::screen::boot_canvas(pre_window));
     if fast_resume {
+        let prefetch_rom = frontend.app().seated_cart().map(|cart| cart.rom.clone());
+        if let Some(rom) = prefetch_rom.as_deref() {
+            slot::rom_warm::trigger_fast_resume_prefetch(
+                fast_rom_prefetch,
+                slot::rom_warm::FastRomTrigger::BeforeCore,
+                rom,
+            );
+        }
         frontend.set_cpu_performance(slot_store::CpuPerformanceMode::Max);
         frontend.drive_emulator();
         frontend.prestart_fast_resume();
+        if let Some(rom) = prefetch_rom.as_deref() {
+            slot::rom_warm::trigger_fast_resume_prefetch(
+                fast_rom_prefetch,
+                slot::rom_warm::FastRomTrigger::AfterLaunch,
+                rom,
+            );
+        }
     } else {
         frontend.prebake_boot_faces();
     }
