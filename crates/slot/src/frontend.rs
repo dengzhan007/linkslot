@@ -519,6 +519,12 @@ pub struct Frontend {
     front_deck_lang: Option<Language>,
     core_network_tex: Option<TexId>,
     core_network_shown: Option<String>,
+    /// CPU-baked first network/sync chip faces. Building these synchronously
+    /// cost ~264 ms inside the first shelf paint on the H700, although the
+    /// resting shelf never draws them. The worker bakes them off the first
+    /// frame; the main thread only uploads them once ready.
+    network_chip_preload: Option<(String, std::sync::mpsc::Receiver<NetworkChipFaces>)>,
+    network_chip_preload_tried: bool,
     core_gba_sync_tex: Option<TexId>,
     core_fc_sync_tex: Option<TexId>,
     core_md_sync_tex: Option<TexId>,
@@ -823,6 +829,8 @@ impl Frontend {
             front_deck_lang: None,
             core_network_tex: None,
             core_network_shown: None,
+            network_chip_preload: None,
+            network_chip_preload_tried: false,
             core_gba_sync_tex: None,
             core_fc_sync_tex: None,
             core_md_sync_tex: None,
@@ -4487,15 +4495,7 @@ impl Frontend {
             crate::boot_time::mark("paint core picker sync done");
         }
         if !in_game_frame {
-            sync_network_chip(
-                self.session.app_mut(),
-                compositor,
-                &mut self.core_network_tex,
-                &mut self.core_network_shown,
-                &mut self.core_gba_sync_tex,
-                &mut self.core_fc_sync_tex,
-                &mut self.core_md_sync_tex,
-            );
+            self.sync_network_chip(compositor);
         }
         if trace_paint {
             crate::boot_time::mark("paint network chip sync done");
@@ -7753,70 +7753,81 @@ fn core_face_key(
     )
 }
 
-fn sync_network_chip(
-    app: &mut App,
-    compositor: &mut Compositor,
-    tex: &mut Option<TexId>,
-    shown: &mut Option<String>,
-    gba_tex: &mut Option<TexId>,
-    fc_tex: &mut Option<TexId>,
-    md_tex: &mut Option<TexId>,
-) {
-    let label = app.network_label();
-    let cover = app.sync_cover_path();
-    let qfp_skin = app.sync_pcb_skin_path();
-    let qfp_revision = sync_pcb_skin_revision(qfp_skin.as_deref());
-    let qfp_fallback = app.sync_pcb_fallback_label();
-    let key = format!(
-        "{}|{}|{}|{}",
-        label,
-        cover
-            .as_ref()
-            .map(|path| path.to_string_lossy().into_owned())
-            .unwrap_or_default(),
-        qfp_revision.as_deref().unwrap_or("builtin"),
-        qfp_fallback.as_deref().unwrap_or("")
-    );
-    if shown.as_deref() == Some(key.as_str()) {
-        return;
+/// Inputs for the shared network/sync chip textures. The resting shelf does
+/// not draw these: they are only shown when a core picker, sync card or sync
+/// overlay is on screen. Captured on the main thread because `App` is not
+/// `Send`; all CPU rasterisation then runs on the preload worker.
+#[derive(Clone)]
+struct NetworkChipSpec {
+    key: String,
+    label: String,
+    cover: Option<PathBuf>,
+    qfp_skin: Option<PathBuf>,
+    qfp_fallback: Option<String>,
+}
+
+impl NetworkChipSpec {
+    fn capture(app: &App) -> Self {
+        let label = app.network_label();
+        let cover = app.sync_cover_path();
+        let qfp_skin = app.sync_pcb_skin_path();
+        let qfp_revision = sync_pcb_skin_revision(qfp_skin.as_deref());
+        let qfp_fallback = app.sync_pcb_fallback_label();
+        let key = format!(
+            "{}|{}|{}|{}",
+            label,
+            cover
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            qfp_revision.as_deref().unwrap_or("builtin"),
+            qfp_fallback.as_deref().unwrap_or("")
+        );
+        Self {
+            key,
+            label,
+            cover,
+            qfp_skin,
+            qfp_fallback,
+        }
     }
-    let face = slot_ui::network_chip_face_scaled_cover(
-        Some(&label),
+}
+
+/// Pure CPU output of the preload worker. `TexId`s are assigned only on the
+/// main thread, after a `try_recv` in `sync_network_chip`.
+struct NetworkChipFaces {
+    network: slot_ui::CartFace,
+    network_off: slot_ui::CartFace,
+    gba: slot_ui::CartFace,
+    md: slot_ui::CartFace,
+    fc: slot_ui::CartFace,
+}
+
+fn build_network_chip_faces(spec: &NetworkChipSpec) -> NetworkChipFaces {
+    let network = slot_ui::network_chip_face_scaled_cover(
+        Some(&spec.label),
         1,
         true,
-        cover.as_deref(),
+        spec.cover.as_deref(),
     );
-    let id = compositor.create_texture(face.w, face.h, &face.rgba);
-    app.set_network_face(id);
-    let off = slot_ui::network_chip_face_scaled_cover(
-        Some(&label),
+    let network_off = slot_ui::network_chip_face_scaled_cover(
+        Some(&spec.label),
         1,
         false,
-        cover.as_deref(),
+        spec.cover.as_deref(),
     );
-    app.set_network_face_off(compositor.create_texture(off.w, off.h, &off.rgba));
-    // The bright-emerald GBA board bakes its fixed cloud-save QFP and lit magenta indicator into
-    // the stage. Keep the shared overlay slot transparent so no legacy navy chip covers it.
+    // The bright-emerald GBA board bakes its fixed cloud-save QFP and lit
+    // magenta indicator into the stage. Keep the overlay transparent so no
+    // legacy navy chip covers it.
     let gba = slot_ui::CartFace {
         rgba: vec![0; (59 * 41 * 4) as usize],
         w: 59,
         h: 41,
     };
-    let gba_id = match *gba_tex {
-        Some(id) => {
-            compositor.update_texture(id, gba.w, gba.h, &gba.rgba);
-            id
-        }
-        None => {
-            let id = compositor.create_texture(gba.w, gba.h, &gba.rgba);
-            *gba_tex = Some(id);
-            id
-        }
-    };
-    app.set_gba_sync_face(gba_id);
-    // MD reuses the photographed GBA cloud-save QFP cut-out; when the selected mod ships a
-    // QFP replacement, composite it onto that cut-out, or stamp the plugin name when it has none.
-    let skin_bytes = qfp_skin.as_deref().and_then(|path| match std::fs::read(path) {
+    // MD reuses the photographed GBA cloud-save QFP cut-out; when the selected
+    // mod ships a QFP replacement, composite it onto that cut-out, or stamp
+    // the plugin name when it has none.
+    let skin_bytes = spec.qfp_skin.as_deref().and_then(|path| match std::fs::read(path) {
         Ok(bytes) => Some(bytes),
         Err(error) => {
             eprintln!(
@@ -7828,36 +7839,130 @@ fn sync_network_chip(
     });
     let md = slot_ui::md_picker::cloud_sync_face_with_fallback(
         skin_bytes.as_deref(),
-        qfp_fallback.as_deref(),
+        spec.qfp_fallback.as_deref(),
     );
-    let md_id = match *md_tex {
-        Some(id) => {
-            compositor.update_texture(id, md.w, md.h, &md.rgba);
-            id
+    // FC upper fixed cloud-sync DIP: dynamic neutral label over the baked
+    // package and green link lamp.
+    let fc = slot_ui::fc_picker::sync_label_face(&spec.label);
+    NetworkChipFaces {
+        network,
+        network_off,
+        gba,
+        md,
+        fc,
+    }
+}
+
+impl Frontend {
+    /// Synchronise the network/sync chip textures.
+    ///
+    /// First paint starts a low-priority CPU worker and returns immediately:
+    /// building all five variants synchronously took ~264 ms on the H700 and
+    /// none of them is drawn by the resting shelf. The next frames poll the
+    /// worker and only upload the finished RGBA when it matches the current
+    /// key. Later key changes (WiFi state, mod artwork, language) keep the old
+    /// synchronous path so an interactive state change is reflected at once.
+    fn sync_network_chip(&mut self, compositor: &mut Compositor) {
+        let spec = NetworkChipSpec::capture(self.session.app());
+        if self.core_network_shown.as_deref() == Some(spec.key.as_str()) {
+            return;
         }
-        None => {
-            let id = compositor.create_texture(md.w, md.h, &md.rgba);
-            *md_tex = Some(id);
-            id
+        if let Some((pending_key, rx)) = self.network_chip_preload.take() {
+            match rx.try_recv() {
+                Ok(faces) => {
+                    if pending_key == spec.key {
+                        self.apply_network_chip_faces(compositor, faces, spec.key);
+                        crate::boot_time::mark("network chip preload applied");
+                        return;
+                    }
+                    // The state changed while the worker was baking. Fall
+                    // through to the synchronous path for the current key.
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.network_chip_preload = Some((pending_key, rx));
+                    return;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+            }
         }
-    };
-    app.set_md_sync_face(md_id);
-    // FC upper fixed cloud-sync DIP: dynamic neutral label over the baked package and green link lamp.
-    let fc = slot_ui::fc_picker::sync_label_face(&label);
-    let fc_id = match *fc_tex {
-        Some(id) => {
-            compositor.update_texture(id, fc.w, fc.h, &fc.rgba);
-            id
+        if !self.network_chip_preload_tried {
+            self.network_chip_preload_tried = true;
+            let worker_spec = spec.clone();
+            let canvas = slot_ui::canvas();
+            let key = spec.key.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let spawned = std::thread::Builder::new()
+                .name("slot-sync-faces".into())
+                .spawn(move || {
+                    #[cfg(target_os = "linux")]
+                    unsafe {
+                        libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+                    }
+                    slot_ui::set_canvas(canvas);
+                    let faces = build_network_chip_faces(&worker_spec);
+                    let _ = tx.send(faces);
+                });
+            match spawned {
+                Ok(_) => {
+                    self.network_chip_preload = Some((key, rx));
+                    crate::boot_time::mark("network chip preload spawned");
+                    return;
+                }
+                Err(error) => {
+                    eprintln!("slot: sync faces thread: {error}");
+                }
+            }
         }
-        None => {
-            let id = compositor.create_texture(fc.w, fc.h, &fc.rgba);
-            *fc_tex = Some(id);
-            id
-        }
-    };
-    app.set_fc_sync_face(fc_id);
-    *tex = Some(id);
-    *shown = Some(key);
+        let faces = build_network_chip_faces(&spec);
+        self.apply_network_chip_faces(compositor, faces, spec.key);
+    }
+
+    fn apply_network_chip_faces(
+        &mut self,
+        compositor: &mut Compositor,
+        faces: NetworkChipFaces,
+        key: String,
+    ) {
+        let id = upload_rgba(
+            compositor,
+            &mut self.core_network_tex,
+            faces.network.w,
+            faces.network.h,
+            &faces.network.rgba,
+        );
+        self.session.app_mut().set_network_face(id);
+        let off = compositor.create_texture(
+            faces.network_off.w,
+            faces.network_off.h,
+            &faces.network_off.rgba,
+        );
+        self.session.app_mut().set_network_face_off(off);
+        let gba_id = upload_rgba(
+            compositor,
+            &mut self.core_gba_sync_tex,
+            faces.gba.w,
+            faces.gba.h,
+            &faces.gba.rgba,
+        );
+        self.session.app_mut().set_gba_sync_face(gba_id);
+        let md_id = upload_rgba(
+            compositor,
+            &mut self.core_md_sync_tex,
+            faces.md.w,
+            faces.md.h,
+            &faces.md.rgba,
+        );
+        self.session.app_mut().set_md_sync_face(md_id);
+        let fc_id = upload_rgba(
+            compositor,
+            &mut self.core_fc_sync_tex,
+            faces.fc.w,
+            faces.fc.h,
+            &faces.fc.rgba,
+        );
+        self.session.app_mut().set_fc_sync_face(fc_id);
+        self.core_network_shown = Some(key);
+    }
 }
 
 fn sync_sync_picker_face(
@@ -8511,6 +8616,30 @@ mod faces_lang_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_chip_faces_bake_off_the_main_thread() {
+        let spec = NetworkChipSpec {
+            key: "test|builtin".into(),
+            label: "sync".into(),
+            cover: None,
+            qfp_skin: None,
+            qfp_fallback: None,
+        };
+        // The first shelf paint only hands this spec to a worker. Moving the
+        // complete CPU bake to another thread must not depend on main-thread
+        // state or GL and must still produce every picker variant.
+        let faces = std::thread::spawn(move || build_network_chip_faces(&spec))
+            .join()
+            .expect("network chip bake worker");
+        for face in [&faces.network, &faces.network_off, &faces.md, &faces.fc] {
+            assert!(face.w > 0 && face.h > 0);
+            assert_eq!(face.rgba.len(), (face.w * face.h * 4) as usize);
+        }
+        assert_eq!((faces.gba.w, faces.gba.h), (59, 41));
+        assert!(faces.gba.rgba.iter().all(|byte| *byte == 0));
+        assert_eq!(faces.gba.rgba.len(), (59 * 41 * 4) as usize);
+    }
 
     #[test]
     fn title_fade_alpha_is_an_ease_out_cubic_clamped_to_one() {
