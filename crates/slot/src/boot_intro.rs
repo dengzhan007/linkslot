@@ -29,6 +29,9 @@ pub const BASEOS_BOOT_ANIM_BIN: &str = "/usr/sbin/baseos-boot-anim";
 pub const LOCK_PATH: &str = "/run/boot-anim.running";
 
 pub fn baseos_boot_anim_available() -> bool {
+    if slot_device::paperplane::is_paperplane() {
+        return true;
+    }
     let p = Path::new(BASEOS_BOOT_ANIM_BIN);
     #[cfg(unix)]
     {
@@ -41,6 +44,391 @@ pub fn baseos_boot_anim_available() -> bool {
     {
         let _ = p;
         false
+    }
+}
+
+/// Decode an `SBAN` v1 RLE-encoded RGB565 frame into `out`.
+pub fn rle_decode_rgb565(encoded: &[u8], expected_pixels: usize, out: &mut Vec<u16>) -> bool {
+    out.clear();
+    out.reserve(expected_pixels);
+    let mut i = 0usize;
+    while i < encoded.len() && out.len() < expected_pixels {
+        let ctrl = encoded[i];
+        i += 1;
+        if ctrl & 0x80 != 0 {
+            let run = (ctrl & 0x7f) as usize + 1;
+            if i + 2 > encoded.len() || out.len() + run > expected_pixels {
+                return false;
+            }
+            let px = u16::from_le_bytes([encoded[i], encoded[i + 1]]);
+            i += 2;
+            out.resize(out.len() + run, px);
+        } else {
+            let lit = ctrl as usize + 1;
+            let bytes = lit * 2;
+            if i + bytes > encoded.len() || out.len() + lit > expected_pixels {
+                return false;
+            }
+            for chunk in encoded[i..i + bytes].chunks_exact(2) {
+                out.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+            }
+            i += bytes;
+        }
+    }
+    out.len() == expected_pixels
+}
+
+/// Aspect-preserving centered destination rectangle `(off_x, off_y, fit_w, fit_h)`
+/// for fitting `src_w × src_h` (e.g. 240×160 GBA 3:2) into `dst_w × dst_h`
+/// (3:2, 4:3, 1:1, 16:9, ...) without stretching.
+pub fn fit_aspect_rect(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> (u32, u32, u32, u32) {
+    if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
+        return (0, 0, dst_w, dst_h);
+    }
+    let (fit_w, fit_h) = if (dst_w as u64) * (src_h as u64) <= (dst_h as u64) * (src_w as u64) {
+        let h = ((dst_w as u64 * src_h as u64 + (src_w as u64) / 2) / src_w as u64)
+            .clamp(1, dst_h as u64) as u32;
+        (dst_w, h)
+    } else {
+        let w = ((dst_h as u64 * src_w as u64 + (src_h as u64) / 2) / src_h as u64)
+            .clamp(1, dst_w as u64) as u32;
+        (w, dst_h)
+    };
+    let off_x = (dst_w - fit_w) / 2;
+    let off_y = (dst_h - fit_h) / 2;
+    (off_x, off_y, fit_w, fit_h)
+}
+
+/// Sample the animation frame's background color from its 4 corners (majority
+/// vote, falling back to top-left) so uncovered letterbox/pillarbox borders on
+/// non-3:2 panels seamlessly match the animation's live background color.
+pub fn frame_bg_rgb565(pixels: &[u16], w: usize, h: usize) -> u16 {
+    if w == 0 || h == 0 || pixels.len() < w * h {
+        return 0;
+    }
+    let corners = [
+        pixels[0],
+        pixels[w - 1],
+        pixels[(h - 1) * w],
+        pixels[h * w - 1],
+    ];
+    let mut best = corners[0];
+    let mut best_count = 0usize;
+    for &c in &corners {
+        let count = corners.iter().filter(|&&x| x == c).count();
+        if count > best_count {
+            best_count = count;
+            best = c;
+        }
+    }
+    best
+}
+
+#[inline]
+fn rgb565_to_rgba(p: u16) -> [u8; 4] {
+    let r5 = ((p >> 11) & 0x1f) as u8;
+    let g6 = ((p >> 5) & 0x3f) as u8;
+    let b5 = (p & 0x1f) as u8;
+    [
+        (r5 << 3) | (r5 >> 2),
+        (g6 << 2) | (g6 >> 4),
+        (b5 << 3) | (b5 >> 2),
+        255,
+    ]
+}
+
+/// Render one decoded RGB565 boot-animation frame into a full-panel RGBA8888
+/// buffer: preserves aspect ratio (never stretches), fills uncovered margins
+/// with the frame's sampled corner background color, applies the optional
+/// lightweight shader (`none`/`scanlines`/`grid`/`lcd3x`), and composites an
+/// optional screen-native `SBMK` v1 mask.
+#[allow(clippy::too_many_arguments)]
+pub fn render_anim_frame_rgba(
+    src: &[u16],
+    src_w: u32,
+    src_h: u32,
+    dst_w: u32,
+    dst_h: u32,
+    shader: &str,
+    mask_sbmk_pixels: Option<&[u8]>,
+    out_rgba: &mut Vec<u8>,
+) {
+    let sw = src_w as usize;
+    let sh = src_h as usize;
+    let dw = dst_w as usize;
+    let dh = dst_h as usize;
+    if sw == 0 || sh == 0 || dw == 0 || dh == 0 || src.len() < sw * sh {
+        return;
+    }
+    let total_bytes = dw * dh * 4;
+    out_rgba.resize(total_bytes, 0);
+
+    // Fill the entire panel with the frame's live background color so non-3:2
+    // panels (4:3, 1:1, 16:9) blend seamlessly with zero harsh black bars.
+    let bg = rgb565_to_rgba(frame_bg_rgb565(src, sw, sh));
+    for px in out_rgba.chunks_exact_mut(4) {
+        px.copy_from_slice(&bg);
+    }
+
+    let (off_x, off_y, fit_w, fit_h) = fit_aspect_rect(src_w, src_h, dst_w, dst_h);
+    let ox = off_x as usize;
+    let oy = off_y as usize;
+    let fw = fit_w as usize;
+    let fh = fit_h as usize;
+    let x_lut: Vec<usize> = (0..fw).map(|x| (x * sw) / fw).collect();
+    let use_scanlines = shader == "scanlines";
+    let use_grid = shader == "grid" || shader == "lcd3x";
+    let use_lcd3x = shader == "lcd3x";
+
+    for dy in 0..fh {
+        let sy = (dy * sh) / fh;
+        let srow = &src[sy * sw..(sy + 1) * sw];
+        let drow = &mut out_rgba[((oy + dy) * dw + ox) * 4..((oy + dy) * dw + ox + fw) * 4];
+        let scan_dim = use_scanlines && (dy & 1) == 1;
+        let grid_y = use_grid && dy > 0 && ((dy - 1) * sh) / fh != sy;
+        for dx in 0..fw {
+            let sx = x_lut[dx];
+            let mut rgba = rgb565_to_rgba(srow[sx]);
+            if scan_dim {
+                rgba[0] = ((rgba[0] as u16 * 204) / 255) as u8;
+                rgba[1] = ((rgba[1] as u16 * 204) / 255) as u8;
+                rgba[2] = ((rgba[2] as u16 * 204) / 255) as u8;
+            } else if grid_y || (use_grid && dx > 0 && x_lut[dx - 1] != sx) {
+                let scale = if use_lcd3x { 224u16 } else { 212u16 };
+                rgba[0] = ((rgba[0] as u16 * scale) / 255) as u8;
+                rgba[1] = ((rgba[1] as u16 * scale) / 255) as u8;
+                rgba[2] = ((rgba[2] as u16 * scale) / 255) as u8;
+            }
+            let off = dx * 4;
+            drow[off..off + 4].copy_from_slice(&rgba);
+        }
+    }
+
+    if let Some(mask) = mask_sbmk_pixels {
+        if mask.len() == total_bytes {
+            for (d, m) in out_rgba.chunks_exact_mut(4).zip(mask.chunks_exact(4)) {
+                let inv_a = m[3] as u16;
+                if inv_a == 255 {
+                    continue;
+                }
+                if inv_a == 0 {
+                    d[0] = m[0];
+                    d[1] = m[1];
+                    d[2] = m[2];
+                    d[3] = 255;
+                } else {
+                    d[0] = m[0].saturating_add(((d[0] as u16 * inv_a + 127) / 255) as u8);
+                    d[1] = m[1].saturating_add(((d[1] as u16 * inv_a + 127) / 255) as u8);
+                    d[2] = m[2].saturating_add(((d[2] as u16 * inv_a + 127) / 255) as u8);
+                    d[3] = 255;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn parse_sban(data: &[u8]) -> Option<(u16, u16, u16, Vec<std::ops::Range<usize>>)> {
+    if data.len() < 20 || &data[0..4] != b"SBAN" || u16::from_le_bytes([data[4], data[5]]) != 1 {
+        return None;
+    }
+    let w = u16::from_le_bytes([data[6], data[7]]);
+    let h = u16::from_le_bytes([data[8], data[9]]);
+    let fps = u16::from_le_bytes([data[10], data[11]]).max(1);
+    let count = u16::from_le_bytes([data[12], data[13]]) as usize;
+    let mut pos = 20usize;
+    let mut frames = Vec::with_capacity(count);
+    for _ in 0..count {
+        if pos + 4 > data.len() {
+            return None;
+        }
+        let len = u32::from_le_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]])
+            as usize;
+        pos += 4;
+        if pos + len > data.len() {
+            return None;
+        }
+        frames.push(pos..pos + len);
+        pos += len;
+    }
+    Some((w, h, fps, frames))
+}
+
+#[cfg(unix)]
+fn parse_wav_pcm(data: &[u8]) -> Option<Vec<i16>> {
+    if data.len() < 44 || &data[0..4] != b"RIFF" || &data[8..12] != b"WAVE" {
+        return None;
+    }
+    let mut pos = 12usize;
+    while pos + 8 <= data.len() {
+        let id = &data[pos..pos + 4];
+        let size = u32::from_le_bytes([data[pos + 4], data[pos + 5], data[pos + 6], data[pos + 7]])
+            as usize;
+        pos += 8;
+        if id == b"data" {
+            let end = (pos + size).min(data.len());
+            let payload = &data[pos..end];
+            let mut pcm = Vec::with_capacity(payload.len() / 2);
+            for chunk in payload.chunks_exact(2) {
+                pcm.push(i16::from_le_bytes([chunk[0], chunk[1]]));
+            }
+            return Some(pcm);
+        }
+        pos = pos.saturating_add(size + (size & 1));
+    }
+    None
+}
+
+#[cfg(unix)]
+fn load_sbmk_mask(path: &Path, panel_w: u32, panel_h: u32) -> Option<Vec<u8>> {
+    let data = fs::read(path).ok()?;
+    if data.len() < 12 || &data[0..4] != b"SBMK" || u16::from_le_bytes([data[4], data[5]]) != 1 {
+        return None;
+    }
+    let w = u16::from_le_bytes([data[6], data[7]]) as u32;
+    let h = u16::from_le_bytes([data[8], data[9]]) as u32;
+    let expected = (w as usize) * (h as usize) * 4;
+    if w != panel_w || h != panel_h || data.len() < 12 + expected {
+        return None;
+    }
+    Some(data[12..12 + expected].to_vec())
+}
+
+/// Frontend-rendered GBA BIOS boot animation player for PaperPlane.
+///
+/// Owns `KmsDumbDisplay` on a background thread while the main thread runs
+/// `scan`, `fonts`, `Session::boot_with`, `EarlyBootPrebake`, and Panfrost/EGL
+/// preload in parallel, then returns `KmsDumbDisplay` still scanning out the
+/// final BIOS frame for zero-flash atomic handoff to OpenGL.
+#[cfg(unix)]
+pub struct PaperPlaneIntroPlayer {
+    handle: Option<std::thread::JoinHandle<slot_gfx::KmsDumbDisplay>>,
+}
+
+#[cfg(unix)]
+impl PaperPlaneIntroPlayer {
+    pub fn spawn(
+        root: PathBuf,
+        cfg: BootIntroConfig,
+        mut dumb: slot_gfx::KmsDumbDisplay,
+        ring: std::sync::Arc<crate::audio::Ring>,
+        fast_resume: bool,
+    ) -> Result<Self, slot_gfx::KmsDumbDisplay> {
+        let anim_bytes = match fs::read(root.join(ANIM_REL)) {
+            Ok(b) => b,
+            Err(_) => return Err(dumb),
+        };
+        let Some((src_w, src_h, fps, frame_ranges)) = parse_sban(&anim_bytes) else {
+            return Err(dumb);
+        };
+        if frame_ranges.is_empty() {
+            return Err(dumb);
+        }
+        let wav_pcm = fs::read(root.join(WAV_REL))
+            .ok()
+            .and_then(|b| parse_wav_pcm(&b));
+        let (panel_w, panel_h) = dumb.size();
+        let mask = if cfg.mask != "none" {
+            load_sbmk_mask(&root.join(MASK_REL), panel_w, panel_h)
+        } else {
+            None
+        };
+        let spawned = std::thread::Builder::new()
+            .name("slot-boot-intro".into())
+            .spawn(move || {
+                let stop_audio = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                if let Some(mut pcm) = wav_pcm {
+                    if cfg.volume_mode == BootVolumeMode::Fixed {
+                        let gain = (cfg.volume.min(100) as f32) / 100.0;
+                        for s in &mut pcm {
+                            *s = ((*s as f32) * gain).round().clamp(-32768.0, 32767.0) as i16;
+                        }
+                    }
+                    let stop = stop_audio.clone();
+                    let _ = std::thread::Builder::new()
+                        .name("slot-boot-intro-audio".into())
+                        .spawn(move || {
+                            // Wait briefly for ALSA `deferred_opened_sink` to finish opening
+                            // (~50 ms on H700) so `Ring::reopen` never drops the chime start.
+                            let wait_start = Instant::now();
+                            while ring.sample_rate() == 0
+                                && !stop.load(std::sync::atomic::Ordering::Relaxed)
+                                && wait_start.elapsed() < Duration::from_millis(1500)
+                            {
+                                std::thread::sleep(Duration::from_millis(5));
+                            }
+                            if ring.sample_rate() == 0 {
+                                return;
+                            }
+                            const CHUNK_SAMPLES: usize = 800 * 2; // 16.67 ms @ 48 kHz stereo
+                            let mut pos = 0usize;
+                            while pos < pcm.len() {
+                                if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                                    // Gentle 20 ms fade-out before handing ring to Fast-Resume game.
+                                    let fade_n = (960 * 2).min(pcm.len() - pos);
+                                    let mut tail = pcm[pos..pos + fade_n].to_vec();
+                                    let frames = fade_n / 2;
+                                    for f in 0..frames {
+                                        let g = (frames - 1 - f) as f32 / frames.max(1) as f32;
+                                        tail[f * 2] = (tail[f * 2] as f32 * g) as i16;
+                                        tail[f * 2 + 1] = (tail[f * 2 + 1] as f32 * g) as i16;
+                                    }
+                                    ring.push_blocking(&tail);
+                                    return;
+                                }
+                                let end = (pos + CHUNK_SAMPLES).min(pcm.len());
+                                ring.push_blocking(&pcm[pos..end]);
+                                pos = end;
+                            }
+                        });
+                }
+
+                let expected_pixels = (src_w as usize) * (src_h as usize);
+                let mut rgb565 = Vec::with_capacity(expected_pixels);
+                let mut rgba = Vec::with_capacity((panel_w as usize) * (panel_h as usize) * 4);
+                let frame_period = Duration::from_micros(1_000_000 / fps as u64);
+                let started = Instant::now();
+                for (idx, range) in frame_ranges.into_iter().enumerate() {
+                    if !rle_decode_rgb565(&anim_bytes[range], expected_pixels, &mut rgb565) {
+                        continue;
+                    }
+                    render_anim_frame_rgba(
+                        &rgb565,
+                        src_w as u32,
+                        src_h as u32,
+                        panel_w,
+                        panel_h,
+                        &cfg.shader,
+                        mask.as_deref(),
+                        &mut rgba,
+                    );
+                    if dumb.present_rgba(panel_w, panel_h, &rgba).is_err() {
+                        break;
+                    }
+                    if idx == 0 {
+                        crate::boot_time::mark("boot intro first frame");
+                    }
+                    let target = started + frame_period * (idx as u32 + 1);
+                    if let Some(left) = target.checked_duration_since(Instant::now()) {
+                        std::thread::sleep(left);
+                    }
+                }
+                crate::boot_time::mark("boot intro video done");
+                if fast_resume {
+                    stop_audio.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                dumb
+            });
+        match spawned {
+            Ok(handle) => Ok(Self {
+                handle: Some(handle),
+            }),
+            Err(_) => Ok(Self { handle: None }),
+        }
+    }
+
+    pub fn finish(mut self) -> Option<slot_gfx::KmsDumbDisplay> {
+        self.handle.take().and_then(|h| h.join().ok())
     }
 }
 pub const VIDEO_DONE_PATH: &str = "/run/boot-anim.video-done";
