@@ -246,6 +246,10 @@ fn frame(font: &Font, px: f32) -> Frame {
     }
 }
 
+pub fn warm_symbols_font() {
+    let _ = symbols_font();
+}
+
 pub fn warm_fonts() {
     std::thread::scope(|s| {
         let h_label = s.spawn(|| {
