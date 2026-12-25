@@ -1280,14 +1280,22 @@ pub fn bake_gba_bios(root: &Path, nintendo: bool, color_correction: bool) -> Res
         .map_err(|e| format!("加载 mGBA 核心失败：{e}"))?;
     core.set_option("mgba_use_bios", "ON");
     core.set_option("mgba_skip_bios", "OFF");
-    core.set_option("mgba_color_correction", if color_correction { "GBA" } else { "OFF" });
-    core.set_option("mgba_frameskip", "0");
+    core.set_option(
+        "mgba_color_correction",
+        if color_correction { "Auto" } else { "OFF" },
+    );
+    core.set_option("mgba_frameskip", "disabled");
     core.load(&rom_path)
         .map_err(|e| format!("mGBA 启动 GBA BIOS 失败：{e}"))?;
 
     let info = core.av_info();
     let sample_rate = (info.sample_rate.round() as u32).clamp(8_000, 96_000);
     let (w, h) = (GBA_W as u16, GBA_H as u16);
+    let sban_flags = if color_correction {
+        SBAN_FLAGS_CURRENT | SBAN_FLAG_COLOR_BAKED
+    } else {
+        SBAN_FLAGS_CURRENT
+    };
 
     let mut anim = Vec::with_capacity(256 * 1024);
     anim.extend_from_slice(b"SBAN");
@@ -1297,7 +1305,7 @@ pub fn bake_gba_bios(root: &Path, nintendo: bool, color_correction: bool) -> Res
     anim.extend_from_slice(&60u16.to_le_bytes()); // fps_num
     anim.extend_from_slice(&0u16.to_le_bytes()); // frame_count (patched below)
     anim.extend_from_slice(&0u16.to_le_bytes()); // audio_delay_frames
-    anim.extend_from_slice(&SBAN_FLAGS_CURRENT.to_le_bytes());
+    anim.extend_from_slice(&sban_flags.to_le_bytes());
 
     let mut rgb565 = Vec::with_capacity((GBA_W * GBA_H) as usize);
     let mut rle = Vec::with_capacity((GBA_W * GBA_H) as usize);
