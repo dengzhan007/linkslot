@@ -6,6 +6,7 @@ pub(crate) struct SoftTex {
     pub(crate) h: u32,
     pub(crate) rgba: Vec<u8>,
     pub(crate) nearest: bool,
+    pub(crate) opaque: bool,
 }
 
 /// Pure-CPU RGBA8888 compositor backing [`crate::Compositor::new_software`].
@@ -59,12 +60,14 @@ impl SoftCompositor {
             v[..rgba.len()].copy_from_slice(rgba);
             v
         };
+        let opaque = !data.is_empty() && data.chunks_exact(4).all(|px| px[3] == 255);
         let id = TexId::from_index(self.textures.len());
         self.textures.push(Some(SoftTex {
             w,
             h,
             rgba: data,
             nearest,
+            opaque,
         }));
         self.tex_dirty = true;
         id
@@ -79,11 +82,14 @@ impl SoftCompositor {
             return;
         }
         let nearest = slot.as_ref().is_some_and(|t| t.nearest);
+        let data = rgba[..need].to_vec();
+        let opaque = !data.is_empty() && data.chunks_exact(4).all(|px| px[3] == 255);
         *slot = Some(SoftTex {
             w,
             h,
-            rgba: rgba[..need].to_vec(),
+            rgba: data,
             nearest,
+            opaque,
         });
         self.tex_dirty = true;
     }
@@ -100,11 +106,13 @@ impl SoftCompositor {
         if !self.tex_dirty && self.last_gain == gain && self.last_draws == items {
             return;
         }
-        for px in self.fb.chunks_exact_mut(4) {
-            px[0] = 0;
-            px[1] = 0;
-            px[2] = 0;
-            px[3] = 255;
+        if !first_covers_fb(&self.textures, self.w as f32, self.h as f32, items.first()) {
+            for px in self.fb.chunks_exact_mut(4) {
+                px[0] = 0;
+                px[1] = 0;
+                px[2] = 0;
+                px[3] = 255;
+            }
         }
         let (dw, dh) = (self.w as usize, self.h as usize);
         for item in items {
@@ -201,7 +209,45 @@ impl SoftCompositor {
     }
 }
 
-#[inline]
+fn first_covers_fb(textures: &[Option<SoftTex>], fw: f32, fh: f32, first: Option<&Draw>) -> bool {
+    match first {
+        Some(Draw::Rect {
+            x,
+            y,
+            w,
+            h,
+            colour,
+        }) => colour[3] >= 1.0 && *x <= 0.0 && *y <= 0.0 && *x + *w >= fw && *y + *h >= fh,
+        Some(Draw::Tex {
+            x,
+            y,
+            w,
+            h,
+            tex,
+            alpha,
+        }) => {
+            *alpha >= 1.0
+                && *x <= 0.0
+                && *y <= 0.0
+                && *x + *w >= fw
+                && *y + *h >= fh
+                && textures
+                    .get(tex.index())
+                    .and_then(|s| s.as_ref())
+                    .is_some_and(|t| t.opaque)
+        }
+        _ => false,
+    }
+}
+
+/// Bit-exact `(v + 127) / 255` for all `v` in `0..=65025` without division.
+#[inline(always)]
+fn div255(v: u32) -> u32 {
+    let t = v + 128;
+    (t + (t >> 8)) >> 8
+}
+
+#[inline(always)]
 fn blend_pixel(dst: &mut [u8], sr: u32, sg: u32, sb: u32, sa: u32) {
     if sa == 0 {
         return;
@@ -213,9 +259,9 @@ fn blend_pixel(dst: &mut [u8], sr: u32, sg: u32, sb: u32, sa: u32) {
         dst[3] = 255;
     } else {
         let inv = 255 - sa;
-        dst[0] = ((sr * sa + dst[0] as u32 * inv + 127) / 255) as u8;
-        dst[1] = ((sg * sa + dst[1] as u32 * inv + 127) / 255) as u8;
-        dst[2] = ((sb * sa + dst[2] as u32 * inv + 127) / 255) as u8;
+        dst[0] = div255(sr * sa + dst[0] as u32 * inv) as u8;
+        dst[1] = div255(sg * sa + dst[1] as u32 * inv) as u8;
+        dst[2] = div255(sb * sa + dst[2] as u32 * inv) as u8;
         dst[3] = 255;
     }
 }
@@ -301,6 +347,15 @@ fn blit_tex(
         }
         let sx0 = (x0 as i32 - ox) as usize;
         let span = x1 - x0;
+        if alpha_u8 == 255 && tex.opaque {
+            for yy in y0..y1 {
+                let sy = (yy as i32 - oy) as usize;
+                let srow = &tex.rgba[(sy * sw + sx0) * 4..(sy * sw + sx0 + span) * 4];
+                let drow = &mut dst[(yy * dw + x0) * 4..(yy * dw + x1) * 4];
+                drow.copy_from_slice(srow);
+            }
+            return;
+        }
         for yy in y0..y1 {
             let sy = (yy as i32 - oy) as usize;
             let srow = &tex.rgba[(sy * sw + sx0) * 4..(sy * sw + sx0 + span) * 4];
@@ -322,7 +377,7 @@ fn blit_tex(
                 }
             } else {
                 for (s, d) in srow.chunks_exact(4).zip(drow.chunks_exact_mut(4)) {
-                    let a = (s[3] as u32 * alpha_u8 + 127) / 255;
+                    let a = div255(s[3] as u32 * alpha_u8);
                     blend_pixel(d, s[0] as u32, s[1] as u32, s[2] as u32, a);
                 }
             }
@@ -330,7 +385,7 @@ fn blit_tex(
         return;
     }
 
-    // Scaled path: bilinear for linear textures (e.g. 85% cartridges), nearest otherwise.
+    // Scaled path: fixed-point stepping with row-hoisted Y coordinates.
     let x0 = (x.floor() as i32).max(0) as usize;
     let y0 = (y.floor() as i32).max(0) as usize;
     let x1 = ((x + w).ceil() as i32).clamp(0, dw as i32) as usize;
@@ -338,21 +393,109 @@ fn blit_tex(
     if x0 >= x1 || y0 >= y1 {
         return;
     }
-    let inv_w = 1.0 / w;
-    let inv_h = 1.0 / h;
-    let sw_f = sw as f32;
-    let sh_f = sh as f32;
+    let du = (sw as f64 / w as f64) * 65536.0;
+    let dv = (sh as f64 / h as f64) * 65536.0;
+    let du_fp = du.round() as i64;
+    let max_x = sw as isize - 1;
+    let max_y = sh as isize - 1;
+
+    if tex.nearest {
+        let u_start_fp = (((x0 as f64 + 0.5 - x as f64) / w as f64) * sw as f64 * 65536.0) as i64;
+        for yy in y0..y1 {
+            let fy = (((yy as f64 + 0.5 - y as f64) / h as f64) * sh as f64).floor() as isize;
+            let sy = fy.clamp(0, max_y) as usize;
+            let srow = &tex.rgba[sy * sw * 4..(sy + 1) * sw * 4];
+            let drow = &mut dst[yy * dw * 4..(yy + 1) * dw * 4];
+            let mut u_fp = u_start_fp;
+            for xx in x0..x1 {
+                let sx = ((u_fp >> 16) as isize).clamp(0, max_x) as usize;
+                u_fp += du_fp;
+                let o = sx * 4;
+                let sa = srow[o + 3] as u32;
+                if sa == 0 {
+                    continue;
+                }
+                let a = if alpha_u8 == 255 {
+                    sa
+                } else {
+                    div255(sa * alpha_u8)
+                };
+                blend_pixel(
+                    &mut drow[xx * 4..xx * 4 + 4],
+                    srow[o] as u32,
+                    srow[o + 1] as u32,
+                    srow[o + 2] as u32,
+                    a,
+                );
+            }
+        }
+        return;
+    }
+
+    let u_start_fp =
+        ((((x0 as f64 + 0.5 - x as f64) / w as f64) * sw as f64 - 0.5) * 65536.0).round() as i64;
+    let v_start_fp =
+        ((((y0 as f64 + 0.5 - y as f64) / h as f64) * sh as f64 - 0.5) * 65536.0).round() as i64;
+    let dv_fp = dv.round() as i64;
+    let mut v_fp = v_start_fp;
     for yy in y0..y1 {
-        let v = ((yy as f32 + 0.5 - y) * inv_h).clamp(0.0, 1.0);
+        let y_i = (v_fp >> 16) as isize;
+        let wy1 = ((v_fp >> 8) & 0xff) as u32;
+        let wy0 = 256 - wy1;
+        let iy0 = y_i.clamp(0, max_y) as usize;
+        let iy1 = (y_i + 1).clamp(0, max_y) as usize;
+        v_fp += dv_fp;
+
+        let row0 = &tex.rgba[iy0 * sw * 4..(iy0 + 1) * sw * 4];
+        let row1 = &tex.rgba[iy1 * sw * 4..(iy1 + 1) * sw * 4];
         let drow = &mut dst[yy * dw * 4..(yy + 1) * dw * 4];
+        let mut u_fp = u_start_fp;
         for xx in x0..x1 {
-            let u = ((xx as f32 + 0.5 - x) * inv_w).clamp(0.0, 1.0);
-            let [r, g, b, a] = if tex.nearest {
-                sample_nearest(&tex.rgba, sw, sh, u * sw_f, v * sh_f)
+            let x_i = (u_fp >> 16) as isize;
+            let wx1 = ((u_fp >> 8) & 0xff) as u32;
+            let wx0 = 256 - wx1;
+            let ix0 = x_i.clamp(0, max_x) as usize * 4;
+            let ix1 = (x_i + 1).clamp(0, max_x) as usize * 4;
+            u_fp += du_fp;
+
+            let a00 = row0[ix0 + 3] as u32;
+            let a10 = row0[ix1 + 3] as u32;
+            let a01 = row1[ix0 + 3] as u32;
+            let a11 = row1[ix1 + 3] as u32;
+            if (a00 | a10 | a01 | a11) == 0 {
+                continue;
+            }
+            let w00 = wx0 * wy0;
+            let w10 = wx1 * wy0;
+            let w01 = wx0 * wy1;
+            let w11 = wx1 * wy1;
+            let sa = (a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11 + 32_768) >> 16;
+            if sa == 0 {
+                continue;
+            }
+            let r = (row0[ix0] as u32 * w00
+                + row0[ix1] as u32 * w10
+                + row1[ix0] as u32 * w01
+                + row1[ix1] as u32 * w11
+                + 32_768)
+                >> 16;
+            let g = (row0[ix0 + 1] as u32 * w00
+                + row0[ix1 + 1] as u32 * w10
+                + row1[ix0 + 1] as u32 * w01
+                + row1[ix1 + 1] as u32 * w11
+                + 32_768)
+                >> 16;
+            let b = (row0[ix0 + 2] as u32 * w00
+                + row0[ix1 + 2] as u32 * w10
+                + row1[ix0 + 2] as u32 * w01
+                + row1[ix1 + 2] as u32 * w11
+                + 32_768)
+                >> 16;
+            let a = if alpha_u8 == 255 {
+                sa
             } else {
-                sample_bilinear(&tex.rgba, sw, sh, u * sw_f - 0.5, v * sh_f - 0.5)
+                div255(sa * alpha_u8)
             };
-            let a = (a * alpha_u8 + 127) / 255;
             blend_pixel(&mut drow[xx * 4..xx * 4 + 4], r, g, b, a);
         }
     }
@@ -416,7 +559,7 @@ fn blit_turned(
             } else {
                 sample_bilinear(&tex.rgba, sw, sh, u * sw_f - 0.5, v * sh_f - 0.5)
             };
-            let a = (a * alpha_u8 + 127) / 255;
+            let a = div255(a * alpha_u8);
             blend_pixel(&mut drow[xx * 4..xx * 4 + 4], r, g, b, a);
         }
     }
@@ -529,5 +672,47 @@ mod tests {
         let (textures, _, _, _) = soft.into_parts();
         assert!(textures[0].is_none());
         assert!(textures[1].is_some());
+    }
+
+    #[test]
+    fn opaque_fast_copy_and_scaled_bilinear_match() {
+        let mut soft = SoftCompositor::new(Canvas::WIDE);
+        let (fw, fh) = (Canvas::WIDE.w(), Canvas::WIDE.h());
+        let bg = vec![42u8; (fw * fh * 4) as usize]
+            .chunks_exact(4)
+            .flat_map(|_| [40u8, 80, 120, 255])
+            .collect::<Vec<_>>();
+        let bg_tex = soft.create_texture(fw, fh, &bg, false);
+        let fg_tex = soft.create_texture(
+            2,
+            2,
+            &[
+                255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255,
+            ],
+            false,
+        );
+        let ops = [
+            Draw::Tex {
+                x: 0.0,
+                y: 0.0,
+                w: fw as f32,
+                h: fh as f32,
+                tex: bg_tex,
+                alpha: 1.0,
+            },
+            Draw::Tex {
+                x: 10.0,
+                y: 10.0,
+                w: 4.0,
+                h: 4.0,
+                tex: fg_tex,
+                alpha: 1.0,
+            },
+        ];
+        soft.draw_list(&ops, [1.0, 1.0, 1.0]);
+        let (w, _, fb) = soft.frame();
+        assert_eq!(&fb[0..4], &[40, 80, 120, 255]);
+        let o = (10 * w as usize + 10) * 4;
+        assert_eq!(&fb[o..o + 4], &[255, 0, 0, 255]);
     }
 }
