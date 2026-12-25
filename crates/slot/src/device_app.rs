@@ -222,11 +222,20 @@ pub fn run() {
     } else {
         // Normal shelf boot needs fonts before `prebake_boot_faces`, so run at
         // normal priority rather than `nice(10)` (Fast-Resume still defers and
-        // lowers priority after the first game frames).
+        // lowers priority after the first game frames). Load the dynamic boot
+        // subset in parallel with `symbols_font()` to eliminate the font stall.
+        let font_root = root.clone();
         let _ = std::thread::Builder::new()
             .name("slot-fonts".into())
-            .spawn(|| {
-                slot_ui::warm_fonts();
+            .spawn(move || {
+                std::thread::scope(|s| {
+                    let h_boot = s.spawn(|| {
+                        slot::font_load::install_cached_boot_font(&font_root);
+                        let _ = slot_ui::text::label_font();
+                    });
+                    slot_ui::warm_symbols_font();
+                    let _ = h_boot.join();
+                });
                 slot::boot_time::mark("fonts ready");
             });
     }
@@ -614,7 +623,7 @@ pub fn run() {
         // compete with ROM decompression or state restore.
         if frame_no >= DEFER_FRAMES && (!fast_resume || game_marked) {
             if let Some(card) = deferred.take() {
-                spawn_fonts();
+                spawn_fonts(card.clone());
                 let logo = card;
                 let _ = std::thread::Builder::new()
                     .name("slot-bootlogo".into())
@@ -743,7 +752,10 @@ pub fn run() {
             && !frontend.app().is_inserting()
             && boot_boost_until.is_none()
         {
-            full_face = Some(slot::font_load::FullFace::spawn(&root));
+            full_face = Some(slot::font_load::FullFace::spawn(
+                &root,
+                frontend.app().boot_font_texts(),
+            ));
         }
         if deferred_faces {
             rom_warmer.set_focus(frontend.app().focused_shelf_rom());
@@ -795,12 +807,19 @@ fn lower_thread_priority() {
     }
 }
 
-fn spawn_fonts() {
+fn spawn_fonts(root: PathBuf) {
     let _ = std::thread::Builder::new()
         .name("slot-fonts".into())
-        .spawn(|| {
+        .spawn(move || {
             lower_thread_priority();
-            slot_ui::warm_fonts();
+            std::thread::scope(|s| {
+                let h_boot = s.spawn(|| {
+                    slot::font_load::install_cached_boot_font(&root);
+                    let _ = slot_ui::text::label_font();
+                });
+                slot_ui::warm_symbols_font();
+                let _ = h_boot.join();
+            });
             slot::boot_time::mark("fonts ready");
         });
 }
