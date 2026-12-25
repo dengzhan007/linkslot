@@ -205,6 +205,9 @@ pub fn run() {
     // Fast-Resume（检测到有正在运行的卡带）把字体、bootlogo、日志同步和菜单
     // 贴图推迟到游戏首帧之后；普通启动仍走完整的开机优化流程。
     let root = slot_model::resolve_root(None, std::env::var_os("SLOT_ROOT").map(PathBuf::from));
+    if paperplane {
+        slot_power::apply_backlight_step(slot_store::read_slot_state(&root).brightness);
+    }
     let fast_resume_target = slot::boot_intro::fast_resume_target(&root);
     let fast_resume = fast_resume_target.is_some();
     let early_dumb_enabled = paperplane
@@ -312,9 +315,19 @@ pub fn run() {
     } else {
         (None, None)
     };
-    let egl_libs = if early_dumb_enabled && !paperplane_intro_active {
+    let egl_libs = if early_dumb_enabled {
         None
     } else {
+        if paperplane_intro_active {
+            // Let `slot-audio-open` finish `dlopen("libasound.so.2")` (~22 ms)
+            // before `slot-egl-libs` grabs glibc's `_dl_load_lock` for Mesa.
+            let wait_start = Instant::now();
+            while sink.ring().sample_rate() == 0
+                && wait_start.elapsed() < Duration::from_millis(150)
+            {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
         spawn_egl_preload()
     };
     // 着色器二进制缓存：首启编译并写卡，之后的启动直接加载（Mali 支持时）。
