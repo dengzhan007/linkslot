@@ -319,7 +319,9 @@ pub fn run() {
             );
         }
     } else {
-        frontend.prebake_boot_faces();
+        // Pure-CPU boot textures overlap the main thread's EGL/compositor
+        // setup below; upload_boot_faces joins before the first GL use.
+        frontend.spawn_boot_face_prebake();
     }
     // Wait for BaseOS's framebuffer boot animation to finish before Mali EGL
     // claims /dev/fb0; scan, fonts, dlopen, SD warm-up, app boot, and CPU

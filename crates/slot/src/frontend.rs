@@ -394,6 +394,9 @@ enum CartFaceFade {
 
 pub struct Frontend {
     prebaked_boot: Option<PrebakedBootFaces>,
+    /// Normal boot overlaps the pure-CPU boot-face bake with EGL/compositor
+    /// setup. The result is joined in `upload_boot_faces` before first use.
+    boot_prebake_worker: Option<std::thread::JoinHandle<PrebakedBootFaces>>,
     utility_tex: Option<TexId>,
     /// 游戏内「着色器 / 帧混合」黑框浮层贴图与上次绘制时的状态。
     shader_panel_tex: Option<TexId>,
@@ -769,6 +772,7 @@ impl Frontend {
         let lang = session.app().language();
         Frontend {
             prebaked_boot: None,
+            boot_prebake_worker: None,
             utility_tex: None, toast_logged: None,
             shader_panel_tex: None, shader_panel_shown: None,
             freeze_signature: 0, freeze_frames: 0, freeze_logged: false, source_hash: 0, utility_shown: None,
@@ -1794,10 +1798,38 @@ impl Frontend {
     /// Requires `slot_ui::set_canvas(...)` to have been called for the target
     /// panel; if the actual surface canvas differs later, `upload_boot_faces`
     /// discards the cache and bakes live.
-    pub fn prebake_boot_faces(&mut self) {
-        crate::boot_time::mark("boot faces prebake start");
+    /// Capture the small amount of App state needed for the boot-face bake.
+    /// The expensive rasterisation below is pure CPU and safe to move to a
+    /// worker; only this snapshot touches the main-thread App.
+    fn boot_prebake_parts(
+        &mut self,
+    ) -> (
+        slot_ui::Canvas,
+        Language,
+        Vec<(slot_store::Platform, slot_store::CartModel)>,
+        Option<PathBuf>,
+    ) {
         let canvas = slot_ui::canvas();
         let lang = self.session.app().language();
+        self.session.app_mut().reload_wallpaper_effects();
+        let pairs = self.platform_shadow_pairs();
+        let app = self.session.app();
+        let seed = app.wall_secs().unsigned_abs();
+        let root = app.root().map(Path::to_path_buf);
+        let picked = root
+            .as_deref()
+            .and_then(|root| crate::theme_pack::active(root).and_then(|pack| pack.wallpaper()))
+            .or_else(|| root.as_deref().and_then(|root| wallpaper::pick(root, seed)));
+        (canvas, lang, pairs, picked)
+    }
+
+    fn build_prebaked_boot_faces(
+        canvas: slot_ui::Canvas,
+        lang: Language,
+        platform_pairs: Vec<(slot_store::Platform, slot_store::CartModel)>,
+        picked: Option<&Path>,
+    ) -> PrebakedBootFaces {
+        slot_ui::set_canvas(canvas);
         let paper = Self::decode_paper();
         let ink = slot_ui::switch_style::ink();
         let icons = Icon::ALL
@@ -1809,8 +1841,7 @@ impl Frontend {
         let cart_shadow = cart_shadow();
         let gb_notched = gb_cart_shadow(GbShell::Notched);
         let gb_rounded = gb_cart_shadow(GbShell::Rounded);
-        let platform_shadows = self
-            .platform_shadow_pairs()
+        let platform_shadows = platform_pairs
             .into_iter()
             .map(|(platform, model)| (platform, model, cart_shadow_for(platform, model)))
             .collect();
@@ -1820,22 +1851,13 @@ impl Frontend {
         let bt = slot_ui::bt_face(slot_ui::BT_PX, ink);
         let backdrop = slot_ui::shelf_backdrop_face();
         let vignette = slot_ui::wallpaper_vignette_face();
-        self.session.app_mut().reload_wallpaper_effects();
-        let app = self.session.app();
-        let seed = app.wall_secs().unsigned_abs();
-        let root = app.root().map(Path::to_path_buf);
-        let picked = root
-            .as_deref()
-            .and_then(|root| crate::theme_pack::active(root).and_then(|pack| pack.wallpaper()))
-            .or_else(|| root.as_deref().and_then(|root| wallpaper::pick(root, seed)));
         // No theme-pack / `Wallpapers/` image: the built-in cabinet scene is
         // baked here too, otherwise the pre-baked boot path would boot to the
         // flat ground and never reach `upload_wallpaper`'s fallback.
         let wallpaper = picked
-            .as_deref()
             .and_then(wallpaper_face)
             .or_else(|| Some(slot_ui::cabinet_wallpaper_face().rgba));
-        self.prebaked_boot = Some(PrebakedBootFaces {
+        PrebakedBootFaces {
             canvas,
             lang,
             paper,
@@ -1853,12 +1875,64 @@ impl Frontend {
             backdrop,
             vignette,
             wallpaper,
-        });
+        }
+    }
+
+    /// Synchronous bake kept as the spawn-failure fallback.
+    pub fn prebake_boot_faces(&mut self) {
+        crate::boot_time::mark("boot faces prebake start");
+        let (canvas, lang, pairs, picked) = self.boot_prebake_parts();
+        self.prebaked_boot = Some(Self::build_prebaked_boot_faces(
+            canvas,
+            lang,
+            pairs,
+            picked.as_deref(),
+        ));
         crate::boot_time::mark("boot faces prebake done");
+    }
+
+    /// Normal-boot variant: CPU-rasterise the boot textures on a worker while
+    /// the main thread continues EGL `dlopen`/surface/compositor setup. The
+    /// existing ~201 ms synchronous bake delayed first paint because every
+    /// texture was ready long before the GL upload could begin. Joining in
+    /// `upload_boot_faces` keeps texture contents and drawing order identical.
+    pub fn spawn_boot_face_prebake(&mut self) {
+        crate::boot_time::mark("boot faces prebake start");
+        let (canvas, lang, pairs, picked) = self.boot_prebake_parts();
+        let spawned = std::thread::Builder::new()
+            .name("slot-boot-faces".into())
+            .spawn(move || {
+                let faces = Self::build_prebaked_boot_faces(
+                    canvas,
+                    lang,
+                    pairs,
+                    picked.as_deref(),
+                );
+                crate::boot_time::mark("boot faces prebake done");
+                faces
+            });
+        match spawned {
+            Ok(handle) => self.boot_prebake_worker = Some(handle),
+            Err(error) => {
+                eprintln!("slot: boot faces prebake worker: {error}");
+                self.prebake_boot_faces();
+            }
+        }
     }
 
     pub fn upload_boot_faces(&mut self, compositor: &mut Compositor) {
         crate::boot_time::mark("boot faces start");
+        if let Some(handle) = self.boot_prebake_worker.take() {
+            crate::boot_time::mark("boot faces prebake join start");
+            match handle.join() {
+                Ok(faces) => self.prebaked_boot = Some(faces),
+                Err(_) => {
+                    eprintln!("slot: boot faces prebake worker panicked; baking inline");
+                    self.prebake_boot_faces();
+                }
+            }
+            crate::boot_time::mark("boot faces prebake join done");
+        }
         let lang = self.session.app().language();
         let mut pre = self
             .prebaked_boot
