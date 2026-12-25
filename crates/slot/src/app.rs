@@ -4382,15 +4382,20 @@ impl App {
         // and the palette are baked into cached textures for the whole run.
         let pack = crate::theme_pack::active(root);
         if let Some(font) = pack.as_ref().and_then(|pack| pack.font()) {
-            match std::fs::read(&font) {
-                Ok(bytes) => {
-                    slot_ui::install_font(bytes);
-                }
-                Err(error) => {
-                    eprintln!(
-                        "slot: theme pack: could not read {}: {error}",
-                        font.display()
-                    );
+            // When `linkSlot/Metadata/font-boot.ttf` already matches this theme
+            // pack's font, `slot-fonts` loads the tiny boot subset and
+            // `FullFace` installs the full theme font after Frame 1 settles.
+            if !crate::font_load::boot_subset_matches_active(root) {
+                match std::fs::read(&font) {
+                    Ok(bytes) => {
+                        slot_ui::install_font(bytes);
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "slot: theme pack: could not read {}: {error}",
+                            font.display()
+                        );
+                    }
                 }
             }
         }
@@ -9107,6 +9112,27 @@ impl App {
             .iter()
             .filter(|(rack, _)| rack.platform().is_some())
             .flat_map(|(_, shelf)| shelf.carts.iter())
+    }
+
+    /// Collect all game titles, ROM stems, and folder paths on the card so the
+    /// background font subsetter keeps every character needed on boot.
+    pub fn boot_font_texts(&self) -> Vec<String> {
+        let mut out =
+            Vec::with_capacity(self.library.len() * 2 + self.folder_catalog.groups.len());
+        for cart in &self.library {
+            if !cart.title.is_empty() {
+                out.push(cart.title.clone());
+            }
+            if !cart.stem.is_empty() {
+                out.push(cart.stem.clone());
+            }
+        }
+        for group in &self.folder_catalog.groups {
+            if !group.path.is_empty() {
+                out.push(group.path.clone());
+            }
+        }
+        out
     }
 
     pub fn seated_cart(&self) -> Option<&Cart> {
