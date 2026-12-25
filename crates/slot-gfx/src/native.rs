@@ -8,7 +8,76 @@ use crate::egl::EglLibs;
 use crate::fbdev::FbdevSurface;
 use crate::kms::{KmsPrepared, KmsSurface, KmsTarget};
 use crate::surface::{GfxError, Surface};
+use std::collections::HashSet;
 use std::ffi::c_void;
+use std::time::Instant;
+
+struct PrepareDiag {
+    started: Instant,
+    stat_before: Option<(u64, u64, u64, u64)>,
+    maps_before: HashSet<String>,
+}
+
+impl PrepareDiag {
+    fn read_stat() -> Option<(u64, u64, u64, u64)> {
+        let text = std::fs::read_to_string("/proc/self/stat").ok()?;
+        let after_comm = text.rsplit_once(')')?.1;
+        let fields: Vec<&str> = after_comm.split_whitespace().collect();
+        let minflt = fields.get(7)?.parse().ok()?;
+        let majflt = fields.get(9)?.parse().ok()?;
+        let utime = fields.get(11)?.parse().ok()?;
+        let stime = fields.get(12)?.parse().ok()?;
+        Some((minflt, majflt, utime, stime))
+    }
+
+    fn read_so_maps() -> HashSet<String> {
+        let Ok(text) = std::fs::read_to_string("/proc/self/maps") else {
+            return HashSet::new();
+        };
+        text.lines()
+            .filter_map(|l| l.split_whitespace().nth(5))
+            .filter(|p| p.starts_with('/') && p.contains(".so"))
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn start() -> Self {
+        Self {
+            started: Instant::now(),
+            stat_before: Self::read_stat(),
+            maps_before: Self::read_so_maps(),
+        }
+    }
+
+    fn finish(self) -> String {
+        let wall_ms = self.started.elapsed().as_millis();
+        let stat_part = match (self.stat_before, Self::read_stat()) {
+            (Some((min0, maj0, u0, s0)), Some((min1, maj1, u1, s1))) => format!(
+                "flt=maj{}/min{} ticks=u{}+s{}",
+                maj1.saturating_sub(maj0),
+                min1.saturating_sub(min0),
+                u1.saturating_sub(u0),
+                s1.saturating_sub(s0)
+            ),
+            _ => "stat=?".into(),
+        };
+        let mut added: Vec<(u64, String)> = Self::read_so_maps()
+            .into_iter()
+            .filter(|p| !self.maps_before.contains(p))
+            .map(|p| {
+                let kb = std::fs::metadata(&p).map(|m| m.len() / 1024).unwrap_or(0);
+                (kb, p)
+            })
+            .collect();
+        added.sort_by(|a, b| b.0.cmp(&a.0));
+        let libs: Vec<String> = added
+            .into_iter()
+            .take(8)
+            .map(|(kb, p)| format!("{p}({kb}K)"))
+            .collect();
+        format!("wall={wall_ms}ms {stat_part} new_so=[{}]", libs.join(", "))
+    }
+}
 
 pub enum NativeSurface {
     Fbdev(Box<FbdevSurface>),
@@ -87,7 +156,11 @@ impl NativeSurface {
         let libs = EglLibs::load()?;
         crate::boot_mark::mark("egl libs loaded");
         if prefer_kms() {
-            KmsSurface::prepare_panel(libs).map(|p| NativePreload::KmsPrepared(Box::new(p)))
+            let diag = PrepareDiag::start();
+            let res = KmsSurface::prepare_panel(libs)
+                .map(|p| NativePreload::KmsPrepared(Box::new(p)));
+            eprintln!("slot: kms prepare diag: {}", diag.finish());
+            res
         } else {
             Ok(NativePreload::EglLibs(libs))
         }
