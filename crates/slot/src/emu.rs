@@ -1386,6 +1386,10 @@ impl Worker {
                 .store(CoreState::Failed as u8, Ordering::Release);
             return;
         }
+        // Diagnostic only: isolates ROM/core loading from save-state restore
+        // when measuring Fast-Resume. Buffered in boot_time's in-memory marks;
+        // no formatting or extra SD writes happen here before the first frame.
+        crate::boot_time::mark("emu core loaded");
         // A TATE board names its turn while loading.  Keep the fact that the
         // core never asked (sentinel) apart from "asked for no turn".
         if let Some(rotation) = core.rotation() {
@@ -1410,6 +1414,7 @@ impl Worker {
                 self.shared.sav_refused.store(true, Ordering::Release);
             }
         }
+        crate::boot_time::mark("emu save restored");
         if let Some(resume) = resume {
             eprintln!(
                 "slot: emu: resume state, {} bytes, at {:.1} ms",
@@ -1422,6 +1427,7 @@ impl Worker {
                 self.shared.resume_refused.store(true, Ordering::Release);
             }
         }
+        crate::boot_time::mark("emu resume restored");
         let av = core.av_info();
         let device_hz = match ring.sample_rate() {
             0 => av.sample_rate,

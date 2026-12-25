@@ -4515,7 +4515,11 @@ impl Frontend {
         if trace_paint {
             crate::boot_time::mark("paint small sync done");
         }
-        if !in_game_frame && !self.link_art_done {
+        // The resting shelf never draws the link transport artwork. Uploading
+        // its sprite textures on the first paint cost ~37 ms on the H700
+        // before the first shelf frame could swap. Do it on the first frame
+        // after that swap (or as soon as the game phase returns to the shelf).
+        if !in_game_frame && !trace_paint && !self.link_art_done {
             if let Some(art) = self.link_art.take() {
                 let mut up = |f: &slot_ui::CartFace| Sprite {
                     tex: compositor.create_texture(f.w, f.h, &f.rgba),
@@ -4588,7 +4592,13 @@ impl Frontend {
         if trace_paint {
             crate::boot_time::mark("paint switcher sync done");
         }
-        if !in_game_frame {
+        // Auto-cloud card, sync hints and overlay copy are only drawn while a
+        // shelf sync overlay owns the screen. Building them unconditionally on
+        // the first paint cost another ~51 ms before the first shelf UI even
+        // though the resting shelf never reads them. Build lazily on the
+        // first paint where a sync state is actually active (and on any later
+        // language change while active).
+        if !in_game_frame && self.session.app().shelf_sync_active() {
             sync_shelf_sync(self.session.app_mut(), compositor, &mut self.sync_texts);
         }
         if trace_paint {
