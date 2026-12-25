@@ -157,48 +157,30 @@ if [ ! -f "$SLOT_ROOT/System/linkSlot/shell/launch.sh" ]; then
 		fi
 	fi
 	mkdir -p "$SLOT_ROOT/Games" "$SLOT_ROOT/linkSlot/Logs" 2>/dev/null || true
+fi
 
-	# Refresh MBR Disk Signature (bytes 440..443) once after first-boot ppgrow
-	# finishes creating GAMES (p3). Right after Rufus flashes the image, Windows
-	# mounts the card under the image's build-time Disk Signature when only BOOT
-	# (p1) exists; refreshing the signature here ensures Windows treats the
-	# expanded card (BOOT + GAMES) as a fresh disk and auto-assigns a drive letter
-	# to GAMES without manual Disk Management intervention.
+QUICKBOOT=/frontend/linkslot/bin/slot-quickboot
+[ -x "$QUICKBOOT" ] || QUICKBOOT="$SLOT_ROOT/System/linkSlot/bin/slot-quickboot"
+
+# Refresh MBR Disk Signature (bytes 440..443) once after first-boot ppgrow
+# finishes creating GAMES (p3). Right after Rufus flashes the image, Windows
+# mounts the card under the image's build-time Disk Signature when only BOOT
+# (p1) exists; refreshing the signature in Rust (zero BusyBox applet deps)
+# ensures Windows sees the expanded card (BOOT + GAMES) as a fresh disk and
+# auto-assigns a drive letter to GAMES. The persistent log file also acts as
+# the one-shot marker so subsequent boots skip this with a single stat.
+MBR_LOG="$SLOT_ROOT/linkSlot/Logs/firstboot-mbr.log"
+if [ ! -f "$MBR_LOG" ] && [ -x "$QUICKBOOT" ]; then
 	card_partition 3
 	_disk="${PART_DEV%p3}"
-	if [ -n "${_disk:-}" ] && [ "$_disk" != "${PART_DEV:-}" ] && [ -b "$_disk" ]; then
-		_mbr=/tmp/linkslot-mbr.bin
-		_sig=/tmp/linkslot-sig.bin
-		rm -f "$_mbr" "$_sig"
-		if "$BUSYBOX" dd if="$_disk" of="$_mbr" bs=512 count=1 2>/dev/null; then
-			_sz=$("$BUSYBOX" wc -c < "$_mbr" 2>/dev/null || echo 0)
-			_magic=$("$BUSYBOX" od -An -tx1 -v -j 510 -N 2 "$_mbr" 2>/dev/null | "$BUSYBOX" tr -d ' \n')
-			_p3t=$("$BUSYBOX" od -An -tx1 -v -j 482 -N 1 "$_mbr" 2>/dev/null | "$BUSYBOX" tr -d ' \n')
-			_old=$("$BUSYBOX" od -An -tx1 -v -j 440 -N 4 "$_mbr" 2>/dev/null | "$BUSYBOX" tr -d ' \n')
-			if [ "$_sz" -eq 512 ] && [ "$_magic" = "55aa" ] && [ "$_p3t" = "0c" ]; then
-				_new="$_old"
-				_tries=0
-				while [ "$_tries" -lt 8 ] && { [ "$_new" = "00000000" ] || [ "$_new" = "$_old" ]; }; do
-					"$BUSYBOX" dd if=/dev/urandom of="$_sig" bs=4 count=1 2>/dev/null || break
-					_new=$("$BUSYBOX" od -An -tx1 -v -N 4 "$_sig" 2>/dev/null | "$BUSYBOX" tr -d ' \n')
-					_tries=$((_tries + 1))
-				done
-				if [ "${#_new}" -eq 8 ] && [ "$_new" != "00000000" ] && [ "$_new" != "$_old" ]; then
-					"$BUSYBOX" dd if="$_sig" of="$_mbr" bs=1 seek=440 count=4 conv=notrunc 2>/dev/null
-					_csz=$("$BUSYBOX" wc -c < "$_mbr" 2>/dev/null || echo 0)
-					_cmagic=$("$BUSYBOX" od -An -tx1 -v -j 510 -N 2 "$_mbr" 2>/dev/null | "$BUSYBOX" tr -d ' \n')
-					if [ "$_csz" -eq 512 ] && [ "$_cmagic" = "55aa" ] &&
-						"$BUSYBOX" dd if="$_mbr" of="$_disk" bs=512 count=1 conv=notrunc,fsync 2>/dev/null; then
-						log "refreshed MBR disk signature after GAMES setup: $_old -> $_new"
-					else
-						log "MBR disk signature refresh write skipped/failed"
-					fi
-				fi
-			else
-				log "MBR disk signature refresh skipped (sz=$_sz magic=$_magic p3=$_p3t)"
-			fi
-		fi
-		rm -f "$_mbr" "$_sig"
+	if [ -z "${_disk:-}" ] || [ "$_disk" = "${PART_DEV:-}" ] || [ ! -b "$_disk" ]; then
+		_disk=/dev/mmcblk0
+	fi
+	if [ -b "$_disk" ]; then
+		_mbr_msg=$("$QUICKBOOT" --refresh-mbr-sig "$_disk" --log "$MBR_LOG" 2>&1 || true)
+		log "mbr-sig: ${_mbr_msg:-done}"
+	else
+		log "mbr-sig: skipped (no block device $_disk)"
 	fi
 fi
 
@@ -220,8 +202,6 @@ fi
 # the binary warm-up and full frontend, never wait for it to paint.  Missing or
 # unsupported fb0 is harmless: linkslot simply starts without a helper.
 # Keep the GBA BIOS tail intact and honor both runtime rollback switches.
-QUICKBOOT=/frontend/linkslot/bin/slot-quickboot
-[ -x "$QUICKBOOT" ] || QUICKBOOT="$SLOT_ROOT/System/linkSlot/bin/slot-quickboot"
 if [ -n "${PAPERPLANE_RUN:-}" ] &&
 	[ "${SLOT_QUICKBOOT:-1}" != 0 ] &&
 	[ ! -e "$SLOT_ROOT/linkSlot/Config/fastboot.off" ] &&
