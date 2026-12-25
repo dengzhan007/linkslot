@@ -94,9 +94,10 @@ pub const DIRS: [&str; 67] = [
 ];
 
 pub fn ensure(root: &Path) {
-    if !defer_warm() {
-        warm(root);
+    if defer_warm() {
+        return;
     }
+    warm(root);
     // Warm the engine capability probe off the render thread so the first sync
     // can decide instantly whether the card still has a pre-0.0.3 engine.
     let warm = root.to_path_buf();
