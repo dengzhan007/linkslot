@@ -81,10 +81,18 @@ fn fatal(reason: &str) -> ! {
     // Let the display-only startup layer release fb0 before PaperPlane paints
     // its text failure screen.  A missing helper is a no-op.
     slot::quickboot::notify_failed(reason);
+    eprintln!("slot: fatal: {reason}");
+    {
+        use std::io::Write;
+        let _ = std::io::stderr().flush();
+    }
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::fsync(2);
+    }
     if slot_device::paperplane::is_paperplane() {
         slot_device::paperplane::cannot_start(reason)
     }
-    eprintln!("slot: {reason}");
     std::process::exit(1)
 }
 
@@ -271,11 +279,6 @@ pub fn run() {
     } else {
         None
     };
-    let egl_libs = if early_dumb_enabled && !paperplane_intro_active {
-        None
-    } else {
-        spawn_egl_preload()
-    };
     // 音频设备在后台打开：立刻拿到 ring，ALSA 的装载不再卡在启动链上。
     // PaperPlane 直进书架且未开启开机 BIOS 动画时，把 ALSA 打开推迟到首帧上屏后，
     // 避免与首帧抢占 CPU/IO；开启 GBA BIOS 开机动画（含 PaperPlane 前端内置动画
@@ -287,6 +290,8 @@ pub fn run() {
         (slot::audio::deferred_opened_sink(), None)
     };
     slot::boot_time::mark("audio sink");
+    // Open KmsDumbDisplay and claim DRM master BEFORE spawning `slot-egl-libs`
+    // so `KmsPrepared::prepare` never races `/dev/dri/card0` master acquisition.
     let (mut paperplane_intro, mut preopened_dumb) = if paperplane_intro_active {
         match slot_gfx::KmsDumbDisplay::open_panel() {
             Ok(dumb) => match slot::boot_intro::PaperPlaneIntroPlayer::spawn(
@@ -306,6 +311,11 @@ pub fn run() {
         }
     } else {
         (None, None)
+    };
+    let egl_libs = if early_dumb_enabled && !paperplane_intro_active {
+        None
+    } else {
+        spawn_egl_preload()
     };
     // 着色器二进制缓存：首启编译并写卡，之后的启动直接加载（Mali 支持时）。
     slot_gfx::set_program_cache(root.join("linkSlot/Metadata/glcache"));
@@ -374,14 +384,13 @@ pub fn run() {
     // atomic CRTC handoff.  Disable via `SLOT_EARLY_DUMB=0` if needed.
     let mut menu_first_draw_marked = false;
     let intro_finished_dumb = paperplane_intro.take().and_then(|p| p.finish());
-    let intro_ran = intro_finished_dumb.is_some();
     let mut egl_pending = egl_libs;
     let mut egl_spawned = egl_pending.is_some();
-    let egl_ready_now = egl_pending.as_ref().is_some_and(|h| h.is_finished());
-    // When the frontend BIOS intro ran and EGL preload already finished (or on
-    // Fast-Resume), keep `early_dumb` only for zero-flash atomic CRTC handoff
-    // straight into OpenGL instead of routing through the software compositor.
-    let use_soft_compositor = early_dumb_enabled && !(intro_ran && egl_ready_now);
+    // Always route normal PaperPlane shelf boots through the software
+    // compositor first (even after the BIOS intro): Frame 1 paints the shelf
+    // immediately onto `early_dumb`, and Frame 2 promotes to OpenGL using the
+    // proven `promote_to_gl` -> `release_master` -> `claim_master` handoff.
+    let use_soft_compositor = early_dumb_enabled;
     let mut early_dumb = if let Some(dumb) = intro_finished_dumb.or_else(|| preopened_dumb.take()) {
         Some(dumb)
     } else if use_soft_compositor {
@@ -418,7 +427,10 @@ pub fn run() {
         slot::boot_intro::wait_video_done(Duration::from_secs(7));
         let mut surf = match open_surface(egl_pending.take()) {
             Ok(surface) => surface,
-            Err(e) => fatal(&format!("display: {e}")),
+            Err(e) => {
+                drop(early_dumb.take());
+                fatal(&format!("display: {e}"));
+            }
         };
         eprintln!("slot: display backend {}", surf.backend_name());
         slot::boot_time::mark("surface");
@@ -431,7 +443,10 @@ pub fn run() {
         slot_ui::set_canvas(canvas);
         let mut compositor = match Compositor::new(&surf, canvas) {
             Ok(c) => c,
-            Err(e) => fatal(&format!("compositor: {e}")),
+            Err(e) => {
+                drop(early_dumb.take());
+                fatal(&format!("compositor: {e}"));
+            }
         };
         slot::boot_time::mark("compositor");
         let ccw = std::env::var("SLOT_ROTATE")
@@ -447,6 +462,7 @@ pub fn run() {
         );
         if turned {
             if let Err(e) = compositor.set_panel_turn(panel, ccw) {
+                drop(early_dumb.take());
                 fatal(&format!("panel turn: {e}"));
             }
         }
