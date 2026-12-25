@@ -248,7 +248,15 @@ pub fn run() {
         spawn_egl_preload()
     };
     // 音频设备在后台打开：立刻拿到 ring，ALSA 的 ~1.4 s 装载不再卡在启动链上。
-    let sink = slot::audio::deferred_opened_sink();
+    // PaperPlane 直进书架无开机 BIOS 动画音频，把 ALSA 打开推迟到首帧上屏后，
+    // 避免与首帧抢占 CPU/IO；BaseOS（含 GBA BIOS 开机动画）与 Fast-Resume
+    // 保持立刻后台打开，确保开机动画和游戏首帧出声不受影响。
+    let (sink, mut audio_gate) = if early_dumb_enabled {
+        let (s, g) = slot::audio::deferred_opened_sink_gated();
+        (s, Some(g))
+    } else {
+        (slot::audio::deferred_opened_sink(), None)
+    };
     slot::boot_time::mark("audio sink");
     // 着色器二进制缓存：首启编译并写卡，之后的启动直接加载（Mali 支持时）。
     slot_gfx::set_program_cache(root.join("linkSlot/Metadata/glcache"));
@@ -270,12 +278,15 @@ pub fn run() {
     // PaperPlane has no BaseOS boot-animation player (`baseos-boot-anim`);
     // the GBA BIOS intro is a BaseOS-only feature until a PaperPlane player
     // exists, so never wait for it or hold frames for it here.
-    let intro_cfg = slot::boot_intro::read_config(&root);
-    let boot_intro_active = !paperplane
-        && (slot::boot_intro::is_anim_running()
+    let boot_intro_active = if paperplane {
+        false
+    } else {
+        let intro_cfg = slot::boot_intro::read_config(&root);
+        slot::boot_intro::is_anim_running()
             || (intro_cfg.mode == slot::boot_intro::BootIntroMode::GbaBios
                 && (!intro_cfg.fast_resume_only || fast_resume)
-                && slot::boot_intro::cache_ready(&root)));
+                && slot::boot_intro::cache_ready(&root))
+    };
     // Platform, Session/App, and input do not touch /dev/fb0 or OpenGL, so
     // build them while EGL dlopen and BaseOS's framebuffer boot animation are
     // still running; only surface/compositor/texture upload wait for fb0.
@@ -291,6 +302,9 @@ pub fn run() {
     slot_store::cart_meta::set_defer_ensure_all(false);
     slot::root::set_defer_warm(false);
     slot::boot_time::mark("frontend");
+    if !fast_resume {
+        frontend.prefetch_cart_faces();
+    }
     let mut input = DeviceInput::open(&root);
     slot::boot_time::mark("input");
     // Probe panel canvas read-only before EGL/fb0 so both boot paths can run
@@ -685,6 +699,9 @@ pub fn run() {
             ui_frame = true;
             boot_boost_until = Some(Instant::now() + BOOT_BOOST_CAP);
             slot::boot_time::mark("first ui frame");
+            if let Some(mut gate) = audio_gate.take() {
+                gate.release();
+            }
             if !menu_first_draw_marked {
                 menu_first_draw_marked = true;
                 slot_device::paperplane::mark_menu_first_draw();
