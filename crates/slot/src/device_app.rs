@@ -228,8 +228,10 @@ pub fn run() {
             slot::root::warm(&root);
             slot::boot_time::mark("warm done");
         }
-        slot::app::App::prefetch_boot_io(&root);
-        slot::boot_time::mark("boot io done");
+        if !(paperplane && warm_card) {
+            slot::app::App::prefetch_boot_io(&root);
+            slot::boot_time::mark("boot io done");
+        }
     }
     // Remember whether BaseOS played the GBA BIOS boot animation BEFORE waiting
     // for the lock to disappear, so we never flash the old static bootlogo.bmp
@@ -251,10 +253,12 @@ pub fn run() {
     platform.trace_boot();
     slot::boot_time::mark("platform");
     if !fast_resume && warm_card {
+        slot::root::set_defer_warm(true);
         slot_store::cart_meta::set_defer_ensure_all(true);
     }
     let mut frontend = Frontend::boot_with(Box::new(platform), sink);
     slot_store::cart_meta::set_defer_ensure_all(false);
+    slot::root::set_defer_warm(false);
     slot::boot_time::mark("frontend");
     let mut input = DeviceInput::open(&root);
     slot::boot_time::mark("input");
@@ -692,6 +696,12 @@ pub fn run() {
                         }
                         if warm_card {
                             slot::root::warm(&card);
+                            let purged = slot::root::purge_legacy_carts(&card);
+                            if purged > 0 {
+                                eprintln!(
+                                    "slot: carts: removed {purged} legacy stock nameplate(s)"
+                                );
+                            }
                         }
                         slot::core::warm_core_cache(&card, warm_core);
                         slot::boot_time::mark("bootlogo start");
