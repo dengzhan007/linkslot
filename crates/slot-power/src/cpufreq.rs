@@ -79,6 +79,7 @@ pub struct CpuFreq {
     dir: PathBuf,
     freqs: Vec<u32>,
     governors: Vec<String>,
+    paperplane: bool,
     applied: Option<CpuPerformanceMode>,
 }
 
@@ -99,15 +100,25 @@ impl CpuFreq {
             dir,
             freqs,
             governors,
+            paperplane: slot_device::paperplane::is_paperplane(),
             applied: None,
         }
     }
 
     pub fn set(&mut self, mode: CpuPerformanceMode) {
-        if self.applied == Some(mode) {
+        // PaperPlaneOS uses Mesa Panfrost instead of the closed-source Mali
+        // blob; capping the shelf or light cores at Eco (792 MHz) starves
+        // Panfrost command submission and drops shelf animation frames.
+        // Raise the floor to Balanced (600–1008 MHz ondemand) on PaperPlane.
+        let effective = if self.paperplane && mode == CpuPerformanceMode::Eco {
+            CpuPerformanceMode::Balanced
+        } else {
+            mode
+        };
+        if self.applied == Some(effective) {
             return;
         }
-        let fp = plan(mode, &self.freqs, &self.governors);
+        let fp = plan(effective, &self.freqs, &self.governors);
         let write = |name: &str, value: u32| {
             let _ = fs::write(self.dir.join(name), value.to_string());
         };
@@ -134,7 +145,7 @@ impl CpuFreq {
             write("scaling_min_freq", fp.min_khz);
             write("scaling_max_freq", fp.max_khz);
         }
-        self.applied = Some(mode);
+        self.applied = Some(effective);
     }
 }
 
