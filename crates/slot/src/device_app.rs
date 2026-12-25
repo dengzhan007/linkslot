@@ -220,7 +220,15 @@ pub fn run() {
     if fast_resume {
         deferred = Some(root.clone());
     } else {
-        spawn_fonts();
+        // Normal shelf boot needs fonts before `prebake_boot_faces`, so run at
+        // normal priority rather than `nice(10)` (Fast-Resume still defers and
+        // lowers priority after the first game frames).
+        let _ = std::thread::Builder::new()
+            .name("slot-fonts".into())
+            .spawn(|| {
+                slot_ui::warm_fonts();
+                slot::boot_time::mark("fonts ready");
+            });
     }
     // On PaperPlane early-soft shelf boots, defer Mesa/Panfrost `dlopen` until
     // right after Frame 1 is on screen: otherwise `libgallium` holds glibc's
