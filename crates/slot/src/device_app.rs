@@ -175,7 +175,6 @@ fn log_cpu_state(tag: &str) {
     let _ = tag;
 }
 
-
 pub fn run() {
     slot_gfx::set_boot_hook(slot::boot_time::mark);
     slot::boot_time::mark("start");
@@ -281,129 +280,104 @@ pub fn run() {
     } else {
         frontend.prebake_boot_faces();
     }
-    // PaperPlane Route B (opt-in via `SLOT_EARLY_DUMB=1`): putting a partial
-    // cart-only dumb buffer on screen while Mesa `eglInitialize` is still
-    // running shows bare cartridges without the shelf/UI for ~2 s and contends
-    // with DRM/CPU init.  Default to letting `slot-quickboot` hold the splash
-    // straight into the complete GL shelf UI.
+    // PaperPlane early software shelf UI: render the real, pixel-identical
+    // shelf directly to a DRM dumb buffer while Mesa/Panfrost finishes loading
+    // on `slot-egl-libs`, then seamlessly promote `Compositor` to OpenGL with
+    // atomic CRTC handoff.  Disable via `SLOT_EARLY_DUMB=0` if needed.
     let mut menu_first_draw_marked = false;
     let early_dumb_enabled = paperplane
         && !fast_resume
-        && std::env::var("SLOT_EARLY_DUMB")
-            .is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true" | "yes"));
-    let mut early_dumb: Option<slot_gfx::KmsDumbDisplay> = None;
-    if early_dumb_enabled {
+        && !std::env::var("SLOT_EARLY_DUMB")
+            .is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false" | "no"));
+    let mut early_dumb = if early_dumb_enabled {
         match slot_gfx::KmsDumbDisplay::open_panel() {
-            Ok(mut dumb) => {
-                let (dw, dh) = dumb.size();
-                let mut early_rgba = Vec::new();
-                if frontend.compose_early_frame(dw, dh, &mut early_rgba)
-                    && dumb.present_rgba(dw, dh, &early_rgba).is_ok()
-                {
-                    slot::boot_time::mark("early dumb first frame");
-                    slot_device::paperplane::mark_menu_first_draw();
-                    menu_first_draw_marked = true;
-                    note_first_present(quickboot.as_ref(), &mut quickboot_published, false);
-                    let mut last_key = frontend.early_frame_key();
-                    let wait_cap = Instant::now() + Duration::from_secs(4);
-                    while egl_libs.as_ref().is_some_and(|h| !h.is_finished())
-                        && Instant::now() < wait_cap
-                    {
-                        frontend.advance(&mut input);
-                        if frontend.powering_off() {
-                            drop(dumb);
-                            frontend.poweroff();
-                            frontend.shutdown();
-                            return;
-                        }
-                        if frontend.app().is_inserting() {
-                            break;
-                        }
-                        let key = frontend.early_frame_key();
-                        if key != last_key {
-                            last_key = key;
-                            if frontend.compose_early_frame(dw, dh, &mut early_rgba) {
-                                let _ = dumb.present_rgba(dw, dh, &early_rgba);
-                            }
-                        }
-                        std::thread::sleep(Duration::from_millis(16));
-                    }
-                    early_dumb = Some(dumb);
-                }
-            }
+            Ok(dumb) => Some(dumb),
             Err(err) => {
                 eprintln!("slot: early dumb display skipped: {err}");
+                None
             }
         }
-    }
-    // Wait for BaseOS's framebuffer boot animation to finish before Mali EGL
-    // claims /dev/fb0; scan, fonts, dlopen, SD warm-up, app boot, and CPU
-    // texture pre-baking already ran in parallel.
-    slot::boot_intro::wait_video_done(Duration::from_secs(7));
-    let mut surface = match open_surface(egl_libs) {
-        Ok(surface) => surface,
-        Err(e) => fatal(&format!("display: {e}")),
+    } else {
+        None
     };
-    eprintln!("slot: display backend {}", surface.backend_name());
-    slot::boot_time::mark("surface");
-    let panel = surface.window_size();
-    // 转屏面板（fb 报竖着）要先摆正再选画布：一块 640×480 的面板会报 480×640，
-    // 拿原始尺寸去判比例会把 4:3 认成未知，白白掉进缩放路径。
-    let turned = panel.0 < panel.1;
-    let window = if turned { (panel.1, panel.0) } else { panel };
-    let canvas = slot::screen::boot_canvas(window);
-    slot_ui::set_canvas(canvas);
-    let mut compositor = match Compositor::new(&surface, canvas) {
-        Ok(c) => c,
-        Err(e) => fatal(&format!("compositor: {e}")),
-    };
-    slot::boot_time::mark("compositor");
-    let ccw = std::env::var("SLOT_ROTATE")
-        .map(|v| v.trim().eq_ignore_ascii_case("ccw"))
-        .unwrap_or(false);
-    eprintln!(
-        "slot: panel {}x{}, window {}x{}, canvas {}, turned {turned}, ccw {ccw}",
-        panel.0,
-        panel.1,
-        window.0,
-        window.1,
-        slot::screen::describe(canvas)
-    );
-    if turned {
-        if let Err(e) = compositor.set_panel_turn(panel, ccw) {
-            fatal(&format!("panel turn: {e}"));
-        }
-    }
-    // 主菜单 / 未运行游戏保持省电；进游戏与快进由主循环按状态热切换。
-    // The launcher is still showing its own boot splash.  Put our copy of that
-    // logo on screen as soon as the compositor exists (~1 s instead of ~2.2 s)
-    // and drop the first-frame marker, so the launcher stops waiting early.
-    let boot_marker = std::env::var_os("SLOT_BOOT_MARKER");
-    let mut drawn = false;
-    if boot_marker.is_some()
-        && !boot_intro_active
-        && draw_boot_splash(&mut compositor, &root, window)
-    {
-        if let Some(dumb) = early_dumb.as_mut() {
-            dumb.release_master();
-            surface.claim_master();
-        }
-        let splash_presented = surface.swap().is_ok();
-        if splash_presented {
-            if let Some(dumb) = early_dumb.take() {
-                dumb.handoff();
+    let mut egl_pending = egl_libs;
+    let mut surface: Option<NativeSurface> = None;
+    let (window, mut compositor, mut drawn) = if let Some(dumb) = early_dumb.as_ref() {
+        let window = dumb.size();
+        let canvas = slot::screen::boot_canvas(window);
+        slot_ui::set_canvas(canvas);
+        let compositor = Compositor::new_software(canvas);
+        eprintln!(
+            "slot: display backend kms-dumb (early soft), panel {}x{}, canvas {}",
+            window.0,
+            window.1,
+            slot::screen::describe(canvas)
+        );
+        slot::boot_time::mark("compositor (soft)");
+        (window, compositor, false)
+    } else {
+        // Wait for BaseOS's framebuffer boot animation to finish before Mali EGL
+        // claims /dev/fb0; scan, fonts, dlopen, SD warm-up, app boot, and CPU
+        // texture pre-baking already ran in parallel.
+        slot::boot_intro::wait_video_done(Duration::from_secs(7));
+        let mut surf = match open_surface(egl_pending.take()) {
+            Ok(surface) => surface,
+            Err(e) => fatal(&format!("display: {e}")),
+        };
+        eprintln!("slot: display backend {}", surf.backend_name());
+        slot::boot_time::mark("surface");
+        let panel = surf.window_size();
+        // 转屏面板（fb 报竖着）要先摆正再选画布：一块 640×480 的面板会报 480×640，
+        // 拿原始尺寸去判比例会把 4:3 认成未知，白白掉进缩放路径。
+        let turned = panel.0 < panel.1;
+        let window = if turned { (panel.1, panel.0) } else { panel };
+        let canvas = slot::screen::boot_canvas(window);
+        slot_ui::set_canvas(canvas);
+        let mut compositor = match Compositor::new(&surf, canvas) {
+            Ok(c) => c,
+            Err(e) => fatal(&format!("compositor: {e}")),
+        };
+        slot::boot_time::mark("compositor");
+        let ccw = std::env::var("SLOT_ROTATE")
+            .map(|v| v.trim().eq_ignore_ascii_case("ccw"))
+            .unwrap_or(false);
+        eprintln!(
+            "slot: panel {}x{}, window {}x{}, canvas {}, turned {turned}, ccw {ccw}",
+            panel.0,
+            panel.1,
+            window.0,
+            window.1,
+            slot::screen::describe(canvas)
+        );
+        if turned {
+            if let Err(e) = compositor.set_panel_turn(panel, ccw) {
+                fatal(&format!("panel turn: {e}"));
             }
         }
-        drawn = true;
-        slot::boot_time::mark("first frame");
-        if splash_presented {
-            note_first_present(quickboot.as_ref(), &mut quickboot_published, false);
+        // 主菜单 / 未运行游戏保持省电；进游戏与快进由主循环按状态热切换。
+        // The launcher is still showing its own boot splash.  Put our copy of that
+        // logo on screen as soon as the compositor exists (~1 s instead of ~2.2 s)
+        // and drop the first-frame marker, so the launcher stops waiting early.
+        let boot_marker = std::env::var_os("SLOT_BOOT_MARKER");
+        let mut drawn = false;
+        if boot_marker.is_some()
+            && !boot_intro_active
+            && draw_boot_splash(&mut compositor, &root, window)
+        {
+            let splash_presented = surf.swap().is_ok();
+            drawn = true;
+            slot::boot_time::mark("first frame");
+            if splash_presented {
+                note_first_present(quickboot.as_ref(), &mut quickboot_published, false);
+            }
+            if let Some(path) = &boot_marker {
+                let _ = std::fs::write(path, b"zh-lcd4-r2 first frame\n");
+            }
+            trace_first_frame();
         }
-        if let Some(path) = &boot_marker {
-            let _ = std::fs::write(path, b"zh-lcd4-r2 first frame\n");
-        }
-        trace_first_frame();
-    }
+        surface = Some(surf);
+        (window, compositor, drawn)
+    };
     if !fast_resume {
         frontend.upload_boot_faces(&mut compositor);
         slot::boot_time::mark("faces");
@@ -467,6 +441,7 @@ pub fn run() {
                         frontend.prepare_hostmode_handoff();
                         match draft.commit() {
                             Ok(()) => {
+                                drop(early_dumb.take());
                                 eprintln!("slot: linkdock handoff requested, exiting 75");
                                 use std::io::Write;
                                 let _ = std::io::stderr().flush();
@@ -514,7 +489,11 @@ pub fn run() {
         if boot_boost_until.is_some() && !boot_settling {
             boot_boost_until = None;
         }
-        let wanted = if now_ff || boot_settling || frontend.app().is_inserting() {
+        let wanted = if now_ff
+            || boot_settling
+            || compositor.is_software()
+            || frontend.app().is_inserting()
+        {
             slot_store::CpuPerformanceMode::Max
         } else if let Some(mode) = game_mode {
             mode
@@ -530,12 +509,15 @@ pub fn run() {
             frontend.set_cpu_performance(wanted);
         }
         if frontend.restarting() {
+            drop(early_dumb.take());
             frontend.restart();
         }
         if frontend.repairing() {
+            drop(early_dumb.take());
             frontend.repair();
         }
         if frontend.powering_off() {
+            drop(early_dumb.take());
             frontend.poweroff();
             frontend.shutdown();
             return;
@@ -549,7 +531,9 @@ pub fn run() {
             slot::boot_time::mark("suspend");
             match slot::suspend::enter(&env) {
                 Ok(()) => {
-                    let _ = surface.make_current();
+                    if let Some(surf) = surface.as_ref() {
+                        let _ = surf.make_current();
+                    }
                     slot::boot_time::mark("resumed");
                 }
                 Err(err) => eprintln!("slot: suspend: {err}"),
@@ -572,6 +556,29 @@ pub fn run() {
         if hold_black_swap {
             std::thread::sleep(Duration::from_millis(8));
             continue;
+        }
+        // Promote software compositor to OpenGL as soon as background EGL/Mesa
+        // preload finishes (or immediately if the user launches a game/arcade).
+        let egl_ready = egl_pending.as_ref().is_none_or(|h| h.is_finished());
+        let need_gl_now = frontend.app().is_inserting() || frontend.app().in_arcade_ui();
+        if compositor.is_software() && ui_frame && (egl_ready || need_gl_now) {
+            let surf = match open_surface(egl_pending.take()) {
+                Ok(s) => s,
+                Err(e) => {
+                    drop(early_dumb.take());
+                    frontend.shutdown();
+                    fatal(&format!("display: {e}"));
+                }
+            };
+            eprintln!("slot: display backend {}", surf.backend_name());
+            slot::boot_time::mark("surface");
+            if let Err(e) = compositor.promote_to_gl(&surf) {
+                drop(early_dumb.take());
+                frontend.shutdown();
+                fatal(&format!("compositor promote: {e}"));
+            }
+            slot::boot_time::mark("gl promoted");
+            surface = Some(surf);
         }
         frontend.render(&mut compositor, window);
         if first_render {
@@ -605,29 +612,42 @@ pub fn run() {
         }
         // 普通启动（进书架）时按 Web 设置里的「开机自动连接」把 WiFi 拉起来；
         // Fast-Resume 直接进游戏的那次不连。
-        if frame_no >= DEFER_FRAMES && !boot_wifi_done {
+        if frame_no >= DEFER_FRAMES && !boot_wifi_done && !compositor.is_software() {
             boot_wifi_done = true;
             if !fast_resume && slot::linkcfg::read(&root).wifi.auto_connect_on_boot {
                 let _ = slot::sync_job::WifiWarmup::start(&root);
             }
         }
-        if !ui_frame {
+        if !ui_frame && !compositor.is_software() {
             slot::boot_intro::wait_video_done(Duration::from_secs(7));
         }
         let swap = Instant::now();
         let work = swap - began;
-        if let Some(dumb) = early_dumb.as_mut() {
-            dumb.release_master();
-            surface.claim_master();
-        }
-        if let Err(e) = surface.swap() {
-            drop(early_dumb.take());
-            eprintln!("slot: {e}");
-            frontend.shutdown();
-            fatal(&format!("swap: {e}"));
-        }
-        if let Some(dumb) = early_dumb.take() {
-            dumb.handoff();
+        if compositor.is_software() {
+            if compositor.take_software_dirty() {
+                if let (Some(dumb), Some((w, h, rgba))) =
+                    (early_dumb.as_mut(), compositor.software_frame())
+                {
+                    if let Err(e) = dumb.present_rgba(w, h, rgba) {
+                        eprintln!("slot: early dumb present failed: {e}");
+                    }
+                }
+            }
+        } else if let Some(surf) = surface.as_mut() {
+            if let Some(dumb) = early_dumb.as_mut() {
+                dumb.release_master();
+                surf.claim_master();
+            }
+            if let Err(e) = surf.swap() {
+                drop(early_dumb.take());
+                eprintln!("slot: {e}");
+                frontend.shutdown();
+                fatal(&format!("swap: {e}"));
+            }
+            if let Some(dumb) = early_dumb.take() {
+                dumb.handoff();
+                slot::boot_time::mark("gl handoff");
+            }
         }
         if !ui_frame {
             ui_frame = true;
@@ -649,7 +669,7 @@ pub fn run() {
         frontend.poll_background_library_update();
         // 菜单/联机/收藏页才用得到的贴图留到首帧之后补齐：它们的光栅化
         // 和上传以前卡在书架首帧前面（~250 ms）。
-        if !deferred_faces {
+        if !deferred_faces && !compositor.is_software() {
             deferred_faces = true;
             // Fast-Resume 把 deferred 的一批推迟到游戏首帧之后（见上面的
             // `frame_no >= DEFER_FRAMES` 分支），这里不能在开机首帧后提前做，
@@ -686,6 +706,7 @@ pub fn run() {
         }
         if full_face.is_none()
             && ui_frame
+            && !compositor.is_software()
             && !frontend.app().is_inserting()
             && boot_boost_until.is_none()
         {
