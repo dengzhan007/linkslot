@@ -5,10 +5,14 @@ use std::sync::{Arc, Mutex, OnceLock};
 use fontdue::{Font, FontSettings};
 
 /// The face the UI draws with.  This used to be the full 7.4 MB Noto face;
-/// parsing it costs ~1.7 s on the H700.  The subset (`tools/subset_font_ui.py`)
-/// keeps ASCII, GB2312 and every character the sources/translations can draw,
-/// and parses in roughly a third of the time.  A theme-pack face still
-/// overrides it at runtime.
+/// parsing it costs ~1.7 s on the H700.  The embedded subset
+/// (`tools/subset_font_ui.py`) keeps printable ASCII, the preserved
+/// punctuation ranges and every non-ASCII character in the translations and
+/// Rust sources — it no longer carries the whole GB2312 repertoire.  Dynamic
+/// game names get their glyphs from the card's full face once the boot chain
+/// installs it; until then the shelf title shows a skeleton and generated
+/// cart labels leave the title out.  A theme-pack face still overrides both
+/// at runtime.
 const LABEL_TTF: &[u8] = include_bytes!("../assets/SlotSimplifiedChinese-ui.ttf");
 
 pub struct Layout {
@@ -60,10 +64,12 @@ pub fn label_font() -> Option<&'static Font> {
     static FONT: OnceLock<Option<Font>> = OnceLock::new();
     FONT.get_or_init(|| {
         eprintln!("slot: font: loading Chinese subset ({} bytes)", LABEL_TTF.len());
+        let started = std::time::Instant::now();
         let settings = FontSettings { load_substitutions: false, ..FontSettings::default() };
         let result = Font::from_bytes(LABEL_TTF, settings);
+        let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
         match &result {
-            Ok(_) => eprintln!("slot: font: Chinese subset ready"),
+            Ok(_) => eprintln!("slot: font: Chinese subset ready in {elapsed_ms:.1} ms"),
             Err(err) => eprintln!("slot: font: failed: {err}"),
         }
         result.ok()

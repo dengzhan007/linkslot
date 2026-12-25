@@ -1,13 +1,17 @@
 //! CJK-capable text rasterisation for the host-mode UI using the embedded
-//! GB2312/ASCII UI subset carried over from linkSlot's slot-ui assets.
+//! GB2312/ASCII UI subset deliberately kept wide for the native TV interface.
 
 use fontdue::{Font, FontSettings};
 use std::collections::HashMap;
 
 use super::canvas::Canvas;
 
-/// Subset of Noto Sans SC carrying ASCII, GB2312 and the UI literals.  It is
-/// copied from linkSlot's `slot-ui/assets/SlotSimplifiedChinese-ui.ttf`.
+/// Wide Noto Sans SC subset carrying ASCII, GB2312 and the UI literals for
+/// `slot-host`'s native TV/desktop UI.  It started as a copy of linkSlot's
+/// `slot-ui/assets/SlotSimplifiedChinese-ui.ttf`, but it is intentionally kept
+/// wide: the native TV UI has no full-face boot fade chain, so shrinking this
+/// asset to the translations/source subset would leave dynamic titles and
+/// pages permanently missing glyphs.
 const EMBEDDED_FONT: &[u8] = include_bytes!("../../assets/SlotSimplifiedChinese-ui.ttf");
 
 #[derive(Debug)]
