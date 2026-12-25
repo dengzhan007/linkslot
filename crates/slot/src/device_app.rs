@@ -262,6 +262,10 @@ pub fn run() {
     platform.trace_boot();
     slot::boot_time::mark("platform");
     let mut frontend = Frontend::boot_with(Box::new(platform), sink);
+    // Start in the waiting reveal state: the top shelf title shows the light
+    // skeleton and generated cart labels omit their dynamic title until the
+    // card's full face is ready (or the fallback timeout fires).
+    frontend.begin_title_wait();
     slot::boot_time::mark("frontend");
     let mut input = DeviceInput::open(&root);
     slot::boot_time::mark("input");
@@ -406,6 +410,7 @@ pub fn run() {
     // The full face ships on the card; parse it once the first frame is up so
     // the boot path only ever pays for the embedded subset.
     let mut full_face: Option<slot::font_load::FullFace> = None;
+    let mut boot_reveal = slot::font_load::BootReveal::new(slot::font_load::FULL_FACE_UI_TIMEOUT);
     let mut rom_warmer = slot::rom_warm::RomWarmer::spawn();
     let (mut frames, mut missed, mut early) = (0u32, 0u32, 0u32);
     // CPU 性能联动：主菜单 Eco；进游戏用生效档；快进临时 Max。
@@ -693,13 +698,19 @@ pub fn run() {
         if deferred_faces {
             rom_warmer.set_focus(frontend.app().focused_shelf_rom());
         }
-        if full_face.as_ref().is_some_and(|face| face.take_done()) {
-            full_font_ready = true;
-            if frontend.app().is_gameplay_unobstructed() {
-                pending_font_changed = true;
-            } else {
-                frontend.on_font_changed(&mut compositor);
+        match boot_reveal.poll(full_face.as_ref(), Instant::now()) {
+            slot::font_load::FullFaceUpdate::Ready => {
+                full_font_ready = true;
+                if frontend.app().is_gameplay_unobstructed() {
+                    pending_font_changed = true;
+                } else {
+                    frontend.on_font_changed(&mut compositor);
+                }
             }
+            slot::font_load::FullFaceUpdate::Fallback => {
+                frontend.begin_title_fallback(Instant::now());
+            }
+            slot::font_load::FullFaceUpdate::None => {}
         }
         let swap_took = swap.elapsed();
         slot::latency::swapped(swap_took.as_secs_f64() * 1000.0);

@@ -58,6 +58,8 @@ struct Slot {
     frontend: Frontend,
     /// The card's full face, parsed on a worker after the first frame.
     full_face: Option<slot::font_load::FullFace>,
+    /// Shared boot reveal decisions (Ready / timeout fallback / late upgrade).
+    boot_reveal: slot::font_load::BootReveal,
     input: HostInput,
     last_frame: Instant,
     room_started_was: bool,
@@ -87,11 +89,18 @@ impl Slot {
     fn new() -> Self {
         let script = script_from_env();
         eprintln!("slot: script {} steps", script.len());
+        let mut frontend = Frontend::boot(Box::new(SimPlatform::new()));
+        // Desktop host shares the shelf UI and embedded narrow face: use the
+        // same waiting/skeleton/fallback reveal as the device boot.
+        frontend.begin_title_wait();
         Slot {
             gfx: None,
             canvas: Canvas::WIDE,
-            frontend: Frontend::boot(Box::new(SimPlatform::new())),
+            frontend,
             full_face: None,
+            boot_reveal: slot::font_load::BootReveal::new(
+                slot::font_load::FULL_FACE_UI_TIMEOUT,
+            ),
             input: HostInput::new(),
             last_frame: Instant::now(),
             room_started_was: false,
@@ -123,8 +132,17 @@ impl Slot {
                 self.full_face = Some(slot::font_load::FullFace::spawn(root));
             }
         }
-        if self.full_face.as_ref().is_some_and(|face| face.take_done()) {
-            self.frontend.on_font_changed(compositor);
+        match self
+            .boot_reveal
+            .poll(self.full_face.as_ref(), Instant::now())
+        {
+            slot::font_load::FullFaceUpdate::Ready => {
+                self.frontend.on_font_changed(compositor);
+            }
+            slot::font_load::FullFaceUpdate::Fallback => {
+                self.frontend.begin_title_fallback(Instant::now());
+            }
+            slot::font_load::FullFaceUpdate::None => {}
         }
         if self.last_frame.elapsed() < FRAME {
             surface.request_redraw();

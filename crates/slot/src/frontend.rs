@@ -162,6 +162,192 @@ struct PrebakedBootFaces {
     wallpaper: Option<Vec<u8>>,
 }
 
+/// Duration of the shelf title / generated-label title fade-in.
+pub const TITLE_FADE: Duration = Duration::from_millis(200);
+
+/// Ease-out cubic for the 200 ms title reveal: 0 -> 0, 100 ms -> 0.875, 200 ms -> 1.
+pub fn title_fade_alpha(elapsed: Duration) -> f32 {
+    let t = (elapsed.as_secs_f32() / TITLE_FADE.as_secs_f32()).clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
+/// Soft breathing multiplier for the skeleton while the full face is loading.
+/// Range 0.72..=1.0, period 1.2 s.
+pub fn skeleton_breath(elapsed: Duration) -> f32 {
+    let phase = elapsed.as_secs_f32() / 1.2;
+    0.72 + 0.28 * (0.5 + 0.5 * (std::f32::consts::TAU * phase).sin())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RevealOrigin {
+    Waiting,
+    Fallback,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RevealTarget {
+    Full,
+    Fallback,
+}
+
+/// Pure title reveal state machine, shared by the top shelf title and the
+/// generated cart labels.  Default `Complete` keeps every old caller/test on
+/// the pre-existing immediate-title behaviour; the boot loops explicitly call
+/// `begin_wait()` to show the skeleton until the full face is ready.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum TitleReveal {
+    #[default]
+    Complete,
+    Waiting,
+    Fading {
+        started: Instant,
+        origin: RevealOrigin,
+        target: RevealTarget,
+    },
+    Fallback,
+}
+
+impl TitleReveal {
+    /// Enter the waiting state (boot only).  Repeated calls are no-ops.
+    pub fn begin_wait(&mut self) -> bool {
+        if !matches!(self, TitleReveal::Complete) {
+            return false;
+        }
+        *self = TitleReveal::Waiting;
+        true
+    }
+
+    /// The full face became ready: fade from Waiting or upgrade from Fallback.
+    /// Returns true only when a new fade actually starts.
+    pub fn begin_full(&mut self, now: Instant) -> bool {
+        match *self {
+            TitleReveal::Waiting => {
+                *self = TitleReveal::Fading {
+                    started: now,
+                    origin: RevealOrigin::Waiting,
+                    target: RevealTarget::Full,
+                };
+                true
+            }
+            TitleReveal::Fallback => {
+                *self = TitleReveal::Fading {
+                    started: now,
+                    origin: RevealOrigin::Fallback,
+                    target: RevealTarget::Full,
+                };
+                true
+            }
+            TitleReveal::Fading {
+                target: RevealTarget::Fallback,
+                ..
+            } => {
+                *self = TitleReveal::Fading {
+                    started: now,
+                    origin: RevealOrigin::Fallback,
+                    target: RevealTarget::Full,
+                };
+                true
+            }
+            TitleReveal::Complete | TitleReveal::Fading { .. } => false,
+        }
+    }
+
+    /// The embedded-face fallback starts fading in (once, only from Waiting).
+    pub fn begin_fallback(&mut self, now: Instant) -> bool {
+        if !matches!(self, TitleReveal::Waiting) {
+            return false;
+        }
+        *self = TitleReveal::Fading {
+            started: now,
+            origin: RevealOrigin::Waiting,
+            target: RevealTarget::Fallback,
+        };
+        true
+    }
+
+    /// Promote a finished fade to Complete/Fallback.  Returns the target when
+    /// the state settled on this call.
+    pub fn settle(&mut self, now: Instant) -> Option<RevealTarget> {
+        let TitleReveal::Fading {
+            started, target, ..
+        } = *self
+        else {
+            return None;
+        };
+        if now.saturating_duration_since(started) < TITLE_FADE {
+            return None;
+        }
+        *self = match target {
+            RevealTarget::Full => TitleReveal::Complete,
+            RevealTarget::Fallback => TitleReveal::Fallback,
+        };
+        Some(target)
+    }
+
+    /// Immediately finish an in-flight fade (used on user interaction so the
+    /// transition wins no fights with selection/insert/menu input).
+    pub fn snap(&mut self) -> bool {
+        let TitleReveal::Fading { target, .. } = *self else {
+            return false;
+        };
+        *self = match target {
+            RevealTarget::Full => TitleReveal::Complete,
+            RevealTarget::Fallback => TitleReveal::Fallback,
+        };
+        true
+    }
+
+    /// Incoming title alpha (0 in Waiting).  Outgoing fallback alpha is
+    /// `1 - prev_alpha`; the skeleton is `1 - incoming` while fading from
+    /// Waiting.
+    pub fn alpha_at(&self, now: Instant) -> f32 {
+        match *self {
+            TitleReveal::Complete | TitleReveal::Fallback => 1.0,
+            TitleReveal::Waiting => 0.0,
+            TitleReveal::Fading { started, .. } => {
+                title_fade_alpha(now.saturating_duration_since(started))
+            }
+        }
+    }
+
+    /// Outgoing fallback-title alpha during a Fallback -> Full upgrade fade.
+    pub fn prev_alpha_at(&self, now: Instant) -> f32 {
+        match *self {
+            TitleReveal::Fading {
+                started,
+                origin: RevealOrigin::Fallback,
+                ..
+            } => 1.0 - title_fade_alpha(now.saturating_duration_since(started)),
+            _ => 0.0,
+        }
+    }
+
+    /// Skeleton alpha (unbreathing).  Waiting shows it at 1.0; a fade from
+    /// Waiting fades it out in lockstep with the incoming title.
+    pub fn skeleton_at(&self, now: Instant) -> f32 {
+        match *self {
+            TitleReveal::Waiting => 1.0,
+            TitleReveal::Fading {
+                started,
+                origin: RevealOrigin::Waiting,
+                ..
+            } => 1.0 - title_fade_alpha(now.saturating_duration_since(started)),
+            _ => 0.0,
+        }
+    }
+
+    pub fn is_waiting(&self) -> bool {
+        matches!(self, TitleReveal::Waiting)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CartFaceFade {
+    Idle,
+    Pending,
+    Fading { started: Instant },
+}
+
 pub struct Frontend {
     prebaked_boot: Option<PrebakedBootFaces>,
     utility_tex: Option<TexId>,
@@ -218,6 +404,13 @@ pub struct Frontend {
     nav_title_shown: String,
     shelf_title_tex: Option<TexId>,
     shelf_title_shown: Option<(String, bool)>,
+    /// Outgoing fallback-font title retained only during a Fallback -> Full fade.
+    shelf_title_prev_tex: Option<TexId>,
+    shelf_title_prev_shown: Option<(String, bool)>,
+    /// Cached skeleton face per layout: index 0 = normal 58 px, 1 = compact 24 px.
+    shelf_skeleton_tex: [Option<TexId>; 2],
+    title_reveal: TitleReveal,
+    cart_face_fade: CartFaceFade,
     quick_special_open: bool,
     quick_special_key: Option<(slot_i18n::Language, usize, String)>,
     quick_title_tex: Option<TexId>,
@@ -532,6 +725,10 @@ impl Frontend {
             exit_status_lang: None,
             nav_title: None, nav_title_shown: String::new(),
             shelf_title_tex: None, shelf_title_shown: None,
+            shelf_title_prev_tex: None, shelf_title_prev_shown: None,
+            shelf_skeleton_tex: [None; 2],
+            title_reveal: TitleReveal::default(),
+            cart_face_fade: CartFaceFade::Idle,
             quick_special_open: false, quick_special_key: None,
             quick_title_tex: None, quick_title_key: None,
             quick_mods_texs: [None; 2], quick_version_texs: [None; 2],
@@ -1262,14 +1459,130 @@ impl Frontend {
         self.pending_menu_present.take()
     }
 
+    /// Current title reveal state (for tests/diagnostics).
+    pub fn title_reveal(&self) -> TitleReveal {
+        self.title_reveal
+    }
+
+    /// Normal boot: hide the dynamic title and generated cart-label titles
+    /// until the card's full face is ready (or the fallback timeout fires).
+    /// Explicit rather than automatic so old callers/tests stay `Complete`.
+    pub fn begin_title_wait(&mut self) {
+        if self.title_reveal.begin_wait() {
+            self.session
+                .app_mut()
+                .begin_cart_label_rebuild(slot_ui::LabelTitleMode::Hidden, false);
+            crate::boot_time::mark("title wait");
+        }
+    }
+
+    /// The full-face worker failed or timed out: fade the embedded subset
+    /// title/labels in immediately instead of keeping the skeleton forever.
+    pub fn begin_title_fallback(&mut self, now: Instant) -> bool {
+        if !self.title_reveal.begin_fallback(now) {
+            return false;
+        }
+        if !matches!(self.cart_face_fade, CartFaceFade::Idle) {
+            self.finish_cart_face_fade();
+        }
+        self.session
+            .app_mut()
+            .begin_cart_label_rebuild(slot_ui::LabelTitleMode::Full, true);
+        self.cart_face_fade = CartFaceFade::Pending;
+        crate::boot_time::mark("title fallback");
+        true
+    }
+
+    /// Enter the pending cart-face crossfade after a mode/font rebuild round.
+    fn begin_cart_face_fade(&mut self, mode: slot_ui::LabelTitleMode) {
+        if !matches!(self.cart_face_fade, CartFaceFade::Idle) {
+            self.finish_cart_face_fade();
+        }
+        self.session
+            .app_mut()
+            .begin_cart_label_rebuild(mode, true);
+        self.cart_face_fade = CartFaceFade::Pending;
+    }
+
+    /// Finish the cart-face overlap now: promote the incoming face to base and
+    /// return the old placeholder/fallback textures to the cart-face pool.
+    fn finish_cart_face_fade(&mut self) {
+        let old = self.session.app_mut().finish_cart_overlay_transition();
+        if !old.is_empty() {
+            self.cart_faces.recycle(old);
+        }
+        self.session.app_mut().set_cart_overlay_alpha(1.0);
+        self.cart_face_fade = CartFaceFade::Idle;
+    }
+
+    /// Advance the generated-label crossfade.  The global 200 ms clock starts
+    /// only once every on-screen held face has its incoming overlay ready, so
+    /// all visible labels begin and finish together; missing faces keep their
+    /// placeholder until then.
+    fn step_cart_face_fade(&mut self, now: Instant) {
+        match self.cart_face_fade {
+            CartFaceFade::Idle => {}
+            CartFaceFade::Pending => {
+                if self.cart_faces.overlay_transition_ready(self.session.app()) {
+                    if self.session.app().has_cart_face_overlays() {
+                        self.cart_face_fade = CartFaceFade::Fading { started: now };
+                        self.session.app_mut().set_cart_overlay_alpha(0.0);
+                        crate::boot_time::mark("cart title fade start");
+                    } else {
+                        self.session.app_mut().end_cart_overlay_staging();
+                        self.cart_face_fade = CartFaceFade::Idle;
+                    }
+                }
+            }
+            CartFaceFade::Fading { started } => {
+                let alpha = title_fade_alpha(now.saturating_duration_since(started));
+                self.session.app_mut().set_cart_overlay_alpha(alpha);
+                if alpha >= 1.0 {
+                    self.finish_cart_face_fade();
+                    crate::boot_time::mark("cart title fade end");
+                }
+            }
+        }
+    }
+
+    /// User input during a reveal fade completes the transition immediately:
+    /// operations take priority and no stale overlay may survive a selection,
+    /// page turn, cart insert or menu open.
+    fn interrupt_reveal(&mut self) {
+        if self.title_reveal.snap() {
+            crate::boot_time::mark("title fade interrupted");
+        }
+        if !matches!(self.cart_face_fade, CartFaceFade::Idle) {
+            self.finish_cart_face_fade();
+            crate::boot_time::mark("cart title fade interrupted");
+        }
+    }
+
     /// The card's full face finished loading after boot: drop the cached text
-    /// textures so they are rasterised again with it, and retire the cart
-    /// faces (a game name may use glyphs the boot subset did not have).
+    /// textures so they are rasterised again with it, and coordinate the title
+    /// and generated cart-label reveal.  Default `Complete` state keeps the old
+    /// immediate rebuild/invalidation path.
     pub fn on_font_changed(&mut self, compositor: &mut Compositor) {
         fn drop_tex(compositor: &mut Compositor, tex: &mut Option<TexId>) {
             if let Some(tex) = tex.take() {
                 compositor.delete_texture(tex);
             }
+        }
+        let now = Instant::now();
+        // A fallback fade still in flight is superseded by the real full face:
+        // snap to Fallback so the subset title becomes the outgoing layer.
+        if matches!(
+            self.title_reveal,
+            TitleReveal::Fading {
+                target: RevealTarget::Fallback,
+                ..
+            }
+        ) {
+            self.title_reveal.snap();
+        }
+        let from_fallback = matches!(self.title_reveal, TitleReveal::Fallback);
+        if !matches!(self.cart_face_fade, CartFaceFade::Idle) {
+            self.finish_cart_face_fade();
         }
         self.drop_utility_overlay(compositor, "font-changed");
         drop_tex(compositor, &mut self.notice_tex);
@@ -1280,8 +1593,14 @@ impl Frontend {
         self.exit_status_lang = None;
         drop_tex(compositor, &mut self.nav_title);
         self.nav_title_shown.clear();
-        drop_tex(compositor, &mut self.shelf_title_tex);
-        self.shelf_title_shown = None;
+        if from_fallback {
+            drop_tex(compositor, &mut self.shelf_title_prev_tex);
+            self.shelf_title_prev_tex = self.shelf_title_tex.take();
+            self.shelf_title_prev_shown = self.shelf_title_shown.take();
+        } else {
+            drop_tex(compositor, &mut self.shelf_title_tex);
+            self.shelf_title_shown = None;
+        }
         for tex in &mut self.quick_mods_texs {
             drop_tex(compositor, tex);
         }
@@ -1329,7 +1648,24 @@ impl Frontend {
             compositor.delete_texture(id);
         }
         self.arcade_shown = None;
-        self.session.app_mut().invalidate_cart_faces();
+        if matches!(
+            self.title_reveal,
+            TitleReveal::Waiting | TitleReveal::Fallback
+        ) && self.title_reveal.begin_full(now)
+        {
+            self.begin_cart_face_fade(slot_ui::LabelTitleMode::Full);
+            crate::boot_time::mark(if from_fallback {
+                "title fade start (upgrade)"
+            } else {
+                "title fade start"
+            });
+        } else if matches!(
+            self.title_reveal,
+            TitleReveal::Complete | TitleReveal::Fading { .. }
+        ) {
+            // Default (pre-reveal) callers keep the immediate invalidation path.
+            self.session.app_mut().invalidate_cart_faces();
+        }
         crate::boot_time::mark("font switched");
     }
 
@@ -3937,6 +4273,28 @@ impl Frontend {
 
     pub fn compose(&mut self, compositor: &mut Compositor) {
         let trace_paint = self.boot_paint_tracing;
+        let reveal_now = Instant::now();
+        if let Some(target) = self.title_reveal.settle(reveal_now) {
+            if matches!(target, RevealTarget::Full) {
+                if let Some(tex) = self.shelf_title_prev_tex.take() {
+                    compositor.delete_texture(tex);
+                }
+                self.shelf_title_prev_shown = None;
+            }
+            crate::boot_time::mark("title fade end");
+        }
+        if !matches!(
+            self.title_reveal,
+            TitleReveal::Fading {
+                origin: RevealOrigin::Fallback,
+                ..
+            }
+        ) {
+            if let Some(tex) = self.shelf_title_prev_tex.take() {
+                compositor.delete_texture(tex);
+            }
+            self.shelf_title_prev_shown = None;
+        }
         // One language for every panel this call re-rasterises, so a switch
         // mid-frame cannot mix the two.
         let lang = self.session.app().language();
@@ -4039,6 +4397,7 @@ impl Frontend {
         }
         if !in_game_frame {
             self.cart_faces.sync(self.session.app_mut(), compositor);
+            self.step_cart_face_fade(Instant::now());
         }
         if trace_paint {
             crate::boot_time::mark("paint cart faces sync done");
@@ -4267,37 +4626,86 @@ impl Frontend {
                 // playtime; the centred title carries only the game name.
                 let compact = self.session.app().shelf_title_compact();
                 let title_key = (title, compact);
-                if self.shelf_title_shown.as_ref() != Some(&title_key)
-                    || self.shelf_title_tex.is_none()
-                {
-                    let face = if compact {
-                        slot_ui::shelf_game_title_compact(&title_key.0)
-                    } else {
-                        slot_ui::shelf_game_title_face(&title_key.0, "")
-                    };
-                    upload(compositor, &mut self.shelf_title_tex, face);
-                    self.shelf_title_shown = Some(title_key);
-                }
-                if let Some(tex) = self.shelf_title_tex {
-                    let (y, h) = if compact {
-                        (36.0, slot_ui::SHELF_TITLE_COMPACT_H as f32)
-                    } else {
-                        (64.0, slot_ui::SHELF_TITLE_H as f32)
-                    };
-                    // The notification stack owns the top of the screen; let
-                    // the game title return when the rows clear.
-                    if !top_up && !sync_sheet_up {
-                        // 带子跟着画布收窄（640×480 是 584），再整体居中；
-                        // 以前固定画在 x=28，640 上整个标题偏到屏幕右侧。
-                        let w = slot_ui::shelf_title_w() as f32;
-                        self.draws.push(Draw::Tex {
-                            x: ((slot_ui::out_w() as f32 - w) / 2.0).round(),
-                            y,
-                            w,
-                            h,
-                            tex,
-                            alpha: 1.0,
-                        });
+                let now = Instant::now();
+                let reveal = self.title_reveal;
+                let incoming_alpha = reveal.alpha_at(now);
+                let skeleton_alpha = reveal.skeleton_at(now);
+                let prev_alpha = reveal.prev_alpha_at(now);
+                let show_title = !reveal.is_waiting();
+                let (y, h) = if compact {
+                    (36.0, slot_ui::SHELF_TITLE_COMPACT_H as f32)
+                } else {
+                    (64.0, slot_ui::SHELF_TITLE_H as f32)
+                };
+                // 带子跟着画布收窄（640×480 是 584），再整体居中；
+                // 以前固定画在 x=28，640 上整个标题偏到屏幕右侧。
+                let w = slot_ui::shelf_title_w() as f32;
+                let x = ((slot_ui::out_w() as f32 - w) / 2.0).round();
+                // The notification stack owns the top of the screen; let
+                // the game title (and its skeleton) return when the rows clear.
+                if !top_up && !sync_sheet_up {
+                    if skeleton_alpha > 0.001 {
+                        let idx = usize::from(compact);
+                        if self.shelf_skeleton_tex[idx].is_none() {
+                            let face = slot_ui::shelf_title_skeleton(compact);
+                            let tex = compositor.create_texture(face.w, face.h, &face.rgba);
+                            self.shelf_skeleton_tex[idx] = Some(tex);
+                        }
+                        if let Some(tex) = self.shelf_skeleton_tex[idx] {
+                            // Breathing only while Waiting; a fade locks the
+                            // skeleton to the same ease so it retreats in sync.
+                            let breath = if reveal.is_waiting() {
+                                skeleton_breath(self.start.elapsed())
+                            } else {
+                                1.0
+                            };
+                            self.draws.push(Draw::Tex {
+                                x,
+                                y,
+                                w,
+                                h,
+                                tex,
+                                alpha: skeleton_alpha * breath,
+                            });
+                        }
+                    }
+                    // Outgoing subset title during a Fallback -> Full upgrade.
+                    if prev_alpha > 0.001 {
+                        if let Some(tex) = self.shelf_title_prev_tex {
+                            self.draws.push(Draw::Tex {
+                                x,
+                                y,
+                                w,
+                                h,
+                                tex,
+                                alpha: prev_alpha,
+                            });
+                        }
+                    }
+                    // Never bake/draw the narrow-subset title while Waiting; it
+                    // is built lazily when the fade starts or the fallback runs.
+                    if show_title && incoming_alpha > 0.001 {
+                        if self.shelf_title_shown.as_ref() != Some(&title_key)
+                            || self.shelf_title_tex.is_none()
+                        {
+                            let face = if compact {
+                                slot_ui::shelf_game_title_compact(&title_key.0)
+                            } else {
+                                slot_ui::shelf_game_title_face(&title_key.0, "")
+                            };
+                            upload(compositor, &mut self.shelf_title_tex, face);
+                            self.shelf_title_shown = Some(title_key);
+                        }
+                        if let Some(tex) = self.shelf_title_tex {
+                            self.draws.push(Draw::Tex {
+                                x,
+                                y,
+                                w,
+                                h,
+                                tex,
+                                alpha: incoming_alpha,
+                            });
+                        }
                     }
                 }
             }
@@ -5772,6 +6180,12 @@ impl Frontend {
             return;
         }
         let events = self.resolved_input_events(input, events);
+        if events
+            .iter()
+            .any(|event| matches!(event, SourceEvent::Event(_)))
+        {
+            self.interrupt_reveal();
+        }
         self.session.feed_source_events_resolved(events, now, |source| {
             input.source_info(source)
         });
@@ -5866,6 +6280,12 @@ impl Frontend {
     pub fn advance_at(&mut self, input: &mut dyn InputSource, now: Millis, dt: f32) {
         let events = input.poll_events(now);
         let events = self.resolved_input_events(input, events);
+        if events
+            .iter()
+            .any(|event| matches!(event, SourceEvent::Event(_)))
+        {
+            self.interrupt_reveal();
+        }
         self.session.feed_source_events_resolved(events, now, |source| {
             input.source_info(source)
         });
@@ -8011,6 +8431,145 @@ mod faces_lang_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn title_fade_alpha_is_an_ease_out_cubic_clamped_to_one() {
+        assert_eq!(title_fade_alpha(Duration::ZERO), 0.0);
+        let half = title_fade_alpha(Duration::from_millis(100));
+        assert!((half - 0.875).abs() < 1e-6, "100 ms alpha was {half}");
+        assert!((title_fade_alpha(TITLE_FADE) - 1.0).abs() < 1e-6);
+        assert_eq!(title_fade_alpha(Duration::from_millis(250)), 1.0);
+        assert_eq!(title_fade_alpha(Duration::from_secs(10)), 1.0);
+        let mut last = 0.0;
+        for ms in 0..=240 {
+            let alpha = title_fade_alpha(Duration::from_millis(ms));
+            assert!(alpha >= last, "fade must be monotonic");
+            assert!((0.0..=1.0).contains(&alpha));
+            last = alpha;
+        }
+    }
+
+    #[test]
+    fn skeleton_breath_stays_between_072_and_one() {
+        let mut lo = f32::MAX;
+        let mut hi = f32::MIN;
+        for ms in 0..2400 {
+            let v = skeleton_breath(Duration::from_millis(ms));
+            lo = lo.min(v);
+            hi = hi.max(v);
+        }
+        assert!(lo >= 0.719 && hi <= 1.0001, "breath range {lo}..{hi}");
+        assert!(hi - lo > 0.25, "breathing should visibly move");
+    }
+
+    #[test]
+    fn default_reveal_is_complete_and_does_not_show_a_skeleton() {
+        let now = Instant::now();
+        let reveal = TitleReveal::default();
+        assert_eq!(reveal, TitleReveal::Complete);
+        assert_eq!(reveal.alpha_at(now), 1.0);
+        assert_eq!(reveal.skeleton_at(now), 0.0);
+        assert_eq!(reveal.prev_alpha_at(now), 0.0);
+    }
+
+    #[test]
+    fn waiting_only_shows_the_skeleton_until_full_fades_in_and_completes() {
+        let t0 = Instant::now();
+        let mut reveal = TitleReveal::default();
+        assert!(reveal.begin_wait());
+        assert!(!reveal.begin_wait(), "starting the wait twice is a no-op");
+        assert!(reveal.is_waiting());
+        assert_eq!(reveal.alpha_at(t0), 0.0);
+        assert_eq!(reveal.skeleton_at(t0), 1.0);
+
+        assert!(reveal.begin_full(t0));
+        assert!(!reveal.begin_full(t0), "a duplicate Ready must not restart the fade");
+        assert!((reveal.alpha_at(t0) - 0.0).abs() < 1e-6);
+        assert!((reveal.skeleton_at(t0) - 1.0).abs() < 1e-6);
+        assert!(reveal.settle(t0 + Duration::from_millis(199)).is_none());
+
+        let mid = t0 + Duration::from_millis(100);
+        assert!((reveal.alpha_at(mid) - 0.875).abs() < 1e-6);
+        assert!((reveal.skeleton_at(mid) - 0.125).abs() < 1e-6);
+        assert_eq!(
+            reveal.settle(t0 + TITLE_FADE),
+            Some(RevealTarget::Full)
+        );
+        assert_eq!(reveal, TitleReveal::Complete);
+        assert_eq!(reveal.alpha_at(t0 + TITLE_FADE), 1.0);
+        assert_eq!(reveal.skeleton_at(t0 + TITLE_FADE), 0.0);
+        assert!(reveal.settle(t0 + TITLE_FADE) == None);
+    }
+
+    #[test]
+    fn failure_fades_to_fallback_and_late_full_upgrades_once() {
+        let t0 = Instant::now();
+        let mut reveal = TitleReveal::default();
+        reveal.begin_wait();
+        assert!(reveal.begin_fallback(t0));
+        assert!(
+            !reveal.begin_fallback(t0),
+            "repeated failure/timeout polls must not restart the fallback"
+        );
+        let mid = t0 + Duration::from_millis(100);
+        assert!((reveal.alpha_at(mid) - 0.875).abs() < 1e-6);
+        assert!((reveal.skeleton_at(mid) - 0.125).abs() < 1e-6);
+        assert_eq!(
+            reveal.settle(t0 + TITLE_FADE),
+            Some(RevealTarget::Fallback)
+        );
+        assert_eq!(reveal, TitleReveal::Fallback);
+        assert_eq!(reveal.alpha_at(t0 + TITLE_FADE), 1.0);
+        assert_eq!(reveal.skeleton_at(t0 + TITLE_FADE), 0.0);
+
+        let t1 = t0 + Duration::from_secs(5);
+        assert!(reveal.begin_full(t1));
+        assert!(!reveal.begin_full(t1), "late Ready must only fade once");
+        let mid = t1 + Duration::from_millis(100);
+        assert!((reveal.alpha_at(mid) - 0.875).abs() < 1e-6);
+        assert!((reveal.prev_alpha_at(mid) - 0.125).abs() < 1e-6);
+        assert_eq!(reveal.skeleton_at(mid), 0.0);
+        assert_eq!(reveal.settle(t1 + TITLE_FADE), Some(RevealTarget::Full));
+        assert_eq!(reveal, TitleReveal::Complete);
+        assert!(!reveal.begin_full(t1 + TITLE_FADE));
+    }
+
+    #[test]
+    fn user_interruption_snaps_a_fade_to_its_target() {
+        let t0 = Instant::now();
+        let mut reveal = TitleReveal::default();
+        reveal.begin_wait();
+        reveal.begin_full(t0);
+        assert!(reveal.snap());
+        assert_eq!(reveal, TitleReveal::Complete);
+        assert!(!reveal.snap());
+
+        let mut reveal = TitleReveal::default();
+        reveal.begin_wait();
+        reveal.begin_fallback(t0);
+        assert!(reveal.snap());
+        assert_eq!(reveal, TitleReveal::Fallback);
+    }
+
+    #[test]
+    fn late_full_during_a_fallback_fade_restarts_as_an_upgrade_fade() {
+        let t0 = Instant::now();
+        let mut reveal = TitleReveal::default();
+        reveal.begin_wait();
+        reveal.begin_fallback(t0);
+        let t1 = t0 + Duration::from_millis(50);
+        assert!(reveal.begin_full(t1));
+        assert_eq!(
+            reveal,
+            TitleReveal::Fading {
+                started: t1,
+                origin: RevealOrigin::Fallback,
+                target: RevealTarget::Full,
+            }
+        );
+        assert_eq!(reveal.skeleton_at(t1), 0.0);
+        assert!((reveal.prev_alpha_at(t1) - 1.0).abs() < 1e-6);
+    }
 
     #[test]
     fn menu_upload_digest_counts_visible_pixels_and_detects_pixel_changes() {
