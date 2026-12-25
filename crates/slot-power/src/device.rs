@@ -530,6 +530,47 @@ fn backlight_value(step: u8, max: u32) -> u32 {
     (floor + span * t.powf(BACKLIGHT_CURVE)).round() as u32
 }
 
+/// Immediately apply a saved brightness step to the panel backlight without
+/// probing battery/RTC/motor/LED/cpufreq, so PaperPlane boots drop from
+/// U-Boot's 100% default before the BIOS intro or first frame is painted.
+pub fn apply_backlight_step(step: u8) {
+    let sysfs = Path::new("/sys");
+    let class = first_dir(&sysfs.join("class/backlight"), |d| {
+        d.join("brightness").is_file()
+    });
+    let max_brightness = class
+        .as_ref()
+        .and_then(|d| read_number(&d.join("max_brightness")))
+        .unwrap_or(DISPDBG_MAX);
+    let backlight = match class {
+        Some(dir) => Some(Backlight::Class(dir)),
+        None => {
+            let dbg = sysfs.join("kernel/debug/dispdbg");
+            dbg.join("param")
+                .is_file()
+                .then_some(Backlight::Dispdbg(dbg))
+        }
+    };
+    let Some(backlight) = backlight else {
+        return;
+    };
+    let value = backlight_value(step, max_brightness);
+    let write = |file: PathBuf, body: String| {
+        if let Err(e) = fs::write(&file, body) {
+            eprintln!("slot: {}: {e}", file.display());
+        }
+    };
+    match backlight {
+        Backlight::Class(dir) => write(dir.join("brightness"), value.to_string()),
+        Backlight::Dispdbg(dir) => {
+            write(dir.join("name"), "lcd0".to_string());
+            write(dir.join("command"), "setbl".to_string());
+            write(dir.join("param"), value.to_string());
+            write(dir.join("start"), "1".to_string());
+        }
+    }
+}
+
 impl Platform for DevicePlatform {
     fn headphones(&self) -> bool {
         fs::read_to_string(self.sysfs.join("kernel/debug/gpio")).is_ok_and(|g| headphones_in(&g))
