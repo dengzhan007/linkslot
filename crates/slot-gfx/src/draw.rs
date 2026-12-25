@@ -6,6 +6,16 @@ use crate::surface::GfxError;
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct TexId(usize);
 
+impl TexId {
+    pub(crate) fn index(self) -> usize {
+        self.0
+    }
+
+    pub(crate) const fn from_index(id: usize) -> Self {
+        TexId(id)
+    }
+}
+
 #[cfg(feature = "test-support")]
 impl TexId {
     pub const fn from_raw(id: usize) -> Self {
@@ -106,6 +116,13 @@ impl Sprites {
         TexId(self.textures.len() - 1)
     }
 
+    /// Reserve a deleted texture slot so `TexId` indices stay identical when
+    /// promoting from the software compositor to OpenGL.
+    pub(crate) fn push_deleted(&mut self) -> TexId {
+        self.textures.push(0);
+        TexId(self.textures.len() - 1)
+    }
+
     /// Delete a texture created by [`Sprites::create_texture`].  The slot
     /// stays in the backing vector (TexId values are never reused), but its GL
     /// name is zeroed so a later draw cannot touch released GL memory.
@@ -123,7 +140,7 @@ impl Sprites {
         let Some(tex) = self.textures.get(id.0) else {
             return;
         };
-        if rgba.len() < (w * h * 4) as usize {
+        if *tex == 0 || rgba.len() < (w * h * 4) as usize {
             return;
         }
         unsafe {
@@ -165,8 +182,8 @@ impl Sprites {
                     tex,
                     alpha,
                 } => match self.textures.get(tex.0) {
-                    Some(t) => (x, y, w, h, *t, [1.0, 1.0, 1.0, alpha], 0.0),
-                    None => continue,
+                    Some(t) if *t != 0 => (x, y, w, h, *t, [1.0, 1.0, 1.0, alpha], 0.0),
+                    _ => continue,
                 },
                 Draw::Turned {
                     x,
@@ -177,8 +194,8 @@ impl Sprites {
                     alpha,
                     turn,
                 } => match self.textures.get(tex.0) {
-                    Some(t) => (x, y, w, h, *t, [1.0, 1.0, 1.0, alpha], turn),
-                    None => continue,
+                    Some(t) if *t != 0 => (x, y, w, h, *t, [1.0, 1.0, 1.0, alpha], turn),
+                    _ => continue,
                 },
                 Draw::Game | Draw::Glow | Draw::Shot { .. } => continue,
             };
