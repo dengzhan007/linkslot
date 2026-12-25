@@ -157,6 +157,49 @@ if [ ! -f "$SLOT_ROOT/System/linkSlot/shell/launch.sh" ]; then
 		fi
 	fi
 	mkdir -p "$SLOT_ROOT/Games" "$SLOT_ROOT/linkSlot/Logs" 2>/dev/null || true
+
+	# Refresh MBR Disk Signature (bytes 440..443) once after first-boot ppgrow
+	# finishes creating GAMES (p3). Right after Rufus flashes the image, Windows
+	# mounts the card under the image's build-time Disk Signature when only BOOT
+	# (p1) exists; refreshing the signature here ensures Windows treats the
+	# expanded card (BOOT + GAMES) as a fresh disk and auto-assigns a drive letter
+	# to GAMES without manual Disk Management intervention.
+	card_partition 3
+	_disk="${PART_DEV%p3}"
+	if [ -n "${_disk:-}" ] && [ "$_disk" != "${PART_DEV:-}" ] && [ -b "$_disk" ]; then
+		_mbr=/tmp/linkslot-mbr.bin
+		_sig=/tmp/linkslot-sig.bin
+		rm -f "$_mbr" "$_sig"
+		if "$BUSYBOX" dd if="$_disk" of="$_mbr" bs=512 count=1 2>/dev/null; then
+			_sz=$("$BUSYBOX" wc -c < "$_mbr" 2>/dev/null || echo 0)
+			_magic=$("$BUSYBOX" od -An -tx1 -v -j 510 -N 2 "$_mbr" 2>/dev/null | "$BUSYBOX" tr -d ' \n')
+			_p3t=$("$BUSYBOX" od -An -tx1 -v -j 482 -N 1 "$_mbr" 2>/dev/null | "$BUSYBOX" tr -d ' \n')
+			_old=$("$BUSYBOX" od -An -tx1 -v -j 440 -N 4 "$_mbr" 2>/dev/null | "$BUSYBOX" tr -d ' \n')
+			if [ "$_sz" -eq 512 ] && [ "$_magic" = "55aa" ] && [ "$_p3t" = "0c" ]; then
+				_new="$_old"
+				_tries=0
+				while [ "$_tries" -lt 8 ] && { [ "$_new" = "00000000" ] || [ "$_new" = "$_old" ]; }; do
+					"$BUSYBOX" dd if=/dev/urandom of="$_sig" bs=4 count=1 2>/dev/null || break
+					_new=$("$BUSYBOX" od -An -tx1 -v -N 4 "$_sig" 2>/dev/null | "$BUSYBOX" tr -d ' \n')
+					_tries=$((_tries + 1))
+				done
+				if [ "${#_new}" -eq 8 ] && [ "$_new" != "00000000" ] && [ "$_new" != "$_old" ]; then
+					"$BUSYBOX" dd if="$_sig" of="$_mbr" bs=1 seek=440 count=4 conv=notrunc 2>/dev/null
+					_csz=$("$BUSYBOX" wc -c < "$_mbr" 2>/dev/null || echo 0)
+					_cmagic=$("$BUSYBOX" od -An -tx1 -v -j 510 -N 2 "$_mbr" 2>/dev/null | "$BUSYBOX" tr -d ' \n')
+					if [ "$_csz" -eq 512 ] && [ "$_cmagic" = "55aa" ] &&
+						"$BUSYBOX" dd if="$_mbr" of="$_disk" bs=512 count=1 conv=notrunc,fsync 2>/dev/null; then
+						log "refreshed MBR disk signature after GAMES setup: $_old -> $_new"
+					else
+						log "MBR disk signature refresh write skipped/failed"
+					fi
+				fi
+			else
+				log "MBR disk signature refresh skipped (sz=$_sz magic=$_magic p3=$_p3t)"
+			fi
+		fi
+		rm -f "$_mbr" "$_sig"
+	fi
 fi
 
 [ -f "$SLOT_ROOT/System/linkSlot/shell/launch.sh" ] ||
