@@ -2322,12 +2322,11 @@ impl Frontend {
             .spawn(move || {
                 // 菜单贴图不参与首帧；把 CPU 让给启动关键路径（字体解析、
                 // 首屏贴图、GL 上传），但仍保留足够优先级让菜单在首帧后
-                // 尽快就绪。nice 3：并行预烘焙后 nice 10 的菜单 worker
-                // 完工从约 5.1s 拖到 5.3–6.6s，nice 5 收回到约5.35s但仍
-                // 偏慢，nice 3 用于把菜单预热期拉回同步基线附近。
+                // 尽快就绪。nice 5 而非 10：并行预烘焙让主线程更早空闲后，
+                // nice 10 的菜单 worker 完工从约 5.1s 波动到 5.3–6.6s。
                 #[cfg(target_os = "linux")]
                 unsafe {
-                    libc::setpriority(libc::PRIO_PROCESS, 0, 3);
+                    libc::setpriority(libc::PRIO_PROCESS, 0, 5);
                 }
                 let _ = tx.send((generation, build_ui_faces(lang, canvas)));
             });
