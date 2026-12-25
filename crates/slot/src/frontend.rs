@@ -1387,6 +1387,10 @@ impl Frontend {
                     platform_shadows,
                 )
             });
+            let h_power = s.spawn(|| {
+                slot_ui::set_canvas(canvas);
+                Some(PrebakedPowerFaces::build(lang))
+            });
             let icons = Icon::ALL
                 .iter()
                 .map(|i| icon_face(*i, HUD_ICON_PX, ink))
@@ -1397,7 +1401,7 @@ impl Frontend {
             let star = slot_ui::favorite_star_face();
             let wifi = slot_ui::wifi_face(slot_ui::WIFI_PX, ink);
             let bt = slot_ui::bt_face(slot_ui::BT_PX, ink);
-            let power = Some(PrebakedPowerFaces::build(lang));
+            let power = h_power.join().expect("prebake power");
             (
                 h_wall.join().expect("prebake wallpaper"),
                 h_bg.join().expect("prebake backdrop"),
@@ -3784,6 +3788,9 @@ impl Frontend {
             None
         });
         compositor.set_glow_enabled(glow);
+        if self.session.app().quick_menu().is_none() {
+            return;
+        }
 
         // Each mask row prints its chosen file name, so its value is a dynamic
         // face rather than one of the fixed QuickValues.
