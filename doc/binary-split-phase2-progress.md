@@ -135,3 +135,15 @@
 - 未真机验证 BGM 首播/切歌从请求到首包 PCM ≤300 ms、连续播放零新增 underrun/爆音；仅主机 debug helper 启动延迟与时延结构验证。按设计“预算不满足则不保留”的门槛，本项需真机验收；当前保留代码但可通过 feature 一键回退到 W3a。
 - 未真机验证 helper 缺失时书架静默降级、Web 上传返回明确“BGM 解码组件缺失”错误、切歌取消无残留 helper 进程。
 - 未执行整包 `build/dist.sh`（用户未说「构建」）；版本号未改。
+
+## W4：运行时 SVG 栈消除（盘点后按停止条件停止，未改运行时路径）
+
+- 完成只读盘点与像素基线：
+  - 新测试 `crates/slot-ui/tests/svg_inventory.rs` + `crates/slot-ui/tests/golden/svg_faces.txt`（252 条确定性指纹，覆盖 27 个运行时 SVG 模板及 9 机种/任意壳色/3 画布/2 语言/选择器几何等变体轴）；`cargo test -p slot-ui --test svg_inventory` 通过。
+  - 详细模板清单、调用点、特征与决策见 `doc/w4-svg-inventory.md`。
+- 停止依据：
+  1. 依赖全有或全无（`resvg→usvg→tiny-skia`）；只要 `board_face`/生成式 picker SVG 任一保留，删依赖收益为 0。
+  2. `board_face` 有任意 RGB `ShellChoice.colour` × 5 个含 pattern/gradient/feGaussianBlur/clipPath 的板图，颜色在解析前替换；运行时几何 `format!` 生成 picker 路径；无法合理枚举，完整替代等于重写渲染/染色器，违反"不要为 0.48MiB 大面积重写渲染代码"。
+  3. 命名可删符号（`resvg` 50,880 + `usvg` 155,324 + `tiny_skia` 117,680）= **323,884 B（0.309 MiB）** 已低于 0.4 MiB 门槛；`fontdue` 21,880 B 因运行时文字/图标必须保留，设计 4.5 "fontdue 符号全部消失" 与现状冲突；预栅格原始位图为数 MiB，塞回 ELF 或走外置资产都会进一步侵蚀收益/引入首用 I/O。
+- 未执行：未删依赖、未改 `slot-ui` 运行时代码、未做 stub 构建实验（盘点已触发停止条件）；未升版本、未出包。未来若重启应作为独立项目并先实测整栈移除上限。
+- 回滚/影响：仅新增测试与文档，无运行时行为变化。
