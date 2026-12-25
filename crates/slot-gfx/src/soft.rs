@@ -356,31 +356,49 @@ fn blit_tex(
             }
             return;
         }
-        for yy in y0..y1 {
-            let sy = (yy as i32 - oy) as usize;
-            let srow = &tex.rgba[(sy * sw + sx0) * 4..(sy * sw + sx0 + span) * 4];
-            let drow = &mut dst[(yy * dw + x0) * 4..(yy * dw + x1) * 4];
-            if alpha_u8 == 255 {
-                for (s, d) in srow.chunks_exact(4).zip(drow.chunks_exact_mut(4)) {
-                    let a = s[3] as u32;
-                    if a == 0 {
-                        continue;
+        let blend_rows = |dst_slice: &mut [u8], y_start: usize, y_end: usize| {
+            for yy in y_start..y_end {
+                let sy = (yy as i32 - oy) as usize;
+                let srow = &tex.rgba[(sy * sw + sx0) * 4..(sy * sw + sx0 + span) * 4];
+                let d_off = (yy - y_start) * dw * 4 + x0 * 4;
+                let drow = &mut dst_slice[d_off..d_off + span * 4];
+                if alpha_u8 == 255 {
+                    for (s, d) in srow.chunks_exact(4).zip(drow.chunks_exact_mut(4)) {
+                        let a = s[3] as u32;
+                        if a == 0 {
+                            continue;
+                        }
+                        if a == 255 {
+                            d[0] = s[0];
+                            d[1] = s[1];
+                            d[2] = s[2];
+                            d[3] = 255;
+                        } else {
+                            blend_pixel(d, s[0] as u32, s[1] as u32, s[2] as u32, a);
+                        }
                     }
-                    if a == 255 {
-                        d[0] = s[0];
-                        d[1] = s[1];
-                        d[2] = s[2];
-                        d[3] = 255;
-                    } else {
+                } else {
+                    for (s, d) in srow.chunks_exact(4).zip(drow.chunks_exact_mut(4)) {
+                        let a = div255(s[3] as u32 * alpha_u8);
                         blend_pixel(d, s[0] as u32, s[1] as u32, s[2] as u32, a);
                     }
                 }
-            } else {
-                for (s, d) in srow.chunks_exact(4).zip(drow.chunks_exact_mut(4)) {
-                    let a = div255(s[3] as u32 * alpha_u8);
-                    blend_pixel(d, s[0] as u32, s[1] as u32, s[2] as u32, a);
-                }
             }
+        };
+        let rows = y1 - y0;
+        let dst_band = &mut dst[y0 * dw * 4..y1 * dw * 4];
+        if span * rows >= 65_536 && rows >= 16 {
+            let chunk_rows = rows.div_ceil(4);
+            let chunk_bytes = chunk_rows * dw * 4;
+            std::thread::scope(|s| {
+                for (i, band) in dst_band.chunks_mut(chunk_bytes).enumerate() {
+                    let ys = y0 + i * chunk_rows;
+                    let ye = (ys + chunk_rows).min(y1);
+                    s.spawn(move || blend_rows(band, ys, ye));
+                }
+            });
+        } else {
+            blend_rows(dst_band, y0, y1);
         }
         return;
     }
