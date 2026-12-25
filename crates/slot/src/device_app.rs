@@ -531,7 +531,7 @@ pub fn run() {
             slot::boot_time::mark("suspend");
             match slot::suspend::enter(&env) {
                 Ok(()) => {
-                    if let Some(surf) = surface.as_ref() {
+                    if let Some(surf) = surface.as_mut() {
                         let _ = surf.make_current();
                     }
                     slot::boot_time::mark("resumed");
