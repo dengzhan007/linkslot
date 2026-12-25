@@ -90,7 +90,46 @@ impl AudioSink for DeferredSink {
 /// delay the menu; the fallback (spawn failed) opens synchronously as before.
 /// The worker also answers [`AudioControl::reopen`] after a Bluetooth route
 /// change.
+/// Release handle for [`deferred_opened_sink_gated`].
+///
+/// While held, the audio worker waits before calling `sink.open(OUTPUT_HZ)` so
+/// ALSA initialization does not compete for CPU/I/O before Frame 1 on
+/// PaperPlane's direct-to-shelf boot. Dropping the gate also releases it, so
+/// the worker can never hang.
+pub struct AudioGate {
+    tx: Option<std::sync::mpsc::SyncSender<()>>,
+}
+
+impl AudioGate {
+    pub fn release(&mut self) {
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.try_send(());
+        }
+    }
+}
+
+impl Drop for AudioGate {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
 pub fn deferred_opened_sink() -> Box<dyn AudioSink> {
+    deferred_opened_sink_inner(None)
+}
+
+/// Like [`deferred_opened_sink`], but holds ALSA `sink.open` until the returned
+/// [`AudioGate`] is released (or dropped).  Only used on PaperPlane direct-to-
+/// shelf boots where no BIOS boot animation or game audio plays before Frame 1;
+/// BaseOS (including the GBA BIOS boot animation) and Fast-Resume keep
+/// [`deferred_opened_sink`] so audio is ready immediately.
+pub fn deferred_opened_sink_gated() -> (Box<dyn AudioSink>, AudioGate) {
+    let (gate_tx, gate_rx) = std::sync::mpsc::sync_channel(1);
+    let sink = deferred_opened_sink_inner(Some(gate_rx));
+    (sink, AudioGate { tx: Some(gate_tx) })
+}
+
+fn deferred_opened_sink_inner(gate: Option<std::sync::mpsc::Receiver<()>>) -> Box<dyn AudioSink> {
     let mut sink = open_sink();
     let ring = sink.ring();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -98,6 +137,9 @@ pub fn deferred_opened_sink() -> Box<dyn AudioSink> {
     let spawned = std::thread::Builder::new()
         .name("slot-audio-open".into())
         .spawn(move || {
+            if let Some(gate_rx) = gate {
+                let _ = gate_rx.recv();
+            }
             let started = std::time::Instant::now();
             if let Err(e) = sink.open(OUTPUT_HZ) {
                 eprintln!("slot: audio: {e}");
