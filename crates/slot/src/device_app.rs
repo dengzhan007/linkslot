@@ -23,6 +23,15 @@ const DEFER_FRAMES: u32 = 8;
 /// nor first shelf input gets starved by an immediate Frame-2 Eco drop.
 const BOOT_BOOST_CAP: Duration = Duration::from_secs(3);
 
+/// CPU-only boot splash pixels prepared off the main thread. The RGBA buffer is
+/// exactly what the old synchronous `draw_boot_splash` uploaded, so moving the
+/// decode/scale work does not change the image or its filtering.
+struct BootSplashFace {
+    w: u32,
+    h: u32,
+    rgba: Vec<u8>,
+}
+
 /// One-shot accounting for the interval between entering the device loop and
 /// the first successful UI swap. The timestamps stay in boot_time's memory
 /// buffer until that swap, so this does not add an SD write to startup.
@@ -269,6 +278,27 @@ pub fn run() {
     } else {
         pre_panel
     };
+    let boot_marker = std::env::var_os("SLOT_BOOT_MARKER");
+    let want_boot_splash = boot_marker.is_some() && !boot_intro_active;
+    // Decode, cover-scale and convert the launch picture on a low-priority
+    // worker while EGL/compositor and the emulator restore run in parallel.
+    // The main thread still owns the GL upload/draw; it must never read a PNG
+    // and resample 720x480 pixels on the first-frame critical path.
+    let boot_splash_prep = if want_boot_splash {
+        let root = root.clone();
+        std::thread::Builder::new()
+            .name("slot-boot-splash".into())
+            .spawn(move || {
+                lower_thread_priority();
+                let prepared = prepare_boot_splash(&root, pre_window);
+                slot::boot_time::mark("logo prepared");
+                prepared
+            })
+            .ok()
+            .inspect(|_| slot::boot_time::mark("logo prep spawned"))
+    } else {
+        None
+    };
     slot_ui::set_canvas(slot::screen::boot_canvas(pre_window));
     if fast_resume {
         frontend.set_cpu_performance(slot_store::CpuPerformanceMode::Max);
@@ -323,19 +353,36 @@ pub fn run() {
     // The launcher is still showing its own boot splash.  Put our copy of that
     // logo on screen as soon as the compositor exists (~1 s instead of ~2.2 s)
     // and drop the first-frame marker, so the launcher stops waiting early.
-    let boot_marker = std::env::var_os("SLOT_BOOT_MARKER");
     let mut drawn = false;
-    if boot_marker.is_some()
-        && !boot_intro_active
-        && draw_boot_splash(&mut compositor, &root, window)
-    {
-        let _ = surface.swap();
-        drawn = true;
-        slot::boot_time::mark("first frame");
-        if let Some(path) = &boot_marker {
-            let _ = std::fs::write(path, b"zh-lcd4-r2 first frame\n");
+    if want_boot_splash {
+        let prepared = match boot_splash_prep {
+            Some(worker) => match worker.join() {
+                Ok(prepared) => prepared,
+                Err(_) => {
+                    let prepared = prepare_boot_splash(&root, window);
+                    slot::boot_time::mark("logo prepared");
+                    prepared
+                }
+            },
+            None => {
+                // Thread creation failed: retain the old synchronous fallback.
+                let prepared = prepare_boot_splash(&root, window);
+                slot::boot_time::mark("logo prepared");
+                prepared
+            }
+        };
+        if let Some(face) = prepared {
+            slot::boot_time::mark("logo join done");
+            if draw_boot_splash(&mut compositor, &face, window) {
+                let _ = surface.swap();
+                drawn = true;
+                slot::boot_time::mark("first frame");
+                if let Some(path) = &boot_marker {
+                    let _ = std::fs::write(path, b"zh-lcd4-r2 first frame\n");
+                }
+                trace_first_frame();
+            }
         }
-        trace_first_frame();
     }
     if !fast_resume {
         frontend.upload_boot_faces(&mut compositor);
@@ -725,7 +772,7 @@ fn sync_log_writes() {
 /// Paint the boot logo (the same bitmap the firmware shows) over the whole
 /// panel.  Returns false when no decodable logo exists: in that case the
 /// bootloader's own splash is a better picture than a black frame.
-fn draw_boot_splash(compositor: &mut Compositor, root: &std::path::Path, window: (u32, u32)) -> bool {
+fn prepare_boot_splash(root: &std::path::Path, window: (u32, u32)) -> Option<BootSplashFace> {
     let mut logo = None;
     for name in [slot::bootlogo::USER_LOGO, slot::bootlogo::CARD_LOGO] {
         let Ok(bytes) = std::fs::read(root.join(name)) else {
@@ -736,12 +783,10 @@ fn draw_boot_splash(compositor: &mut Compositor, root: &std::path::Path, window:
             break;
         }
     }
-    let Some(logo) = logo else {
-        return false;
-    };
+    let logo = logo?;
     let (panel_w, panel_h) = window;
     if panel_w == 0 || panel_h == 0 {
-        return false;
+        return None;
     }
     // Fill the whole panel with the picture: the boot screen should show the
     // image, not a centred copy with a black frame around it.
@@ -750,7 +795,25 @@ fn draw_boot_splash(compositor: &mut Compositor, root: &std::path::Path, window:
     for pixel in &filled.rgb {
         rgba.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
     }
-    let tex = compositor.create_texture(panel_w, panel_h, &rgba);
+    Some(BootSplashFace {
+        w: panel_w,
+        h: panel_h,
+        rgba,
+    })
+}
+
+fn draw_boot_splash(
+    compositor: &mut Compositor,
+    face: &BootSplashFace,
+    window: (u32, u32),
+) -> bool {
+    if face.w == 0 || face.h == 0 {
+        return false;
+    }
+    slot::boot_time::mark("logo upload start");
+    let tex = compositor.create_texture(face.w, face.h, &face.rgba);
+    slot::boot_time::mark("logo uploaded");
+    let (panel_w, panel_h) = window;
     compositor.fit(window);
     compositor.begin_frame();
     compositor.draw_list(&[Draw::Tex {
@@ -763,5 +826,6 @@ fn draw_boot_splash(compositor: &mut Compositor, root: &std::path::Path, window:
     }]);
     compositor.end_frame(window);
     compositor.delete_texture(tex);
+    slot::boot_time::mark("logo drawn");
     true
 }
