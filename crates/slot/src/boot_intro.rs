@@ -985,11 +985,13 @@ pub fn cache_ready(root: &Path) -> bool {
     }
     let frame_count = u16::from_le_bytes([ahdr[12], ahdr[13]]);
     let flags = u32::from_le_bytes([ahdr[16], ahdr[17], ahdr[18], ahdr[19]]);
+    let valid_flags =
+        flags == SBAN_FLAGS_CURRENT || flags == (SBAN_FLAGS_CURRENT | SBAN_FLAG_COLOR_BAKED);
     if &ahdr[0..4] != b"SBAN"
         || u16::from_le_bytes([ahdr[4], ahdr[5]]) != 1
         || frame_count < MIN_VIDEO_FRAMES
         || frame_count > MAX_VIDEO_FRAMES
-        || flags != SBAN_FLAGS_CURRENT
+        || !valid_flags
     {
         return false;
     }
