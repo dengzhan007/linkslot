@@ -172,21 +172,14 @@ img, tmp, uboot = sys.argv[1], sys.argv[2], sys.argv[3]
 with open(img, 'r+b') as f:
     # Give every built image a fresh non-zero MBR Disk Signature (bytes 440..444)
     # so Windows does not reuse a cached MountMgr entry from official PaperPlane v0.1.0.
+    # Leave p1 type as built (0x0b) so PaperPlane's first-boot ppgrow check
+    # (p1_p2_not_as_built) passes; start.sh hides p1 -> 0x83 after GAMES is created.
     sig = os.urandom(4)
     while sig == b'\x00\x00\x00\x00':
         sig = os.urandom(4)
     f.seek(440)
     f.write(sig)
     print(f"set fresh MBR disk signature: 0x{int.from_bytes(sig, 'little'):08x}")
-    # Mark BOOT (p1) MBR type as 0x83 (Linux) right in the flashed image so
-    # Windows never pops up BOOT on flash or after first boot; U-Boot and Linux
-    # still mount p1 as FAT32 normally.
-    f.seek(446 + 4)
-    p1_type = f.read(1)[0]
-    if p1_type in (0x0b, 0x0c, 0x1b, 0x1c):
-        f.seek(446 + 4)
-        f.write(bytes([0x83]))
-        print(f"hid BOOT p1 MBR type from Windows: 0x{p1_type:02x} -> 0x83")
     if uboot:
         blob = open(uboot, 'rb').read()
         limit = (32768 - 16) * 512
