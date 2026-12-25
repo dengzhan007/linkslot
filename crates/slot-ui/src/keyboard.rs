@@ -565,6 +565,19 @@ pub(crate) fn draw_text(
     top: f32,
     colour: [u8; 3],
 ) -> f32 {
+    draw_text_colour(face, text, px, x, top, |_| colour)
+}
+
+/// Draw one line with per-pixel ink, used by the shelf title's landing glint.
+/// `colour_at` receives the absolute horizontal pixel centre in the face.
+pub(crate) fn draw_text_colour(
+    face: &mut UndoFace,
+    text: &str,
+    px: f32,
+    x: f32,
+    top: f32,
+    colour_at: impl Fn(f32) -> [u8; 3],
+) -> f32 {
     let Some(font) = text::label_font() else {
         return 0.0;
     };
@@ -599,6 +612,7 @@ pub(crate) fn draw_text(
                 if out == 0 {
                     continue;
                 }
+                let colour = colour_at(dx as f32 + 0.5);
                 for (offset, ink) in colour.iter().enumerate() {
                     let channel = at + offset;
                     face.rgba[channel] =

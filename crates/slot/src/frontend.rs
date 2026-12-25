@@ -164,6 +164,11 @@ struct PrebakedBootFaces {
 
 /// Duration of the shelf title / generated-label title fade-in.
 pub const TITLE_FADE: Duration = Duration::from_millis(200);
+/// Incoming title glint sweeps the text during this part of the landing fade,
+/// then fades out over the remaining 40 ms.
+pub const TITLE_GLINT: Duration = Duration::from_millis(160);
+/// Vertical settle distance of the incoming title during a Waiting fade.
+pub const TITLE_RISE_PX: f32 = 3.0;
 
 /// Ease-out cubic for the 200 ms title reveal: 0 -> 0, 100 ms -> 0.875, 200 ms -> 1.
 pub fn title_fade_alpha(elapsed: Duration) -> f32 {
@@ -171,11 +176,10 @@ pub fn title_fade_alpha(elapsed: Duration) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
 
-/// Soft breathing multiplier for the skeleton while the full face is loading.
-/// Range 0.72..=1.0, period 1.2 s.
-pub fn skeleton_breath(elapsed: Duration) -> f32 {
-    let phase = elapsed.as_secs_f32() / 1.2;
-    0.72 + 0.28 * (0.5 + 0.5 * (std::f32::consts::TAU * phase).sin())
+/// Frame of the 1.40 s / 25 fps warm-gold skeleton loop to draw at `elapsed`.
+pub fn skeleton_frame_at(elapsed: Duration) -> u32 {
+    let frame_ms = slot_ui::SHELF_SKELETON_FRAME_MS as u64;
+    ((elapsed.as_millis() as u64 / frame_ms) % slot_ui::SHELF_SKELETON_FRAMES as u64) as u32
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -322,8 +326,8 @@ impl TitleReveal {
         }
     }
 
-    /// Skeleton alpha (unbreathing).  Waiting shows it at 1.0; a fade from
-    /// Waiting fades it out in lockstep with the incoming title.
+    /// Skeleton alpha. Waiting shows it at 1.0; a fade from Waiting makes it
+    /// exit faster than the incoming title (`(1 - alpha)^2`).
     pub fn skeleton_at(&self, now: Instant) -> f32 {
         match *self {
             TitleReveal::Waiting => 1.0,
@@ -331,9 +335,49 @@ impl TitleReveal {
                 started,
                 origin: RevealOrigin::Waiting,
                 ..
-            } => 1.0 - title_fade_alpha(now.saturating_duration_since(started)),
+            } => {
+                let remaining = 1.0 - title_fade_alpha(now.saturating_duration_since(started));
+                remaining * remaining
+            }
             _ => 0.0,
         }
+    }
+
+    /// Pixels the incoming title is still below its final baseline. It settles
+    /// from +3 px to 0 during a Waiting fade and stays put for upgrades.
+    pub fn title_rise_at(&self, now: Instant) -> f32 {
+        match *self {
+            TitleReveal::Waiting => TITLE_RISE_PX,
+            TitleReveal::Fading {
+                started,
+                origin: RevealOrigin::Waiting,
+                ..
+            } => TITLE_RISE_PX * (1.0 - title_fade_alpha(now.saturating_duration_since(started))),
+            _ => 0.0,
+        }
+    }
+
+    /// Gold landing glint `(phase, strength)` for the incoming Full title.
+    /// Phase moves 0 -> 1 over 160 ms; strength then fades to zero by 200 ms.
+    pub fn title_glint_at(&self, now: Instant) -> Option<(f32, f32)> {
+        let TitleReveal::Fading {
+            started,
+            target: RevealTarget::Full,
+            ..
+        } = *self
+        else {
+            return None;
+        };
+        let elapsed = now.saturating_duration_since(started);
+        let seconds = elapsed.as_secs_f32();
+        let phase = (seconds / TITLE_GLINT.as_secs_f32()).clamp(0.0, 1.0);
+        let strength = if elapsed <= TITLE_GLINT {
+            1.0
+        } else {
+            let tail = (TITLE_FADE - TITLE_GLINT).as_secs_f32();
+            (1.0 - (seconds - TITLE_GLINT.as_secs_f32()) / tail).clamp(0.0, 1.0)
+        };
+        (strength > 0.001).then_some((phase, strength))
     }
 
     pub fn is_waiting(&self) -> bool {
@@ -409,6 +453,11 @@ pub struct Frontend {
     shelf_title_prev_shown: Option<(String, bool)>,
     /// Cached skeleton face per layout: index 0 = normal 58 px, 1 = compact 24 px.
     shelf_skeleton_tex: [Option<TexId>; 2],
+    /// Animation frame currently resident in each cached skeleton texture.
+    shelf_skeleton_frame: [Option<u32>; 2],
+    /// First time the waiting skeleton was actually drawn (the 1.40 s loop
+    /// starts when the user first sees it, not when the process booted).
+    skeleton_started: Option<Instant>,
     title_reveal: TitleReveal,
     cart_face_fade: CartFaceFade,
     quick_special_open: bool,
@@ -727,6 +776,8 @@ impl Frontend {
             shelf_title_tex: None, shelf_title_shown: None,
             shelf_title_prev_tex: None, shelf_title_prev_shown: None,
             shelf_skeleton_tex: [None; 2],
+            shelf_skeleton_frame: [None; 2],
+            skeleton_started: None,
             title_reveal: TitleReveal::default(),
             cart_face_fade: CartFaceFade::Idle,
             quick_special_open: false, quick_special_key: None,
@@ -1469,6 +1520,7 @@ impl Frontend {
     /// Explicit rather than automatic so old callers/tests stay `Complete`.
     pub fn begin_title_wait(&mut self) {
         if self.title_reveal.begin_wait() {
+            self.skeleton_started = None;
             self.session
                 .app_mut()
                 .begin_cart_label_rebuild(slot_ui::LabelTitleMode::Hidden, false);
@@ -4631,6 +4683,8 @@ impl Frontend {
                 let incoming_alpha = reveal.alpha_at(now);
                 let skeleton_alpha = reveal.skeleton_at(now);
                 let prev_alpha = reveal.prev_alpha_at(now);
+                let title_rise = reveal.title_rise_at(now);
+                let glint = reveal.title_glint_at(now);
                 let show_title = !reveal.is_waiting();
                 let (y, h) = if compact {
                     (36.0, slot_ui::SHELF_TITLE_COMPACT_H as f32)
@@ -4646,26 +4700,36 @@ impl Frontend {
                 if !top_up && !sync_sheet_up {
                     if skeleton_alpha > 0.001 {
                         let idx = usize::from(compact);
+                        let frame = if reveal.is_waiting() {
+                            // Start the 1.40 s loop when the user first sees the
+                            // skeleton, not when the process happened to boot.
+                            let started = *self.skeleton_started.get_or_insert(now);
+                            skeleton_frame_at(now.saturating_duration_since(started))
+                        } else {
+                            // Ready stops the sweep: hold the quiet warm-sand
+                            // frame while the accelerated exit fades it out.
+                            slot_ui::SHELF_SKELETON_PAUSE_FRAME
+                        };
                         if self.shelf_skeleton_tex[idx].is_none() {
-                            let face = slot_ui::shelf_title_skeleton(compact);
+                            let face = slot_ui::shelf_title_skeleton_frame(compact, frame);
                             let tex = compositor.create_texture(face.w, face.h, &face.rgba);
                             self.shelf_skeleton_tex[idx] = Some(tex);
+                            self.shelf_skeleton_frame[idx] = Some(frame);
+                        } else if self.shelf_skeleton_frame[idx] != Some(frame) {
+                            if let Some(tex) = self.shelf_skeleton_tex[idx] {
+                                let face = slot_ui::shelf_title_skeleton_frame(compact, frame);
+                                compositor.update_texture(tex, face.w, face.h, &face.rgba);
+                                self.shelf_skeleton_frame[idx] = Some(frame);
+                            }
                         }
                         if let Some(tex) = self.shelf_skeleton_tex[idx] {
-                            // Breathing only while Waiting; a fade locks the
-                            // skeleton to the same ease so it retreats in sync.
-                            let breath = if reveal.is_waiting() {
-                                skeleton_breath(self.start.elapsed())
-                            } else {
-                                1.0
-                            };
                             self.draws.push(Draw::Tex {
                                 x,
                                 y,
                                 w,
                                 h,
                                 tex,
-                                alpha: skeleton_alpha * breath,
+                                alpha: skeleton_alpha,
                             });
                         }
                     }
@@ -4685,7 +4749,23 @@ impl Frontend {
                     // Never bake/draw the narrow-subset title while Waiting; it
                     // is built lazily when the fade starts or the fallback runs.
                     if show_title && incoming_alpha > 0.001 {
-                        if self.shelf_title_shown.as_ref() != Some(&title_key)
+                        if let Some((phase, strength)) = glint {
+                            // Warm-white glyphs with a gold highlight sweeping
+                            // across the title during the first 160 ms. The
+                            // cached texture changes every frame, so forget the
+                            // steady key and rebuild the normal face once it ends.
+                            let face = if compact {
+                                slot_ui::shelf_game_title_compact_glint(
+                                    &title_key.0,
+                                    phase,
+                                    strength,
+                                )
+                            } else {
+                                slot_ui::shelf_game_title_glint(&title_key.0, phase, strength)
+                            };
+                            upload(compositor, &mut self.shelf_title_tex, face);
+                            self.shelf_title_shown = None;
+                        } else if self.shelf_title_shown.as_ref() != Some(&title_key)
                             || self.shelf_title_tex.is_none()
                         {
                             let face = if compact {
@@ -4699,7 +4779,7 @@ impl Frontend {
                         if let Some(tex) = self.shelf_title_tex {
                             self.draws.push(Draw::Tex {
                                 x,
-                                y,
+                                y: y + title_rise,
                                 w,
                                 h,
                                 tex,
@@ -8450,16 +8530,15 @@ mod tests {
     }
 
     #[test]
-    fn skeleton_breath_stays_between_072_and_one() {
-        let mut lo = f32::MAX;
-        let mut hi = f32::MIN;
-        for ms in 0..2400 {
-            let v = skeleton_breath(Duration::from_millis(ms));
-            lo = lo.min(v);
-            hi = hi.max(v);
-        }
-        assert!(lo >= 0.719 && hi <= 1.0001, "breath range {lo}..{hi}");
-        assert!(hi - lo > 0.25, "breathing should visibly move");
+    fn skeleton_frame_clock_runs_a_1400ms_loop_at_25fps() {
+        assert_eq!(skeleton_frame_at(Duration::ZERO), 0);
+        assert_eq!(skeleton_frame_at(Duration::from_millis(39)), 0);
+        assert_eq!(skeleton_frame_at(Duration::from_millis(40)), 1);
+        assert_eq!(skeleton_frame_at(Duration::from_millis(1_360)), 34);
+        assert_eq!(skeleton_frame_at(Duration::from_millis(1_399)), 34);
+        assert_eq!(skeleton_frame_at(Duration::from_millis(1_400)), 0);
+        assert_eq!(skeleton_frame_at(Duration::from_millis(1_440)), 1);
+        assert_eq!(skeleton_frame_at(Duration::from_millis(2_800)), 0);
     }
 
     #[test]
@@ -8470,6 +8549,8 @@ mod tests {
         assert_eq!(reveal.alpha_at(now), 1.0);
         assert_eq!(reveal.skeleton_at(now), 0.0);
         assert_eq!(reveal.prev_alpha_at(now), 0.0);
+        assert_eq!(reveal.title_rise_at(now), 0.0);
+        assert_eq!(reveal.title_glint_at(now), None);
     }
 
     #[test]
@@ -8481,16 +8562,30 @@ mod tests {
         assert!(reveal.is_waiting());
         assert_eq!(reveal.alpha_at(t0), 0.0);
         assert_eq!(reveal.skeleton_at(t0), 1.0);
+        assert_eq!(reveal.title_rise_at(t0), 3.0);
+        assert_eq!(reveal.title_glint_at(t0), None);
 
         assert!(reveal.begin_full(t0));
         assert!(!reveal.begin_full(t0), "a duplicate Ready must not restart the fade");
         assert!((reveal.alpha_at(t0) - 0.0).abs() < 1e-6);
-        assert!((reveal.skeleton_at(t0) - 1.0).abs() < 1e-6);
+        assert_eq!(reveal.skeleton_at(t0), 1.0);
+        assert_eq!(reveal.title_rise_at(t0), 3.0);
+        assert_eq!(reveal.title_glint_at(t0), Some((0.0, 1.0)));
         assert!(reveal.settle(t0 + Duration::from_millis(199)).is_none());
 
         let mid = t0 + Duration::from_millis(100);
         assert!((reveal.alpha_at(mid) - 0.875).abs() < 1e-6);
-        assert!((reveal.skeleton_at(mid) - 0.125).abs() < 1e-6);
+        assert!((reveal.skeleton_at(mid) - 0.015625).abs() < 1e-6);
+        assert!((reveal.title_rise_at(mid) - 0.375).abs() < 1e-6);
+        let (phase, strength) = reveal.title_glint_at(mid).expect("glint during fade");
+        assert!((phase - 0.625).abs() < 1e-5);
+        assert_eq!(strength, 1.0);
+        let tail = t0 + Duration::from_millis(180);
+        let (phase, strength) = reveal.title_glint_at(tail).expect("glint fading out");
+        assert_eq!(phase, 1.0);
+        assert!((strength - 0.5).abs() < 1e-5);
+        assert_eq!(reveal.title_glint_at(t0 + TITLE_GLINT).map(|v| v.1), Some(1.0));
+        assert_eq!(reveal.title_glint_at(t0 + TITLE_FADE), None);
         assert_eq!(
             reveal.settle(t0 + TITLE_FADE),
             Some(RevealTarget::Full)
@@ -8498,6 +8593,8 @@ mod tests {
         assert_eq!(reveal, TitleReveal::Complete);
         assert_eq!(reveal.alpha_at(t0 + TITLE_FADE), 1.0);
         assert_eq!(reveal.skeleton_at(t0 + TITLE_FADE), 0.0);
+        assert_eq!(reveal.title_rise_at(t0 + TITLE_FADE), 0.0);
+        assert_eq!(reveal.title_glint_at(t0 + TITLE_FADE), None);
         assert!(reveal.settle(t0 + TITLE_FADE) == None);
     }
 
@@ -8513,7 +8610,9 @@ mod tests {
         );
         let mid = t0 + Duration::from_millis(100);
         assert!((reveal.alpha_at(mid) - 0.875).abs() < 1e-6);
-        assert!((reveal.skeleton_at(mid) - 0.125).abs() < 1e-6);
+        assert!((reveal.skeleton_at(mid) - 0.015625).abs() < 1e-6);
+        assert!((reveal.title_rise_at(mid) - 0.375).abs() < 1e-6);
+        assert_eq!(reveal.title_glint_at(mid), None, "fallback is not a gold landing");
         assert_eq!(
             reveal.settle(t0 + TITLE_FADE),
             Some(RevealTarget::Fallback)
@@ -8521,14 +8620,19 @@ mod tests {
         assert_eq!(reveal, TitleReveal::Fallback);
         assert_eq!(reveal.alpha_at(t0 + TITLE_FADE), 1.0);
         assert_eq!(reveal.skeleton_at(t0 + TITLE_FADE), 0.0);
+        assert_eq!(reveal.title_rise_at(t0 + TITLE_FADE), 0.0);
 
         let t1 = t0 + Duration::from_secs(5);
         assert!(reveal.begin_full(t1));
         assert!(!reveal.begin_full(t1), "late Ready must only fade once");
+        assert_eq!(reveal.title_rise_at(t1), 0.0, "upgrade crossfades in place");
+        assert_eq!(reveal.title_glint_at(t1), Some((0.0, 1.0)));
         let mid = t1 + Duration::from_millis(100);
         assert!((reveal.alpha_at(mid) - 0.875).abs() < 1e-6);
         assert!((reveal.prev_alpha_at(mid) - 0.125).abs() < 1e-6);
         assert_eq!(reveal.skeleton_at(mid), 0.0);
+        assert_eq!(reveal.title_rise_at(mid), 0.0);
+        assert!(reveal.title_glint_at(mid).is_some());
         assert_eq!(reveal.settle(t1 + TITLE_FADE), Some(RevealTarget::Full));
         assert_eq!(reveal, TitleReveal::Complete);
         assert!(!reveal.begin_full(t1 + TITLE_FADE));
@@ -8543,6 +8647,8 @@ mod tests {
         assert!(reveal.snap());
         assert_eq!(reveal, TitleReveal::Complete);
         assert!(!reveal.snap());
+        assert_eq!(reveal.title_glint_at(t0 + Duration::from_millis(50)), None);
+        assert_eq!(reveal.title_rise_at(t0 + Duration::from_millis(50)), 0.0);
 
         let mut reveal = TitleReveal::default();
         reveal.begin_wait();

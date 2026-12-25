@@ -38,7 +38,9 @@ fn waiting_then_failed_falls_back_and_never_restarts_the_fade() {
     assert!(!title.begin_fallback(fade_start), "fallback fade starts only once");
     let mid = fade_start + Duration::from_millis(100);
     assert!((title.alpha_at(mid) - 0.875).abs() < 1e-6);
-    assert!((title.skeleton_at(mid) - 0.125).abs() < 1e-6);
+    assert!((title.skeleton_at(mid) - 0.015625).abs() < 1e-6);
+    assert!((title.title_rise_at(mid) - 0.375).abs() < 1e-6);
+    assert_eq!(title.title_glint_at(mid), None, "embedded fallback has no gold landing");
     assert_eq!(title.settle(fade_start + TITLE_FADE), Some(RevealTarget::Fallback));
     assert_eq!(title, TitleReveal::Fallback);
     assert_eq!(title.alpha_at(fade_start + TITLE_FADE), 1.0);
