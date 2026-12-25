@@ -230,7 +230,6 @@ struct PrebakedBootFaces {
     backdrop: UndoFace,
     vignette: UndoFace,
     wallpaper: Option<Vec<u8>>,
-    power: Option<PrebakedPowerFaces>,
 }
 
 pub struct Frontend {
@@ -314,8 +313,9 @@ pub struct Frontend {
     /// Which language the on-screen menu textures are in.
     faces_lang: FacesLang,
     rebuild_faces: RebuildFaces,
-    link_art: LinkArtBuilder,
+    link_art: Option<LinkArtBuilder>,
     link_art_done: bool,
+    power_faces_ready: bool,
     core_asked: Option<String>,
     core_board_tex: Option<TexId>,
     core_lid_tex: Option<TexId>,
@@ -574,7 +574,6 @@ impl Frontend {
         session
             .app_mut()
             .set_power(Power::new(platform, DOZE_TIMEOUT));
-        let lang = session.app().language();
         Frontend {
             prebaked_boot: None,
             utility_tex: None, toast_logged: None,
@@ -608,8 +607,9 @@ impl Frontend {
             deferred: None,
             faces_lang: FacesLang::default(),
             rebuild_faces: RebuildFaces::default(),
-            link_art: LinkArtBuilder::spawn(lang),
+            link_art: None,
             link_art_done: false,
+            power_faces_ready: false,
             core_asked: None,
             core_board_tex: None,
             core_lid_tex: None,
@@ -1296,6 +1296,35 @@ impl Frontend {
         pairs
     }
 
+    /// Subset of `platform_shadow_pairs` needed by the currently active shelf
+    /// at boot.  Other platforms' shadows are filled in right after frame 1
+    /// via `upload_deferred_faces` -> `ensure_platform_shadows`.
+    fn initial_platform_shadow_pairs(&self) -> Vec<(slot_store::Platform, slot_store::CartModel)> {
+        use slot_store::{CartModel, Platform};
+        let active = match self.session.app().platform() {
+            Platform::Arcade | Platform::Neogeo => Platform::Md,
+            other => other,
+        };
+        let mut pairs = Vec::new();
+        for cart in self.session.app().carts() {
+            let platform = match cart.platform {
+                Platform::Arcade | Platform::Neogeo => Platform::Md,
+                other => other,
+            };
+            if platform != active {
+                continue;
+            }
+            let pair = (platform, cart.model);
+            if !pairs.contains(&pair) {
+                pairs.push(pair);
+            }
+        }
+        if pairs.is_empty() {
+            pairs.push((active, CartModel::default()));
+        }
+        pairs
+    }
+
     /// Bake the missing backing plates.  Called after boot and again whenever
     /// the shelf is rebuilt, so a game that just switched to 66SLOT on the Web
     /// gets its own silhouette the next time the card refreshes.
@@ -1334,22 +1363,32 @@ impl Frontend {
     /// discards the cache and bakes live.
     pub fn prebake_boot_faces(&mut self) {
         crate::boot_time::mark("boot faces prebake start");
+        // Kick off on-screen cart face baking on the existing cart worker pool
+        // right now so it overlaps with the prebake threads below.
+        if self.rebuild.is_none() {
+            self.cart_faces.prefetch(self.session.app());
+        }
         let canvas = slot_ui::canvas();
         let lang = self.session.app().language();
         let ink = slot_ui::switch_style::ink();
-        let shadow_pairs = self.platform_shadow_pairs();
+        let shadow_pairs = self.initial_platform_shadow_pairs();
         self.session.app_mut().reload_wallpaper_effects();
         let app = self.session.app();
         let seed = app.wall_secs().unsigned_abs();
         let root = app.root().map(Path::to_path_buf);
         // Parallelize independent CPU face bakes across cores (H700 has 4).
+        // Power menu faces are no longer prebaked here: `UiFaces` builds them
+        // right after frame 1, and `compose_inner` lazily builds them on demand
+        // if the user opens the power menu before `UiFaces` lands.
         let (
-            wallpaper,
-            (backdrop, vignette),
-            (paper, cart_shadow, gb_notched, gb_rounded, platform_shadows),
-            (icons, alert, hint, bolt, star, wifi, bt, power),
+            (wallpaper, wall_ms),
+            (backdrop, bg_ms),
+            (vignette, paper, vig_ms),
+            (cart_shadow, gb_notched, gb_rounded, platform_shadows, shd_ms),
+            (icons, alert, hint, bolt, star, wifi, bt, hud_ms),
         ) = std::thread::scope(|s| {
             let h_wall = s.spawn(|| {
+                let t0 = Instant::now();
                 let picked = root
                     .as_deref()
                     .and_then(|root| {
@@ -1359,19 +1398,25 @@ impl Frontend {
                 // No theme-pack / `Wallpapers/` image: the built-in cabinet scene is
                 // baked here too, otherwise the pre-baked boot path would boot to the
                 // flat ground and never reach `upload_wallpaper`'s fallback.
-                picked
+                let rgba = picked
                     .as_deref()
                     .and_then(wallpaper_face)
-                    .or_else(|| Some(slot_ui::cabinet_wallpaper_face().rgba))
+                    .or_else(|| Some(slot_ui::cabinet_wallpaper_face().rgba));
+                (rgba, t0.elapsed().as_secs_f64() * 1000.0)
             });
             let h_bg = s.spawn(|| {
-                (
-                    slot_ui::shelf_backdrop_face(),
-                    slot_ui::wallpaper_vignette_face(),
-                )
+                let t0 = Instant::now();
+                let backdrop = slot_ui::shelf_backdrop_face();
+                (backdrop, t0.elapsed().as_secs_f64() * 1000.0)
+            });
+            let h_vig = s.spawn(|| {
+                let t0 = Instant::now();
+                let vignette = slot_ui::wallpaper_vignette_face();
+                let paper = Self::decode_paper();
+                (vignette, paper, t0.elapsed().as_secs_f64() * 1000.0)
             });
             let h_shadows = s.spawn(|| {
-                let paper = Self::decode_paper();
+                let t0 = Instant::now();
                 let cart_shadow = cart_shadow();
                 let gb_notched = gb_cart_shadow(GbShell::Notched);
                 let gb_rounded = gb_cart_shadow(GbShell::Rounded);
@@ -1380,17 +1425,14 @@ impl Frontend {
                     .map(|(platform, model)| (platform, model, cart_shadow_for(platform, model)))
                     .collect();
                 (
-                    paper,
                     cart_shadow,
                     gb_notched,
                     gb_rounded,
                     platform_shadows,
+                    t0.elapsed().as_secs_f64() * 1000.0,
                 )
             });
-            let h_power = s.spawn(|| {
-                slot_ui::set_canvas(canvas);
-                Some(PrebakedPowerFaces::build(lang))
-            });
+            let t_hud = Instant::now();
             let icons = Icon::ALL
                 .iter()
                 .map(|i| icon_face(*i, HUD_ICON_PX, ink))
@@ -1401,14 +1443,18 @@ impl Frontend {
             let star = slot_ui::favorite_star_face();
             let wifi = slot_ui::wifi_face(slot_ui::WIFI_PX, ink);
             let bt = slot_ui::bt_face(slot_ui::BT_PX, ink);
-            let power = h_power.join().expect("prebake power");
+            let hud_ms = t_hud.elapsed().as_secs_f64() * 1000.0;
             (
                 h_wall.join().expect("prebake wallpaper"),
                 h_bg.join().expect("prebake backdrop"),
+                h_vig.join().expect("prebake vignette"),
                 h_shadows.join().expect("prebake shadows"),
-                (icons, alert, hint, bolt, star, wifi, bt, power),
+                (icons, alert, hint, bolt, star, wifi, bt, hud_ms),
             )
         });
+        eprintln!(
+            "slot: prebake: wall={wall_ms:.1}ms bg={bg_ms:.1}ms vig+paper={vig_ms:.1}ms shd={shd_ms:.1}ms hud={hud_ms:.1}ms"
+        );
         self.prebaked_boot = Some(PrebakedBootFaces {
             canvas,
             lang,
@@ -1427,7 +1473,6 @@ impl Frontend {
             backdrop,
             vignette,
             wallpaper,
-            power,
         });
         crate::boot_time::mark("boot faces prebake done");
     }
@@ -1669,7 +1714,8 @@ impl Frontend {
                         .set_platform_cart_shadow(Platform::Neogeo, model, tex);
                 }
             }
-            self.ensure_platform_shadows(compositor);
+            // Remaining non-initial platform shadows are filled in right after
+            // frame 1 by `upload_deferred_faces`.
             let bolt_id = compositor.create_texture(p.bolt.w, p.bolt.h, &p.bolt.rgba);
             self.session.app_mut().set_bolt_face(bolt_id);
             let star_id = compositor.create_texture(p.star.w, p.star.h, &p.star.rgba);
@@ -1682,9 +1728,6 @@ impl Frontend {
                 .set_wifi_face(wifi_id, p.wifi.w, p.wifi.h);
             let bt_id = compositor.create_texture(p.bt.w, p.bt.h, &p.bt.rgba);
             self.session.app_mut().set_bt_face(bt_id, p.bt.w, p.bt.h);
-            if let Some(power) = p.power.take() {
-                power.upload(self.session.app_mut(), compositor);
-            }
         } else {
             let icons = Icon::ALL
                 .iter()
@@ -1754,18 +1797,8 @@ impl Frontend {
         self.session
             .app_mut()
             .set_shelf_legend_faces(shelf_left, shelf_right);
-        // 柜子上（书架里停住时）：A 进入，←→ 选柜。
-        let cabinet_left = sized_legend_faces(
-            compositor,
-            &[("L1/R1", slot_i18n::t(lang, "device.app.arcade.cabinet_switch"))],
-        );
-        let cabinet_right = sized_legend_faces(
-            compositor,
-            &[("A", slot_i18n::t(lang, "device.app.arcade.enter"))],
-        );
-        self.session
-            .app_mut()
-            .set_cabinet_legend_faces(cabinet_left, cabinet_right);
+        // Cabinet, arcade, intro, and attract legends are built and uploaded
+        // right after frame 1 by `place_ui_faces`.
         // 货架里那台小柜子的 marquee：机种名，深色字写在暖色灯箱上。
         let cabinet_titles = [
             slot_i18n::t(lang, "device.app.arcade.title"),
@@ -1779,57 +1812,6 @@ impl Frontend {
             })
         });
         self.session.app_mut().set_cabinet_marquee(cabinet_titles);
-        // 主界面底栏：B 长按看简介 / A 插入 / X 筛选 / START 服务。
-        let arcade_left = sized_legend_faces(
-            compositor,
-            &[
-                ("B", slot_i18n::t(lang, "device.app.arcade.legend_intro")),
-                ("A", slot_i18n::t(lang, "device.app.arcade.legend_launch")),
-                ("X", slot_i18n::t(lang, "device.app.arcade.filter")),
-                ("START", slot_i18n::t(lang, "device.app.arcade.service")),
-            ],
-        );
-        let arcade_right = sized_legend_faces(
-            compositor,
-            &[("", slot_i18n::t(lang, "device.app.arcade.free_play"))],
-        );
-        let arcade_right_paid = sized_legend_faces(
-            compositor,
-            &[("", slot_i18n::t(lang, "device.app.arcade.pay_play"))],
-        );
-        self.session
-            .app_mut()
-            .set_arcade_legend_faces(arcade_left, arcade_right);
-        self.session
-            .app_mut()
-            .set_arcade_legend_paid_faces(arcade_right_paid);
-        // 简介框底栏：↑/↓ 逐行 / B 退出（其它键全隐藏）。
-        let intro_left = sized_legend_faces(
-            compositor,
-            &[
-                ("↑/↓", slot_i18n::t(lang, "device.app.arcade.legend_scroll")),
-                ("B", slot_i18n::t(lang, "device.app.arcade.legend_exit")),
-            ],
-        );
-        let intro_right = sized_legend_faces(compositor, &[]);
-        self.session
-            .app_mut()
-            .set_arcade_intro_legend_faces(intro_left, intro_right);
-        // attract 阶段的底栏：B 返回 / SELECT 投币 / START 开始。
-        let attract_left = sized_legend_faces(
-            compositor,
-            &[
-                ("B", slot_i18n::t(lang, "device.app.common.back")),
-                ("SELECT", slot_i18n::t(lang, "device.app.arcade.coin")),
-            ],
-        );
-        let attract_right = sized_legend_faces(
-            compositor,
-            &[("START", slot_i18n::t(lang, "device.app.arcade.start"))],
-        );
-        self.session
-            .app_mut()
-            .set_arcade_attract_legend_faces(attract_left, attract_right);
         crate::boot_time::mark("boot faces: legends");
         if let Some(p) = pre.as_mut() {
             let backdrop =
@@ -1886,6 +1868,10 @@ impl Frontend {
                 crate::boot_time::mark("deferred faces");
             }
         }
+        if self.link_art.is_none() && !self.link_art_done {
+            self.link_art = Some(LinkArtBuilder::spawn(lang));
+        }
+        self.ensure_platform_shadows(compositor);
         self.upload_collection_backdrops(compositor);
     }
 
@@ -2235,6 +2221,7 @@ impl Frontend {
             .collect();
         let steps = faces.link_steps.into_iter().map(&mut up).collect();
         let fails = faces.link_fails.into_iter().map(&mut up).collect();
+        self.power_faces_ready = true;
         let app = self.session.app_mut();
         app.set_link_badge_faces(link_badges);
         app.set_shutdown_faces(lines);
@@ -4153,7 +4140,7 @@ impl Frontend {
             &mut self.sync_picker_shown,
         );
         if !self.link_art_done {
-            if let Some(art) = self.link_art.take() {
+            if let Some(art) = self.link_art.as_mut().and_then(|b| b.take()) {
                 let mut up = |f: &slot_ui::CartFace| Sprite {
                     tex: compositor.create_texture(f.w, f.h, &f.rgba),
                     w: f.w,
@@ -4207,6 +4194,7 @@ impl Frontend {
                 };
                 self.session.app_mut().set_link_sprites(sprites);
                 self.link_art_done = true;
+                self.link_art = None;
             }
         }
         sync_switcher(
@@ -4230,6 +4218,13 @@ impl Frontend {
         self.sync_transfer(compositor);
         if probe {
             crate::boot_time::mark("render: sync_misc");
+        }
+        if !self.power_faces_ready
+            && (self.session.app().power_menu().is_some() || self.session.app().shutting_down())
+        {
+            let lang = self.session.app().language();
+            PrebakedPowerFaces::build(lang).upload(self.session.app_mut(), compositor);
+            self.power_faces_ready = true;
         }
         self.draws.clear();
         self.session.app().draw(&mut self.draws);
@@ -7067,6 +7062,9 @@ fn sync_core_picker(
     title_tex: &mut Option<TexId>,
     title_lang: &mut Option<Language>,
 ) {
+    if app.core_picker().is_none() && !app.sync_picker_open() && !app.shelf_sync_active() {
+        return;
+    }
     let lang = app.language();
     if *title_lang != Some(lang) {
         let face = slot_ui::switch_style::title_face(
@@ -7210,6 +7208,9 @@ fn sync_network_chip(
     fc_tex: &mut Option<TexId>,
     md_tex: &mut Option<TexId>,
 ) {
+    if app.core_picker().is_none() && !app.sync_picker_open() && !app.shelf_sync_active() {
+        return;
+    }
     let label = app.network_label();
     let cover = app.sync_cover_path();
     let qfp_skin = app.sync_pcb_skin_path();
@@ -7384,6 +7385,9 @@ fn transfer_size_text(bytes: u64) -> String {
 /// Rasterise the app's overlay strings when they change.  The app owns the
 /// state machine; this only turns its text into textures.
 fn sync_shelf_sync(app: &mut App, compositor: &mut Compositor, cache: &mut SyncTextCache) {
+    if !app.shelf_sync_active() {
+        return;
+    }
     let lang = app.language();
     if app.auto_cloud_card().is_none() {
         let face = slot_ui::sync_cart_face_with_sticker(
