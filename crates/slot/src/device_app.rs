@@ -151,6 +151,14 @@ fn open_surface(
     Err(last.unwrap_or_else(|| slot_gfx::GfxError::Context("no display backend".into())))
 }
 
+fn spawn_egl_preload(
+) -> Option<std::thread::JoinHandle<Result<slot_gfx::NativePreload, slot_gfx::GfxError>>> {
+    std::thread::Builder::new()
+        .name("slot-egl-libs".into())
+        .spawn(NativeSurface::preload)
+        .ok()
+}
+
 /// Snapshot H700 cpufreq policy0 into the buffered boot trace so fast vs slow
 /// boots can be compared without adding SD card writes during startup.
 fn log_cpu_state(tag: &str) {
@@ -191,6 +199,10 @@ pub fn run() {
     let root = slot_model::resolve_root(None, std::env::var_os("SLOT_ROOT").map(PathBuf::from));
     let fast_resume_target = slot::boot_intro::fast_resume_target(&root);
     let fast_resume = fast_resume_target.is_some();
+    let early_dumb_enabled = paperplane
+        && !fast_resume
+        && !std::env::var("SLOT_EARLY_DUMB")
+            .is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false" | "no"));
     let quickboot = slot::quickboot::QuickBoot::from_env();
     let mut quickboot_published = false;
     let mut deferred: Option<PathBuf> = None;
@@ -210,12 +222,14 @@ pub fn run() {
     } else {
         spawn_fonts();
     }
-    // GPU 用户态库的装载（dlopen，H700 上约 0.4 s）放后台；主线程先用这段
-    // 时间把卡上的目录/配置/主题读进 OS 缓存，稍后 App::boot 再读就是内存。
-    let egl_libs = std::thread::Builder::new()
-        .name("slot-egl-libs".into())
-        .spawn(NativeSurface::preload)
-        .ok();
+    // On PaperPlane early-soft shelf boots, defer Mesa/Panfrost `dlopen` until
+    // right after Frame 1 is on screen: otherwise `libgallium` holds glibc's
+    // `_dl_load_lock` and saturates SD I/O + CPU during App::boot / prebake.
+    let egl_libs = if early_dumb_enabled {
+        None
+    } else {
+        spawn_egl_preload()
+    };
     // 音频设备在后台打开：立刻拿到 ring，ALSA 的 ~1.4 s 装载不再卡在启动链上。
     let sink = slot::audio::deferred_opened_sink();
     slot::boot_time::mark("audio sink");
@@ -289,10 +303,6 @@ pub fn run() {
     // on `slot-egl-libs`, then seamlessly promote `Compositor` to OpenGL with
     // atomic CRTC handoff.  Disable via `SLOT_EARLY_DUMB=0` if needed.
     let mut menu_first_draw_marked = false;
-    let early_dumb_enabled = paperplane
-        && !fast_resume
-        && !std::env::var("SLOT_EARLY_DUMB")
-            .is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false" | "no"));
     let mut early_dumb = if early_dumb_enabled {
         match slot_gfx::KmsDumbDisplay::open_panel() {
             Ok(dumb) => Some(dumb),
@@ -305,6 +315,7 @@ pub fn run() {
         None
     };
     let mut egl_pending = egl_libs;
+    let mut egl_spawned = egl_pending.is_some();
     let mut surface: Option<NativeSurface> = None;
     let (window, mut compositor, mut drawn) = if let Some(dumb) = early_dumb.as_ref() {
         let window = dumb.size();
@@ -563,7 +574,7 @@ pub fn run() {
         }
         // Promote software compositor to OpenGL as soon as background EGL/Mesa
         // preload finishes (or immediately if the user launches a game/arcade).
-        let egl_ready = egl_pending.as_ref().is_none_or(|h| h.is_finished());
+        let egl_ready = egl_spawned && egl_pending.as_ref().is_none_or(|h| h.is_finished());
         let need_gl_now = frontend.app().is_inserting() || frontend.app().in_arcade_ui();
         if compositor.is_software() && ui_frame && (egl_ready || need_gl_now) {
             let surf = match open_surface(egl_pending.take()) {
@@ -666,6 +677,10 @@ pub fn run() {
                 &mut quickboot_published,
                 !fast_resume,
             );
+            if compositor.is_software() && !egl_spawned {
+                egl_pending = spawn_egl_preload();
+                egl_spawned = true;
+            }
         }
         // M2 cache-first reconciliation: starts only after the first frame and
         // only consumes a changed list while the normal lazy shelf is idle.
@@ -695,7 +710,7 @@ pub fn run() {
                             eprintln!("slot: deferred cart metadata: {error}");
                         }
                         if warm_card {
-                            slot::root::warm(&card);
+                            slot::root::ensure(&card);
                             let purged = slot::root::purge_legacy_carts(&card);
                             if purged > 0 {
                                 eprintln!(
