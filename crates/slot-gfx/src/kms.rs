@@ -30,6 +30,10 @@ use crate::egl::{
 use crate::panel::{lowest_bit, panel_from_cmdline};
 use crate::surface::{GfxError, Surface};
 
+// Safety: `KmsDumbDisplay` owns its DRM fd and dumb buffer exclusively and is
+// moved between threads (never shared concurrently).
+unsafe impl Send for KmsDumbDisplay {}
+
 const FALLBACK_PANEL: (u32, u32) = (720, 480);
 const CARD_PATH: &str = "/dev/dri/card0";
 const CMDLINE_PATH: &str = "/proc/cmdline";
