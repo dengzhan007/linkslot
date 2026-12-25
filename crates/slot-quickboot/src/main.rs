@@ -23,8 +23,6 @@ struct Args {
     lease: Duration,
     protocol: u32,
     info: bool,
-    refresh_mbr_sig: Option<PathBuf>,
-    log_path: Option<PathBuf>,
 }
 
 fn parse_args() -> Args {
@@ -37,8 +35,6 @@ fn parse_args() -> Args {
         lease: Duration::from_millis(DEFAULT_LEASE_MS),
         protocol: PROTOCOL,
         info: false,
-        refresh_mbr_sig: None,
-        log_path: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -69,16 +65,6 @@ fn parse_args() -> Args {
                 }
             }
             "--info" => args.info = true,
-            "--refresh-mbr-sig" => {
-                if let Some(v) = it.next() {
-                    args.refresh_mbr_sig = Some(PathBuf::from(v));
-                }
-            }
-            "--log" => {
-                if let Some(v) = it.next() {
-                    args.log_path = Some(PathBuf::from(v));
-                }
-            }
             _ => {}
         }
     }
@@ -96,18 +82,6 @@ fn write_exit(dir: &Path, reason: StopReason) {
 
 fn main() {
     let args = parse_args();
-    if let Some(disk) = args.refresh_mbr_sig.as_deref() {
-        match mbr::refresh_disk_signature(disk, args.log_path.as_deref()) {
-            Ok(summary) => {
-                println!("{summary}");
-                return;
-            }
-            Err(err) => {
-                eprintln!("{err}");
-                std::process::exit(1);
-            }
-        }
-    }
     if args.info {
         println!(
             "slot-quickboot {} protocol={} frame={}x{} rle_bytes={} lease_ms={} static_baked=1",
@@ -130,248 +104,6 @@ fn main() {
     {
         let _ = &args.fb;
         write_exit(&args.run_dir, StopReason::Unsupported);
-    }
-}
-
-mod mbr {
-    use std::fs::{self, File, OpenOptions};
-    use std::io::{Read, Seek, SeekFrom, Write};
-    use std::path::Path;
-
-    const MBR_LEN: usize = 512;
-    const SIG_OFF: usize = 440;
-    const PART_OFF: usize = 446;
-
-    fn read_random_sig(old: [u8; 4]) -> [u8; 4] {
-        if let Ok(mut f) = File::open("/dev/urandom") {
-            let mut buf = [0u8; 4];
-            for _ in 0..16 {
-                if f.read_exact(&mut buf).is_ok() && buf != [0; 4] && buf != old {
-                    return buf;
-                }
-            }
-        }
-        let mut fallback = (u32::from_le_bytes(old) ^ 0xA55A_3C19)
-            .wrapping_add(std::process::id().wrapping_mul(0x9E37_79B9));
-        if fallback == 0 || fallback == u32::from_le_bytes(old) {
-            fallback = u32::from_le_bytes(old).wrapping_add(1).max(1);
-        }
-        fallback.to_le_bytes()
-    }
-
-    fn format_partitions(mbr: &[u8; MBR_LEN]) -> String {
-        let mut out = String::new();
-        for i in 0..4 {
-            let o = PART_OFF + i * 16;
-            let boot = mbr[o];
-            let ptype = mbr[o + 4];
-            let lba = u32::from_le_bytes([mbr[o + 8], mbr[o + 9], mbr[o + 10], mbr[o + 11]]);
-            let secs = u32::from_le_bytes([mbr[o + 12], mbr[o + 13], mbr[o + 14], mbr[o + 15]]);
-            out.push_str(&format!(
-                "p{}: boot=0x{:02x} type=0x{:02x} lba={} sectors={}\n",
-                i + 1,
-                boot,
-                ptype,
-                lba,
-                secs
-            ));
-        }
-        out
-    }
-
-    fn write_log(log_path: Option<&Path>, text: &str) {
-        let Some(path) = log_path else { return };
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        if let Ok(mut f) = File::create(path) {
-            let _ = f.write_all(text.as_bytes());
-            let _ = f.sync_all();
-        }
-    }
-
-    pub fn refresh_disk_signature(disk: &Path, log_path: Option<&Path>) -> Result<String, String> {
-        let mut file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(disk)
-            .map_err(|e| {
-                let msg = format!("open {} failed: {e}", disk.display());
-                write_log(
-                    log_path,
-                    &format!("status=error\ndisk={}\nerror={msg}\n", disk.display()),
-                );
-                msg
-            })?;
-
-        let mut mbr = [0u8; MBR_LEN];
-        file.read_exact(&mut mbr).map_err(|e| {
-            let msg = format!("read MBR {} failed: {e}", disk.display());
-            write_log(
-                log_path,
-                &format!("status=error\ndisk={}\nerror={msg}\n", disk.display()),
-            );
-            msg
-        })?;
-
-        let old_sig = [
-            mbr[SIG_OFF],
-            mbr[SIG_OFF + 1],
-            mbr[SIG_OFF + 2],
-            mbr[SIG_OFF + 3],
-        ];
-        let old_u32 = u32::from_le_bytes(old_sig);
-        let magic = [mbr[510], mbr[511]];
-        let parts_before = format_partitions(&mbr);
-
-        if magic != [0x55, 0xAA] {
-            let msg = format!(
-                "invalid MBR magic {:02x}{:02x} on {}",
-                magic[0],
-                magic[1],
-                disk.display()
-            );
-            write_log(
-                log_path,
-                &format!(
-                    "status=skipped\ndisk={}\nerror={msg}\nold_sig=0x{old_u32:08x}\n{parts_before}",
-                    disk.display()
-                ),
-            );
-            return Err(msg);
-        }
-
-        let p3_off = PART_OFF + 2 * 16;
-        let p3_type = mbr[p3_off + 4];
-        let p3_secs = u32::from_le_bytes([
-            mbr[p3_off + 12],
-            mbr[p3_off + 13],
-            mbr[p3_off + 14],
-            mbr[p3_off + 15],
-        ]);
-        let mut p3_unhidden = false;
-        match p3_type {
-            0x0b | 0x0c if p3_secs > 0 => {}
-            0x1b if p3_secs > 0 => {
-                mbr[p3_off + 4] = 0x0b;
-                p3_unhidden = true;
-            }
-            0x1c if p3_secs > 0 => {
-                mbr[p3_off + 4] = 0x0c;
-                p3_unhidden = true;
-            }
-            _ => {
-                let msg = format!(
-                    "p3 not FAT32 (type=0x{p3_type:02x} sectors={p3_secs}) on {}",
-                    disk.display()
-                );
-                write_log(
-                    log_path,
-                    &format!(
-                        "status=skipped\ndisk={}\nerror={msg}\nold_sig=0x{old_u32:08x}\n{parts_before}",
-                        disk.display()
-                    ),
-                );
-                return Err(msg);
-            }
-        }
-
-        // Mark BOOT (p1) as Linux type 0x83 in MBR so Windows MountMgr ignores
-        // p1 completely (Windows 10/11 still auto-mounts 0x1b hidden FAT32 on
-        // removable SD cards, leaving GAMES p3 without a drive letter). U-Boot
-        // and Linux mount p1 as FAT32 regardless of MBR type byte.
-        let mut p1_hidden = false;
-        if matches!(mbr[PART_OFF + 4], 0x0b | 0x0c | 0x1b | 0x1c) {
-            mbr[PART_OFF + 4] = 0x83;
-            p1_hidden = true;
-        }
-
-        let new_sig = read_random_sig(old_sig);
-        let new_u32 = u32::from_le_bytes(new_sig);
-        mbr[SIG_OFF..SIG_OFF + 4].copy_from_slice(&new_sig);
-
-        file.seek(SeekFrom::Start(0))
-            .and_then(|_| file.write_all(&mbr))
-            .and_then(|_| file.sync_all())
-            .map_err(|e| {
-                let msg = format!("write MBR {} failed: {e}", disk.display());
-                write_log(
-                    log_path,
-                    &format!(
-                        "status=error\ndisk={}\nerror={msg}\nold_sig=0x{old_u32:08x}\n{parts_before}",
-                        disk.display()
-                    ),
-                );
-                msg
-            })?;
-
-        let mut verify = [0u8; MBR_LEN];
-        file.seek(SeekFrom::Start(0))
-            .and_then(|_| file.read_exact(&mut verify))
-            .map_err(|e| {
-                let msg = format!("verify MBR {} failed: {e}", disk.display());
-                write_log(
-                    log_path,
-                    &format!("status=error\ndisk={}\nerror={msg}\n", disk.display()),
-                );
-                msg
-            })?;
-        if verify != mbr {
-            let msg = format!("MBR readback mismatch on {}", disk.display());
-            write_log(
-                log_path,
-                &format!("status=error\ndisk={}\nerror={msg}\n", disk.display()),
-            );
-            return Err(msg);
-        }
-
-        let parts_after = format_partitions(&mbr);
-        let report = format!(
-            "status=ok\ndisk={}\nold_sig=0x{old_u32:08x}\nnew_sig=0x{new_u32:08x}\np1_hidden={p1_hidden}\np3_unhidden={p3_unhidden}\n{parts_after}",
-            disk.display()
-        );
-        write_log(log_path, &report);
-        Ok(format!(
-            "refreshed {} disk sig 0x{old_u32:08x} -> 0x{new_u32:08x} (p1_hidden={p1_hidden} p3_unhidden={p3_unhidden})",
-            disk.display()
-        ))
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn refreshes_sig_hides_p1_and_unhides_fat32_p3() {
-            let dir = tempfile::tempdir().unwrap();
-            let disk = dir.path().join("disk.img");
-            let log = dir.path().join("firstboot-mbr.log");
-            let mut mbr = [0u8; MBR_LEN];
-            mbr[SIG_OFF..SIG_OFF + 4].copy_from_slice(&0x1234_5678u32.to_le_bytes());
-            mbr[PART_OFF + 4] = 0x0b; // p1 BOOT
-            mbr[PART_OFF + 16 + 4] = 0x83; // p2 SYSTEM-A
-            let p3 = PART_OFF + 32;
-            mbr[p3 + 4] = 0x1c; // hidden FAT32 LBA
-            mbr[p3 + 8..p3 + 12].copy_from_slice(&2048u32.to_le_bytes());
-            mbr[p3 + 12..p3 + 16].copy_from_slice(&65536u32.to_le_bytes());
-            mbr[510] = 0x55;
-            mbr[511] = 0xAA;
-            fs::write(&disk, mbr).unwrap();
-
-            let msg = refresh_disk_signature(&disk, Some(&log)).unwrap();
-            assert!(msg.contains("0x12345678"));
-            let updated = fs::read(&disk).unwrap();
-            assert_eq!(updated.len(), MBR_LEN);
-            assert_ne!(&updated[SIG_OFF..SIG_OFF + 4], &0x1234_5678u32.to_le_bytes());
-            assert_ne!(&updated[SIG_OFF..SIG_OFF + 4], &[0, 0, 0, 0]);
-            assert_eq!(updated[PART_OFF + 4], 0x83);
-            assert_eq!(updated[p3 + 4], 0x0c);
-            assert_eq!(&updated[510..512], &[0x55, 0xAA]);
-            let log_text = fs::read_to_string(&log).unwrap();
-            assert!(log_text.contains("status=ok"));
-            assert!(log_text.contains("p1_hidden=true"));
-            assert!(log_text.contains("p3_unhidden=true"));
-        }
     }
 }
 
