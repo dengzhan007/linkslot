@@ -33,6 +33,7 @@ pub mod packs;
 pub mod paths;
 pub mod picture_aspect;
 pub mod playtime;
+pub mod program_paths;
 pub mod rom_id;
 pub mod root;
 pub mod settings;

@@ -27,7 +27,11 @@ fn helper_path() -> Result<PathBuf, String> {
         }
         return Err(format!("SLOT_WEB_HELPER 指向的文件不存在：{}", path.display()));
     }
-    let exe = std::env::current_exe().map_err(|e| format!("无法定位主程序路径：{e}"))?;
+    // The device launcher runs linkSlot through ld-linux. `current_exe()`
+    // then names the loader, not the frontend, so resolve through the shared
+    // loader-aware helper locator before looking beside the executable.
+    let exe = slot_card_ops::program_paths::frontend_exe()
+        .ok_or_else(|| "无法定位主程序路径".to_string())?;
     let mut dir = exe
         .parent()
         .ok_or_else(|| "主程序没有父目录".to_string())?

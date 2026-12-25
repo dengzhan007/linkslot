@@ -41,7 +41,11 @@ pub fn helper_path() -> PathBuf {
     if let Some(path) = std::env::var_os("SLOT_MEDIA_HELPER") {
         return PathBuf::from(path);
     }
-    let Some(exe) = std::env::current_exe().ok() else {
+    // launch.sh starts the device frontend through ld-linux explicitly, so
+    // `current_exe()` alone points at the system loader instead of the
+    // frontend beside this helper. Share the loader-aware resolver with the
+    // Web supervisor.
+    let Some(exe) = crate::program_paths::frontend_exe() else {
         return PathBuf::from("linkslot-media");
     };
     let Some(dir) = exe.parent() else {

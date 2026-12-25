@@ -261,6 +261,18 @@ pub fn run_host(args: &[String]) -> i32 {
         Ok(host) => host,
         Err(code) => {
             eprintln!("slot: host: enter failed with code {code}");
+            // The EGL preload thread may still be inside dlopen. Returning
+            // from main now would let process teardown run concurrently with
+            // the loader and crashed with SIGSEGV in `slot-egl-libs` on the
+            // H700 when the HDMI self-check rejected the entry. Wait for the
+            // preload to finish before returning the precondition code.
+            if let Some(handle) = egl_libs {
+                match handle.join() {
+                    Ok(Ok(_libs)) => {}
+                    Ok(Err(err)) => eprintln!("slot: host: egl libs: {err}"),
+                    Err(_) => eprintln!("slot: host: egl libs worker panicked"),
+                }
+            }
             return code;
         }
     };
