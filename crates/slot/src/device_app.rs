@@ -23,6 +23,38 @@ const DEFER_FRAMES: u32 = 8;
 /// nor first shelf input gets starved by an immediate Frame-2 Eco drop.
 const BOOT_BOOST_CAP: Duration = Duration::from_secs(3);
 
+/// PaperPlane runs Panfrost/KMS with synchronous vblank flips (`wait_flip`),
+/// so in-game CPU frequency must not drop below `Balanced` (1008-1200 MHz) or
+/// below the active core's built-in default (e.g. `Performance` -> 1512 MHz
+/// for GBA `mgba` and Arcade `fbneo`), even when `slot.state` carries a lower
+/// platform override such as `perf_platform=gba:balanced`.
+fn paperplane_game_floor(
+    mode: slot_store::CpuPerformanceMode,
+    platform: slot_model::Platform,
+    core_id: &str,
+) -> slot_store::CpuPerformanceMode {
+    use slot_store::CpuPerformanceMode;
+    let rank = |m: CpuPerformanceMode| -> u8 {
+        match m {
+            CpuPerformanceMode::Eco => 0,
+            CpuPerformanceMode::Balanced => 1,
+            CpuPerformanceMode::Performance => 2,
+            CpuPerformanceMode::Max => 3,
+        }
+    };
+    let builtin = slot_model::default_performance_for(platform, core_id);
+    let floor = if rank(builtin) >= rank(CpuPerformanceMode::Balanced) {
+        builtin
+    } else {
+        CpuPerformanceMode::Balanced
+    };
+    if rank(mode) >= rank(floor) {
+        mode
+    } else {
+        floor
+    }
+}
+
 struct Pacer {
     /// Late-start pacing sleeps until `work + MARGIN` before the next vblank.
     /// `work` only measures CPU command submission, which works on BaseOS's
@@ -632,8 +664,8 @@ pub fn run() {
         {
             slot_store::CpuPerformanceMode::Max
         } else if let Some(mode) = game_mode {
-            if paperplane && mode == slot_store::CpuPerformanceMode::Eco {
-                slot_store::CpuPerformanceMode::Balanced
+            if paperplane {
+                paperplane_game_floor(mode, frontend.app().platform(), frontend.app().core().id())
             } else {
                 mode
             }
