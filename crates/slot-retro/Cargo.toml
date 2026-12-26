@@ -10,3 +10,4 @@ linkplay = { path = "../linkplay" }
 libloading.workspace = true
 zip = { version = "2.4", default-features = false, features = ["deflate"] }
 crc32fast = "1"
+libc.workspace = true

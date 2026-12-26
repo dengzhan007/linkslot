@@ -2679,6 +2679,7 @@ name = "slot-retro"
 version = "1.4.7"
 dependencies = [
  "crc32fast",
+ "libc",
  "libloading",
  "linkplay",
  "zip",

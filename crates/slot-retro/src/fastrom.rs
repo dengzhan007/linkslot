@@ -8,10 +8,10 @@
 //! sequential write, and reconstruction is zero-fill, run expansion and copies.
 
 use std::fs::{self, File};
-use std::io::{self, BufWriter, Read, Write};
+use std::io::{self, BufWriter, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Instant, UNIX_EPOCH};
 
 const MAGIC_V1: &[u8; 8] = b"LSFRZ001";
@@ -20,9 +20,116 @@ const PAGE_SIZE: usize = 4096;
 const MAX_ROM_BYTES: u64 = 32 * 1024 * 1024;
 const FIXED_HEADER_BYTES: usize = 48;
 const CACHE_ENV: &str = "SLOT_FASTROM_CACHE";
+const PRELOAD_ENV: &str = "SLOT_FASTROM_PRELOAD";
+const MAX_CACHE_BYTES: u64 = 64 * 1024 * 1024;
 
 static CACHE_PATH: OnceLock<PathBuf> = OnceLock::new();
 static RUNTIME_ENABLED: AtomicBool = AtomicBool::new(true);
+
+struct PreloadState {
+    active: bool,
+    path: Option<PathBuf>,
+    bytes: Option<(PathBuf, Vec<u8>)>,
+}
+
+static PRELOADED: OnceLock<(Mutex<PreloadState>, Condvar)> = OnceLock::new();
+
+fn preload_container() -> &'static (Mutex<PreloadState>, Condvar) {
+    PRELOADED.get_or_init(|| {
+        (
+            Mutex::new(PreloadState {
+                active: false,
+                path: None,
+                bytes: None,
+            }),
+            Condvar::new(),
+        )
+    })
+}
+
+fn preload_enabled() -> bool {
+    !std::env::var(PRELOAD_ENV)
+        .ok()
+        .is_some_and(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "0" | "false" | "off" | "no"
+            )
+        })
+}
+
+/// Begin reading the encoded sparse cache into anonymous memory on a
+/// low-priority worker. `read_cache_at` waits for this result if it arrives
+/// while the preload is still active, so the cache file is read only once.
+pub fn start_preload() {
+    if !preload_enabled() || !cache_enabled() {
+        return;
+    }
+    let Some(cache) = cache_path().map(Path::to_path_buf) else {
+        return;
+    };
+    let Ok(meta) = fs::metadata(&cache) else {
+        return;
+    };
+    if !meta.is_file() || meta.len() < FIXED_HEADER_BYTES as u64 || meta.len() > MAX_CACHE_BYTES {
+        return;
+    }
+    let (lock, wake) = preload_container();
+    {
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if state.active || state.bytes.as_ref().is_some_and(|(p, _)| p == &cache) {
+            return;
+        }
+        state.active = true;
+        state.path = Some(cache.clone());
+    }
+    let worker_cache = cache.clone();
+    let spawned = std::thread::Builder::new()
+        .name("slot-fastrom-preload".into())
+        .spawn(move || {
+            #[cfg(target_os = "linux")]
+            unsafe {
+                libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+            }
+            let started = Instant::now();
+            let bytes = fs::read(&worker_cache).ok();
+            let ok = bytes.is_some();
+            {
+                let (lock, wake) = preload_container();
+                let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                state.active = false;
+                state.bytes = bytes.map(|bytes| (worker_cache, bytes));
+                wake.notify_all();
+            }
+            eprintln!(
+                "slot: fastrom: preload done ok={ok} in {:.1} ms",
+                started.elapsed().as_secs_f64() * 1e3
+            );
+        });
+    if spawned.is_err() {
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        state.active = false;
+        state.path = None;
+        wake.notify_all();
+    }
+}
+
+fn take_preloaded(cache: &Path) -> Option<Vec<u8>> {
+    let Some((lock, wake)) = PRELOADED.get() else {
+        return None;
+    };
+    let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        if state.active && state.path.as_deref() == Some(cache) {
+            state = wake.wait(state).unwrap_or_else(|e| e.into_inner());
+            continue;
+        }
+        if state.bytes.as_ref().is_some_and(|(path, _)| path == cache) {
+            return state.bytes.take().map(|(_, bytes)| bytes);
+        }
+        return None;
+    }
+}
 
 fn env_disabled() -> bool {
     std::env::var(CACHE_ENV)
@@ -94,19 +201,19 @@ struct CacheHeader {
     format: u8,
 }
 
-fn read_u32(file: &mut File) -> Option<u32> {
+fn read_u32<R: Read>(file: &mut R) -> Option<u32> {
     let mut bytes = [0u8; 4];
     file.read_exact(&mut bytes).ok()?;
     Some(u32::from_le_bytes(bytes))
 }
 
-fn read_u64(file: &mut File) -> Option<u64> {
+fn read_u64<R: Read>(file: &mut R) -> Option<u64> {
     let mut bytes = [0u8; 8];
     file.read_exact(&mut bytes).ok()?;
     Some(u64::from_le_bytes(bytes))
 }
 
-fn read_header(file: &mut File) -> Option<CacheHeader> {
+fn read_header<R: Read>(file: &mut R) -> Option<CacheHeader> {
     let mut magic = [0u8; 8];
     file.read_exact(&mut magic).ok()?;
     let format = if &magic == MAGIC {
@@ -265,26 +372,17 @@ fn write_zero_runs<W: Write>(writer: &mut W, data: &[u8]) -> io::Result<usize> {
     Ok(written)
 }
 
-fn read_cache_at(cache: &Path, rom: &Path) -> Option<Vec<u8>> {
-    let started = Instant::now();
-    let source = source_identity(rom)?;
-    if !eligible(rom, &source) {
-        return None;
-    }
-    let mut file = File::open(cache).ok()?;
-    let cache_len = file.metadata().ok()?.len();
-    let header = read_header(&mut file)?;
-    if !header_matches(&header, &source) {
-        return None;
-    }
-    let mut bitmap = vec![0u8; header.bitmap_bytes];
-    file.read_exact(&mut bitmap).ok()?;
+fn decode_cache_body(
+    header: &CacheHeader,
+    bitmap: &[u8],
+    encoded: &[u8],
+    source: &SourceIdentity,
+    rom: &Path,
+    started: Instant,
+) -> Option<Vec<u8>> {
+    let encoded_len = encoded.len();
     let stored_pages: usize = bitmap.iter().map(|byte| byte.count_ones() as usize).sum();
     let raw_payload_len = stored_pages.checked_mul(PAGE_SIZE)?;
-    let body_start = FIXED_HEADER_BYTES
-        .checked_add(header.id.path.len())?
-        .checked_add(header.bitmap_bytes)?;
-    let encoded_len = usize::try_from(cache_len).ok()?.checked_sub(body_start)?;
     if header.format == 2 {
         // A zero-run representation is never useful if it exceeds twice the
         // raw size; bounding it also prevents corrupt lengths allocating huge.
@@ -294,8 +392,6 @@ fn read_cache_at(cache: &Path, rom: &Path) -> Option<Vec<u8>> {
         {
             return None;
         }
-        let mut encoded = vec![0u8; encoded_len];
-        file.read_exact(&mut encoded).ok()?;
         // Decode each encoded non-zero page straight into its final position
         // in the reconstructed ROM and hash that same slice. This removes the
         // 16.6 MB intermediate payload and a second 16.6 MB copy from v2.
@@ -306,11 +402,11 @@ fn read_cache_at(cache: &Path, rom: &Path) -> Option<Vec<u8>> {
             if bitmap[page / 8] & (1 << (page % 8)) != 0 {
                 let destination = page * PAGE_SIZE;
                 let slice = &mut output[destination..destination + PAGE_SIZE];
-                fill_zeroed_page(&encoded, &mut cursor, slice)?;
+                fill_zeroed_page(encoded, &mut cursor, slice)?;
                 hasher.update(slice);
             }
         }
-        if cursor != encoded.len() || hasher.finalize() != header.payload_crc {
+        if cursor != encoded_len || hasher.finalize() != header.payload_crc {
             return None;
         }
         eprintln!(
@@ -325,9 +421,7 @@ fn read_cache_at(cache: &Path, rom: &Path) -> Option<Vec<u8>> {
     if encoded_len != raw_payload_len {
         return None;
     }
-    let mut payload = vec![0u8; raw_payload_len];
-    file.read_exact(&mut payload).ok()?;
-    if crc32fast::hash(&payload) != header.payload_crc {
+    if crc32fast::hash(encoded) != header.payload_crc {
         return None;
     }
     let mut output = vec![0u8; source.len as usize];
@@ -336,7 +430,7 @@ fn read_cache_at(cache: &Path, rom: &Path) -> Option<Vec<u8>> {
         if bitmap[page / 8] & (1 << (page % 8)) != 0 {
             let destination = page * PAGE_SIZE;
             output[destination..destination + PAGE_SIZE]
-                .copy_from_slice(&payload[source_offset..source_offset + PAGE_SIZE]);
+                .copy_from_slice(&encoded[source_offset..source_offset + PAGE_SIZE]);
             source_offset += PAGE_SIZE;
         }
     }
@@ -348,6 +442,41 @@ fn read_cache_at(cache: &Path, rom: &Path) -> Option<Vec<u8>> {
         started.elapsed().as_secs_f64() * 1e3
     );
     Some(output)
+}
+
+fn read_cache_at(cache: &Path, rom: &Path) -> Option<Vec<u8>> {
+    let started = Instant::now();
+    let source = source_identity(rom)?;
+    if !eligible(rom, &source) {
+        return None;
+    }
+    if let Some(prepared) = take_preloaded(cache) {
+        let mut cursor = Cursor::new(prepared.as_slice());
+        let header = read_header(&mut cursor)?;
+        if !header_matches(&header, &source) {
+            return None;
+        }
+        let bitmap_start = usize::try_from(cursor.position()).ok()?;
+        let body_start = bitmap_start.checked_add(header.bitmap_bytes)?;
+        let bitmap = prepared.get(bitmap_start..body_start)?;
+        let encoded = prepared.get(body_start..)?;
+        return decode_cache_body(&header, bitmap, encoded, &source, rom, started);
+    }
+    let mut file = File::open(cache).ok()?;
+    let cache_len = file.metadata().ok()?.len();
+    let header = read_header(&mut file)?;
+    if !header_matches(&header, &source) {
+        return None;
+    }
+    let mut bitmap = vec![0u8; header.bitmap_bytes];
+    file.read_exact(&mut bitmap).ok()?;
+    let body_start = FIXED_HEADER_BYTES
+        .checked_add(header.id.path.len())?
+        .checked_add(header.bitmap_bytes)?;
+    let encoded_len = usize::try_from(cache_len).ok()?.checked_sub(body_start)?;
+    let mut encoded = vec![0u8; encoded_len];
+    file.read_exact(&mut encoded).ok()?;
+    decode_cache_body(&header, &bitmap, &encoded, &source, rom, started)
 }
 
 /// Called by the libretro ROM loader for raw (non-ZIP) files.
@@ -591,6 +720,37 @@ mod tests {
         let dense = vec![0xA5u8; PAGE_SIZE * 4];
         fs::write(&rom, &dense).unwrap();
         assert!(matches!(build_cache_at(&cache, &rom).unwrap(), BuildOutcome::Skipped));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn preloaded_cache_bytes_are_consumed_once_and_decode_identically() {
+        let (dir, rom, cache) = temp_case("preloaded");
+        let mut original = vec![0u8; PAGE_SIZE * 8];
+        original[PAGE_SIZE * 2..PAGE_SIZE * 4].fill(0x5A);
+        original[PAGE_SIZE * 2 + 17] = 0;
+        original[PAGE_SIZE * 6 + 5] = 0xA5;
+        fs::write(&rom, &original).unwrap();
+        assert!(matches!(
+            build_cache_at(&cache, &rom).unwrap(),
+            BuildOutcome::Built(_)
+        ));
+        let bytes = fs::read(&cache).unwrap();
+        {
+            let (lock, _) = preload_container();
+            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+            state.active = false;
+            state.bytes = Some((cache.clone(), bytes));
+        }
+        let restored = read_cache_at(&cache, &rom).expect("preloaded cache hit");
+        assert_eq!(restored, original);
+        let (lock, _) = preload_container();
+        let state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(state.bytes.is_none(), "preloaded bytes must be moved out once");
+        drop(state);
+        // The regular file-reading path still works after the handoff.
+        let restored_again = read_cache_at(&cache, &rom).expect("file cache hit");
+        assert_eq!(restored_again, original);
         let _ = fs::remove_dir_all(dir);
     }
 }
