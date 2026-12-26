@@ -115,7 +115,15 @@ impl Drop for AudioGate {
 }
 
 pub fn deferred_opened_sink() -> Box<dyn AudioSink> {
-    deferred_opened_sink_inner(None)
+    deferred_opened_sink_inner(None, false)
+}
+
+/// Like [`deferred_opened_sink`], but opens the ALSA PCM eagerly on the
+/// playback thread instead of waiting for the first non-silent audio frame.
+/// Used on Fast-Resume so the ~220 ms PCM open completes while Mesa/ROM load
+/// rather than blocking the consumer thread on frame 1.
+pub fn deferred_opened_sink_preopen() -> Box<dyn AudioSink> {
+    deferred_opened_sink_inner(None, true)
 }
 
 /// Like [`deferred_opened_sink`], but holds ALSA `sink.open` until the returned
@@ -125,12 +133,19 @@ pub fn deferred_opened_sink() -> Box<dyn AudioSink> {
 /// [`deferred_opened_sink`] so audio is ready immediately.
 pub fn deferred_opened_sink_gated() -> (Box<dyn AudioSink>, AudioGate) {
     let (gate_tx, gate_rx) = std::sync::mpsc::sync_channel(1);
-    let sink = deferred_opened_sink_inner(Some(gate_rx));
+    let sink = deferred_opened_sink_inner(Some(gate_rx), false);
     (sink, AudioGate { tx: Some(gate_tx) })
 }
 
-fn deferred_opened_sink_inner(gate: Option<std::sync::mpsc::Receiver<()>>) -> Box<dyn AudioSink> {
-    let mut sink = open_sink();
+fn deferred_opened_sink_inner(
+    gate: Option<std::sync::mpsc::Receiver<()>>,
+    preopen: bool,
+) -> Box<dyn AudioSink> {
+    let mut sink = if preopen {
+        open_sink_preopen()
+    } else {
+        open_sink()
+    };
     let ring = sink.ring();
     let (tx, rx) = std::sync::mpsc::channel();
     let control = AudioControl { tx };
@@ -176,7 +191,17 @@ pub fn open_sink() -> Box<dyn AudioSink> {
     Box::new(HostAudio::new())
 }
 
+#[cfg(feature = "host")]
+fn open_sink_preopen() -> Box<dyn AudioSink> {
+    open_sink()
+}
+
 #[cfg(not(feature = "host"))]
 pub fn open_sink() -> Box<dyn AudioSink> {
     Box::new(AlsaSink::new())
+}
+
+#[cfg(not(feature = "host"))]
+fn open_sink_preopen() -> Box<dyn AudioSink> {
+    Box::new(AlsaSink::new_preopen())
 }
