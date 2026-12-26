@@ -77,40 +77,6 @@ fi
 log "GAMES mounted at $PAPERPLANE_GAMES"
 
 export SLOT_ROOT="$PAPERPLANE_GAMES"
-
-# Fast-Resume boots straight into OpenGL/KMS without the early software shelf,
-# and `gbm_create_device()` cold-loads ~20.2 MB of `libgallium-*.so` from the
-# same SD card as the ROM (~1.7-2.2 s when demand-paged concurrently with ROM
-# reads).  Pre-read the Mesa/DRM shared libraries sequentially into the page
-# cache in the background while `launch.sh` and `linkslot` start up; skip on
-# normal shelf boots (which defer Mesa until after Frame 1) and when opted out.
-if [ "${SLOT_MESA_READAHEAD:-0}" != 1 ] &&
-	[ ! -e "$SLOT_ROOT/linkSlot/Config/mesa_readahead.off" ] &&
-	[ ! -f "$SLOT_ROOT/linkSlot/Metadata/fast_resume.guard" ] &&
-	[ -f "$SLOT_ROOT/linkSlot/Config/slot.state" ]; then
-	_fr_cart=""
-	_fr_plat=""
-	{ read -r _fr_cart && read -r _fr_plat; } < "$SLOT_ROOT/linkSlot/Config/slot.state" 2>/dev/null || true
-	case "$_fr_cart:$_fr_plat" in
-	cart=?*:cart_platform=?*)
-		_mesa_libs=""
-		for _so in \
-			/usr/lib/aarch64-linux-gnu/libgallium-*.so \
-			/usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0 \
-			/usr/lib/aarch64-linux-gnu/gbm/dri_gbm.so \
-			/usr/lib/aarch64-linux-gnu/libgbm.so.1 \
-			/usr/lib/aarch64-linux-gnu/libdrm.so.2; do
-			[ -f "$_so" ] && _mesa_libs="$_mesa_libs $_so"
-		done
-		if [ -n "$_mesa_libs" ]; then
-			# shellcheck disable=SC2086
-			cat $_mesa_libs >/dev/null 2>&1 &
-			export SLOT_MESA_READAHEAD=1
-			log "fast-resume: mesa readahead started"
-		fi
-		;;
-	esac
-fi
 export AGS_RUN=/run/linkslot
 export AGS_CARD="$PAPERPLANE_GAMES"
 export SLOT_PLATFORM=paperplane
