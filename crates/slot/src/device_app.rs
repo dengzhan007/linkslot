@@ -23,16 +23,58 @@ const DEFER_FRAMES: u32 = 8;
 /// nor first shelf input gets starved by an immediate Frame-2 Eco drop.
 const BOOT_BOOST_CAP: Duration = Duration::from_secs(3);
 
-/// PaperPlane runs Panfrost/KMS with synchronous vblank flips (`wait_flip`),
-/// so in-game CPU frequency must not drop below `Balanced` (1008-1200 MHz) or
-/// below the active core's built-in default (e.g. `Performance` -> 1512 MHz
-/// for GBA `mgba` and Arcade `fbneo`), even when `slot.state` carries a lower
-/// platform override such as `perf_platform=gba:balanced`.
-fn paperplane_game_floor(
+const FAST_RESUME_GUARD: &str = "linkSlot/Metadata/fast_resume.guard";
+
+fn fast_resume_guard_path(root: &std::path::Path) -> PathBuf {
+    root.join(FAST_RESUME_GUARD)
+}
+
+fn write_fast_resume_guard(root: &std::path::Path) {
+    let path = fast_resume_guard_path(root);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(&path, b"1\n");
+}
+
+fn clear_fast_resume_guard(root: &std::path::Path) {
+    let _ = std::fs::remove_file(fast_resume_guard_path(root));
+}
+
+/// If the previous Fast-Resume boot crashed or hung before the game settled,
+/// remove the guard file, clear the saved active cartridge from `slot.state`,
+/// and boot cleanly to the shelf instead of entering a crash loop.
+fn consume_fast_resume_crash_guard(root: &std::path::Path) -> bool {
+    let path = fast_resume_guard_path(root);
+    if !path.is_file() {
+        return false;
+    }
+    let _ = std::fs::remove_file(&path);
+    let mut state = slot_store::read_slot_state(root);
+    state.cart = None;
+    state.cart_platform = None;
+    if let Err(err) = slot_store::write_slot_state(root, &state) {
+        eprintln!("slot: fast-resume guard: failed to clear slot.state: {err}");
+    }
+    eprintln!(
+        "slot: fast-resume: previous boot crashed before game settled; booting cleanly to shelf"
+    );
+    true
+}
+
+/// PaperPlane H700 in-game CPU tier calibrated on RG34XX real hardware with
+/// GPU locked at 420 MHz (`Eco`/`Balanced`/`Performance`) or 696 MHz (`Max`).
+/// - GB / GBC, GBA `gpsp` / `arqgba`: `Eco` (480–1008 MHz)
+/// - GBA `mgba`, FC, MD, ONS: `Balanced` (1008–1104 MHz)
+/// - SFC, Arcade, NeoGeo: `Performance` (1200 MHz locked)
+/// When the user manually overrides above the calibrated default (e.g. `Max`),
+/// honor the higher override.
+fn paperplane_game_mode(
     mode: slot_store::CpuPerformanceMode,
     platform: slot_model::Platform,
     core_id: &str,
 ) -> slot_store::CpuPerformanceMode {
+    use slot_model::Platform;
     use slot_store::CpuPerformanceMode;
     let rank = |m: CpuPerformanceMode| -> u8 {
         match m {
@@ -42,16 +84,23 @@ fn paperplane_game_floor(
             CpuPerformanceMode::Max => 3,
         }
     };
-    let builtin = slot_model::default_performance_for(platform, core_id);
-    let floor = if rank(builtin) >= rank(CpuPerformanceMode::Balanced) {
-        builtin
-    } else {
-        CpuPerformanceMode::Balanced
+    let pp_default = match platform {
+        Platform::Gb | Platform::Gbc => CpuPerformanceMode::Eco,
+        Platform::Gba
+            if core_id.eq_ignore_ascii_case("gpsp") || core_id.eq_ignore_ascii_case("arqgba") =>
+        {
+            CpuPerformanceMode::Eco
+        }
+        Platform::Gba | Platform::Fc | Platform::Md | Platform::Ons => CpuPerformanceMode::Balanced,
+        Platform::Sfc | Platform::Arcade | Platform::Neogeo => CpuPerformanceMode::Performance,
     };
-    if rank(mode) >= rank(floor) {
+    let builtin = slot_model::default_performance_for(platform, core_id);
+    if mode == builtin {
+        pp_default
+    } else if rank(mode) >= rank(pp_default) {
         mode
     } else {
-        floor
+        pp_default
     }
 }
 
@@ -251,8 +300,14 @@ pub fn run() {
     if paperplane {
         slot_power::apply_backlight_step(slot_store::read_slot_state(&root).brightness);
     }
-    let fast_resume_target = slot::boot_intro::fast_resume_target(&root);
+    let fast_resume_aborted = consume_fast_resume_crash_guard(&root);
+    let fast_resume_target = if fast_resume_aborted {
+        None
+    } else {
+        slot::boot_intro::fast_resume_target(&root)
+    };
     let fast_resume = fast_resume_target.is_some();
+    let mut fast_resume_guard_armed = false;
     let early_dumb_enabled = paperplane
         && !fast_resume
         && !std::env::var("SLOT_EARLY_DUMB")
@@ -405,7 +460,7 @@ pub fn run() {
     eprintln!("slot: {}", platform.report());
     platform.trace_boot();
     slot::boot_time::mark("platform");
-    if !fast_resume && warm_card {
+    if warm_card {
         slot::root::set_defer_warm(true);
         slot_store::cart_meta::set_defer_ensure_all(true);
     }
@@ -429,6 +484,8 @@ pub fn run() {
     frontend.set_cpu_performance(slot_store::CpuPerformanceMode::Max);
     log_cpu_state("boost");
     if fast_resume {
+        write_fast_resume_guard(&root);
+        fast_resume_guard_armed = true;
         frontend.drive_emulator();
         frontend.prestart_fast_resume();
     } else {
@@ -665,7 +722,7 @@ pub fn run() {
             slot_store::CpuPerformanceMode::Max
         } else if let Some(mode) = game_mode {
             if paperplane {
-                paperplane_game_floor(mode, frontend.app().platform(), frontend.app().core().id())
+                paperplane_game_mode(mode, frontend.app().platform(), frontend.app().core().id())
             } else {
                 mode
             }
@@ -681,14 +738,26 @@ pub fn run() {
             frontend.set_cpu_performance(wanted);
         }
         if frontend.restarting() {
+            if fast_resume_guard_armed {
+                fast_resume_guard_armed = false;
+                clear_fast_resume_guard(&root);
+            }
             drop(early_dumb.take());
             frontend.restart();
         }
         if frontend.repairing() {
+            if fast_resume_guard_armed {
+                fast_resume_guard_armed = false;
+                clear_fast_resume_guard(&root);
+            }
             drop(early_dumb.take());
             frontend.repair();
         }
         if frontend.powering_off() {
+            if fast_resume_guard_armed {
+                fast_resume_guard_armed = false;
+                clear_fast_resume_guard(&root);
+            }
             drop(early_dumb.take());
             frontend.poweroff();
             frontend.shutdown();
@@ -772,6 +841,18 @@ pub fn run() {
                         if paperplane {
                             slot_power::configure_short_press_power_on(Some(&logo));
                         }
+                        if let Err(error) = slot_store::cart_meta::flush_deferred_ensure_all() {
+                            eprintln!("slot: deferred cart metadata: {error}");
+                        }
+                        if warm_card {
+                            slot::root::ensure(&logo);
+                            let purged = slot::root::purge_legacy_carts(&logo);
+                            if purged > 0 {
+                                eprintln!(
+                                    "slot: carts: removed {purged} legacy stock nameplate(s)"
+                                );
+                            }
+                        }
                         slot::boot_time::mark("bootlogo start");
                         slot::bootlogo::refresh(&logo);
                         slot::boot_intro::sync_follow_mask_on_boot(&logo, window);
@@ -781,6 +862,10 @@ pub fn run() {
                     .name("slot-logsync".into())
                     .spawn(sync_log_writes);
             }
+        }
+        if fast_resume_guard_armed && game_marked && frame_no >= DEFER_FRAMES + 30 {
+            fast_resume_guard_armed = false;
+            clear_fast_resume_guard(&root);
         }
         // 普通启动（进书架）时按 Web 设置里的「开机自动连接」把 WiFi 拉起来；
         // Fast-Resume 直接进游戏的那次不连。
