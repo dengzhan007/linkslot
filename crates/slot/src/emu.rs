@@ -223,6 +223,7 @@ struct Shared {
     sig_frame: AtomicU64,
     sig_value: AtomicU64,
     locked: AtomicBool,
+    has_wire: AtomicBool,
     present_ns: AtomicU64,
     requested: AtomicBool,
     /// 核心这次真正交出来的画面尺寸（`video_geom`），不含机种画布两侧的补边。
@@ -315,6 +316,7 @@ impl Shared {
             sig_frame: AtomicU64::new(0),
             sig_value: AtomicU64::new(0),
             locked: AtomicBool::new(false),
+            has_wire: AtomicBool::new(false),
             present_ns: AtomicU64::new(PRESENT.as_nanos() as u64),
             requested: AtomicBool::new(false),
             video_w: AtomicU32::new(0),
@@ -746,7 +748,13 @@ impl EmuHandle {
         let until = Instant::now() + timeout;
         let mut clock = self.shared.clock.lock().unwrap_or_else(|e| e.into_inner());
         loop {
-            if !self.locked() {
+            let will_lock = !self.shared.stop.load(Ordering::Relaxed)
+                && self.state() == CoreState::Ready
+                && self.shared.driven.load(Ordering::Relaxed)
+                && Speed::from_u8(self.shared.speed.load(Ordering::Acquire)) == Speed::Normal
+                && !self.shared.rewind.load(Ordering::Relaxed)
+                && !self.shared.has_wire.load(Ordering::Relaxed);
+            if !self.locked() && !will_lock {
                 return false;
             }
             if clock.done >= clock.tick {
@@ -835,7 +843,11 @@ impl EmuHandle {
     }
 
     pub fn set_speed(&self, speed: Speed) {
-        self.shared.speed.store(speed as u8, Ordering::Relaxed);
+        let prev = self.shared.speed.swap(speed as u8, Ordering::Release);
+        if prev == Speed::Paused as u8 && speed != Speed::Paused {
+            let _clock = self.shared.clock.lock().unwrap_or_else(|e| e.into_inner());
+            self.shared.clocked.notify_all();
+        }
     }
 
     pub fn has_published(&self) -> bool {
@@ -1034,6 +1046,10 @@ impl Drop for EmuHandle {
     fn drop(&mut self) {
         eprintln!("slot: emu: stopping at {:.1} ms", crate::boot_time::ms());
         self.shared.stop.store(true, Ordering::Relaxed);
+        {
+            let _clock = self.shared.clock.lock().unwrap_or_else(|e| e.into_inner());
+            self.shared.clocked.notify_all();
+        }
         if let Some(join) = self.join.take() {
             let deadline = Instant::now() + STOP_WAIT;
             while !join.is_finished() && Instant::now() < deadline {
@@ -1686,6 +1702,9 @@ impl Worker {
                 ring.set_idle(gate.1);
                 gated = gate;
             }
+            self.shared
+                .has_wire
+                .store(transport.is_some() || cable.is_some(), Ordering::Relaxed);
             let lock = self.shared.driven.load(Ordering::Relaxed)
                 && speed == Speed::Normal
                 && !rewinding
@@ -2198,6 +2217,15 @@ impl Worker {
             deadline += PRESENT * span;
             let now = Instant::now();
             match deadline.checked_duration_since(now) {
+                Some(wait) if speed == Speed::Paused => {
+                    let clock = self.shared.clock.lock().unwrap_or_else(|e| e.into_inner());
+                    if !self.shared.stop.load(Ordering::Relaxed)
+                        && !self.shared.requested.load(Ordering::Acquire)
+                        && self.speed() == Speed::Paused
+                    {
+                        let _ = self.shared.clocked.wait_timeout(clock, wait);
+                    }
+                }
                 Some(wait) => std::thread::sleep(wait),
                 None => deadline = now,
             }
