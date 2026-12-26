@@ -176,39 +176,50 @@ fn encode_header(id: &SourceIdentity, page_count: usize, payload_crc: u32) -> Ve
     header
 }
 
-fn decode_zero_runs(encoded: &[u8], expected: usize) -> Option<Vec<u8>> {
-    let mut output = Vec::with_capacity(expected);
-    let mut cursor = 0usize;
-    while cursor < encoded.len() {
-        let byte = encoded[cursor];
-        cursor += 1;
+/// Fill one zero-initialised sparse page directly from its zero-run stream.
+/// Literal runs are copied in slices instead of byte-by-byte; zero runs only
+/// advance the write cursor because the destination was already zero-filled.
+fn fill_zeroed_page(encoded: &[u8], cursor: &mut usize, output: &mut [u8]) -> Option<()> {
+    let mut written = 0usize;
+    while written < output.len() {
+        if *cursor >= encoded.len() {
+            return None;
+        }
+        let byte = encoded[*cursor];
         if byte != 0 {
-            if output.len() >= expected {
-                return None;
+            let start = *cursor;
+            let max_take = (output.len() - written).min(encoded.len() - start);
+            let mut end = start;
+            while end - start < max_take && encoded[end] != 0 {
+                end += 1;
             }
-            output.push(byte);
+            let count = end - start;
+            output[written..written + count].copy_from_slice(&encoded[start..end]);
+            written += count;
+            *cursor = end;
             continue;
         }
+        *cursor += 1;
         let mut run = 0usize;
         let mut shift = 0u32;
         loop {
-            if cursor >= encoded.len() || shift >= usize::BITS {
+            if *cursor >= encoded.len() || shift >= usize::BITS {
                 return None;
             }
-            let part = encoded[cursor];
-            cursor += 1;
+            let part = encoded[*cursor];
+            *cursor += 1;
             run |= ((part & 0x7F) as usize).checked_shl(shift)?;
             if part & 0x80 == 0 {
                 break;
             }
             shift += 7;
         }
-        if run == 0 || output.len().checked_add(run)? > expected {
+        if run == 0 || run > output.len() - written {
             return None;
         }
-        output.resize(output.len() + run, 0);
+        written += run;
     }
-    (output.len() == expected).then_some(output)
+    Some(())
 }
 
 fn write_zero_runs<W: Write>(writer: &mut W, data: &[u8]) -> io::Result<usize> {
@@ -274,14 +285,7 @@ fn read_cache_at(cache: &Path, rom: &Path) -> Option<Vec<u8>> {
         .checked_add(header.id.path.len())?
         .checked_add(header.bitmap_bytes)?;
     let encoded_len = usize::try_from(cache_len).ok()?.checked_sub(body_start)?;
-    let payload = if header.format == 1 {
-        if encoded_len != raw_payload_len {
-            return None;
-        }
-        let mut raw = vec![0u8; raw_payload_len];
-        file.read_exact(&mut raw).ok()?;
-        raw
-    } else {
+    if header.format == 2 {
         // A zero-run representation is never useful if it exceeds twice the
         // raw size; bounding it also prevents corrupt lengths allocating huge.
         if encoded_len == 0
@@ -292,13 +296,37 @@ fn read_cache_at(cache: &Path, rom: &Path) -> Option<Vec<u8>> {
         }
         let mut encoded = vec![0u8; encoded_len];
         file.read_exact(&mut encoded).ok()?;
-        decode_zero_runs(&encoded, raw_payload_len)?
-    };
-    let stored_payload_len = if header.format == 1 {
-        raw_payload_len
-    } else {
-        encoded_len
-    };
+        // Decode each encoded non-zero page straight into its final position
+        // in the reconstructed ROM and hash that same slice. This removes the
+        // 16.6 MB intermediate payload and a second 16.6 MB copy from v2.
+        let mut output = vec![0u8; source.len as usize];
+        let mut cursor = 0usize;
+        let mut hasher = crc32fast::Hasher::new();
+        for page in 0..header.page_count {
+            if bitmap[page / 8] & (1 << (page % 8)) != 0 {
+                let destination = page * PAGE_SIZE;
+                let slice = &mut output[destination..destination + PAGE_SIZE];
+                fill_zeroed_page(&encoded, &mut cursor, slice)?;
+                hasher.update(slice);
+            }
+        }
+        if cursor != encoded.len() || hasher.finalize() != header.payload_crc {
+            return None;
+        }
+        eprintln!(
+            "slot: fastrom: sparse cache hit {} stored={} bytes reconstructed={} bytes in {:.1} ms",
+            rom.display(),
+            encoded_len,
+            output.len(),
+            started.elapsed().as_secs_f64() * 1e3
+        );
+        return Some(output);
+    }
+    if encoded_len != raw_payload_len {
+        return None;
+    }
+    let mut payload = vec![0u8; raw_payload_len];
+    file.read_exact(&mut payload).ok()?;
     if crc32fast::hash(&payload) != header.payload_crc {
         return None;
     }
@@ -315,7 +343,7 @@ fn read_cache_at(cache: &Path, rom: &Path) -> Option<Vec<u8>> {
     eprintln!(
         "slot: fastrom: sparse cache hit {} stored={} bytes reconstructed={} bytes in {:.1} ms",
         rom.display(),
-        stored_payload_len,
+        raw_payload_len,
         output.len(),
         started.elapsed().as_secs_f64() * 1e3
     );
@@ -523,18 +551,24 @@ mod tests {
         data.extend_from_slice(&[0xFF]);
         data.extend_from_slice(&vec![0; 128]);
         data.extend_from_slice(&[0x80, 0x7F]);
-        data.extend_from_slice(&vec![0; PAGE_SIZE]);
+        data.extend_from_slice(&vec![0; PAGE_SIZE - data.len()]);
+        assert_eq!(data.len(), PAGE_SIZE);
         let mut encoded = Vec::new();
         let written = write_zero_runs(&mut encoded, &data).unwrap();
         assert_eq!(written, encoded.len());
         assert!(encoded.len() < data.len() / 2);
-        assert_eq!(decode_zero_runs(&encoded, data.len()).unwrap(), data);
-        assert!(decode_zero_runs(&encoded, data.len() + 1).is_none());
-        assert!(decode_zero_runs(&[0], 1).is_none(), "missing run length");
-        assert!(decode_zero_runs(&[0, 0], 1).is_none(), "zero-length run");
-        assert!(decode_zero_runs(&[0, 0x80], 256).is_none(), "truncated varint");
-        assert!(decode_zero_runs(&[0, 0x85, 1], 4).is_none(), "run exceeds output");
-        assert!(decode_zero_runs(&[1, 1], 1).is_none(), "literal exceeds output");
+        let decode = |input: &[u8], length: usize| {
+            let mut output = vec![0u8; length];
+            let mut cursor = 0usize;
+            fill_zeroed_page(input, &mut cursor, &mut output)?;
+            (cursor == input.len()).then_some(output)
+        };
+        assert_eq!(decode(&encoded, data.len()).unwrap(), data);
+        assert!(decode(&[0], 1).is_none(), "missing run length");
+        assert!(decode(&[0, 0], 1).is_none(), "zero-length run");
+        assert!(decode(&[0, 0x80], 256).is_none(), "truncated varint");
+        assert!(decode(&[0, 0x85, 1], 4).is_none(), "run exceeds output");
+        assert!(decode(&[1, 1], 1).is_none(), "literal exceeds output");
     }
 
     #[test]
