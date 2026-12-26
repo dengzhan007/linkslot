@@ -313,7 +313,6 @@ pub fn run() {
     let fast_resume = fast_resume_target.is_some();
     let mut fast_resume_guard_armed = false;
     let early_dumb_enabled = paperplane
-        && !fast_resume
         && !std::env::var("SLOT_EARLY_DUMB")
             .is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false" | "no"));
     let quickboot = slot::quickboot::QuickBoot::from_env();
@@ -828,15 +827,20 @@ pub fn run() {
             game_marked = true;
             slot::boot_time::mark("first game frame");
         }
-        // On Fast-Resume after a boot animation, keep the final BIOS frame on
-        // /dev/fb0 instead of swapping an empty black frame while the emulator
-        // finishes ROM/state loading (capped at 3 s in case the core fails).
+        // On Fast-Resume after a boot animation or on the early software dumb
+        // path, avoid swapping an empty black frame while the emulator
+        // finishes ROM/state loading (capped in case the core fails).
+        let hold_limit = if compositor.is_software() {
+            Duration::from_secs(5)
+        } else {
+            Duration::from_secs(3)
+        };
         let hold_black_swap = !ui_frame
             && fast_resume
-            && boot_intro_active
+            && (boot_intro_active || compositor.is_software())
             && !game_marked
             && (frontend.app().is_inserting() || gameplay_unobstructed)
-            && fast_resume_wait_start.elapsed() < Duration::from_secs(3);
+            && fast_resume_wait_start.elapsed() < hold_limit;
         if hold_black_swap {
             std::thread::sleep(Duration::from_millis(8));
             continue;
@@ -844,7 +848,8 @@ pub fn run() {
         // Promote software compositor to OpenGL as soon as background EGL/Mesa
         // preload finishes (or immediately if the user launches a game/arcade).
         let egl_ready = egl_spawned && egl_pending.as_ref().is_none_or(|h| h.is_finished());
-        let need_gl_now = frontend.app().is_inserting() || frontend.app().in_arcade_ui();
+        let need_gl_now =
+            (!fast_resume && frontend.app().is_inserting()) || frontend.app().in_arcade_ui();
         if compositor.is_software() && ui_frame && (egl_ready || need_gl_now) {
             let surf = match open_surface(egl_pending.take()) {
                 Ok(s) => s,
@@ -873,7 +878,7 @@ pub fn run() {
         // On Fast-Resume, wait until the first real game frame is rendered
         // before spawning deferred font/bootlogo/logsync work so they never
         // compete with ROM decompression or state restore.
-        if frame_no >= DEFER_FRAMES && (!fast_resume || game_marked) {
+        if frame_no >= DEFER_FRAMES && (!fast_resume || (game_marked && !compositor.is_software())) {
             if let Some(card) = deferred.take() {
                 frontend.start_label_check();
                 spawn_fonts(card.clone());
@@ -1068,7 +1073,12 @@ pub fn run() {
             }
             trace_first_frame();
         }
-        if let Some(left) = MIN_FRAME.checked_sub(began.elapsed()) {
+        let min_frame = if compositor.is_software() && game_marked {
+            pacer.period
+        } else {
+            MIN_FRAME
+        };
+        if let Some(left) = min_frame.checked_sub(began.elapsed()) {
             std::thread::sleep(left);
         }
     }
