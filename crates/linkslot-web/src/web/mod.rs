@@ -298,6 +298,7 @@ impl Shared {
         self.library_notifier().mark();
     }
 
+    #[cfg(test)]
     pub(crate) fn is_busy(&self) -> bool {
         self.busy.load(Ordering::Acquire)
     }

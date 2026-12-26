@@ -1212,6 +1212,7 @@ pub mod tests {
         out
     }
 
+    #[cfg(test)]
     fn zip_deflate(files: &[(&str, &[u8])]) -> Vec<u8> {
         let mut out = Vec::new();
         let mut central = Vec::new();
@@ -1267,6 +1268,7 @@ pub mod tests {
         out
     }
 
+    #[cfg(test)]
     fn manifest(files: &[(&str, &[u8])]) -> String {
         manifest_version(files, "99.0.0")
     }

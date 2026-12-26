@@ -65,10 +65,12 @@
     exportPlanBusy: false,
     batchImport: null,
     addGameFiles: [],
+    addGameBatch: null,
     savesView: null,
     selectedRom: null,
     frontEditor: null,
     frontCardTarget: null,
+    frontImageSeq: 0,
     romAchToken: 0,
     romShaToken: 0,
     coverGame: null,
@@ -236,6 +238,16 @@
 
   function cacheBust(url) {
     return url + (String(url).indexOf('?') >= 0 ? '&' : '?') + 't=' + Date.now();
+  }
+
+  /// A front face keeps the same id and URL after its project is edited.  Even
+  /// though the endpoint sends `no-store`, Chromium may reuse the old decoded
+  /// PNG for a newly created <img> with that exact URL.  Give every rebuilt
+  /// list fresh URLs so a saved edit is visible without reloading the page.
+  function frontImageUrl(url) {
+    state.frontImageSeq = (state.frontImageSeq || 0) + 1;
+    return url + (url.indexOf('?') >= 0 ? '&' : '?') +
+      'v=' + Date.now() + '-' + state.frontImageSeq;
   }
 
   /// The cover URL used by both the library tile and the detail dialog.  Reuse
@@ -577,6 +589,14 @@
     return !!inlineUploadRow();
   }
 
+  // Several dialogs own an inline [data-upload] row.  A finished or cancelled
+  // upload must clear all of them: hiding only the first row in the document
+  // leaves the add-game dialog's old progress line visible when it is reopened.
+  function hideUploadRows() {
+    var rows = document.querySelectorAll('[data-upload]');
+    for (var i = 0; i < rows.length; i += 1) rows[i].classList.add('hidden');
+  }
+
   function showUploadTargets(inline, title, fileLabel) {
     var row = inline ? inlineUploadRow() : null;
     if (row) {
@@ -591,8 +611,7 @@
       if (text) text.textContent = '0%';
       if ($('uploadProgressOverlay')) $('uploadProgressOverlay').classList.add('hidden');
     } else {
-      var stale = document.querySelector('[data-upload]');
-      if (stale) stale.classList.add('hidden');
+      hideUploadRows();
       if ($('uploadProgressOverlay')) $('uploadProgressOverlay').classList.remove('hidden');
       if ($('uploadProgressTitle')) $('uploadProgressTitle').textContent = title || t('web.upload.uploading');
       if ($('uploadProgressFile')) $('uploadProgressFile').textContent = fileLabel || '';
@@ -623,8 +642,7 @@
     // progress never disappears entirely.
     if (state.uploadInline && !uploadsInline()) {
       state.uploadInline = false;
-      var stale = document.querySelector('[data-upload]');
-      if (stale) stale.classList.add('hidden');
+      hideUploadRows();
       if ($('uploadProgressOverlay')) $('uploadProgressOverlay').classList.remove('hidden');
     }
     if (state.uploadInline) {
@@ -667,8 +685,7 @@
     state.uploadInline = false;
     var hide = function () {
       if (state.uploadBusy) return;
-      var row = document.querySelector('[data-upload]');
-      if (row) row.classList.add('hidden');
+      hideUploadRows();
       if ($('uploadProgressOverlay')) $('uploadProgressOverlay').classList.add('hidden');
     };
     // Keep the finished bar visible for a beat, whichever row it was drawn in.
@@ -2390,7 +2407,7 @@
         var defaultCard = document.createElement('div');
         defaultCard.className = 'front-card front-default' + (selectedVisible ? '' : ' selected');
         var defaultImage = document.createElement('img');
-        defaultImage.src = '/api/rom/front/default?rom=' + encodePath(game.rom);
+        defaultImage.src = frontImageUrl('/api/rom/front/default?rom=' + encodePath(game.rom));
         defaultImage.alt = t('web.rom.frontDefault');
         defaultCard.appendChild(defaultImage);
         var defaultName = document.createElement('strong');
@@ -2429,7 +2446,7 @@
           var card = document.createElement('div');
           card.className = 'front-card' + (face.id === data.selected ? ' selected' : '');
           var image = document.createElement('img');
-          image.src = face.url;
+          image.src = frontImageUrl(face.url);
           image.alt = face.name;
           card.appendChild(image);
           var title = document.createElement('strong');
@@ -4818,8 +4835,28 @@
   }
 
   function closeAddGame() {
+    cancelAddGameBatch();
     var dialog = $('addGameDialog');
     if (dialog && dialog.open) dialog.close();
+  }
+
+  /// The add-game dialog closes on cancel/close/Esc, but its multi-file queue
+  /// lives in this script.  Mark the batch cancelled and abort the request in
+  /// flight so the chain neither finishes that upload nor starts the next one.
+  function cancelAddGameBatch() {
+    var batch = state.addGameBatch;
+    if (!batch || batch.cancelled) return false;
+    batch.cancelled = true;
+    var xhr = state.uploadXhr;
+    if (xhr) {
+      try {
+        xhr.abort();
+      } catch (error) {
+        // The request may already have finished; the batch flag still stops
+        // every remaining file.
+      }
+    }
+    return true;
   }
 
   // 一个机种可以一次选多个 ROM：选中项存成数组，名栏显示"已选 N 个文件"。
@@ -4855,6 +4892,8 @@
         : t('web.addGame.uploading_many', { count: files.length, platform: platform });
     if (!beginUpload(title, files[0].name)) return;
     if ($('addGameSubmit')) $('addGameSubmit').disabled = true;
+    var batch = { cancelled: false };
+    state.addGameBatch = batch;
     var ok = 0;
     var failed = 0;
     var failures = [];
@@ -4863,6 +4902,7 @@
     var chain = Promise.resolve();
     files.forEach(function (file, index) {
       chain = chain.then(function () {
+        if (batch.cancelled) return;
         // 一次只传一个；进度条复用它自己的那两个节点，文件名换成"第 i/N 个"。
         var row = inlineUploadRow();
         if (row) {
@@ -4891,6 +4931,7 @@
             if (index === 0) firstAdded = (data && (data.stem || data.rom)) || file.name;
           },
           function (error) {
+            if (batch.cancelled) return;
             failed += 1;
             lastError = (error && error.message) || t('web.addGame.failed');
             failures.push(file.name + ': ' + lastError);
@@ -4900,6 +4941,16 @@
     });
     chain
       .then(function () {
+        if (state.addGameBatch === batch) state.addGameBatch = null;
+        if (batch.cancelled) {
+          if (ok > 0) {
+            toast(t('web.addGame.cancelledPartial', { ok: ok }), 'warn', 5000);
+          } else {
+            toast(t('web.addGame.cancelled'), 'warn');
+          }
+          loadRoms();
+          return;
+        }
         if (files.length === 1) {
           // 单文件保留原来的报错文案（服务端会说清是重名还是格式不对）。
           if (failed) toast(lastError || t('web.addGame.failed'), 'warn', 12000);
@@ -6924,6 +6975,13 @@
     if (closeAdd) closeAdd.addEventListener('click', closeAddGame);
     var addCancel = $('addGameCancel');
     if (addCancel) addCancel.addEventListener('click', closeAddGame);
+    var addDialog = $('addGameDialog');
+    if (addDialog) {
+      addDialog.addEventListener('cancel', function (event) {
+        event.preventDefault();
+        closeAddGame();
+      });
+    }
     var addPlatform = $('addGamePlatform');
     if (addPlatform) addPlatform.addEventListener('change', syncAddGamePlatform);
     var addPick = $('addGamePick');

@@ -1058,6 +1058,40 @@ mod tests {
     }
 
     #[test]
+    fn front_thumbnails_use_fresh_urls_after_a_save() {
+        // Saving an existing project rewrites the PNG under the same face id.
+        // Chromium's in-memory image cache can keep serving the old picture for
+        // that URL despite `no-store`, so every rebuilt card must use a fresh URL.
+        assert!(APP_JS.contains("function frontImageUrl(url)"));
+        assert!(APP_JS.contains("state.frontImageSeq = (state.frontImageSeq || 0) + 1"));
+        assert!(APP_JS.contains(
+            "defaultImage.src = frontImageUrl('/api/rom/front/default?rom=' + encodePath(game.rom))"
+        ));
+        assert!(APP_JS.contains("image.src = frontImageUrl(face.url)"));
+        assert!(!APP_JS.contains("image.src = face.url;"));
+    }
+
+    #[test]
+    fn cancelling_add_game_aborts_the_active_upload_and_skips_the_queue() {
+        assert!(APP_JS.contains("addGameBatch: null,"));
+        assert!(APP_JS.contains("function cancelAddGameBatch()"));
+        assert!(APP_JS.contains("var batch = { cancelled: false };"));
+        assert!(APP_JS.contains("state.addGameBatch = batch;"));
+        assert!(APP_JS.contains("xhr.abort();"));
+        // A cancelled batch must not count the aborted request as a failure or
+        // start the next queued file.
+        assert!(APP_JS.contains("if (batch.cancelled) return;"));
+        assert!(APP_JS.contains("function closeAddGame() {\n    cancelAddGameBatch();"));
+        assert!(APP_JS.contains("closeAddGame();\n      });\n    }\n    var addPlatform"));
+        assert!(APP_JS.contains("web.addGame.cancelledPartial"));
+        // The add-game dialog has its own inline progress row; finishing or
+        // cancelling must not only hide the first [data-upload] in the document.
+        assert!(APP_JS.contains("function hideUploadRows()"));
+        assert!(APP_JS.contains("var rows = document.querySelectorAll('[data-upload]');"));
+        assert!(!APP_JS.contains("var row = document.querySelector('[data-upload]');"));
+    }
+
+    #[test]
     fn mod_permissions_offer_a_grant_all_shortcut() {
         assert!(INDEX_HTML.contains("id=\"grantDeclaredPermissions\""));
         assert!(INDEX_HTML.contains("data-i18n=\"web.mod.grantAll\""));
