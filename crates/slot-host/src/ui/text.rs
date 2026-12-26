@@ -1,13 +1,23 @@
-//! CJK-capable text rasterisation for the host-mode UI using the embedded
-//! GB2312/ASCII UI subset carried over from linkSlot's slot-ui assets.
+//! CJK-capable text rasterisation for the host-mode UI using the wide
+//! GB2312/ASCII UI subset deliberately kept wide for the native TV interface.
 
 use fontdue::{Font, FontSettings};
 use std::collections::HashMap;
+use std::path::Path;
 
 use super::canvas::Canvas;
 
-/// Subset of Noto Sans SC carrying ASCII, GB2312 and the UI literals.  It is
-/// copied from linkSlot's `slot-ui/assets/SlotSimplifiedChinese-ui.ttf`.
+/// Card-relative path of the wide host UI face used by the device build when
+/// the embedded font feature is off.
+pub const HOST_UI_FONT_REL: &str = "System/linkSlot/assets/fonts/SlotHost-UI.ttf";
+
+/// Wide Noto Sans SC subset carrying ASCII, GB2312 and the UI literals for
+/// `slot-host`'s native TV/desktop UI.  It started as a copy of linkSlot's
+/// `slot-ui/assets/SlotSimplifiedChinese-ui.ttf`, but it is intentionally kept
+/// wide: the native TV UI has no full-face boot fade chain, so shrinking this
+/// asset to the translations/source subset would leave dynamic titles and
+/// pages permanently missing glyphs.
+#[cfg(feature = "embedded-font")]
 const EMBEDDED_FONT: &[u8] = include_bytes!("../../assets/SlotSimplifiedChinese-ui.ttf");
 
 #[derive(Debug)]
@@ -31,9 +41,19 @@ pub struct TextRenderer {
 }
 
 impl TextRenderer {
+    /// Desktop/test default: parse the embedded wide face with the original
+    /// settings.  Device builds disable `embedded-font` and use
+    /// [`TextRenderer::from_file`] with the card asset instead.
+    #[cfg(feature = "embedded-font")]
     pub fn new() -> Result<Self, TextError> {
+        Self::from_bytes(EMBEDDED_FONT)
+    }
+
+    /// Explicit byte injection using the exact `FontSettings` of the original
+    /// embedded implementation.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, TextError> {
         let font = Font::from_bytes(
-            EMBEDDED_FONT,
+            bytes,
             FontSettings {
                 load_substitutions: false,
                 ..FontSettings::default()
@@ -43,6 +63,17 @@ impl TextRenderer {
         Ok(TextRenderer {
             font,
             cache: HashMap::new(),
+        })
+    }
+
+    /// Device host-mode entry: read the wide host face from the card.  Errors
+    /// include the path and never silently fall back to the narrow `slot-ui`
+    /// subset.
+    pub fn from_file(path: &Path) -> Result<Self, TextError> {
+        let bytes = std::fs::read(path)
+            .map_err(|err| TextError::Font(format!("{}: {err}", path.display())))?;
+        Self::from_bytes(&bytes).map_err(|err| match err {
+            TextError::Font(message) => TextError::Font(format!("{}: {message}", path.display())),
         })
     }
 
@@ -221,18 +252,113 @@ impl TextRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    const ASSET_FONT: &[u8] = include_bytes!("../../assets/SlotSimplifiedChinese-ui.ttf");
+
+    fn asset_path() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/SlotSimplifiedChinese-ui.ttf")
+    }
+
+    fn test_renderer() -> TextRenderer {
+        #[cfg(feature = "embedded-font")]
+        {
+            TextRenderer::new().unwrap()
+        }
+        #[cfg(not(feature = "embedded-font"))]
+        {
+            TextRenderer::from_file(&asset_path()).unwrap()
+        }
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "linkslot-host-font-{}-{tag}-{n}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
 
     #[test]
-    fn embedded_font_loads_and_measures_cjk() {
-        let renderer = TextRenderer::new().unwrap();
+    fn external_font_loads_and_measures_cjk() {
+        let renderer = TextRenderer::from_file(&asset_path()).unwrap();
         assert!(renderer.measure("CT特种部队1", 35.0) > 100.0);
         assert!(renderer.measure("退出主机模式？", 25.0) > 100.0);
         assert!(renderer.measure("HDMI · 1080p", 13.0) > 50.0);
     }
 
     #[test]
+    fn from_file_and_from_bytes_match_measurements() {
+        let from_file = TextRenderer::from_file(&asset_path()).unwrap();
+        let from_bytes = TextRenderer::from_bytes(ASSET_FONT).unwrap();
+        for (text, px) in [
+            ("CT特种部队1", 35.0),
+            ("退出主机模式？", 25.0),
+            ("HDMI · 1080p", 13.0),
+            ("宝可梦 水晶", 21.0),
+            ("Street Fighter II", 17.0),
+        ] {
+            assert_eq!(
+                from_file.measure(text, px),
+                from_bytes.measure(text, px),
+                "{text} @ {px}"
+            );
+        }
+    }
+
+    #[cfg(feature = "embedded-font")]
+    #[test]
+    fn external_font_matches_embedded_measurements() {
+        let embedded = TextRenderer::new().unwrap();
+        let external = TextRenderer::from_file(&asset_path()).unwrap();
+        for (text, px) in [
+            ("CT特种部队1", 35.0),
+            ("退出主机模式？", 25.0),
+            ("HDMI · 1080p", 13.0),
+            ("宝可梦 水晶", 21.0),
+            ("Street Fighter II", 17.0),
+        ] {
+            assert_eq!(
+                embedded.measure(text, px),
+                external.measure(text, px),
+                "{text} @ {px}"
+            );
+        }
+    }
+
+    #[test]
+    fn from_file_reports_missing_empty_and_corrupt_files_with_path() {
+        let dir = temp_dir("bad");
+        let missing = dir.join("missing.ttf");
+        let err = TextRenderer::from_file(&missing).err().unwrap().to_string();
+        assert!(
+            err.contains("missing.ttf"),
+            "missing error lost path: {err}"
+        );
+
+        let empty = dir.join("empty.ttf");
+        std::fs::write(&empty, []).unwrap();
+        let err = TextRenderer::from_file(&empty).err().unwrap().to_string();
+        assert!(err.contains("empty.ttf"), "empty error lost path: {err}");
+
+        let corrupt = dir.join("corrupt.ttf");
+        std::fs::write(&corrupt, b"not a font").unwrap();
+        let err = TextRenderer::from_file(&corrupt).err().unwrap().to_string();
+        assert!(
+            err.contains("corrupt.ttf"),
+            "corrupt error lost path: {err}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn fit_truncates_with_ellipsis() {
-        let renderer = TextRenderer::new().unwrap();
+        let renderer = test_renderer();
         let fitted = renderer.fit("这是一个非常非常非常长的游戏标题需要被截断", 35.0, 200.0);
         assert!(fitted.ends_with('…') || fitted.ends_with("..."));
         assert!(renderer.measure(&fitted, 35.0) <= 220.0);
@@ -240,7 +366,7 @@ mod tests {
 
     #[test]
     fn wrap_breaks_long_copy() {
-        let renderer = TextRenderer::new().unwrap();
+        let renderer = test_renderer();
         let lines = renderer.wrap(
             "将关闭电视画面并把显示切回掌机内屏。当前游戏进度不会丢失，下次进入主机模式会回到这里。",
             14.0,

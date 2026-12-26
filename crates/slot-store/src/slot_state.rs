@@ -110,7 +110,8 @@ impl DpadGuardMode {
 }
 
 /// Playback mode for shelf background music (`<root>/BGM/`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum BgmPlayMode {
     #[default]
     FolderLoop,

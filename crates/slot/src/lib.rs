@@ -1,29 +1,20 @@
 pub mod achievements;
 pub mod app;
-pub mod collection;
 pub mod intro_video;
-pub mod tianma;
 pub mod theme_pack;
 pub mod arcade;
 pub mod service;
 pub mod audio;
 pub mod bezel;
 pub mod boot_mods;
-pub mod boot_evidence;
+pub mod boot_boost;
 pub mod boot_time;
-pub mod boot_intro;
-pub mod bootlogo;
-pub mod build_info;
 pub mod bt_job;
 pub mod cable;
-pub mod cheevos;
-pub mod common_achievements;
 pub mod cart_faces;
 pub mod cart_transfer;
 pub mod core;
 pub mod core_picker;
-pub mod diag;
-pub mod epub;
 #[cfg(unix)]
 pub mod crash;
 #[cfg(not(unix))]
@@ -38,19 +29,14 @@ pub mod font_load;
 pub mod frames;
 pub mod frontend;
 pub mod game_search;
-pub mod gbastation;
 pub mod host_fps;
-pub mod host_settings;
 pub mod import_packs;
 pub mod input;
 pub mod label_cache;
 pub mod latency;
-pub mod led;
 pub mod link_art_builder;
 pub mod link_kind;
-mod link_log;
 pub mod link_host;
-pub mod link_trust;
 pub mod link_net;
 pub mod link_radio;
 pub mod network_time;
@@ -60,9 +46,7 @@ pub mod link_screen;
 pub mod link_start;
 pub mod link_wifi;
 pub mod link_state;
-pub mod linkcfg;
 pub mod linkdock;
-pub mod packs;
 #[cfg(test)] mod packs_qa;
 #[cfg(test)] mod arcade_qa;
 #[cfg(test)] mod arcade_stage_qa;
@@ -70,28 +54,29 @@ pub mod packs;
 #[cfg(test)] mod arcade_save_qa;
 #[cfg(test)] mod service_qa;
 pub mod persist;
-pub mod picture_aspect;
-pub mod playtime;
 pub mod prefetch;
 pub mod resample;
 pub mod rewind;
 pub mod room;
-pub mod root;
 mod rom_index;
-pub mod rom_id;
 pub mod screen;
 pub mod session;
 pub mod rom_warm;
-pub mod shot;
 pub mod state_writer;
-pub mod storage_test;
-pub mod sync_engine;
-pub mod sync_job;
 pub mod thumb;
-pub mod upgrade;
 pub mod video_mode;
 pub mod wallpaper;
+#[cfg(feature = "web-inprocess")]
+pub use linkslot_web::web;
+#[cfg(not(feature = "web-inprocess"))]
+#[path = "web_supervisor.rs"]
 pub mod web;
+
+pub use slot_card_ops::{
+    boot_evidence, boot_intro, bootlogo, build_info, cheevos, collection, common_achievements, diag,
+    epub, gbastation, host_settings, led, link_log, link_trust, linkcfg, media_helper, media_probe,
+    packs, paths, picture_aspect, playtime, rom_id, root, settings, shot, storage_test, sync_engine,
+    sync_job, tianma, upgrade, util, wifi_job,
+};
 pub mod wifi;
-pub mod wifi_job;
 pub mod wifi_power;

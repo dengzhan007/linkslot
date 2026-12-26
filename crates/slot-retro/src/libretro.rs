@@ -2547,5 +2547,10 @@ fn read_rom_bytes(rom: &Path) -> Result<Vec<u8>, CoreError> {
             }
         }
     }
+    if !is_zip {
+        if let Some(bytes) = crate::fastrom::read_cached_if_available(rom) {
+            return Ok(bytes);
+        }
+    }
     Ok(std::fs::read(rom)?)
 }

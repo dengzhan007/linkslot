@@ -1,6 +1,9 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use slot::boot_boost::{
+    boot_boost_state, full_face_spawn_allowed, BootBoostState, BOOT_BOOST_CAP, DEFER_FRAMES,
+};
 use slot::frontend::Frontend;
 use slot::input::DeviceInput;
 use slot_gfx::{Compositor, Draw, FbdevSurface, Surface};
@@ -14,14 +17,14 @@ const MARGIN: Duration = Duration::from_micros(1500);
 
 const LOG_SYNC: Duration = Duration::from_secs(5);
 
-/// Fast-Resume delays non-essential background work (fonts / boot-logo /
-/// log-sync / menu faces) until after the first game frames are on screen.
-const DEFER_FRAMES: u32 = 8;
-
-/// Hold CPU at Max during initial post-boot settling (font parse, deferred
-/// textures, bootlogo/Wi-Fi warmup) so neither Fast-Resume's opening seconds
-/// nor first shelf input gets starved by an immediate Frame-2 Eco drop.
-const BOOT_BOOST_CAP: Duration = Duration::from_secs(3);
+/// CPU-only boot splash pixels prepared off the main thread. The RGBA buffer is
+/// exactly what the old synchronous `draw_boot_splash` uploaded, so moving the
+/// decode/scale work does not change the image or its filtering.
+struct BootSplashFace {
+    w: u32,
+    h: u32,
+    rgba: Vec<u8>,
+}
 
 /// One-shot accounting for the interval between entering the device loop and
 /// the first successful UI swap. The timestamps stay in boot_time's memory
@@ -184,12 +187,36 @@ pub fn run() {
     // Fast-Resume（检测到有正在运行的卡带）把字体、bootlogo、日志同步和菜单
     // 贴图推迟到游戏首帧之后；普通启动仍走完整的开机优化流程。
     let root = slot_model::resolve_root(None, std::env::var_os("SLOT_ROOT").map(PathBuf::from));
+    // Optional sparse Fast-Resume cache. Installed before any emulator/core can
+    // load a ROM; absent or invalid files transparently fall back to raw reads.
+    slot_retro::fastrom::set_cache_path(root.join(slot_card_ops::settings::FASTROM_CACHE_REL));
+    let initial_fastrom_cache = slot_card_ops::settings::fastrom_cache(&root);
+    slot_retro::fastrom::set_runtime_enabled(initial_fastrom_cache);
+    // Let a Web-side toggle take effect without rebooting. A 1 Hz low-priority
+    // watcher only reads a tiny config file and updates one atomic; an in-flight
+    // builder checks the atomic between page batches and removes its temp file.
+    let fastrom_watch_root = root.clone();
+    let _ = std::thread::Builder::new()
+        .name("slot-fastrom-setting".into())
+        .spawn(move || {
+            #[cfg(target_os = "linux")]
+            unsafe {
+                libc::setpriority(libc::PRIO_PROCESS, 0, 19);
+            }
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                slot_retro::fastrom::set_runtime_enabled(
+                    slot_card_ops::settings::fastrom_cache(&fastrom_watch_root),
+                );
+            }
+        });
     // Large optional picker/swap sprites live on the card under assets/ui in
     // device builds; nothing is read here.  Each is loaded once, lazily, by
     // the post-first-frame UI-face worker or when its picker is opened.
     let _ = slot_ui::assets::install_root(&root.join("System/linkSlot/assets/ui"));
     let fast_resume_target = slot::boot_intro::fast_resume_target(&root);
     let fast_resume = fast_resume_target.is_some();
+    let fast_rom_prefetch = slot::rom_warm::FastRomPrefetch::from_env();
     let mut deferred: Option<PathBuf> = None;
     slot::boot_time::mark("root resolved");
     // 扫描是最长的一条卡 I/O，必须在 `slot-egl-libs` 的 `dlopen` 之前拉起并跑起来，
@@ -253,6 +280,17 @@ pub fn run() {
     platform.trace_boot();
     slot::boot_time::mark("platform");
     let mut frontend = Frontend::boot_with(Box::new(platform), sink);
+    if fast_resume {
+        // The app/save state is now known. Start pulling the smaller encoded
+        // sparse cache into memory while the core is prepared; the emulator
+        // loader consumes (or waits for) this exact buffer instead of a second
+        // card read. SLOT_FASTROM_PRELOAD=0 keeps an A/B/rollback path.
+        slot_retro::fastrom::start_preload();
+    }
+    // Start in the waiting reveal state: the top shelf title shows the light
+    // skeleton and generated cart labels omit their dynamic title until the
+    // card's full face is ready (or the fallback timeout fires).
+    frontend.begin_title_wait();
     slot::boot_time::mark("frontend");
     let mut input = DeviceInput::open(&root);
     slot::boot_time::mark("input");
@@ -269,13 +307,51 @@ pub fn run() {
     } else {
         pre_panel
     };
+    let boot_marker = std::env::var_os("SLOT_BOOT_MARKER");
+    let want_boot_splash = boot_marker.is_some() && !boot_intro_active;
+    // Decode, cover-scale and convert the launch picture on a low-priority
+    // worker while EGL/compositor and the emulator restore run in parallel.
+    // The main thread still owns the GL upload/draw; it must never read a PNG
+    // and resample 720x480 pixels on the first-frame critical path.
+    let boot_splash_prep = if want_boot_splash {
+        let root = root.clone();
+        std::thread::Builder::new()
+            .name("slot-boot-splash".into())
+            .spawn(move || {
+                lower_thread_priority();
+                let prepared = prepare_boot_splash(&root, pre_window);
+                slot::boot_time::mark("logo prepared");
+                prepared
+            })
+            .ok()
+            .inspect(|_| slot::boot_time::mark("logo prep spawned"))
+    } else {
+        None
+    };
     slot_ui::set_canvas(slot::screen::boot_canvas(pre_window));
     if fast_resume {
+        let prefetch_rom = frontend.app().seated_cart().map(|cart| cart.rom.clone());
+        if let Some(rom) = prefetch_rom.as_deref() {
+            slot::rom_warm::trigger_fast_resume_prefetch(
+                fast_rom_prefetch,
+                slot::rom_warm::FastRomTrigger::BeforeCore,
+                rom,
+            );
+        }
         frontend.set_cpu_performance(slot_store::CpuPerformanceMode::Max);
         frontend.drive_emulator();
         frontend.prestart_fast_resume();
+        if let Some(rom) = prefetch_rom.as_deref() {
+            slot::rom_warm::trigger_fast_resume_prefetch(
+                fast_rom_prefetch,
+                slot::rom_warm::FastRomTrigger::AfterLaunch,
+                rom,
+            );
+        }
     } else {
-        frontend.prebake_boot_faces();
+        // Pure-CPU boot textures overlap the main thread's EGL/compositor
+        // setup below; upload_boot_faces joins before the first GL use.
+        frontend.spawn_boot_face_prebake();
     }
     // Wait for BaseOS's framebuffer boot animation to finish before Mali EGL
     // claims /dev/fb0; scan, fonts, dlopen, SD warm-up, app boot, and CPU
@@ -323,19 +399,36 @@ pub fn run() {
     // The launcher is still showing its own boot splash.  Put our copy of that
     // logo on screen as soon as the compositor exists (~1 s instead of ~2.2 s)
     // and drop the first-frame marker, so the launcher stops waiting early.
-    let boot_marker = std::env::var_os("SLOT_BOOT_MARKER");
     let mut drawn = false;
-    if boot_marker.is_some()
-        && !boot_intro_active
-        && draw_boot_splash(&mut compositor, &root, window)
-    {
-        let _ = surface.swap();
-        drawn = true;
-        slot::boot_time::mark("first frame");
-        if let Some(path) = &boot_marker {
-            let _ = std::fs::write(path, b"zh-lcd4-r2 first frame\n");
+    if want_boot_splash {
+        let prepared = match boot_splash_prep {
+            Some(worker) => match worker.join() {
+                Ok(prepared) => prepared,
+                Err(_) => {
+                    let prepared = prepare_boot_splash(&root, window);
+                    slot::boot_time::mark("logo prepared");
+                    prepared
+                }
+            },
+            None => {
+                // Thread creation failed: retain the old synchronous fallback.
+                let prepared = prepare_boot_splash(&root, window);
+                slot::boot_time::mark("logo prepared");
+                prepared
+            }
+        };
+        if let Some(face) = prepared {
+            slot::boot_time::mark("logo join done");
+            if draw_boot_splash(&mut compositor, &face, window) {
+                let _ = surface.swap();
+                drawn = true;
+                slot::boot_time::mark("first frame");
+                if let Some(path) = &boot_marker {
+                    let _ = std::fs::write(path, b"zh-lcd4-r2 first frame\n");
+                }
+                trace_first_frame();
+            }
         }
-        trace_first_frame();
     }
     if !fast_resume {
         frontend.upload_boot_faces(&mut compositor);
@@ -356,9 +449,12 @@ pub fn run() {
     let mut first_probe = FirstFrameProbe::new();
     let mut frame_no = 0u32;
     let mut game_marked = false;
+    let mut fastrom_cache_due: Option<Instant> = None;
+    let mut fastrom_cache_scheduled = false;
     // The full face ships on the card; parse it once the first frame is up so
     // the boot path only ever pays for the embedded subset.
     let mut full_face: Option<slot::font_load::FullFace> = None;
+    let mut boot_reveal = slot::font_load::BootReveal::new(slot::font_load::FULL_FACE_UI_TIMEOUT);
     let mut rom_warmer = slot::rom_warm::RomWarmer::spawn();
     let (mut frames, mut missed, mut early) = (0u32, 0u32, 0u32);
     // CPU 性能联动：主菜单 Eco；进游戏用生效档；快进临时 Max。
@@ -465,10 +561,14 @@ pub fn run() {
             game_mode = now_game;
         }
         let now_ff = frontend.fast_forwarding();
-        let boot_settling = boot_boost_until.is_some_and(|until| {
-            Instant::now() < until && !(full_font_ready && frame_no >= DEFER_FRAMES)
-        });
-        if boot_boost_until.is_some() && !boot_settling {
+        let boost_state =
+            boot_boost_state(boot_boost_until, Instant::now(), full_font_ready, frame_no);
+        let boot_settling = boost_state.settling();
+        let boost_exit = match boost_state {
+            BootBoostState::ExitedReady | BootBoostState::ExitedCap => Some(boost_state),
+            BootBoostState::Active | BootBoostState::Inactive => None,
+        };
+        if boost_exit.is_some() {
             boot_boost_until = None;
         }
         let wanted = if now_ff || boot_settling || frontend.app().is_inserting() {
@@ -485,6 +585,9 @@ pub fn run() {
         }
         if ui_frame {
             frontend.set_cpu_performance(wanted);
+        }
+        if let Some(reason) = boost_exit.and_then(BootBoostState::mark) {
+            slot::boot_time::mark(reason);
         }
         if frontend.restarting() {
             frontend.restart();
@@ -512,6 +615,25 @@ pub fn run() {
         if stepped && !game_marked {
             game_marked = true;
             slot::boot_time::mark("first game frame");
+        }
+        // One-time background sparse cache build after gameplay has settled.
+        // Raw loads and Fast-Resume loads both arrive here once the game is
+        // actually running; the worker only writes via an atomic temp rename.
+        if game_marked
+            && !fastrom_cache_scheduled
+            && slot_retro::fastrom::cache_enabled()
+        {
+            let due = *fastrom_cache_due
+                .get_or_insert_with(|| Instant::now() + Duration::from_secs(8));
+            if Instant::now() >= due {
+                fastrom_cache_scheduled = true;
+                if let (Some(cache), Some(rom)) = (
+                    slot_retro::fastrom::cache_path().map(std::path::Path::to_path_buf),
+                    frontend.app().seated_cart().map(|cart| cart.rom.clone()),
+                ) {
+                    slot::rom_warm::spawn_fast_rom_sparse_cache_build(cache, rom);
+                }
+            }
         }
         // On Fast-Resume keep either the final BaseOS animation frame or our
         // already-drawn launch image on /dev/fb0 instead of swapping an empty
@@ -607,6 +729,20 @@ pub fn run() {
             boot_boost_until = Some(Instant::now() + BOOT_BOOST_CAP);
             slot::boot_time::mark("first ui frame");
         }
+        // Start the full-face worker as soon as the first UI frame is up on
+        // normal boot, even while the temporary Max boost is still active, so
+        // the parse overlaps the boost window instead of waiting it out.
+        if full_face.is_none()
+            && full_face_spawn_allowed(
+                ui_frame,
+                fast_resume,
+                frontend.app().is_inserting(),
+                boot_boost_until.is_some(),
+            )
+        {
+            full_face = Some(slot::font_load::FullFace::spawn(&root));
+            slot::boot_time::mark("full font spawn");
+        }
         // 菜单/联机/收藏页才用得到的贴图留到首帧之后补齐：它们的光栅化
         // 和上传以前卡在书架首帧前面（~250 ms）。
         if !deferred_faces {
@@ -636,23 +772,23 @@ pub fn run() {
                     .spawn(sync_log_writes);
             }
         }
-        if full_face.is_none()
-            && ui_frame
-            && !frontend.app().is_inserting()
-            && boot_boost_until.is_none()
-        {
-            full_face = Some(slot::font_load::FullFace::spawn(&root));
-        }
         if deferred_faces {
             rom_warmer.set_focus(frontend.app().focused_shelf_rom());
         }
-        if full_face.as_ref().is_some_and(|face| face.take_done()) {
-            full_font_ready = true;
-            if frontend.app().is_gameplay_unobstructed() {
-                pending_font_changed = true;
-            } else {
-                frontend.on_font_changed(&mut compositor);
+        match boot_reveal.poll(full_face.as_ref(), Instant::now()) {
+            slot::font_load::FullFaceUpdate::Ready => {
+                full_font_ready = true;
+                slot::boot_time::mark("full font ready");
+                if frontend.app().is_gameplay_unobstructed() {
+                    pending_font_changed = true;
+                } else {
+                    frontend.on_font_changed(&mut compositor);
+                }
             }
+            slot::font_load::FullFaceUpdate::Fallback => {
+                frontend.begin_title_fallback(Instant::now());
+            }
+            slot::font_load::FullFaceUpdate::None => {}
         }
         let swap_took = swap.elapsed();
         slot::latency::swapped(swap_took.as_secs_f64() * 1000.0);
@@ -725,7 +861,7 @@ fn sync_log_writes() {
 /// Paint the boot logo (the same bitmap the firmware shows) over the whole
 /// panel.  Returns false when no decodable logo exists: in that case the
 /// bootloader's own splash is a better picture than a black frame.
-fn draw_boot_splash(compositor: &mut Compositor, root: &std::path::Path, window: (u32, u32)) -> bool {
+fn prepare_boot_splash(root: &std::path::Path, window: (u32, u32)) -> Option<BootSplashFace> {
     let mut logo = None;
     for name in [slot::bootlogo::USER_LOGO, slot::bootlogo::CARD_LOGO] {
         let Ok(bytes) = std::fs::read(root.join(name)) else {
@@ -736,12 +872,10 @@ fn draw_boot_splash(compositor: &mut Compositor, root: &std::path::Path, window:
             break;
         }
     }
-    let Some(logo) = logo else {
-        return false;
-    };
+    let logo = logo?;
     let (panel_w, panel_h) = window;
     if panel_w == 0 || panel_h == 0 {
-        return false;
+        return None;
     }
     // Fill the whole panel with the picture: the boot screen should show the
     // image, not a centred copy with a black frame around it.
@@ -750,7 +884,25 @@ fn draw_boot_splash(compositor: &mut Compositor, root: &std::path::Path, window:
     for pixel in &filled.rgb {
         rgba.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
     }
-    let tex = compositor.create_texture(panel_w, panel_h, &rgba);
+    Some(BootSplashFace {
+        w: panel_w,
+        h: panel_h,
+        rgba,
+    })
+}
+
+fn draw_boot_splash(
+    compositor: &mut Compositor,
+    face: &BootSplashFace,
+    window: (u32, u32),
+) -> bool {
+    if face.w == 0 || face.h == 0 {
+        return false;
+    }
+    slot::boot_time::mark("logo upload start");
+    let tex = compositor.create_texture(face.w, face.h, &face.rgba);
+    slot::boot_time::mark("logo uploaded");
+    let (panel_w, panel_h) = window;
     compositor.fit(window);
     compositor.begin_frame();
     compositor.draw_list(&[Draw::Tex {
@@ -763,5 +915,6 @@ fn draw_boot_splash(compositor: &mut Compositor, root: &std::path::Path, window:
     }]);
     compositor.end_frame(window);
     compositor.delete_texture(tex);
+    slot::boot_time::mark("logo drawn");
     true
 }

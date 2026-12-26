@@ -2597,6 +2597,13 @@ pub struct App {
     folder_anim: Option<FolderAnim>,
     invalidated_faces: Vec<TexId>,
     face_generation: u64,
+    /// Desired title mode for generated cart labels and the round counter the
+    /// cart-face workers use to notice a mode/font rebuild.
+    cart_label_mode: slot_ui::LabelTitleMode,
+    cart_label_revision: u64,
+    /// While true, rebuilt generated faces are staged as overlays over the
+    /// held base face instead of replacing it immediately.
+    cart_overlay_staging: bool,
     /// The backing plates behind the shelf's side cartridges, uploaded once at
     /// boot.  A shelf rebuilt by `restock` or `reload_shelves` starts without
     /// them, so the ids live here and are re-applied to every new shelf.
@@ -3259,7 +3266,10 @@ type FaceKey = (Platform, PathBuf);
 /// Take every uploaded cover off a shelf, keyed by the cart they belong to, so
 /// a new filtered shelf can keep the covers it still needs and return the rest
 /// to the texture pool instead of leaking them.
-fn drain_faces(shelf: &mut Shelf) -> Vec<(FaceKey, TexId)> {
+fn drain_faces(shelf: &mut Shelf, dropped: &mut Vec<TexId>) -> Vec<(FaceKey, TexId)> {
+    // Promote any transition overlay so the kept face is the newest one; the
+    // replaced placeholders go back to the texture pool.
+    dropped.extend(shelf.finish_overlays());
     let mut faces = Vec::new();
     for index in 0..shelf.carts.len() {
         let key = (shelf.carts[index].platform, shelf.carts[index].rom.clone());
@@ -3847,6 +3857,9 @@ impl App {
             folder_anim: None,
             invalidated_faces: Vec::new(),
             face_generation: 0,
+            cart_label_mode: slot_ui::LabelTitleMode::Full,
+            cart_label_revision: 0,
+            cart_overlay_staging: false,
             cart_shadow_face: None,
             gb_shadow_face: None,
             gbc_shadow_face: None,
@@ -4233,7 +4246,21 @@ impl App {
             .spawn(move || {
                 crate::boot_time::mark("scan thread start");
                 let _ = started_tx.send(());
-                scan_fast_resume(&root, &stem, platform).unwrap_or_default()
+                let carts = scan_fast_resume(&root, &stem, platform).unwrap_or_default();
+                let prefetch = crate::rom_warm::FastRomPrefetch::from_env();
+                if prefetch.trigger() == Some(crate::rom_warm::FastRomTrigger::AfterScan) {
+                    if let Some(cart) = carts
+                        .iter()
+                        .find(|cart| cart.stem == stem && cart.platform == platform)
+                    {
+                        crate::rom_warm::trigger_fast_resume_prefetch(
+                            prefetch,
+                            crate::rom_warm::FastRomTrigger::AfterScan,
+                            &cart.rom,
+                        );
+                    }
+                }
+                carts
             });
         if let Ok(handle) = spawned {
             *slot = Some((key, handle));
@@ -4881,6 +4908,7 @@ impl App {
         let Some(mut view) = self.folder_view.take() else {
             return Vec::new();
         };
+        let mut stale = view.shelf.finish_overlays();
         let mut faces = Vec::new();
         for index in 0..view.shelf.carts.len() {
             let key = (
@@ -4891,6 +4919,7 @@ impl App {
                 faces.push((key, tex));
             }
         }
+        self.invalidated_faces.append(&mut stale);
         faces
     }
 
@@ -4950,8 +4979,10 @@ impl App {
         for &(platform, model, face) in source.platform_shadows() {
             shelf.set_platform_shadow(platform, model, face);
         }
+        let mut stale_faces = Vec::new();
         let faces = match self.folder_view.take() {
             Some(mut view) => {
+                stale_faces.extend(view.shelf.finish_overlays());
                 let mut faces = Vec::new();
                 for index in 0..view.shelf.carts.len() {
                     let key = (
@@ -4964,9 +4995,9 @@ impl App {
                 }
                 faces
             }
-            None => drain_faces(&mut self.shelves[rack_at].1),
+            None => drain_faces(&mut self.shelves[rack_at].1, &mut stale_faces),
         };
-        let mut free = Vec::new();
+        let mut free = stale_faces;
         for (key, tex) in faces {
             match shelf
                 .carts
@@ -5061,6 +5092,8 @@ impl App {
 
     fn restore_folder_mode(&mut self) {
         if let Some(mut view) = self.folder_view.take() {
+            let stale = view.shelf.finish_overlays();
+            self.invalidated_faces.extend(stale);
             self.invalidated_faces.extend(view.shelf.take_faces());
         }
         self.folder_mode = false;
@@ -9086,6 +9119,14 @@ impl App {
     }
 
     pub fn set_faces(&mut self, faces: Vec<TexId>) {
+        let mut stale = Vec::new();
+        for (_, shelf) in &mut self.shelves {
+            stale.extend(shelf.take_all_overlays());
+        }
+        if let Some(view) = &mut self.folder_view {
+            stale.extend(view.shelf.take_all_overlays());
+        }
+        self.invalidated_faces.extend(stale);
         let mut faces = faces.into_iter();
         for (_, shelf) in &mut self.shelves {
             let n = shelf.carts.len();
@@ -9105,6 +9146,17 @@ impl App {
     }
 
     pub fn face_wants(&self) -> Vec<FaceWant> {
+        self.face_wants_all()
+            .into_iter()
+            .filter(|w| self.face_tex(w.shelf, w.index).is_none())
+            .collect()
+    }
+
+    /// Every cart near the cursor/neighbour shelves, held or not, in the same
+    /// priority order as [`face_wants`].  The cart-face worker uses this to
+    /// rebuild held faces after a font/label-mode round without touching the
+    /// rest of the library.
+    pub fn face_wants_all(&self) -> Vec<FaceWant> {
         let here = self.shelf();
         let screen = here.on_screen();
         let shelf_key = if self.folder_mode {
@@ -9124,7 +9176,6 @@ impl App {
         );
         wants
             .into_iter()
-            .filter(|(at, i)| self.face_tex(*at, *i).is_none())
             .map(|(shelf, index)| FaceWant {
                 shelf,
                 index,
@@ -9137,6 +9188,90 @@ impl App {
         self.face_generation
     }
 
+    pub(crate) fn face_tex_at(&self, shelf: usize, index: usize) -> Option<TexId> {
+        self.face_tex(shelf, index)
+    }
+
+    pub(crate) fn face_overlay_at(&self, shelf: usize, index: usize) -> Option<TexId> {
+        if shelf == FOLDER_VIEW_SHELF {
+            return self.folder_view.as_ref()?.shelf.face_overlay(index);
+        }
+        self.shelves.get(shelf)?.1.face_overlay(index)
+    }
+
+    pub fn cart_label_mode(&self) -> slot_ui::LabelTitleMode {
+        self.cart_label_mode
+    }
+
+    pub fn cart_label_revision(&self) -> u64 {
+        self.cart_label_revision
+    }
+
+    pub fn cart_face_overlay_staging(&self) -> bool {
+        self.cart_overlay_staging
+    }
+
+    /// Start a cart-label rebuild round in `mode`, keeping the faces currently
+    /// on screen as the outgoing layer when `stage_overlays` is true.
+    pub fn begin_cart_label_rebuild(
+        &mut self,
+        mode: slot_ui::LabelTitleMode,
+        stage_overlays: bool,
+    ) {
+        self.cart_label_mode = mode;
+        self.cart_label_revision = self.cart_label_revision.wrapping_add(1);
+        self.cart_overlay_staging = stage_overlays;
+        self.set_cart_overlay_alpha(if stage_overlays { 0.0 } else { 1.0 });
+    }
+
+    pub fn end_cart_overlay_staging(&mut self) {
+        self.cart_overlay_staging = false;
+        self.set_cart_overlay_alpha(1.0);
+    }
+
+    pub fn set_cart_overlay_alpha(&mut self, alpha: f32) {
+        for (_, shelf) in &mut self.shelves {
+            shelf.set_overlay_alpha(alpha);
+        }
+        if let Some(view) = &mut self.folder_view {
+            view.shelf.set_overlay_alpha(alpha);
+        }
+    }
+
+    pub fn has_cart_face_overlays(&self) -> bool {
+        self.shelves.iter().any(|(_, shelf)| shelf.has_overlays())
+            || self
+                .folder_view
+                .as_ref()
+                .is_some_and(|view| view.shelf.has_overlays())
+    }
+
+    pub fn set_cart_face_overlay(
+        &mut self,
+        shelf: usize,
+        index: usize,
+        tex: TexId,
+    ) -> Option<TexId> {
+        if shelf == FOLDER_VIEW_SHELF {
+            return self.folder_view.as_mut()?.shelf.set_face_overlay(index, tex);
+        }
+        self.shelves.get_mut(shelf)?.1.set_face_overlay(index, tex)
+    }
+
+    /// Promote every staged overlay to the base face, clear the staging flag,
+    /// and return the replaced base textures for recycling.
+    pub fn finish_cart_overlay_transition(&mut self) -> Vec<TexId> {
+        let mut old = Vec::new();
+        for (_, shelf) in &mut self.shelves {
+            old.extend(shelf.finish_overlays());
+        }
+        if let Some(view) = &mut self.folder_view {
+            old.extend(view.shelf.finish_overlays());
+        }
+        self.cart_overlay_staging = false;
+        old
+    }
+
     pub(crate) fn take_invalidated_faces(&mut self) -> Vec<TexId> {
         std::mem::take(&mut self.invalidated_faces)
     }
@@ -9146,9 +9281,11 @@ impl App {
         let mut faces = Vec::new();
         for (_, shelf) in &mut self.shelves {
             faces.extend(shelf.take_faces());
+            faces.extend(shelf.take_all_overlays());
         }
         if let Some(view) = &mut self.folder_view {
             faces.extend(view.shelf.take_faces());
+            faces.extend(view.shelf.take_all_overlays());
         }
         self.invalidated_faces.extend(faces);
         // Keep the current PCB/lid face alive while the frontend rebuilds the
@@ -9341,10 +9478,24 @@ impl App {
     }
 
     pub fn set_cart_face(&mut self, shelf: usize, index: usize, tex: TexId) -> Option<TexId> {
-        if shelf == FOLDER_VIEW_SHELF {
-            return self.folder_view.as_mut()?.shelf.set_face(index, tex);
+        let (old, stray) = if shelf == FOLDER_VIEW_SHELF {
+            let Some(view) = self.folder_view.as_mut() else {
+                return None;
+            };
+            (
+                view.shelf.set_face(index, tex),
+                view.shelf.take_face_overlay(index),
+            )
+        } else {
+            let Some((_, shelf)) = self.shelves.get_mut(shelf) else {
+                return None;
+            };
+            (shelf.set_face(index, tex), shelf.take_face_overlay(index))
+        };
+        if let Some(stray) = stray {
+            self.invalidated_faces.push(stray);
         }
-        self.shelves.get_mut(shelf)?.1.set_face(index, tex)
+        old
     }
 
     pub fn shed_faces(&mut self) -> Vec<TexId> {
@@ -9363,7 +9514,9 @@ impl App {
             };
             for i in 0..shelf.carts.len() {
                 if !keep.contains(&i) {
-                    shed.extend(shelf.take_face(i));
+                    let (base, overlay) = shelf.take_face_with_overlay(i);
+                    shed.extend(base);
+                    shed.extend(overlay);
                 }
             }
         }
@@ -9371,7 +9524,9 @@ impl App {
             let keep = view.shelf.around(FACE_KEEP);
             for i in 0..view.shelf.carts.len() {
                 if !keep.contains(&i) {
-                    shed.extend(view.shelf.take_face(i));
+                    let (base, overlay) = view.shelf.take_face_with_overlay(i);
+                    shed.extend(base);
+                    shed.extend(overlay);
                 }
             }
         }
@@ -19297,18 +19452,15 @@ impl App {
         }
     }
 
-    /// Apply a `POST /api/clock` request with the live `Power`/state so the Web
+    /// Apply a decoded Web clock change with the live `Power`/state so the Web
     /// page does not race the app's own `slot.state` writer.
-    fn poll_web_clock(&mut self) {
-        let Some((utc, offset)) = self.web.as_ref().and_then(|web| web.take_clock_request()) else {
-            return;
-        };
+    fn apply_web_clock(&mut self, utc: i64, offset: i16) -> bool {
         // 2020-01-01 .. 2100-01-01, the same sanity range as the API.
         if !(1_577_836_800..=4_102_444_800).contains(&utc) {
-            return;
+            return false;
         }
         if !(slot_store::UTC_OFFSET_MIN..=slot_store::UTC_OFFSET_MAX).contains(&offset) {
-            return;
+            return false;
         }
         if let Some(power) = &mut self.power {
             power.set_clock(utc);
@@ -19323,6 +19475,15 @@ impl App {
         }
         self.persist();
         self.hud.toast(Toast::ClockSynced, self.now());
+        true
+    }
+
+    /// Apply a `POST /api/clock` request with the live `Power`/state.
+    fn poll_web_clock(&mut self) {
+        let Some((utc, offset)) = self.web.as_ref().and_then(|web| web.take_clock_request()) else {
+            return;
+        };
+        self.apply_web_clock(utc, offset);
     }
 
     /// Apply a Web background-music settings request to the live SlotState.
@@ -19337,6 +19498,163 @@ impl App {
         if let Some(request) = self.web.as_ref().and_then(|web| web.take_bgm_request()) {
             self.apply_web_bgm_request(request);
         }
+    }
+
+    fn render_web_cart_png(
+        &self,
+        cart: &slot_store::Cart,
+        template: bool,
+    ) -> Result<Vec<u8>, String> {
+        let face = if template {
+            let (label_w, label_h) = slot_ui::label_size(cart);
+            let label = vec![0u8; (label_w * label_h * 4) as usize];
+            slot_ui::cart_face_with(cart, Some(label))
+        } else {
+            slot_ui::cart_face(cart)
+        };
+        let mut out = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut out, face.w, face.h);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder
+                .write_header()
+                .map_err(|e| format!("生成前盖图片失败：{e}"))?;
+            writer
+                .write_image_data(&face.rgba)
+                .map_err(|e| format!("生成前盖图片失败：{e}"))?;
+        }
+        Ok(out)
+    }
+
+    /// Process helper IPC requests/events for one frame (non-blocking).  The
+    /// in-process backend returns no events, so this is a no-op there.
+    fn poll_web_ipc(&mut self) {
+        let events = match self.web.as_mut() {
+            Some(web) => web.drain_host_events(),
+            None => return,
+        };
+        for event in events {
+            match event {
+                slot_web_client::HostEvent::Request { id, request } => {
+                    let outcome: Result<Option<serde_json::Value>, String> = match request {
+                        slot_web_proto::StateRequest::ClockSet { utc, offset_min } => {
+                            if self.apply_web_clock(utc, offset_min) {
+                                Ok(None)
+                            } else {
+                                Err("设备时间或时区超出允许范围".to_string())
+                            }
+                        }
+                        slot_web_proto::StateRequest::BgmSettings { request } => {
+                            self.apply_web_bgm_request(request);
+                            Ok(None)
+                        }
+                        slot_web_proto::StateRequest::WallpaperEffects { parallax, vignette } => {
+                            self.wallpaper_parallax = parallax;
+                            self.wallpaper_vignette = vignette;
+                            if let Some(web) = self.web.as_ref() {
+                                web.set_wallpaper_effects(crate::web::settings::WallpaperEffects {
+                                    parallax,
+                                    vignette,
+                                });
+                            }
+                            Ok(None)
+                        }
+                        slot_web_proto::StateRequest::LedChanged => {
+                            if let Some(web) = self.web.as_ref() {
+                                web.bump_led_generation();
+                            }
+                            Ok(None)
+                        }
+                        slot_web_proto::StateRequest::LedPreview { request } => {
+                            match serde_json::from_value::<crate::led::PreviewRequest>(request) {
+                                Ok(request) => {
+                                    if let Some(web) = self.web.as_ref() {
+                                        web.queue_led_preview(request);
+                                    }
+                                    Ok(None)
+                                }
+                                Err(error) => Err(format!("预览参数无效：{error}")),
+                            }
+                        }
+                        slot_web_proto::StateRequest::SfxChanged { .. } => Ok(None),
+                        slot_web_proto::StateRequest::RenderCart { cart, template } => {
+                            self.render_web_cart_png(&cart, template).map(|png| {
+                                use base64::Engine as _;
+                                Some(serde_json::json!({
+                                    "png_base64": base64::engine::general_purpose::STANDARD.encode(png),
+                                }))
+                            })
+                        }
+                    };
+                    if let Some(web) = self.web.as_ref() {
+                        let reply = match outcome {
+                            Ok(data) => slot_web_proto::Reply {
+                                ok: true,
+                                error: None,
+                                code: None,
+                                data,
+                            },
+                            Err(error) => slot_web_proto::Reply {
+                                ok: false,
+                                error: Some(error),
+                                code: None,
+                                data: None,
+                            },
+                        };
+                        let _ = web.respond_reply(id, reply);
+                    }
+                }
+                slot_web_client::HostEvent::JobAcquire { id, job_id, kind: _ } => {
+                    let granted = self.web_writable()
+                        && !self.shutting_down()
+                        && !self.web.as_ref().is_some_and(|web| web.busy());
+                    if granted {
+                        if let Some(web) = self.web.as_ref() {
+                            web.mark_busy(job_id);
+                        }
+                    }
+                    if let Some(web) = self.web.as_ref() {
+                        let error = if granted {
+                            None
+                        } else {
+                            Some("设备当前不可写或正在执行其他操作".to_string())
+                        };
+                        let _ = web.respond_job(id, granted, error);
+                    }
+                }
+                slot_web_client::HostEvent::Fatal { message } => {
+                    self.handle_web_disconnected(Some(message));
+                    break;
+                }
+                slot_web_client::HostEvent::Disconnected => {
+                    self.handle_web_disconnected(None);
+                    break;
+                }
+            }
+        }
+    }
+
+    fn handle_web_disconnected(&mut self, detail: Option<String>) {
+        let library_changed = self
+            .web
+            .as_ref()
+            .is_some_and(|web| web.take_library_changed());
+        self.web_starting = None;
+        self.web_cancel = false;
+        if let Some(mut web) = self.web.take() {
+            web.stop();
+        }
+        self.wifi_activity_finished();
+        self.invalidate_shelf_playtime();
+        if library_changed {
+            self.refresh_library_after_web();
+        }
+        let message = match detail {
+            Some(detail) => format!("Web 服务错误：{detail}"),
+            None => "Web 服务已意外退出，请重新打开".to_string(),
+        };
+        self.web_popup = Some(WebPopup::Failed { message });
     }
 
     fn web_popup_input(&mut self, action: Action) {
@@ -19359,7 +19677,8 @@ impl App {
     }
 
     pub(crate) fn stop_web(&mut self) {
-        // Do not lose a clock request queued in the last frame before closing.
+        // Do not lose a clock/BGM/effects request received in the last frame.
+        self.poll_web_ipc();
         self.poll_web_clock();
         self.poll_web_bgm();
         self.poll_web_wallpaper_effects();
@@ -21043,6 +21362,7 @@ impl App {
         self.poll_import_packs();
         self.poll_web_start();
         if self.web.is_some() {
+            self.poll_web_ipc();
             self.poll_web_clock();
             self.poll_web_bgm();
             self.poll_web_wallpaper_effects();

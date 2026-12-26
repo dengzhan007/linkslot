@@ -1,0 +1,16 @@
+[package]
+name = "slot-web-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Lightweight process supervisor / IPC client for the optional linkslot-web daemon"
+publish = false
+
+[dependencies]
+slot-web-proto = { path = "../slot-web-proto" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
