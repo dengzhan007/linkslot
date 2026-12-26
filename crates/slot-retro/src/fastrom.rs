@@ -14,8 +14,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::{Instant, UNIX_EPOCH};
 
-use memmap2::MmapOptions;
-
 const MAGIC_V1: &[u8; 8] = b"LSFRZ001";
 const MAGIC: &[u8; 8] = b"LSFRZ002";
 const PAGE_SIZE: usize = 4096;
@@ -275,10 +273,6 @@ fn read_cache_at(cache: &Path, rom: &Path) -> Option<Vec<u8>> {
     }
     let mut file = File::open(cache).ok()?;
     let cache_len = file.metadata().ok()?.len();
-    let cache_len_usize = usize::try_from(cache_len).ok()?;
-    if cache_len_usize < FIXED_HEADER_BYTES {
-        return None;
-    }
     let header = read_header(&mut file)?;
     if !header_matches(&header, &source) {
         return None;
@@ -291,20 +285,6 @@ fn read_cache_at(cache: &Path, rom: &Path) -> Option<Vec<u8>> {
         .checked_add(header.id.path.len())?
         .checked_add(header.bitmap_bytes)?;
     let encoded_len = usize::try_from(cache_len).ok()?.checked_sub(body_start)?;
-    // The cache is installed by an atomic rename, so the mapped inode cannot
-    // be rewritten in place. Read the payload as page-cache-backed slices and
-    // decode straight into the final ROM allocation instead of first copying
-    // 12.6 MB into a temporary Vec. Kernel read-ahead follows the sequential
-    // decoder cursor.
-    let mapped = unsafe { MmapOptions::new().map(&file).ok()? };
-    if mapped.len() != cache_len_usize {
-        return None;
-    }
-    #[cfg(unix)]
-    {
-        let _ = mapped.advise(memmap2::Advice::Sequential);
-    }
-    let encoded_slice = mapped.get(body_start..cache_len_usize)?;
     if header.format == 2 {
         // A zero-run representation is never useful if it exceeds twice the
         // raw size; bounding it also prevents corrupt lengths allocating huge.
@@ -314,6 +294,8 @@ fn read_cache_at(cache: &Path, rom: &Path) -> Option<Vec<u8>> {
         {
             return None;
         }
+        let mut encoded = vec![0u8; encoded_len];
+        file.read_exact(&mut encoded).ok()?;
         // Decode each encoded non-zero page straight into its final position
         // in the reconstructed ROM and hash that same slice. This removes the
         // 16.6 MB intermediate payload and a second 16.6 MB copy from v2.
@@ -324,11 +306,11 @@ fn read_cache_at(cache: &Path, rom: &Path) -> Option<Vec<u8>> {
             if bitmap[page / 8] & (1 << (page % 8)) != 0 {
                 let destination = page * PAGE_SIZE;
                 let slice = &mut output[destination..destination + PAGE_SIZE];
-                fill_zeroed_page(encoded_slice, &mut cursor, slice)?;
+                fill_zeroed_page(&encoded, &mut cursor, slice)?;
                 hasher.update(slice);
             }
         }
-        if cursor != encoded_len || hasher.finalize() != header.payload_crc {
+        if cursor != encoded.len() || hasher.finalize() != header.payload_crc {
             return None;
         }
         eprintln!(
@@ -343,8 +325,9 @@ fn read_cache_at(cache: &Path, rom: &Path) -> Option<Vec<u8>> {
     if encoded_len != raw_payload_len {
         return None;
     }
-    let payload = encoded_slice.get(..raw_payload_len)?;
-    if crc32fast::hash(payload) != header.payload_crc {
+    let mut payload = vec![0u8; raw_payload_len];
+    file.read_exact(&mut payload).ok()?;
+    if crc32fast::hash(&payload) != header.payload_crc {
         return None;
     }
     let mut output = vec![0u8; source.len as usize];
