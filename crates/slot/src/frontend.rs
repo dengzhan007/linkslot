@@ -4280,16 +4280,18 @@ impl Frontend {
             }
             crate::latency::taken();
         }
-        self.cart_faces.sync(self.session.app_mut(), compositor);
-        if self.session.app_mut().take_platform_shadows_dirty() {
-            self.ensure_platform_shadows(compositor);
-        }
-        if probe {
-            crate::boot_time::mark("render: cart_sync");
-        }
-        sync_clock(self.session.app_mut(), compositor, &mut self.clocks);
-        if probe {
-            crate::boot_time::mark("render: clock");
+        if !self.session.app().is_gameplay_unobstructed() {
+            self.cart_faces.sync(self.session.app_mut(), compositor);
+            if self.session.app_mut().take_platform_shadows_dirty() {
+                self.ensure_platform_shadows(compositor);
+            }
+            if probe {
+                crate::boot_time::mark("render: cart_sync");
+            }
+            sync_clock(self.session.app_mut(), compositor, &mut self.clocks);
+            if probe {
+                crate::boot_time::mark("render: clock");
+            }
         }
         sync_about(self.session.app_mut(), compositor, &mut self.about);
         sync_quick_clock(self.session.app_mut(), compositor, &mut self.quick_clock);
