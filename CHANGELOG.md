@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.4.8（2026-12-26 构建）
+- **Fast-Resume 稀疏 ROM 缓存（默认开启）**：新增单槽 `Metadata/fastrom.cache`，由后台低优先级构建并原子替换；校验源路径 / 大小 / mtime 与 payload CRC32，损坏或过期时透明回退到原 ROM 读取，不修改 ROM 或存档。缓存 v2 省略全零页、对非零页的零字节使用零游程编码（32 MiB ROM 的 v2 缓存约 12.6 MiB）；页级解码直接写入最终 ROM 缓冲并原地校验，读取时提前把编码缓存预读到内存。首次无缓存仍走原始读取，游戏运行约 8 秒后后台生成，后续启动受益；`SLOT_FASTROM_CACHE=0` / `SLOT_FASTROM_PRELOAD=0` 可作调试回退。
+- **Web 缓存开关**：`GET/POST /api/settings` 新增 `fastrom_cache`，持久化到 `web.toml`，旧卡缺省默认开启；「设置 → 通用」新增中英文开关与说明。关闭会停止读取与后台构建，并删除已有缓存及临时文件；掌机运行时也会低优先级观察配置。
+- **普通启动优化**：网络 / 同步芯片贴图与 link art / 同步卡片移出首张 UI 绘制；boot-face 预烘焙与 EGL / compositor 初始化并行，并提前启动菜单贴图 worker；完整字体预热安排在正常的 boot Max 时间窗内；launch artwork 改在主线程之外准备；若干负收益调参已回退。真机（RG34XX）实测普通启动到书架首张可操作 UI 约 2.6 s uptime；模型《光明之魂2》缓存命中首游戏帧约 1973 ms 应用内 / 3.510 s uptime。
+- **货架标题与字体**：动态游戏标题在全字形加载后显示，带暖金色标题骨架动画与落点闪光；内嵌 UI 字体缩减到翻译与可见源文本所需（约 0.37 MB），完整字体仍在首帧后按需加载，并报告完整字形加载结果用于启动回退。
+- **Web / 媒体 / 二进制拆分**：新增按需启动的无头 Web 服务 `linkslot-web`（及 `slot-web-proto` / `slot-web-client` / `slot-card-ops` 共享层）；OpenH264 / MP4 视频与 Symphonia BGM 解码移到可选 `linkslot-media` helper；宽屏 TV 专属字体外置；helper 通过显式 `ld-linux` 启动解析路径；出包脚本改为同时构建、剥离并校验 `linkslot-web` / `linkslot-media` 与外置资源，附 Web 路由清单与拆分设计文档。
+
 ## v1.4.7（2026-12-25 构建）
 - **启动观测与首帧性能**：补齐 BaseOS / launcher / 应用内启动标记、Fast-Resume 首轮渲染与资源同步细分探针、启动报告工具；纯游戏启动的首帧延后书架 / 联机专属素材，保留开机图直到真实游戏帧，并在等待期预上传 boot / deferred UI 贴图。
 - **游戏内 MENU**：补齐从 evdev 到呈现 / 关闭原因的全链路诊断；隐藏时使菜单展示缓存失效，MENU 优先不被后台整批 UI 贴图挡帧；菜单纹理常驻、重开强制更新、首次创建后预热，并记录 GL 名称、错误与 RGBA 指纹。
