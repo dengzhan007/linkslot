@@ -411,6 +411,7 @@ pub struct Frontend {
     cart_faces: CartFaces,
     rebuild: Option<Rebuild>,
     stale_check: Option<std::sync::mpsc::Receiver<Vec<slot_store::Cart>>>,
+    label_check_started: bool,
     ui_faces: Option<std::sync::mpsc::Receiver<(u64, UiFaces)>>,
     /// The menu/link/collection art is rasterised off the boot path; the main
     /// thread only uploads it once the worker is done.
@@ -667,6 +668,14 @@ impl Frontend {
     }
 
     pub fn boot_with(platform: Box<dyn Platform>, sink: Box<dyn crate::audio::AudioSink>) -> Self {
+        Self::boot_with_options(platform, sink, false)
+    }
+
+    pub fn boot_with_options(
+        platform: Box<dyn Platform>,
+        sink: Box<dyn crate::audio::AudioSink>,
+        defer_label_check: bool,
+    ) -> Self {
         let now = Instant::now();
         let audio_control = sink.control();
         let cart_faces = CartFaces::spawn(platform.root().to_path_buf());
@@ -674,8 +683,12 @@ impl Frontend {
         let mut session = Session::boot_with(platform.root().to_path_buf(), sink);
         session.app_mut().set_audio_control(audio_control);
         crate::boot_time::mark("session");
-        let stale_check =
-            Self::check_labels(platform.root(), session.app().carts().cloned().collect());
+        let stale_check = if defer_label_check {
+            None
+        } else {
+            Self::check_labels(platform.root(), session.app().carts().cloned().collect())
+        };
+        let label_check_started = !defer_label_check;
         session
             .app_mut()
             .set_power(Power::new(platform, DOZE_TIMEOUT));
@@ -709,6 +722,7 @@ impl Frontend {
             cart_faces,
             rebuild: None,
             stale_check,
+            label_check_started,
             ui_faces: None,
             deferred: None,
             faces_lang: FacesLang::default(),
@@ -5674,6 +5688,18 @@ impl Frontend {
 
     pub fn prestart_fast_resume(&mut self) {
         self.session.prestart_fast_resume();
+    }
+
+    pub fn start_label_check(&mut self) {
+        if self.label_check_started {
+            return;
+        }
+        self.label_check_started = true;
+        let Some(root) = self.session.app().root().map(|r| r.to_path_buf()) else {
+            return;
+        };
+        let carts: Vec<slot_store::Cart> = self.session.app().carts().cloned().collect();
+        self.stale_check = Self::check_labels(&root, carts);
     }
 
     /// Called once before the process leaves the main loop.
