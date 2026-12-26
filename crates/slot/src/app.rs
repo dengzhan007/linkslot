@@ -4370,6 +4370,10 @@ impl App {
     }
 
     pub fn boot(root: &Path) -> Self {
+        Self::boot_with_controllers(root, None)
+    }
+
+    pub fn boot_with_controllers(root: &Path, controllers: Option<ControllerRegistry>) -> Self {
         crate::root::ensure(root);
         if !crate::root::defer_warm() {
             let purged = crate::root::purge_legacy_carts(root);
@@ -4416,7 +4420,9 @@ impl App {
             );
         }
         crate::boot_time::mark("root and theme");
-        crate::ons::cleanup_interrupted(root);
+        if !crate::root::defer_warm() {
+            crate::ons::cleanup_interrupted(root);
+        }
         crate::boot_time::mark("scan start");
         let mut carts = Self::take_prefetched_scan(root)
             .unwrap_or_else(|| scan_cached(root).unwrap_or_default());
@@ -4436,7 +4442,9 @@ impl App {
         app.root = Some(root.to_path_buf());
         app.reload_arcade_links();
         app.reload_link_trust();
-        app.ensure_import_dir();
+        if !crate::root::defer_warm() {
+            app.ensure_import_dir();
+        }
         // 平台包记录现在读得到：把两台柜子补进书架（没装包时这是一次空操作）。
         app.sync_hosted_platforms();
         let library: Vec<Cart> = app.carts().cloned().collect();
@@ -4447,11 +4455,9 @@ impl App {
         app.force_network_time = clock_settings.force_network_time;
         app.link_band = linkcfg::read_link_band(root);
         app.developer_mode = linkcfg::read_developer_mode(root);
-        app.five_ghz_supported = linkcfg::five_ghz_supported();
-        if !app.five_ghz_supported && app.link_band == linkcfg::LinkBand::FiveGhz {
-            app.link_band = linkcfg::LinkBand::TwoPointFourGhz;
-            let _ = linkcfg::write_link_band(root, app.link_band);
-        }
+        // Defer synchronous `iw phy` probing off the boot critical path;
+        // `finish_deferred_boot_io` probes in the background after Frame 1 and
+        // `open_link_band_menu` probes on demand.
         crate::link_radio::set_hotspot_freq(app.link_band.frequency());
         app.rom_index = rom_index;
         // A marker left by the last run means it died mid-game or while linked
@@ -4479,7 +4485,7 @@ impl App {
         // the built-in profile on first boot of this version.  The settings UI
         // edits the built-in profile's copy, and the legacy global files are
         // still kept in step as a downgrade fallback.
-        let controllers = ControllerRegistry::load(root);
+        let controllers = controllers.unwrap_or_else(|| ControllerRegistry::load(root));
         app.controls = controllers.builtin().controls;
         app.shortcuts = controllers.builtin().shortcuts;
         app.controllers = Some(controllers);
@@ -4507,6 +4513,21 @@ impl App {
             }
         }
         app
+    }
+
+    /// Finish non-critical boot maintenance deferred off the critical startup
+    /// path (warm-card ONS cleanup, import dir, and 5 GHz radio probe).
+    pub fn finish_deferred_boot_io(root: &Path) {
+        crate::ons::cleanup_interrupted(root);
+        if let Err(error) = crate::import_packs::ensure_dir(root) {
+            eprintln!("slot: create {}: {error}", crate::import_packs::IMPORT_DIR);
+        }
+        if !linkcfg::five_ghz_supported()
+            && linkcfg::read_link_band(root) == linkcfg::LinkBand::FiveGhz
+        {
+            let _ = linkcfg::write_link_band(root, linkcfg::LinkBand::TwoPointFourGhz);
+            crate::link_radio::set_hotspot_freq(linkcfg::LinkBand::TwoPointFourGhz.frequency());
+        }
     }
 
     fn start(&mut self) {
