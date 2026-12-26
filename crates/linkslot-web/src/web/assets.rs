@@ -1058,6 +1058,20 @@ mod tests {
     }
 
     #[test]
+    fn front_thumbnails_use_fresh_urls_after_a_save() {
+        // Saving an existing project rewrites the PNG under the same face id.
+        // Chromium's in-memory image cache can keep serving the old picture for
+        // that URL despite `no-store`, so every rebuilt card must use a fresh URL.
+        assert!(APP_JS.contains("function frontImageUrl(url)"));
+        assert!(APP_JS.contains("state.frontImageSeq = (state.frontImageSeq || 0) + 1"));
+        assert!(APP_JS.contains(
+            "defaultImage.src = frontImageUrl('/api/rom/front/default?rom=' + encodePath(game.rom))"
+        ));
+        assert!(APP_JS.contains("image.src = frontImageUrl(face.url)"));
+        assert!(!APP_JS.contains("image.src = face.url;"));
+    }
+
+    #[test]
     fn mod_permissions_offer_a_grant_all_shortcut() {
         assert!(INDEX_HTML.contains("id=\"grantDeclaredPermissions\""));
         assert!(INDEX_HTML.contains("data-i18n=\"web.mod.grantAll\""));

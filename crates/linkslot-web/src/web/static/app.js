@@ -69,6 +69,7 @@
     selectedRom: null,
     frontEditor: null,
     frontCardTarget: null,
+    frontImageSeq: 0,
     romAchToken: 0,
     romShaToken: 0,
     coverGame: null,
@@ -236,6 +237,16 @@
 
   function cacheBust(url) {
     return url + (String(url).indexOf('?') >= 0 ? '&' : '?') + 't=' + Date.now();
+  }
+
+  /// A front face keeps the same id and URL after its project is edited.  Even
+  /// though the endpoint sends `no-store`, Chromium may reuse the old decoded
+  /// PNG for a newly created <img> with that exact URL.  Give every rebuilt
+  /// list fresh URLs so a saved edit is visible without reloading the page.
+  function frontImageUrl(url) {
+    state.frontImageSeq = (state.frontImageSeq || 0) + 1;
+    return url + (url.indexOf('?') >= 0 ? '&' : '?') +
+      'v=' + Date.now() + '-' + state.frontImageSeq;
   }
 
   /// The cover URL used by both the library tile and the detail dialog.  Reuse
@@ -2390,7 +2401,7 @@
         var defaultCard = document.createElement('div');
         defaultCard.className = 'front-card front-default' + (selectedVisible ? '' : ' selected');
         var defaultImage = document.createElement('img');
-        defaultImage.src = '/api/rom/front/default?rom=' + encodePath(game.rom);
+        defaultImage.src = frontImageUrl('/api/rom/front/default?rom=' + encodePath(game.rom));
         defaultImage.alt = t('web.rom.frontDefault');
         defaultCard.appendChild(defaultImage);
         var defaultName = document.createElement('strong');
@@ -2429,7 +2440,7 @@
           var card = document.createElement('div');
           card.className = 'front-card' + (face.id === data.selected ? ' selected' : '');
           var image = document.createElement('img');
-          image.src = face.url;
+          image.src = frontImageUrl(face.url);
           image.alt = face.name;
           card.appendChild(image);
           var title = document.createElement('strong');
