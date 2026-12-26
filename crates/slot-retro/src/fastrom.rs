@@ -1,0 +1,401 @@
+//! One-slot sparse ROM image cache for Fast-Resume.
+//!
+//! Flash-cartridge ROMs are frequently zero-padded (the test ROM is 32 MiB
+//! with 4,146 whole 4 KiB zero pages). Store a small header, a page bitmap and
+//! only the non-zero pages; loading rebuilds the exact original byte image.
+//! This is deliberately not a general compressor: building costs one scan and
+//! one sequential write, and reconstruction is zero-fill plus page copies.
+
+use std::fs::{self, File};
+use std::io::{self, BufWriter, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::{Instant, UNIX_EPOCH};
+
+const MAGIC: &[u8; 8] = b"LSFRZ001";
+const PAGE_SIZE: usize = 4096;
+const MAX_ROM_BYTES: u64 = 32 * 1024 * 1024;
+const FIXED_HEADER_BYTES: usize = 48;
+const CACHE_ENV: &str = "SLOT_FASTROM_CACHE";
+
+static CACHE_PATH: OnceLock<PathBuf> = OnceLock::new();
+
+fn env_disabled() -> bool {
+    std::env::var(CACHE_ENV)
+        .ok()
+        .is_some_and(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "0" | "false" | "off" | "no"
+            )
+        })
+}
+
+pub fn cache_enabled() -> bool {
+    !env_disabled()
+}
+
+/// Installed once by the device frontend before any core loads a ROM.
+pub fn set_cache_path(path: PathBuf) {
+    let _ = CACHE_PATH.set(path);
+}
+
+pub fn cache_path() -> Option<&'static Path> {
+    CACHE_PATH.get().map(PathBuf::as_path)
+}
+
+struct SourceIdentity {
+    len: u64,
+    secs: i64,
+    nanos: u32,
+    path: Vec<u8>,
+}
+
+fn source_identity(rom: &Path) -> Option<SourceIdentity> {
+    let meta = fs::metadata(rom).ok()?;
+    let seconds = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    Some(SourceIdentity {
+        len: meta.len(),
+        secs: i64::try_from(seconds.as_secs()).ok()?,
+        nanos: seconds.subsec_nanos(),
+        path: rom.to_string_lossy().as_bytes().to_vec(),
+    })
+}
+
+fn eligible(rom: &Path, id: &SourceIdentity) -> bool {
+    let zip = rom
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
+    !zip
+        && id.len > 0
+        && id.len <= MAX_ROM_BYTES
+        && id.len % PAGE_SIZE as u64 == 0
+        && !id.path.is_empty()
+        && id.path.len() <= 4096
+}
+
+struct CacheHeader {
+    id: SourceIdentity,
+    page_count: usize,
+    payload_crc: u32,
+    bitmap_bytes: usize,
+}
+
+fn read_u32(file: &mut File) -> Option<u32> {
+    let mut bytes = [0u8; 4];
+    file.read_exact(&mut bytes).ok()?;
+    Some(u32::from_le_bytes(bytes))
+}
+
+fn read_u64(file: &mut File) -> Option<u64> {
+    let mut bytes = [0u8; 8];
+    file.read_exact(&mut bytes).ok()?;
+    Some(u64::from_le_bytes(bytes))
+}
+
+fn read_header(file: &mut File) -> Option<CacheHeader> {
+    let mut magic = [0u8; 8];
+    file.read_exact(&mut magic).ok()?;
+    if &magic != MAGIC {
+        return None;
+    }
+    let page_size = read_u32(file)? as usize;
+    let len = read_u64(file)?;
+    let page_count = usize::try_from(read_u64(file)?).ok()?;
+    let secs = read_u64(file)? as i64;
+    let nanos = read_u32(file)?;
+    let path_len = read_u32(file)? as usize;
+    let payload_crc = read_u32(file)?;
+    if page_size != PAGE_SIZE
+        || page_count != usize::try_from(len).ok()? / PAGE_SIZE
+        || path_len == 0
+        || path_len > 4096
+    {
+        return None;
+    }
+    let mut path = vec![0u8; path_len];
+    file.read_exact(&mut path).ok()?;
+    let bitmap_bytes = page_count.checked_add(7)? / 8;
+    Some(CacheHeader {
+        id: SourceIdentity {
+            len,
+            secs,
+            nanos,
+            path,
+        },
+        page_count,
+        payload_crc,
+        bitmap_bytes,
+    })
+}
+
+fn header_matches(header: &CacheHeader, source: &SourceIdentity) -> bool {
+    header.id.len == source.len
+        && header.id.secs == source.secs
+        && header.id.nanos == source.nanos
+        && header.id.path == source.path
+}
+
+fn push_u32(buffer: &mut Vec<u8>, value: u32) {
+    buffer.extend_from_slice(&value.to_le_bytes());
+}
+
+fn push_u64(buffer: &mut Vec<u8>, value: u64) {
+    buffer.extend_from_slice(&value.to_le_bytes());
+}
+
+fn encode_header(id: &SourceIdentity, page_count: usize, payload_crc: u32) -> Vec<u8> {
+    let mut header = Vec::with_capacity(FIXED_HEADER_BYTES + id.path.len());
+    header.extend_from_slice(MAGIC);
+    push_u32(&mut header, PAGE_SIZE as u32);
+    push_u64(&mut header, id.len);
+    push_u64(&mut header, page_count as u64);
+    push_u64(&mut header, id.secs as u64);
+    push_u32(&mut header, id.nanos);
+    push_u32(&mut header, id.path.len() as u32);
+    push_u32(&mut header, payload_crc);
+    header.extend_from_slice(&id.path);
+    header
+}
+
+fn read_cache_at(cache: &Path, rom: &Path) -> Option<Vec<u8>> {
+    let started = Instant::now();
+    let source = source_identity(rom)?;
+    if !eligible(rom, &source) {
+        return None;
+    }
+    let mut file = File::open(cache).ok()?;
+    let cache_len = file.metadata().ok()?.len();
+    let header = read_header(&mut file)?;
+    if !header_matches(&header, &source) {
+        return None;
+    }
+    let mut bitmap = vec![0u8; header.bitmap_bytes];
+    file.read_exact(&mut bitmap).ok()?;
+    let stored_pages: usize = bitmap.iter().map(|byte| byte.count_ones() as usize).sum();
+    let payload_len = stored_pages.checked_mul(PAGE_SIZE)?;
+    let expected_file_len = FIXED_HEADER_BYTES as u64
+        + header.id.path.len() as u64
+        + header.bitmap_bytes as u64
+        + payload_len as u64;
+    if cache_len != expected_file_len {
+        return None;
+    }
+    let mut payload = vec![0u8; payload_len];
+    file.read_exact(&mut payload).ok()?;
+    if crc32fast::hash(&payload) != header.payload_crc {
+        return None;
+    }
+    let mut output = vec![0u8; source.len as usize];
+    let mut source_offset = 0usize;
+    for page in 0..header.page_count {
+        if bitmap[page / 8] & (1 << (page % 8)) != 0 {
+            let destination = page * PAGE_SIZE;
+            output[destination..destination + PAGE_SIZE]
+                .copy_from_slice(&payload[source_offset..source_offset + PAGE_SIZE]);
+            source_offset += PAGE_SIZE;
+        }
+    }
+    eprintln!(
+        "slot: fastrom: sparse cache hit {} stored={} bytes reconstructed={} bytes in {:.1} ms",
+        rom.display(),
+        payload_len,
+        output.len(),
+        started.elapsed().as_secs_f64() * 1e3
+    );
+    Some(output)
+}
+
+/// Called by the libretro ROM loader for raw (non-ZIP) files.
+pub(crate) fn read_cached_if_available(rom: &Path) -> Option<Vec<u8>> {
+    if !cache_enabled() {
+        return None;
+    }
+    let cache = cache_path()?;
+    match read_cache_at(cache, rom) {
+        Some(bytes) => Some(bytes),
+        None => {
+            // A cache file that exists but did not validate is stale/corrupt.
+            // Remove it so the post-launch builder can replace it; absence on
+            // first boot is normal and cheap.
+            if cache.exists() {
+                let _ = fs::remove_file(cache);
+            }
+            None
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum BuildOutcome {
+    AlreadyCached,
+    Skipped,
+    Built(BuildStats),
+}
+
+#[derive(Debug)]
+pub struct BuildStats {
+    pub original_bytes: u64,
+    pub stored_bytes: usize,
+    pub nonzero_pages: usize,
+    pub total_pages: usize,
+    pub elapsed_ms: f64,
+}
+
+fn build_error(cache: &Path, temp: &Path, error: io::Error) -> io::Error {
+    let _ = fs::remove_file(temp);
+    eprintln!(
+        "slot: fastrom: cache build failed for {} -> {}: {error}",
+        cache.display(),
+        temp.display()
+    );
+    error
+}
+
+fn build_cache_at(cache: &Path, rom: &Path) -> io::Result<BuildOutcome> {
+    let started = Instant::now();
+    let Some(source) = source_identity(rom) else {
+        return Ok(BuildOutcome::Skipped);
+    };
+    if !eligible(rom, &source) {
+        return Ok(BuildOutcome::Skipped);
+    }
+    if let Ok(mut existing) = File::open(cache) {
+        if let Some(header) = read_header(&mut existing) {
+            if header_matches(&header, &source) {
+                return Ok(BuildOutcome::AlreadyCached);
+            }
+        }
+    }
+    let bytes = fs::read(rom)?;
+    if bytes.len() as u64 != source.len {
+        return Ok(BuildOutcome::Skipped);
+    }
+    let page_count = bytes.len() / PAGE_SIZE;
+    let mut bitmap = vec![0u8; page_count.div_ceil(8)];
+    let mut nonzero_pages = 0usize;
+    let mut hasher = crc32fast::Hasher::new();
+    for (index, page) in bytes.chunks_exact(PAGE_SIZE).enumerate() {
+        if page.iter().any(|byte| *byte != 0) {
+            bitmap[index / 8] |= 1 << (index % 8);
+            nonzero_pages += 1;
+            hasher.update(page);
+        }
+    }
+    let payload_len = nonzero_pages * PAGE_SIZE;
+    // No zero-page benefit: do not spend card space/writes on a near-raw copy.
+    if (payload_len as u64) * 3 > source.len * 2 {
+        return Ok(BuildOutcome::Skipped);
+    }
+    let Some(parent) = cache.parent() else {
+        return Ok(BuildOutcome::Skipped);
+    };
+    fs::create_dir_all(parent)?;
+    let temp = cache.with_extension("tmp");
+    let result = (|| -> io::Result<BuildStats> {
+        let file = File::create(&temp)?;
+        let mut writer = BufWriter::with_capacity(256 * 1024, file);
+        writer.write_all(&encode_header(&source, page_count, hasher.finalize()))?;
+        writer.write_all(&bitmap)?;
+        for page in bytes.chunks_exact(PAGE_SIZE) {
+            if page.iter().any(|byte| *byte != 0) {
+                writer.write_all(page)?;
+            }
+        }
+        writer.flush()?;
+        writer.get_ref().sync_all()?;
+        drop(writer);
+        #[cfg(windows)]
+        if cache.exists() {
+            fs::remove_file(cache)?;
+        }
+        fs::rename(&temp, cache)?;
+        Ok(BuildStats {
+            original_bytes: source.len,
+            stored_bytes: payload_len + bitmap.len(),
+            nonzero_pages,
+            total_pages: page_count,
+            elapsed_ms: started.elapsed().as_secs_f64() * 1e3,
+        })
+    })();
+    result.map(BuildOutcome::Built).map_err(|error| build_error(cache, &temp, error))
+}
+
+/// Build the sparse image if `rom` is a suitable raw ROM and the one-slot
+/// cache is absent or belongs to another file. Safe for a low-priority worker.
+pub fn build_cache(cache: &Path, rom: &Path) -> io::Result<BuildOutcome> {
+    build_cache_at(cache, rom)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_case(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "linkslot-fastrom-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let rom = dir.join("cart.gba");
+        let cache = dir.join("fastrom.cache");
+        (dir, rom, cache)
+    }
+
+    #[test]
+    fn sparse_cache_roundtrips_zero_pages_and_nonzero_payload() {
+        let (dir, rom, cache) = temp_case("roundtrip");
+        let mut original = vec![0u8; PAGE_SIZE * 12];
+        for (offset, byte) in original[PAGE_SIZE * 2..PAGE_SIZE * 3]
+            .iter_mut()
+            .enumerate()
+        {
+            *byte = (offset % 251) as u8 | 1;
+        }
+        original[PAGE_SIZE * 9] = 0x5A;
+        original[PAGE_SIZE * 11 + 7] = 0xA5;
+        fs::write(&rom, &original).unwrap();
+        let outcome = build_cache_at(&cache, &rom).unwrap();
+        let BuildOutcome::Built(stats) = outcome else {
+            panic!("expected build");
+        };
+        assert_eq!(stats.total_pages, 12);
+        assert_eq!(stats.nonzero_pages, 3);
+        assert_eq!(stats.stored_bytes, 3 * PAGE_SIZE + 2);
+        let restored = read_cache_at(&cache, &rom).expect("cache hit");
+        assert_eq!(restored, original);
+        assert!(matches!(
+            build_cache_at(&cache, &rom).unwrap(),
+            BuildOutcome::AlreadyCached
+        ));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn corrupt_or_stale_cache_is_rejected_and_high_entropy_rom_is_skipped() {
+        let (dir, rom, cache) = temp_case("reject");
+        let mut original = vec![0u8; PAGE_SIZE * 4];
+        original[..PAGE_SIZE].fill(0x11);
+        original[PAGE_SIZE * 3] = 0x22;
+        fs::write(&rom, &original).unwrap();
+        assert!(matches!(build_cache_at(&cache, &rom).unwrap(), BuildOutcome::Built(_)));
+        let mut damaged = fs::read(&cache).unwrap();
+        let last = damaged.len() - 1;
+        damaged[last] ^= 0xFF;
+        fs::write(&cache, damaged).unwrap();
+        assert!(read_cache_at(&cache, &rom).is_none());
+        // Change source bytes and timestamp: old header no longer matches.
+        original[0] = 0x33;
+        fs::write(&rom, &original).unwrap();
+        assert!(read_cache_at(&cache, &rom).is_none());
+        let dense = vec![0xA5u8; PAGE_SIZE * 4];
+        fs::write(&rom, &dense).unwrap();
+        assert!(matches!(build_cache_at(&cache, &rom).unwrap(), BuildOutcome::Skipped));
+        let _ = fs::remove_dir_all(dir);
+    }
+}

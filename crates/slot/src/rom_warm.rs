@@ -202,6 +202,59 @@ pub fn trigger_fast_resume_prefetch(mode: FastRomPrefetch, trigger: FastRomTrigg
         });
 }
 
+/// Build the one-slot sparse Fast-Resume ROM image after gameplay has settled.
+/// Runs on its own low-priority worker, never blocks the game loop, and leaves
+/// only an atomically renamed cache file when complete.
+pub fn spawn_fast_rom_sparse_cache_build(cache: PathBuf, rom: PathBuf) {
+    if !slot_retro::fastrom::cache_enabled() {
+        return;
+    }
+    let _ = thread::Builder::new()
+        .name("slot-fastrom-cache".into())
+        .spawn(move || {
+            #[cfg(target_os = "linux")]
+            unsafe {
+                libc::setpriority(libc::PRIO_PROCESS, 0, 19);
+            }
+            crate::boot_time::mark("fastrom cache build start");
+            let started = Instant::now();
+            match slot_retro::fastrom::build_cache(&cache, &rom) {
+                Ok(slot_retro::fastrom::BuildOutcome::Built(stats)) => {
+                    crate::boot_time::note(
+                        "fastrom cache",
+                        format!(
+                            "built {} stored={} bytes pages={}/{} in {:.1} ms",
+                            rom.display(),
+                            stats.stored_bytes,
+                            stats.nonzero_pages,
+                            stats.total_pages,
+                            started.elapsed().as_secs_f64() * 1e3
+                        ),
+                    );
+                }
+                Ok(slot_retro::fastrom::BuildOutcome::AlreadyCached) => {
+                    crate::boot_time::note(
+                        "fastrom cache",
+                        format!("already cached {}", rom.display()),
+                    );
+                }
+                Ok(slot_retro::fastrom::BuildOutcome::Skipped) => {
+                    crate::boot_time::note(
+                        "fastrom cache",
+                        format!("skipped {}", rom.display()),
+                    );
+                }
+                Err(error) => {
+                    crate::boot_time::note(
+                        "fastrom cache",
+                        format!("failed {}: {error}", rom.display()),
+                    );
+                }
+            }
+            crate::boot_time::mark("fastrom cache build done");
+        });
+}
+
 fn prefetchable_len(len: u64) -> bool {
     len > 0 && len <= MAX_ROM_BYTES
 }

@@ -187,6 +187,9 @@ pub fn run() {
     // Fast-Resume（检测到有正在运行的卡带）把字体、bootlogo、日志同步和菜单
     // 贴图推迟到游戏首帧之后；普通启动仍走完整的开机优化流程。
     let root = slot_model::resolve_root(None, std::env::var_os("SLOT_ROOT").map(PathBuf::from));
+    // Optional sparse Fast-Resume cache. Installed before any emulator/core can
+    // load a ROM; absent or invalid files transparently fall back to raw reads.
+    slot_retro::fastrom::set_cache_path(root.join("linkSlot/Metadata/fastrom.cache"));
     // Large optional picker/swap sprites live on the card under assets/ui in
     // device builds; nothing is read here.  Each is loaded once, lazily, by
     // the post-first-frame UI-face worker or when its picker is opened.
@@ -419,6 +422,8 @@ pub fn run() {
     let mut first_probe = FirstFrameProbe::new();
     let mut frame_no = 0u32;
     let mut game_marked = false;
+    let mut fastrom_cache_due: Option<Instant> = None;
+    let mut fastrom_cache_scheduled = false;
     // The full face ships on the card; parse it once the first frame is up so
     // the boot path only ever pays for the embedded subset.
     let mut full_face: Option<slot::font_load::FullFace> = None;
@@ -583,6 +588,25 @@ pub fn run() {
         if stepped && !game_marked {
             game_marked = true;
             slot::boot_time::mark("first game frame");
+        }
+        // One-time background sparse cache build after gameplay has settled.
+        // Raw loads and Fast-Resume loads both arrive here once the game is
+        // actually running; the worker only writes via an atomic temp rename.
+        if game_marked
+            && !fastrom_cache_scheduled
+            && slot_retro::fastrom::cache_enabled()
+        {
+            let due = *fastrom_cache_due
+                .get_or_insert_with(|| Instant::now() + Duration::from_secs(8));
+            if Instant::now() >= due {
+                fastrom_cache_scheduled = true;
+                if let (Some(cache), Some(rom)) = (
+                    slot_retro::fastrom::cache_path().map(std::path::Path::to_path_buf),
+                    frontend.app().seated_cart().map(|cart| cart.rom.clone()),
+                ) {
+                    slot::rom_warm::spawn_fast_rom_sparse_cache_build(cache, rom);
+                }
+            }
         }
         // On Fast-Resume keep either the final BaseOS animation frame or our
         // already-drawn launch image on /dev/fb0 instead of swapping an empty
