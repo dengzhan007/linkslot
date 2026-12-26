@@ -2681,6 +2681,7 @@ dependencies = [
  "crc32fast",
  "libloading",
  "linkplay",
+ "memmap2",
  "zip",
 ]
 
