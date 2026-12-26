@@ -50,6 +50,13 @@ impl FrameState {
     }
 }
 
+#[derive(Copy, Clone)]
+struct BezelProgram {
+    prog: gl::types::GLuint,
+    u_gain: gl::types::GLint,
+    u_alpha: gl::types::GLint,
+}
+
 struct GlBackend {
     fbo: gl::types::GLuint,
     tex: gl::types::GLuint,
@@ -60,12 +67,12 @@ struct GlBackend {
     quad: Quad,
     game: GamePass,
     sprites: Sprites,
-    /// Optional screen-glow (reflective overlay) pass. Missing on a driver that rejects its
-    /// programs/FBO: the picture still renders normally without the effect.
+    /// Optional screen-glow (reflective overlay) pass, compiled lazily on first
+    /// reflective frame so startup does not pay for unused blur/reflect shaders.
     glow: Option<GlowPass>,
-    bezel_prog: gl::types::GLuint,
-    u_bezel_gain: gl::types::GLint,
-    u_bezel_alpha: gl::types::GLint,
+    glow_tried: bool,
+    bezel_prog: Option<BezelProgram>,
+    bezel_tried: bool,
     bezel: Option<gl::types::GLuint>,
     turn: Option<Turn>,
 }
@@ -74,13 +81,6 @@ impl GlBackend {
     fn new(surface: &dyn Surface, canvas: Canvas) -> Result<Self, GfxError> {
         crate::gl::load(surface);
         let blit = crate::shaders::program(BLIT_VERT, BLIT_FRAG)?;
-        let bezel_prog = match crate::shaders::program(BLIT_VERT, BEZEL_FRAG) {
-            Ok(p) => p,
-            Err(e) => {
-                unsafe { gl::DeleteProgram(blit) };
-                return Err(e);
-            }
-        };
         crate::boot_mark::mark("compositor shaders");
         let tex = crate::gl::texture(
             canvas.w(),
@@ -107,7 +107,6 @@ impl GlBackend {
                 gl::DeleteFramebuffers(1, &fbo);
                 gl::DeleteTextures(1, &tex);
                 gl::DeleteProgram(blit);
-                gl::DeleteProgram(bezel_prog);
                 return Err(GfxError::Framebuffer(status));
             }
             gl::UseProgram(blit);
@@ -115,26 +114,15 @@ impl GlBackend {
             let u_gain = crate::gl::uniform_location(blit, "u_gain");
             let u_blit_uv = crate::gl::uniform_location(blit, "u_uv");
             gl::Uniform4f(u_blit_uv, 0.0, 0.0, 1.0, 1.0);
-            gl::UseProgram(bezel_prog);
-            gl::Uniform1i(crate::gl::uniform_location(bezel_prog, "u_tex"), 0);
-            let u_bezel_gain = crate::gl::uniform_location(bezel_prog, "u_gain");
-            let u_bezel_alpha = crate::gl::uniform_location(bezel_prog, "u_alpha");
-            gl::Uniform4f(
-                crate::gl::uniform_location(bezel_prog, "u_uv"),
-                0.0,
-                0.0,
-                1.0,
-                1.0,
-            );
 
             // The passes own GL objects with their own `Drop`; if either
-            // fails the already-made fbo/tex/programs have no owner yet, so
+            // fails the already-made fbo/tex/program have no owner yet, so
             // free them by hand before the error leaves this function.
             crate::boot_mark::mark("compositor fbo");
             let game = match GamePass::new(canvas) {
                 Ok(g) => g,
                 Err(e) => {
-                    Self::release(fbo, tex, blit, bezel_prog);
+                    Self::release(fbo, tex, blit);
                     return Err(e);
                 }
             };
@@ -143,18 +131,11 @@ impl GlBackend {
                 Ok(s) => s,
                 Err(e) => {
                     drop(game);
-                    Self::release(fbo, tex, blit, bezel_prog);
+                    Self::release(fbo, tex, blit);
                     return Err(e);
                 }
             };
             crate::boot_mark::mark("compositor sprites");
-            let glow = match GlowPass::new() {
-                Ok(pass) => Some(pass),
-                Err(err) => {
-                    eprintln!("slot: screen glow unavailable: {err}");
-                    None
-                }
-            };
 
             Ok(GlBackend {
                 fbo,
@@ -166,26 +147,59 @@ impl GlBackend {
                 quad: Quad::new(),
                 game,
                 sprites,
-                glow,
-                bezel_prog,
-                u_bezel_gain,
-                u_bezel_alpha,
+                glow: None,
+                glow_tried: false,
+                bezel_prog: None,
+                bezel_tried: false,
                 bezel: None,
                 turn: None,
             })
         }
     }
 
-    unsafe fn release(
-        fbo: gl::types::GLuint,
-        tex: gl::types::GLuint,
-        blit: gl::types::GLuint,
-        bezel: gl::types::GLuint,
-    ) {
+    unsafe fn release(fbo: gl::types::GLuint, tex: gl::types::GLuint, blit: gl::types::GLuint) {
         gl::DeleteFramebuffers(1, &fbo);
         gl::DeleteTextures(1, &tex);
         gl::DeleteProgram(blit);
-        gl::DeleteProgram(bezel);
+    }
+
+    fn ensure_bezel_prog(&mut self) -> Option<BezelProgram> {
+        if let Some(p) = self.bezel_prog {
+            return Some(p);
+        }
+        if self.bezel_tried {
+            return None;
+        }
+        self.bezel_tried = true;
+        match crate::shaders::program(BLIT_VERT, BEZEL_FRAG) {
+            Ok(prog) => {
+                let (u_gain, u_alpha);
+                unsafe {
+                    gl::UseProgram(prog);
+                    gl::Uniform1i(crate::gl::uniform_location(prog, "u_tex"), 0);
+                    u_gain = crate::gl::uniform_location(prog, "u_gain");
+                    u_alpha = crate::gl::uniform_location(prog, "u_alpha");
+                    gl::Uniform4f(
+                        crate::gl::uniform_location(prog, "u_uv"),
+                        0.0,
+                        0.0,
+                        1.0,
+                        1.0,
+                    );
+                }
+                let p = BezelProgram {
+                    prog,
+                    u_gain,
+                    u_alpha,
+                };
+                self.bezel_prog = Some(p);
+                Some(p)
+            }
+            Err(err) => {
+                eprintln!("slot: bezel shader unavailable: {err}");
+                None
+            }
+        }
     }
 
     fn set_panel_turn(&mut self, panel: (u32, u32), ccw: bool) -> Result<(), GfxError> {
@@ -246,6 +260,13 @@ impl GlBackend {
         let Some(present) = self.game.last_present() else {
             return;
         };
+        if !self.glow_tried {
+            self.glow_tried = true;
+            match GlowPass::new() {
+                Ok(pass) => self.glow = Some(pass),
+                Err(err) => eprintln!("slot: screen glow unavailable: {err}"),
+            }
+        }
         let Some(glow) = self.glow.as_mut() else {
             return;
         };
@@ -334,17 +355,20 @@ impl GlBackend {
         let Some(bezel) = self.bezel.filter(|_| framed && state.screen > 0.0) else {
             return;
         };
+        let Some(bezel_prog) = self.ensure_bezel_prog() else {
+            return;
+        };
         let alpha = state.screen.clamp(0.0, 1.0);
         unsafe {
             gl::Viewport(0, -drop, window.0 as i32, window.1 as i32);
-            gl::UseProgram(self.bezel_prog);
+            gl::UseProgram(bezel_prog.prog);
             gl::Uniform3f(
-                self.u_bezel_gain,
+                bezel_prog.u_gain,
                 state.gain[0],
                 state.gain[1],
                 state.gain[2],
             );
-            gl::Uniform1f(self.u_bezel_alpha, alpha);
+            gl::Uniform1f(bezel_prog.u_alpha, alpha);
             gl::BindTexture(gl::TEXTURE_2D, bezel);
             gl::Enable(gl::BLEND);
             gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
@@ -360,7 +384,9 @@ impl Drop for GlBackend {
             gl::DeleteFramebuffers(1, &self.fbo);
             gl::DeleteTextures(1, &self.tex);
             gl::DeleteProgram(self.blit);
-            gl::DeleteProgram(self.bezel_prog);
+            if let Some(p) = self.bezel_prog {
+                gl::DeleteProgram(p.prog);
+            }
             if let Some(tex) = self.bezel {
                 gl::DeleteTextures(1, &tex);
             }
