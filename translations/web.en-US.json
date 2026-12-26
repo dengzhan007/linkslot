@@ -581,6 +581,8 @@
     "web.addGame.added_many": "{ok} added, {failed} failed",
     "web.addGame.added": "Added {name}",
     "web.addGame.failed": "Could not add the game",
+    "web.addGame.cancelled": "Adding games cancelled.",
+    "web.addGame.cancelledPartial": "Adding cancelled: {ok} added; remaining files were not uploaded.",
     "web.collection.read_failed": "Could not read the task status",
     "web.collection.export_pick": "Select the platform to export in the library first, for example GBA.",
     "web.collection.readonly_export": "The device is in a game or a sync, so nothing can be exported right now.",
