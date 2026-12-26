@@ -950,17 +950,17 @@ impl RetroCore for LibretroCore {
         // device through `retro_set_controller_port_device` is deliberately
         // avoided — on this core it turned a working six-button pad into a
         // three-button one, so X/Y/Z went dead.
-        let mut bytes = if self.path_only {
-            Vec::new()
+        let (mut bytes, effective_path) = if self.path_only {
+            (Vec::new(), rom.to_path_buf())
         } else {
-            read_rom_bytes(rom)?
+            read_rom_payload(rom)?
         };
         if self.six_button && !bytes.is_empty() {
             advertise_md_six_button(&mut bytes);
         }
         self.rom = bytes;
         self.rom_path = Some(
-            CString::new(rom.as_os_str().as_encoded_bytes())
+            CString::new(effective_path.as_os_str().as_encoded_bytes())
                 .map_err(|_| CoreError::Load("rom path contains a nul".into()))?,
         );
         let info = GameInfo {
@@ -2522,9 +2522,19 @@ fn is_console_rom_ext(name: &str) -> bool {
     )
 }
 
-/// Read ROM bytes from disk. For non-arcade `.zip` archives, extract the first
-/// matching console ROM entry so standard libretro cores receive raw ROM bytes.
-fn read_rom_bytes(rom: &Path) -> Result<Vec<u8>, CoreError> {
+fn rewritten_zip_rom_path(rom: &Path, entry_name: &str) -> PathBuf {
+    match entry_name.rsplit_once('.') {
+        Some((_, ext)) if !ext.is_empty() => rom.with_extension(ext),
+        _ => rom.to_path_buf(),
+    }
+}
+
+/// Read ROM bytes from disk along with the effective path to report in
+/// `retro_game_info.path`. For non-arcade `.zip` archives, extract the first
+/// matching console ROM entry and rewrite the reported extension to match the
+/// inner ROM (e.g. `.md` or `.gba`), so cores such as Genesis Plus GX and gpSP
+/// never mis-identify the raw in-memory ROM bytes as a `.zip` archive.
+fn read_rom_payload(rom: &Path) -> Result<(Vec<u8>, PathBuf), CoreError> {
     let is_zip = rom
         .extension()
         .and_then(|e| e.to_str())
@@ -2541,11 +2551,37 @@ fn read_rom_bytes(rom: &Path) -> Result<Vec<u8>, CoreError> {
                     if is_console_rom_ext(&name) {
                         let mut buf = Vec::with_capacity(entry.size() as usize);
                         std::io::Read::read_to_end(&mut entry, &mut buf)?;
-                        return Ok(buf);
+                        return Ok((buf, rewritten_zip_rom_path(rom, &name)));
                     }
                 }
             }
         }
     }
-    Ok(std::fs::read(rom)?)
+    Ok((std::fs::read(rom)?, rom.to_path_buf()))
+}
+
+#[cfg(test)]
+mod zip_rom_path_tests {
+    use super::{is_arcade_path, rewritten_zip_rom_path};
+    use std::path::Path;
+
+    #[test]
+    fn rewrites_zip_extension_to_inner_console_rom_extension() {
+        assert_eq!(
+            rewritten_zip_rom_path(Path::new("/roms/MD/sor2.zip"), "Streets of Rage 2.md"),
+            Path::new("/roms/MD/sor2.md")
+        );
+        assert_eq!(
+            rewritten_zip_rom_path(Path::new("/roms/GBA/pokemon.zip"), "nested/game.gba"),
+            Path::new("/roms/GBA/pokemon.gba")
+        );
+    }
+
+    #[test]
+    fn arcade_and_neogeo_paths_stay_unextracted() {
+        assert!(is_arcade_path(Path::new("/mnt/games/Roms/ARCADE/kof97.zip")));
+        assert!(is_arcade_path(Path::new("/mnt/games/Roms/NEOGEO/mslug.zip")));
+        assert!(!is_arcade_path(Path::new("/mnt/games/Roms/MD/sor2.zip")));
+        assert!(!is_arcade_path(Path::new("/mnt/games/Roms/GBA/game.zip")));
+    }
 }
