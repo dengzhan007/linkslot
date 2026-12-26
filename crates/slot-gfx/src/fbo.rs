@@ -460,9 +460,10 @@ impl Compositor {
         }
         let gl = GlBackend::new(surface, self.state.canvas)?;
         let prev = std::mem::replace(&mut self.backend, Backend::Gl(Box::new(gl)));
-        let Backend::Software(soft) = prev else {
+        let Backend::Software(mut soft) = prev else {
             return Ok(());
         };
+        let game = soft.take_game();
         let (textures, pending_paper, pending_bezel, pending_turn) = soft.into_parts();
         let Backend::Gl(gl) = &mut self.backend else {
             unreachable!();
@@ -490,7 +491,20 @@ impl Compositor {
         if let Some((panel, ccw)) = pending_turn {
             gl.set_panel_turn(panel, ccw)?;
         }
+        gl.game.set_system(game.src_w, game.src_h);
+        gl.game.set_effect(game.effect);
+        gl.game.set_blend(game.blend);
+        gl.game.set_lcd(game.lcd);
+        gl.game.set_picture(game.pic);
+        gl.game.set_source_rect(game.src);
+        gl.game.set_fit(game.fit);
+        gl.game.set_fit_from_picture(game.fit_from_picture);
+        gl.game.set_fit_aspect(game.fit_aspect);
+        gl.game.set_target_rect(game.target);
         gl.game.set_power(self.state.screen);
+        if game.has_frame && !game.xrgb8888.is_empty() {
+            gl.game.upload(&game.xrgb8888, game.src_w, game.src_h);
+        }
         Ok(())
     }
 
@@ -505,14 +519,22 @@ impl Compositor {
     }
 
     pub fn set_frame_size(&mut self, w: u32, h: u32) {
-        if let Backend::Gl(gl) = &mut self.backend {
-            gl.game.set_system(w, h);
+        match &mut self.backend {
+            Backend::Gl(gl) => gl.game.set_system(w, h),
+            Backend::Software(soft) => {
+                if w > 0 && h > 0 {
+                    soft.game.src_w = w;
+                    soft.game.src_h = h;
+                    soft.mark_dirty();
+                }
+            }
         }
     }
 
     pub fn upload_game(&mut self, xrgb8888: &[u8], w: u32, h: u32) {
-        if let Backend::Gl(gl) = &mut self.backend {
-            gl.game.upload(xrgb8888, w, h);
+        match &mut self.backend {
+            Backend::Gl(gl) => gl.game.upload(xrgb8888, w, h),
+            Backend::Software(soft) => soft.upload_game(xrgb8888, w, h),
         }
     }
 
@@ -599,49 +621,71 @@ impl Compositor {
     }
 
     pub fn set_screen_effect(&mut self, effect: crate::ScreenEffect) {
-        if let Backend::Gl(gl) = &mut self.backend {
-            gl.game.set_effect(effect);
+        match &mut self.backend {
+            Backend::Gl(gl) => gl.game.set_effect(effect),
+            Backend::Software(soft) => soft.game.effect = effect,
         }
     }
 
     /// 帧混合档位：关闭 / 混合 / 液晶拖影。
     pub fn set_frame_blend(&mut self, blend: crate::FrameBlend) {
-        if let Backend::Gl(gl) = &mut self.backend {
-            gl.game.set_blend(blend);
+        match &mut self.backend {
+            Backend::Gl(gl) => gl.game.set_blend(blend),
+            Backend::Software(soft) => soft.game.blend = blend,
         }
     }
 
     /// 帧混合使用的液晶响应曲线。
     pub fn set_frame_lcd(&mut self, lcd: crate::Lcd) {
-        if let Backend::Gl(gl) = &mut self.backend {
-            gl.game.set_lcd(lcd);
+        match &mut self.backend {
+            Backend::Gl(gl) => gl.game.set_lcd(lcd),
+            Backend::Software(soft) => soft.game.lcd = lcd,
         }
     }
 
     pub fn set_picture(&mut self, rect: [f32; 4]) {
-        if let Backend::Gl(gl) = &mut self.backend {
-            gl.game.set_picture(rect);
+        match &mut self.backend {
+            Backend::Gl(gl) => gl.game.set_picture(rect),
+            Backend::Software(soft) => soft.game.pic = rect,
         }
     }
 
     /// Keep the source aspect while filling the screen height (SFC/FC L1).
     pub fn set_screen_fit(&mut self, fit: bool) {
-        if let Backend::Gl(gl) = &mut self.backend {
-            gl.game.set_fit(fit);
+        match &mut self.backend {
+            Backend::Gl(gl) => gl.game.set_fit(fit),
+            Backend::Software(soft) => {
+                if soft.game.fit != fit {
+                    soft.game.fit = fit;
+                    soft.mark_dirty();
+                }
+            }
         }
     }
 
     /// 目标矩形按裁剪后的画面算（GB/GBC 在非 Wide 画幅上保比铺满）。
     pub fn set_fit_from_picture(&mut self, on: bool) {
-        if let Backend::Gl(gl) = &mut self.backend {
-            gl.game.set_fit_from_picture(on);
+        match &mut self.backend {
+            Backend::Gl(gl) => gl.game.set_fit_from_picture(on),
+            Backend::Software(soft) => {
+                if soft.game.fit_from_picture != on {
+                    soft.game.fit_from_picture = on;
+                    soft.mark_dirty();
+                }
+            }
         }
     }
 
     /// 按固定显示宽高比铺满（FC/SFC/MD 在非 Wide 画幅上的 4:3）。
     pub fn set_fit_aspect(&mut self, aspect: Option<f32>) {
-        if let Backend::Gl(gl) = &mut self.backend {
-            gl.game.set_fit_aspect(aspect);
+        match &mut self.backend {
+            Backend::Gl(gl) => gl.game.set_fit_aspect(aspect),
+            Backend::Software(soft) => {
+                if soft.game.fit_aspect != aspect {
+                    soft.game.fit_aspect = aspect;
+                    soft.mark_dirty();
+                }
+            }
         }
     }
 
@@ -696,8 +740,15 @@ impl Compositor {
 
     pub fn set_screen_power(&mut self, t: f32) {
         self.state.screen = t;
-        if let Backend::Gl(gl) = &mut self.backend {
-            gl.game.set_power(t);
+        match &mut self.backend {
+            Backend::Gl(gl) => gl.game.set_power(t),
+            Backend::Software(soft) => {
+                let p = t.clamp(0.0, 1.0);
+                if (soft.game.power - p).abs() > 1e-4 {
+                    soft.game.power = p;
+                    soft.mark_dirty();
+                }
+            }
         }
     }
 
@@ -709,15 +760,27 @@ impl Compositor {
     }
 
     pub fn set_game_source_rect(&mut self, rect: [f32; 4]) {
-        if let Backend::Gl(gl) = &mut self.backend {
-            gl.game.set_source_rect(rect);
+        match &mut self.backend {
+            Backend::Gl(gl) => gl.game.set_source_rect(rect),
+            Backend::Software(soft) => {
+                if soft.game.src != rect {
+                    soft.game.src = rect;
+                    soft.mark_dirty();
+                }
+            }
         }
     }
 
     /// Optional output rectangle for the game picture (arcade launch zoom).
     pub fn set_game_target_rect(&mut self, rect: Option<[f32; 4]>) {
-        if let Backend::Gl(gl) = &mut self.backend {
-            gl.game.set_target_rect(rect);
+        match &mut self.backend {
+            Backend::Gl(gl) => gl.game.set_target_rect(rect),
+            Backend::Software(soft) => {
+                if soft.game.target != rect {
+                    soft.game.target = rect;
+                    soft.mark_dirty();
+                }
+            }
         }
     }
 
