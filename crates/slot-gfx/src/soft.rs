@@ -1,5 +1,9 @@
 use crate::canvas::Canvas;
 use crate::draw::{Draw, TexId};
+use crate::ghost::{FrameBlend, Lcd};
+use crate::lcd3x::ScreenEffect;
+use crate::pipeline::WHOLE_TEXTURE;
+use crate::power::{screen_brightness, screen_rect, screen_rect_aspect, screen_rect_fit};
 
 pub(crate) struct SoftTex {
     pub(crate) w: u32,
@@ -9,13 +13,81 @@ pub(crate) struct SoftTex {
     pub(crate) opaque: bool,
 }
 
+/// Game-pass state mirrored on the CPU while [`SoftCompositor`] is active so
+/// Fast-Resume can present live game frames on a DRM dumb buffer and replay the
+/// exact geometry, shader settings, and latest frame into `GlBackend` during
+/// [`crate::Compositor::promote_to_gl`].
+pub(crate) struct SoftGameState {
+    pub(crate) xrgb8888: Vec<u8>,
+    pub(crate) src_w: u32,
+    pub(crate) src_h: u32,
+    pub(crate) has_frame: bool,
+    pub(crate) effect: ScreenEffect,
+    pub(crate) blend: FrameBlend,
+    pub(crate) lcd: Lcd,
+    pub(crate) pic: [f32; 4],
+    pub(crate) src: [f32; 4],
+    pub(crate) fit: bool,
+    pub(crate) fit_from_picture: bool,
+    pub(crate) fit_aspect: Option<f32>,
+    pub(crate) target: Option<[f32; 4]>,
+    pub(crate) power: f32,
+}
+
+impl Default for SoftGameState {
+    fn default() -> Self {
+        SoftGameState {
+            xrgb8888: Vec::new(),
+            src_w: 240,
+            src_h: 160,
+            has_frame: false,
+            effect: ScreenEffect::Lcd3x,
+            blend: FrameBlend::Off,
+            lcd: Lcd::default(),
+            pic: WHOLE_TEXTURE,
+            src: WHOLE_TEXTURE,
+            fit: false,
+            fit_from_picture: false,
+            fit_aspect: None,
+            target: None,
+            power: 1.0,
+        }
+    }
+}
+
+impl SoftGameState {
+    fn rect(&self, canvas: Canvas) -> (f32, f32, f32, f32) {
+        let (fit_w, fit_h) = if self.fit_from_picture {
+            (
+                (self.src[2] * self.src_w as f32).round().max(1.0) as u32,
+                (self.src[3] * self.src_h as f32).round().max(1.0) as u32,
+            )
+        } else {
+            (self.src_w, self.src_h)
+        };
+        if let Some(rect) = self.target {
+            (rect[0], rect[1], rect[2], rect[3])
+        } else if self.fit {
+            match self.fit_aspect {
+                Some(aspect) => screen_rect_aspect(canvas, aspect, self.power),
+                None => screen_rect_fit(canvas, fit_w, fit_h, self.power),
+            }
+        } else {
+            screen_rect(canvas, self.src_w, self.src_h, self.power)
+        }
+    }
+}
+
 /// Pure-CPU RGBA8888 compositor backing [`crate::Compositor::new_software`].
 ///
-/// Renders `Draw::Rect`, `Draw::Tex`, and `Draw::Turned` in the exact same
-/// logical coordinate space and alpha-blending model as the GLES2 `Sprites`
-/// pass, while preserving every [`TexId`] index so [`crate::Compositor::promote_to_gl`]
-/// can upload live textures to OpenGL seamlessly with zero visual jump.
+/// Renders `Draw::Rect`, `Draw::Tex`, `Draw::Turned`, `Draw::Game`, and
+/// `Draw::Shot` in the exact same logical coordinate space and alpha-blending
+/// model as the GLES2 `Sprites` and `GamePass` passes, while preserving every
+/// [`TexId`] index and game-pass state so [`crate::Compositor::promote_to_gl`]
+/// can upload live textures and the current game frame to OpenGL seamlessly
+/// with zero visual jump.
 pub(crate) struct SoftCompositor {
+    canvas: Canvas,
     w: u32,
     h: u32,
     fb: Vec<u8>,
@@ -24,6 +96,7 @@ pub(crate) struct SoftCompositor {
     last_gain: [f32; 3],
     tex_dirty: bool,
     frame_dirty: bool,
+    pub(crate) game: SoftGameState,
     pub(crate) pending_paper: Option<(u32, Vec<u8>)>,
     pub(crate) pending_bezel: Option<(u32, u32, Vec<u8>)>,
     pub(crate) pending_turn: Option<((u32, u32), bool)>,
@@ -37,6 +110,7 @@ impl SoftCompositor {
             px[3] = 255;
         }
         SoftCompositor {
+            canvas,
             w,
             h,
             fb,
@@ -45,10 +119,32 @@ impl SoftCompositor {
             last_gain: [1.0, 1.0, 1.0],
             tex_dirty: true,
             frame_dirty: true,
+            game: SoftGameState::default(),
             pending_paper: None,
             pending_bezel: None,
             pending_turn: None,
         }
+    }
+
+    pub(crate) fn mark_dirty(&mut self) {
+        self.tex_dirty = true;
+    }
+
+    pub(crate) fn upload_game(&mut self, xrgb8888: &[u8], w: u32, h: u32) {
+        let need = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+        if w == 0 || h == 0 || xrgb8888.len() < need {
+            return;
+        }
+        self.game.xrgb8888.clear();
+        self.game.xrgb8888.extend_from_slice(&xrgb8888[..need]);
+        self.game.src_w = w;
+        self.game.src_h = h;
+        self.game.has_frame = true;
+        self.tex_dirty = true;
+    }
+
+    pub(crate) fn take_game(&mut self) -> SoftGameState {
+        std::mem::take(&mut self.game)
     }
 
     pub(crate) fn create_texture(&mut self, w: u32, h: u32, rgba: &[u8], nearest: bool) -> TexId {
@@ -106,7 +202,14 @@ impl SoftCompositor {
         if !self.tex_dirty && self.last_gain == gain && self.last_draws == items {
             return;
         }
-        if !first_covers_fb(&self.textures, self.w as f32, self.h as f32, items.first()) {
+        if !first_covers_fb(
+            &self.textures,
+            self.canvas,
+            &self.game,
+            self.w as f32,
+            self.h as f32,
+            items.first(),
+        ) {
             for px in self.fb.chunks_exact_mut(4) {
                 px[0] = 0;
                 px[1] = 0;
@@ -161,7 +264,35 @@ impl SoftCompositor {
                         }
                     }
                 }
-                Draw::Game | Draw::Glow | Draw::Shot { .. } => {}
+                Draw::Game => {
+                    if self.game.has_frame && self.game.power > 0.0 {
+                        let (x, y, w, h) = self.game.rect(self.canvas);
+                        let bright = screen_brightness(self.game.power);
+                        blit_game_xrgb(
+                            &mut self.fb,
+                            dw,
+                            dh,
+                            &self.game.xrgb8888,
+                            self.game.src_w as usize,
+                            self.game.src_h as usize,
+                            self.game.src,
+                            x,
+                            y,
+                            w,
+                            h,
+                            bright,
+                        );
+                    }
+                }
+                Draw::Shot { tex } => {
+                    if self.game.power > 0.0 {
+                        if let Some(Some(t)) = self.textures.get(tex.index()) {
+                            let (x, y, w, h) = self.game.rect(self.canvas);
+                            blit_tex(&mut self.fb, dw, dh, t, x, y, w, h, 1.0);
+                        }
+                    }
+                }
+                Draw::Glow => {}
             }
         }
         if (gain[0] - 1.0).abs() > 1e-4
@@ -209,8 +340,146 @@ impl SoftCompositor {
     }
 }
 
-fn first_covers_fb(textures: &[Option<SoftTex>], fw: f32, fh: f32, first: Option<&Draw>) -> bool {
+/// Blit a little-endian `XRGB8888` (`[B, G, R, _]`) emulator frame into the
+/// RGBA8888 software framebuffer, using a tight integer-scale row-copy path
+/// for uncropped full-integer upscales (e.g. GBA 240×160 -> 720×480 at 3×)
+/// and fixed-point nearest-neighbor scaling otherwise.
+#[allow(clippy::too_many_arguments)]
+fn blit_game_xrgb(
+    dst: &mut [u8],
+    dw: usize,
+    dh: usize,
+    xrgb: &[u8],
+    sw: usize,
+    sh: usize,
+    src_uv: [f32; 4],
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    bright: f32,
+) {
+    if sw == 0 || sh == 0 || w <= 0.0 || h <= 0.0 || xrgb.len() < sw * sh * 4 {
+        return;
+    }
+    let b_u32 = (bright.clamp(0.0, 1.0) * 256.0).round() as u32;
+    if b_u32 == 0 {
+        return;
+    }
+
+    let ox = x.round() as i32;
+    let oy = y.round() as i32;
+    let rw = w.round() as usize;
+    let rh = h.round() as usize;
+    let full_uv = (src_uv[0]).abs() < 1e-4
+        && (src_uv[1]).abs() < 1e-4
+        && (src_uv[2] - 1.0).abs() < 1e-4
+        && (src_uv[3] - 1.0).abs() < 1e-4;
+
+    if full_uv
+        && b_u32 >= 256
+        && ox >= 0
+        && oy >= 0
+        && (ox as usize) + rw <= dw
+        && (oy as usize) + rh <= dh
+        && rw % sw == 0
+        && rh % sh == 0
+        && rw / sw == rh / sh
+        && rw >= sw
+    {
+        let scale = rw / sw;
+        let ox = ox as usize;
+        let oy = oy as usize;
+        let row_bytes = rw * 4;
+        for sy in 0..sh {
+            let srow = &xrgb[sy * sw * 4..(sy + 1) * sw * 4];
+            let dy0 = oy + sy * scale;
+            let first_start = (dy0 * dw + ox) * 4;
+            let first_end = first_start + row_bytes;
+            {
+                let drow = &mut dst[first_start..first_end];
+                let mut di = 0usize;
+                for s in srow.chunks_exact(4) {
+                    let px = [s[2], s[1], s[0], 255];
+                    for _ in 0..scale {
+                        drow[di..di + 4].copy_from_slice(&px);
+                        di += 4;
+                    }
+                }
+            }
+            for rep in 1..scale {
+                let dst_start = ((dy0 + rep) * dw + ox) * 4;
+                dst.copy_within(first_start..first_end, dst_start);
+            }
+        }
+        return;
+    }
+
+    let x0 = (x.floor() as i32).max(0) as usize;
+    let y0 = (y.floor() as i32).max(0) as usize;
+    let x1 = ((x + w).ceil() as i32).clamp(0, dw as i32) as usize;
+    let y1 = ((y + h).ceil() as i32).clamp(0, dh as i32) as usize;
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+
+    let u0 = src_uv[0] as f64 * sw as f64;
+    let v0 = src_uv[1] as f64 * sh as f64;
+    let uw = src_uv[2] as f64 * sw as f64;
+    let vh = src_uv[3] as f64 * sh as f64;
+    let du_fp = ((uw / w as f64) * 65536.0).round() as i64;
+    let u_start_fp = ((u0 + ((x0 as f64 + 0.5 - x as f64) / w as f64) * uw) * 65536.0) as i64;
+    let max_x = sw as isize - 1;
+    let max_y = sh as isize - 1;
+
+    for yy in y0..y1 {
+        let fy = (v0 + ((yy as f64 + 0.5 - y as f64) / h as f64) * vh).floor() as isize;
+        let sy = fy.clamp(0, max_y) as usize;
+        let srow = &xrgb[sy * sw * 4..(sy + 1) * sw * 4];
+        let drow = &mut dst[yy * dw * 4..(yy + 1) * dw * 4];
+        let mut u_fp = u_start_fp;
+        if b_u32 >= 256 {
+            for xx in x0..x1 {
+                let sx = ((u_fp >> 16) as isize).clamp(0, max_x) as usize;
+                u_fp += du_fp;
+                let so = sx * 4;
+                let doff = xx * 4;
+                drow[doff] = srow[so + 2];
+                drow[doff + 1] = srow[so + 1];
+                drow[doff + 2] = srow[so];
+                drow[doff + 3] = 255;
+            }
+        } else {
+            for xx in x0..x1 {
+                let sx = ((u_fp >> 16) as isize).clamp(0, max_x) as usize;
+                u_fp += du_fp;
+                let so = sx * 4;
+                let doff = xx * 4;
+                drow[doff] = ((srow[so + 2] as u32 * b_u32) >> 8) as u8;
+                drow[doff + 1] = ((srow[so + 1] as u32 * b_u32) >> 8) as u8;
+                drow[doff + 2] = ((srow[so] as u32 * b_u32) >> 8) as u8;
+                drow[doff + 3] = 255;
+            }
+        }
+    }
+}
+
+fn first_covers_fb(
+    textures: &[Option<SoftTex>],
+    canvas: Canvas,
+    game: &SoftGameState,
+    fw: f32,
+    fh: f32,
+    first: Option<&Draw>,
+) -> bool {
     match first {
+        Some(Draw::Game) => {
+            if !game.has_frame || game.power <= 0.0 {
+                return false;
+            }
+            let (x, y, w, h) = game.rect(canvas);
+            x <= 0.0 && y <= 0.0 && x + w >= fw && y + h >= fh
+        }
         Some(Draw::Rect {
             x,
             y,
