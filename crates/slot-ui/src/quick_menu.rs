@@ -269,7 +269,7 @@ pub enum QuickRow {
     CpuPerfMd,
     CpuPerfArcade,
     CpuPerfNeogeo,
-    /// 系统 → 游戏内长按电源关机：游戏内长按电源键直接帧边界保存并关机（默认关）。
+    /// 系统 → 游戏内长按电源关机：游戏内长按电源键直接帧边界保存并关机（默认开）。
     PowerHoldOff,
     /// 游戏 → GBA BIOS 动画：打开 GBA 卡带时是否播放 BIOS 开机动画（默认开）。
     GbaBiosIntro,

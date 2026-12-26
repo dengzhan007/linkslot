@@ -266,7 +266,7 @@ pub struct SlotState {
     /// card without the line reads as 0 (cart only), which is what every
     /// previous build did.
     pub transfer_content: u8,
-    /// 系统设置：游戏内长按电源键直接保存并关机（不弹电源菜单）。旧卡无此行读作关。
+    /// 系统设置：游戏内长按电源键直接保存并关机（不弹电源菜单）。默认开启，旧卡无此行读作开；显式保存的关仍保留。
     pub power_hold_off: bool,
     /// 游戏设置：打开 GBA 卡带时是否播放 GBA BIOS 开机动画（默认开）。
     pub gba_bios_intro: bool,
@@ -578,7 +578,7 @@ impl Default for SlotState {
             folder_mode: false,
             folder_path: None,
             transfer_content: 0,
-            power_hold_off: false,
+            power_hold_off: true,
             gba_bios_intro: true,
             dpad_guard: DpadGuardMode::Off,
             bgm_enabled: false,
@@ -1051,7 +1051,7 @@ fn parse(text: &str) -> Option<SlotState> {
         folder_mode,
         folder_path,
         transfer_content,
-        power_hold_off: power_hold_off.unwrap_or(false),
+        power_hold_off: power_hold_off.unwrap_or(true),
         gba_bios_intro: gba_bios_intro.unwrap_or(true),
         dpad_guard: dpad_guard.unwrap_or(fallback.dpad_guard),
         bgm_enabled: bgm_enabled.unwrap_or(fallback.bgm_enabled),
@@ -1296,5 +1296,49 @@ mod tests {
             Some(Some("动作/横版".into()))
         );
         assert_eq!(folder_path_value("."), Some(Some(String::new())));
+    }
+
+    #[test]
+    fn power_hold_off_defaults_on_for_new_and_legacy_state() {
+        assert!(
+            SlotState::default().power_hold_off,
+            "a fresh state enables in-game hold power off"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("linkSlot/Config");
+        std::fs::create_dir_all(&config).unwrap();
+        // An old slot.state without the power_hold_off line.
+        std::fs::write(
+            config.join("slot.state"),
+            "cart=\ncart_platform=\nbrightness=5\nvolume=60\nmuted=0\nrewind=1\n",
+        )
+        .unwrap();
+        let read = read_slot_state(dir.path());
+        assert!(
+            read.power_hold_off,
+            "a legacy card without the line uses the new enabled default"
+        );
+    }
+
+    #[test]
+    fn an_explicit_power_hold_off_choice_survives_a_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let off = SlotState {
+            power_hold_off: false,
+            ..SlotState::default()
+        };
+        write_slot_state(dir.path(), &off).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("linkSlot/Config/slot.state")).unwrap();
+        assert!(text.contains("\npower_hold_off=0\n"), "{text}");
+        assert!(
+            !read_slot_state(dir.path()).power_hold_off,
+            "an explicitly saved off choice must not be overridden by the default"
+        );
+        let on = SlotState {
+            power_hold_off: true,
+            ..SlotState::default()
+        };
+        write_slot_state(dir.path(), &on).unwrap();
+        assert!(read_slot_state(dir.path()).power_hold_off);
     }
 }
