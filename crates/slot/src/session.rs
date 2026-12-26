@@ -165,8 +165,10 @@ impl Session {
         let switch_sfx_stamp = std::fs::metadata(crate::audio::switch_sfx::config_path(&root))
             .ok()
             .and_then(|m| m.modified().ok().map(|t| (t, m.len())));
-        let mut app = App::boot(&root);
-        app.start_rom_index();
+        let mut app = App::boot_with_controllers(&root, Some(registry.clone()));
+        // ROM SHA-256 is computed on demand (when launching achievements,
+        // LinkPlay, or cart transfer) and persisted to rom_sha256.tsv, so
+        // booting never scans or hashes the whole card.
         let bgm = BgmPlayer::new(sink.ring());
         app.set_bgm_rhythm_source(bgm.rhythm_handle());
         let mut inputs = HashMap::new();

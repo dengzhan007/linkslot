@@ -323,6 +323,9 @@ impl WebServer {
         }
         let listener =
             listener.ok_or_else(|| format!("Web 端口 {first}-{last} 均不可用：{last_error}"))?;
+        listener
+            .set_nonblocking(true)
+            .map_err(|error| format!("无法设置 Web 监听为非阻塞：{error}"))?;
         let port = listener
             .local_addr()
             .map_err(|error| format!("无法读取 Web 监听端口：{error}"))?
@@ -423,8 +426,8 @@ impl WebServer {
             return;
         };
         self.shared.stop.store(true, Ordering::SeqCst);
-        // Wake the blocking `accept()` with a throwaway connection.
-        let _ = std::net::TcpStream::connect(("127.0.0.1", self.shared.port));
+        // `accept_loop` polls a non-blocking listener every 25 ms, so it exits
+        // promptly without a loopback self-connect (PaperPlaneOS keeps `lo` down).
         let _ = accept.join();
     }
 }
@@ -442,10 +445,10 @@ fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
         }
         match listener.accept() {
             Ok((mut stream, _peer)) => {
+                let _ = stream.set_nonblocking(false);
                 if shared.active.load(Ordering::Relaxed) >= MAX_CONNECTIONS {
                     // Too many parallel transfers: answer immediately with 503
                     // instead of queueing (the page shows the Chinese message).
-                    let _ = stream.set_nonblocking(false);
                     http::write_busy(&mut stream);
                     let _ = std::net::TcpStream::shutdown(&stream, std::net::Shutdown::Both);
                     continue;
@@ -467,6 +470,9 @@ fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
                 if spawned.is_err() {
                     shared.active.fetch_sub(1, Ordering::Relaxed);
                 }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(25));
             }
             Err(_) => {
                 if shared.stop.load(Ordering::Acquire) {

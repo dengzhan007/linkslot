@@ -10,8 +10,9 @@
 #                  /frontend/linkslot/bin/slot-quickboot (0755) and changes the
 #                  kernel command line word frontend=paperplane -> frontend=linkslot
 #   BOOT FAT32:    copies PAYLOAD_DIR (containing linkSlot's System/ and linkSlot/,
-#                  i.e. the linkSlot card package) into /linkslot/; the injected
-#                  start.sh copies it to the new GAMES partition on first boot.
+#                  i.e. the linkSlot card package) into /linkslot.tar and installs
+#                  Open-GAMES.bat at the BOOT root for one-click Windows GAMES mount;
+#                  the injected start.sh extracts the payload to GAMES on first boot.
 # QUICKBOOT_BIN should be the quickboot-profile slot-quickboot binary.  Without
 # it the image still boots (start.sh falls back to the card-side development
 # copy), but the faster read-only-rootfs startup layer is unavailable.
@@ -134,6 +135,15 @@ PY
 debugfs -R "cat /boot/extlinux/extlinux.conf" "$TMP/system-a.ext4" 2>/dev/null > "$TMP/extlinux.conf"
 sed -i 's/frontend=paperplane/frontend=linkslot/' "$TMP/extlinux.conf"
 grep -q 'frontend=linkslot' "$TMP/extlinux.conf"
+case "${SLOT_DISABLE_BOOTLOGO:-0}" in
+	1 | true | yes | on)
+		if ! grep -q 'logo\.nologo' "$TMP/extlinux.conf"; then
+			sed -i '/^[[:space:]]*APPEND /s/$/ logo.nologo/' "$TMP/extlinux.conf"
+		fi
+		grep -q 'logo\.nologo' "$TMP/extlinux.conf"
+		echo "SYSTEM-A extlinux.conf: kernel bootlogo disabled (logo.nologo)"
+		;;
+esac
 debugfs -w -R "mkdir /frontend/linkslot" "$TMP/system-a.ext4" >/dev/null 2>&1 || true
 debugfs -w -R "write $START /frontend/linkslot/start.sh" "$TMP/system-a.ext4" >/dev/null
 debugfs -w -R "sif /frontend/linkslot/start.sh mode 0100755" "$TMP/system-a.ext4" >/dev/null
@@ -152,12 +162,49 @@ rc=0
 e2fsck -fy "$TMP/system-a.ext4" >/dev/null 2>&1 || rc=$?
 [ "$rc" -le 1 ] || { echo "e2fsck failed rc=$rc" >&2; exit 1; }
 
-mcopy -i "$TMP/boot.fat" -s "$PAYLOAD" ::/linkslot
+# Pack the first-boot payload as a single uncompressed tar on BOOT so first-boot
+# extraction is sequential instead of hundreds of random FAT32 file copies.
+tar -cf "$TMP/linkslot.tar" -C "$PAYLOAD" System linkSlot
+mcopy -i "$TMP/boot.fat" "$TMP/linkslot.tar" ::/linkslot.tar
 
-python3 - "$IMG" "$TMP" <<'PY'
-import os, sys
-img, tmp = sys.argv[1], sys.argv[2]
+# Copy Windows one-click GAMES drive-letter helper to BOOT root with CRLF endings.
+OPEN_GAMES_BAT="$SCRIPT_DIR/Open-GAMES.bat"
+if [ -f "$OPEN_GAMES_BAT" ]; then
+	python3 - "$OPEN_GAMES_BAT" "$TMP/Open-GAMES.bat" <<'PY'
+import sys
+data = open(sys.argv[1], 'rb').read().replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')
+open(sys.argv[2], 'wb').write(data)
+PY
+	mcopy -i "$TMP/boot.fat" "$TMP/Open-GAMES.bat" ::/Open-GAMES.bat
+	echo "BOOT added /Open-GAMES.bat"
+fi
+
+python3 - "$IMG" "$TMP" "${SLOT_UBOOT_BIN:-}" <<'PY'
+import os, struct, sys
+img, tmp, uboot = sys.argv[1], sys.argv[2], sys.argv[3]
 with open(img, 'r+b') as f:
+    if uboot:
+        blob = open(uboot, 'rb').read()
+        limit = (32768 - 16) * 512
+        assert len(blob) <= limit, f"U-Boot too large: {len(blob)} > {limit}"
+        assert blob[4:12] == b'eGON.BT0', f"bad eGON magic: {blob[4:12]!r}"
+        csum, length = struct.unpack_from('<II', blob, 12)
+        assert 0 < length <= len(blob) and length % 4 == 0, f"bad eGON length: {length}"
+        words = list(struct.unpack_from(f'<{length // 4}I', blob, 0))
+        words[3] = 0x5F0A6C39
+        calc = sum(words) & 0xFFFFFFFF
+        assert calc == csum, f"bad eGON checksum: {calc:#x} != {csum:#x}"
+        # Replace only sectors 16..32767; sectors 0 (MBR) and 8..9 (ppbootctl) stay untouched.
+        f.seek(16 * 512)
+        f.write(blob)
+        pad = limit - len(blob)
+        if pad > 0:
+            zeros = b'\x00' * (1024 * 1024)
+            while pad > 0:
+                chunk = min(pad, len(zeros))
+                f.write(zeros[:chunk])
+                pad -= chunk
+        print(f"replaced U-Boot at sector 16 ({len(blob)} bytes, eGON csum {csum:#x})")
     for tag in ('boot.fat', 'system-a.ext4'):
         off = int(open(os.path.join(tmp, tag + '.off')).read())
         f.seek(off)

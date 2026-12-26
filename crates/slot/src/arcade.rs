@@ -194,6 +194,28 @@ fn find_rom(dir: &Path, stem: &str) -> Option<PathBuf> {
 }
 
 pub fn launch_plan(root: &Path, platform: Platform, stem: &str, title: &str) -> LaunchPlan {
+    let title = if title.trim().is_empty() {
+        stem.to_string()
+    } else {
+        title.trim().to_string()
+    };
+    if !matches!(platform, Platform::Arcade | Platform::Neogeo) {
+        return LaunchPlan {
+            cart: Cart {
+                platform,
+                stem: stem.to_string(),
+                rom: PathBuf::new(),
+                label: None,
+                title,
+                code: String::new(),
+                shell: None,
+                model: Default::default(),
+                front: None,
+            },
+            system_dir: None,
+            canvas: platform.frame(),
+        };
+    }
     // 选 system 目录不能只看"目录是否存在"：FBNeo 自己会在 system 目录下建
     // `fbneo/{cheats,ips,romdata,samples}`，于是第二次开机时 `BIOS/fbneo` 就
     // 存在了——但它里面没有 `neogeo.zip`（那个在 `BIOS/` 根上）。以前据此
@@ -210,11 +232,6 @@ pub fn launch_plan(root: &Path, platform: Platform, stem: &str, title: &str) -> 
         FBNEO_BIOS_DIR
     } else {
         DEFAULT_BIOS_DIR
-    };
-    let title = if title.trim().is_empty() {
-        stem.to_string()
-    } else {
-        title.trim().to_string()
     };
     LaunchPlan {
         cart: Cart {

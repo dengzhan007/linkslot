@@ -4,6 +4,27 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      build_paperplane_image:
+        description: 'Build flashable PaperPlaneOS + linkSlot .img.xz from official PaperPlane release'
+        type: boolean
+        default: true
+      device:
+        description: 'PaperPlane H700 device (e.g. rg34xx, rg34xx-sp, rg35xx-h, rg35xx-plus, rg35xx-sp, rg40xxh, rg40xxv, rg28xx, rgcubexx)'
+        type: string
+        default: 'rg34xx'
+      paperplane_release:
+        description: 'Official PaperPlaneOS/paperplane release tag'
+        type: string
+        default: 'v0.1.0'
+      disable_bootlogo:
+        description: 'Disable PaperPlane kernel bootlogo via logo.nologo'
+        type: boolean
+        default: true
+      green_power_led:
+        description: 'Rebuild PaperPlane H700 U-Boot with PI12 green power LED (CONFIG_LED_STATUS_BIT=268)'
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -15,6 +36,8 @@ jobs:
     container: rust:1.96-bullseye
     outputs:
       zip: ${{ steps.package.outputs.zip }}
+      version: ${{ steps.package.outputs.version }}
+      commit: ${{ steps.package.outputs.commit }}
     steps:
       - uses: actions/checkout@v4
 
@@ -69,7 +92,9 @@ jobs:
       - name: Build the card tree
         env:
           LINKSAVE_SRC: ${{ github.workspace }}/LinkSave
-        run: sh build/dist.sh h700 --out artifacts/linkslot
+        run: |
+          set -eu
+          SLOT_GIT_HASH=$(printf '%.7s' "$GITHUB_SHA") sh build/dist.sh h700 --out artifacts/linkslot
 
       - name: Verify (release gate)
         run: sh build/verify.sh artifacts/linkslot --release
@@ -79,14 +104,110 @@ jobs:
         run: |
           set -eu
           version=$(python3 -c 'import json;print(json.load(open("artifacts/linkslot/linkSlot/version.json"))["version"])')
+          commit=$(printf '%.7s' "$GITHUB_SHA")
           zip="linkslot-v${version}-h700.zip"
           python3 build/package.py --dir artifacts/linkslot --out "artifacts/$zip"
+          tar -cf artifacts/linkslot-payload.tar -C artifacts linkslot
           echo "zip=$zip" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.package.outputs.zip }}
           path: artifacts/${{ steps.package.outputs.zip }}
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linkslot-payload
+          path: artifacts/linkslot-payload.tar
+          retention-days: 1
+          if-no-files-found: error
+
+  paperplane-image:
+    name: paperplane image (${{ inputs.device || 'rg34xx' }})
+    needs: build
+    if: ${{ inputs.build_paperplane_image != false }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: linkslot-payload
+          path: artifacts
+
+      - name: Install image tools
+        run: |
+          set -eu
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xz-utils e2fsprogs mtools python3 curl
+
+      - name: Cache green-LED H700 U-Boot
+        id: uboot-cache
+        if: ${{ inputs.green_power_led != false }}
+        uses: actions/cache@v4
+        with:
+          path: artifacts/uboot-green/u-boot-sunxi-with-spl.bin
+          key: pp-h700-uboot-green-268-${{ inputs.paperplane_release || 'v0.1.0' }}-v1
+
+      - name: Build green-LED H700 U-Boot (PI12 = 268)
+        if: ${{ inputs.green_power_led != false && steps.uboot-cache.outputs.cache-hit != 'true' }}
+        env:
+          PP_TAG: ${{ inputs.paperplane_release || 'v0.1.0' }}
+        run: |
+          set -eu
+          sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu make patch bison flex swig python3-dev \
+            libssl-dev device-tree-compiler python3-pyelftools \
+            python3-setuptools python3-yaml bc uuid-dev libgnutls28-dev
+          git clone --depth 1 --branch "${PP_TAG}" https://github.com/PaperPlaneOS/paperplane.git /tmp/pp-src
+          bash paperplane/scripts/build-green-uboot.sh /tmp/pp-src artifacts/uboot-green/u-boot-sunxi-with-spl.bin
+
+      - name: Inject linkSlot into official PaperPlaneOS image
+        id: inject
+        env:
+          DEVICE: ${{ inputs.device || 'rg34xx' }}
+          PP_TAG: ${{ inputs.paperplane_release || 'v0.1.0' }}
+          DISABLE_LOGO: ${{ inputs.disable_bootlogo != false }}
+          GREEN_LED: ${{ inputs.green_power_led != false }}
+          LINKSLOT_VER: ${{ needs.build.outputs.version }}
+          SLOT_GIT_HASH: ${{ needs.build.outputs.commit }}
+          SLOT_GIT_DIRTY: '0'
+        run: |
+          set -eu
+          PP_VER="${PP_TAG#v}"
+          BASE_NAME="paperplane-${DEVICE}-${PP_VER}.img.xz"
+          BASE_URL="https://github.com/PaperPlaneOS/paperplane/releases/download/${PP_TAG}/${BASE_NAME}"
+          mkdir -p artifacts/pp-base artifacts/pp-out
+          curl -fSL -o "artifacts/pp-base/${BASE_NAME}" "${BASE_URL}"
+          curl -fSL -o "artifacts/pp-base/${BASE_NAME}.sha256" "${BASE_URL}.sha256"
+          (cd artifacts/pp-base && sha256sum -c "${BASE_NAME}.sha256")
+
+          tar -xf artifacts/linkslot-payload.tar -C artifacts
+          OUT_NAME="paperplane-linkslot-${DEVICE}-${PP_VER}-v${LINKSLOT_VER}.img.xz"
+          OUT_PATH="artifacts/pp-out/${OUT_NAME}"
+          UBOOT_ARG=""
+          if [ "${GREEN_LED}" = "true" ]; then
+            UBOOT_ARG="artifacts/uboot-green/u-boot-sunxi-with-spl.bin"
+          fi
+          SLOT_DISABLE_BOOTLOGO="${DISABLE_LOGO}" \
+          SLOT_UBOOT_BIN="${UBOOT_ARG}" \
+            sh paperplane/scripts/inject-official-image.sh \
+              "artifacts/pp-base/${BASE_NAME}" \
+              "${OUT_PATH}" \
+              paperplane/frontend/overlay/frontend/linkslot/start.sh \
+              artifacts/linkslot \
+              artifacts/linkslot/System/linkSlot/bin/slot-quickboot
+          echo "artifact_name=paperplane-linkslot-${DEVICE}-${PP_VER}-v${LINKSLOT_VER}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.inject.outputs.artifact_name }}
+          path: |
+            artifacts/pp-out/*.img.xz
+            artifacts/pp-out/*.img.xz.sha256
           if-no-files-found: error
 
   publish:

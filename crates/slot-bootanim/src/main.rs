@@ -96,6 +96,18 @@ fn main() -> ExitCode {
     }
     #[cfg(unix)]
     {
+        // On PaperPlane, `slot` itself renders the GBA BIOS animation with full
+        // shader/color-correction/mask/aspect-fit fill and AlsaSink audio.
+        // Older rootfs images whose `start.sh` still invokes `slot-bootanim`
+        // only need `bootanim.played` marked to suppress the static quickboot
+        // splash before handing off immediately to `slot`.
+        if std::env::var_os("PAPERPLANE_RUN").is_some()
+            || std::env::var("SLOT_PLATFORM")
+                .is_ok_and(|v| v.eq_ignore_ascii_case("paperplane"))
+        {
+            mark_bootanim_played();
+            return ExitCode::SUCCESS;
+        }
         unix_play::play(&args.fb, &anim_data, &anim, &wav_data, wav.as_ref(), volume);
     }
     ExitCode::SUCCESS

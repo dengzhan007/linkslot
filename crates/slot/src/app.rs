@@ -81,6 +81,8 @@ use crate::web::WebServer;
 use crate::wifi_job::{self, WifiJob, WifiMsg, WifiStatus};
 use crate::bt_job::{self, BtDevice, BtJob, BtKind, BtMsg};
 
+mod rom_hash;
+
 /// Retry a failed automatic SNTP lookup this often while Wi-Fi stays up.
 /// How many times a host may fail to arm its listener before the pair is
 /// declared dead (a port another copy holds fails instantly, forever).
@@ -4368,25 +4370,36 @@ impl App {
     }
 
     pub fn boot(root: &Path) -> Self {
+        Self::boot_with_controllers(root, None)
+    }
+
+    pub fn boot_with_controllers(root: &Path, controllers: Option<ControllerRegistry>) -> Self {
         crate::root::ensure(root);
-        let purged = crate::root::purge_legacy_carts(root);
-        if purged > 0 {
-            eprintln!("slot: carts: removed {purged} legacy stock nameplate(s)");
+        if !crate::root::defer_warm() {
+            let purged = crate::root::purge_legacy_carts(root);
+            if purged > 0 {
+                eprintln!("slot: carts: removed {purged} legacy stock nameplate(s)");
+            }
         }
         crate::boot_time::mark("root ready");
         // A theme pack is resolved before anything rasterises: the label font
         // and the palette are baked into cached textures for the whole run.
         let pack = crate::theme_pack::active(root);
         if let Some(font) = pack.as_ref().and_then(|pack| pack.font()) {
-            match std::fs::read(&font) {
-                Ok(bytes) => {
-                    slot_ui::install_font(bytes);
-                }
-                Err(error) => {
-                    eprintln!(
-                        "slot: theme pack: could not read {}: {error}",
-                        font.display()
-                    );
+            // When `linkSlot/Metadata/font-boot.ttf` already matches this theme
+            // pack's font, `slot-fonts` loads the tiny boot subset and
+            // `FullFace` installs the full theme font after Frame 1 settles.
+            if !crate::font_load::boot_subset_matches_active(root) {
+                match std::fs::read(&font) {
+                    Ok(bytes) => {
+                        slot_ui::install_font(bytes);
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "slot: theme pack: could not read {}: {error}",
+                            font.display()
+                        );
+                    }
                 }
             }
         }
@@ -4407,7 +4420,9 @@ impl App {
             );
         }
         crate::boot_time::mark("root and theme");
-        crate::ons::cleanup_interrupted(root);
+        if !crate::root::defer_warm() {
+            crate::ons::cleanup_interrupted(root);
+        }
         crate::boot_time::mark("scan start");
         let mut carts = Self::take_prefetched_scan(root)
             .unwrap_or_else(|| scan_cached(root).unwrap_or_default());
@@ -4427,7 +4442,9 @@ impl App {
         app.root = Some(root.to_path_buf());
         app.reload_arcade_links();
         app.reload_link_trust();
-        app.ensure_import_dir();
+        if !crate::root::defer_warm() {
+            app.ensure_import_dir();
+        }
         // 平台包记录现在读得到：把两台柜子补进书架（没装包时这是一次空操作）。
         app.sync_hosted_platforms();
         let library: Vec<Cart> = app.carts().cloned().collect();
@@ -4438,11 +4455,9 @@ impl App {
         app.force_network_time = clock_settings.force_network_time;
         app.link_band = linkcfg::read_link_band(root);
         app.developer_mode = linkcfg::read_developer_mode(root);
-        app.five_ghz_supported = linkcfg::five_ghz_supported();
-        if !app.five_ghz_supported && app.link_band == linkcfg::LinkBand::FiveGhz {
-            app.link_band = linkcfg::LinkBand::TwoPointFourGhz;
-            let _ = linkcfg::write_link_band(root, app.link_band);
-        }
+        // Defer synchronous `iw phy` probing off the boot critical path;
+        // `finish_deferred_boot_io` probes in the background after Frame 1 and
+        // `open_link_band_menu` probes on demand.
         crate::link_radio::set_hotspot_freq(app.link_band.frequency());
         app.rom_index = rom_index;
         // A marker left by the last run means it died mid-game or while linked
@@ -4470,7 +4485,7 @@ impl App {
         // the built-in profile on first boot of this version.  The settings UI
         // edits the built-in profile's copy, and the legacy global files are
         // still kept in step as a downgrade fallback.
-        let controllers = ControllerRegistry::load(root);
+        let controllers = controllers.unwrap_or_else(|| ControllerRegistry::load(root));
         app.controls = controllers.builtin().controls;
         app.shortcuts = controllers.builtin().shortcuts;
         app.controllers = Some(controllers);
@@ -4498,6 +4513,21 @@ impl App {
             }
         }
         app
+    }
+
+    /// Finish non-critical boot maintenance deferred off the critical startup
+    /// path (warm-card ONS cleanup, import dir, and 5 GHz radio probe).
+    pub fn finish_deferred_boot_io(root: &Path) {
+        crate::ons::cleanup_interrupted(root);
+        if let Err(error) = crate::import_packs::ensure_dir(root) {
+            eprintln!("slot: create {}: {error}", crate::import_packs::IMPORT_DIR);
+        }
+        if !linkcfg::five_ghz_supported()
+            && linkcfg::read_link_band(root) == linkcfg::LinkBand::FiveGhz
+        {
+            let _ = linkcfg::write_link_band(root, linkcfg::LinkBand::TwoPointFourGhz);
+            crate::link_radio::set_hotspot_freq(linkcfg::LinkBand::TwoPointFourGhz.frequency());
+        }
     }
 
     fn start(&mut self) {
@@ -9105,6 +9135,27 @@ impl App {
             .flat_map(|(_, shelf)| shelf.carts.iter())
     }
 
+    /// Collect all game titles, ROM stems, and folder paths on the card so the
+    /// background font subsetter keeps every character needed on boot.
+    pub fn boot_font_texts(&self) -> Vec<String> {
+        let mut out =
+            Vec::with_capacity(self.library.len() * 2 + self.folder_catalog.groups.len());
+        for cart in &self.library {
+            if !cart.title.is_empty() {
+                out.push(cart.title.clone());
+            }
+            if !cart.stem.is_empty() {
+                out.push(cart.stem.clone());
+            }
+        }
+        for group in &self.folder_catalog.groups {
+            if !group.path.is_empty() {
+                out.push(group.path.clone());
+            }
+        }
+        out
+    }
+
     pub fn seated_cart(&self) -> Option<&Cart> {
         let stem = match &self.phase {
             Phase::Inserting { cart, .. }
@@ -10352,138 +10403,6 @@ impl App {
         }
     }
 
-    /// Persist SHA-256 values the background index finished since the last
-    /// frame.  `set_sha256` re-checks the file stamp, so a ROM replaced after
-    /// the worker read it is not labelled with the old content.
-    fn persist_rom_sha_updates(&mut self) {
-        let updates = self.rom_index.take_sha_updates();
-        if updates.is_empty() {
-            return;
-        }
-        let Some(root) = self.root.as_deref() else {
-            return;
-        };
-        let updates: Vec<_> = updates
-            .into_iter()
-            .map(|update| (update.path, update.sha256, update.size, update.mtime))
-            .collect();
-        let _ = slot_store::cart_meta::set_sha256_many(root, &updates);
-    }
-
-    /// Start the background content-hash index for the current shelves.
-    pub fn start_rom_index(&mut self) {
-        let Some(root) = self.root.clone() else {
-            return;
-        };
-        let carts: Vec<PathBuf> = self
-            .shelves
-            .iter()
-            .flat_map(|(_, shelf)| shelf.carts.iter())
-            .map(|cart| cart.rom.clone())
-            .collect();
-        self.rom_index.start(&root, carts);
-    }
-
-    /// Find the local cart for a peer's announced game.
-    pub fn app_find_follow(&mut self, game: &crate::cable::GameStart) -> Option<String> {
-        self.find_follow_cart_named(game.platform, game.core, game.rom, &game.name)
-    }
-
-    /// A joiner pressing A over a different cart on the four-seat page.
-    pub fn room_follow_host(&mut self) -> bool {
-        if self.link_client_id() == Some(0) || !self.link_capacity.is_four() {
-            return false;
-        }
-        let Some(host) = self.peer_game().cloned() else {
-            return false;
-        };
-        let Some(stem) = self.app_find_follow(&host) else {
-            return false;
-        };
-        if self.follow_game(&stem, host.core).is_err() {
-            return false;
-        }
-        self.room_ready = false;
-        self.close_room_panel();
-        true
-    }
-
-    /// A cart's SHA-256, from the persisted index when possible.
-    pub fn cart_hash(&self, stem: &str, path: &Path) -> Digest {
-        if let Some(hash) = self.rom_index.hash(path) {
-            return hash;
-        }
-        if let Some(hash) = self.rom_hashes.get(stem) {
-            return *hash;
-        }
-        rom_id::digest_file(path).unwrap_or([0u8; 32])
-    }
-
-    /// Find the cart the peer is playing: same machine, same ROM **content**.
-    ///
-    /// Once the background index is running this touches only memory; the
-    /// fallback below exists for the desktop host and for tests that boot an
-    /// `App` without a session.
-    pub fn find_follow_cart(&mut self, platform: u8, _core: u8, rom: Digest) -> Option<String> {
-        let want = Platform::ALL
-            .into_iter()
-            .find(|candidate| candidate.index() as u8 == platform)?;
-        let carts: Vec<(String, PathBuf)> = self
-            .shelves
-            .iter()
-            .flat_map(|(_, shelf)| shelf.carts.iter())
-            .filter(|cart| cart.platform == want)
-            .map(|cart| (cart.stem.clone(), cart.rom.clone()))
-            .collect();
-        for (stem, path) in carts {
-            let hash = match self.rom_index.hash(&path) {
-                Some(hash) => Some(hash),
-                None if self.rom_hashes.contains_key(&stem) => {
-                    self.rom_hashes.get(&stem).copied()
-                }
-                None => {
-                    let hash = rom_id::digest_file(&path).unwrap_or([0u8; 32]);
-                    self.rom_hashes.insert(stem.clone(), hash);
-                    Some(hash)
-                }
-            };
-            if hash == Some(rom) {
-                return Some(stem);
-            }
-        }
-        None
-    }
-
-    /// The hash match above, then a name fallback for a cart the index has not
-    /// reached yet. A name is only trusted while that cart's content hash is
-    /// unknown; once the index knows it, a same-name different ROM must not
-    /// be silently followed.
-    pub fn find_follow_cart_named(
-        &mut self,
-        platform: u8,
-        core: u8,
-        rom: Digest,
-        name: &str,
-    ) -> Option<String> {
-        if let Some(stem) = self.find_follow_cart(platform, core, rom) {
-            return Some(stem);
-        }
-        if !self.rom_index.started() {
-            return None;
-        }
-        let want = Platform::ALL
-            .into_iter()
-            .find(|candidate| candidate.index() as u8 == platform)?;
-        self.shelves
-            .iter()
-            .flat_map(|(_, shelf)| shelf.carts.iter())
-            .find(|cart| {
-                cart.platform == want
-                    && cart.stem.eq_ignore_ascii_case(name)
-                    && self.rom_index.hash(&cart.rom).is_none()
-            })
-            .map(|cart| cart.stem.clone())
-    }
 
     /// Switch to the peer's cart: leave the current game, then insert theirs.
     ///
@@ -21656,14 +21575,31 @@ impl App {
 
     pub fn on_core_ready(&mut self) {
         let Phase::Inserting {
-            cart, core_ready, ..
+            cart,
+            t,
+            core_ready,
+            resumed,
+            ..
         } = &mut self.phase
         else {
             return;
         };
         *core_ready = true;
-        let cart = cart.clone();
-        self.retire_refused_resume(&cart);
+        let cart_name = cart.clone();
+        let immediate_resume = *resumed && *t >= INSERT_S && self.arcade_return.is_none();
+        self.retire_refused_resume(&cart_name);
+        if immediate_resume {
+            if let Phase::Inserting { cart, .. } = &mut self.phase {
+                // 快速恢复开机核心就绪时立刻切到 Playing，避免首轮主循环因
+                // `app.update` 已先运行而仍把核心留在 Paused、白白多换一帧黑屏。
+                self.screen = 1.0;
+                self.phase = Phase::Playing {
+                    cart: std::mem::take(cart),
+                };
+                self.refused_from = None;
+                self.record_cart(Some(cart_name));
+            }
+        }
     }
 
     fn retire_refused_resume(&mut self, stem: &str) {

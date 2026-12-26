@@ -30,17 +30,11 @@ export HOME="$SD/linkSlot"
 mkdir -p "$HOME" "$RUN" "$LOGS" 2>/dev/null || true
 read -r BOOT_START_UP _ < /proc/uptime 2>/dev/null || BOOT_START_UP=0
 
-for f in slot.log slot.log.1 slot-session.log slot-session.log.1 slot-card.log slot-startup-r2.log slot-library.log ags-shutdown-trace.log input-trace.log; do
-	[ -f "$SD/$f" ] && mv -f "$SD/$f" "$LOGS/$f"
-done
 DIAG="$LOGS/slot-startup-r2.log"
-: > "$DIAG"
 boot_trace() {
     read -r up _ < /proc/uptime 2>/dev/null || up=0
     printf '%s uptime=%s launcher: %s\n' "$(date '+%F %T')" "$up" "$*" >> "$DIAG"
 }
-boot_trace "start (captured uptime=$BOOT_START_UP paperplane=$PAPERPLANE)"
-boot_trace "log move done"
 
 # Size in bytes of a file via `ls -l`; PaperPlane's BusyBox has no `wc`.
 # Prints 0 when the file or the field is missing or not a number.
@@ -55,9 +49,17 @@ file_size() {
 	echo "$size"
 }
 
-size=$(file_size "$LOGS/slot-session.log")
-[ "$size" -gt "$SESSION_MAX" ] && mv -f "$LOGS/slot-session.log" "$LOGS/slot-session.log.1"
-boot_trace "log rotation done"
+if [ "$PAPERPLANE" != 1 ]; then
+	for f in slot.log slot.log.1 slot-session.log slot-session.log.1 slot-card.log slot-startup-r2.log slot-library.log ags-shutdown-trace.log input-trace.log; do
+		[ -f "$SD/$f" ] && mv -f "$SD/$f" "$LOGS/$f"
+	done
+	: > "$DIAG"
+	boot_trace "start (captured uptime=$BOOT_START_UP paperplane=$PAPERPLANE)"
+	boot_trace "log move done"
+	size=$(file_size "$LOGS/slot-session.log")
+	[ "$size" -gt "$SESSION_MAX" ] && mv -f "$LOGS/slot-session.log" "$LOGS/slot-session.log.1"
+	boot_trace "log rotation done"
+fi
 
 log() {
 	echo "$(date '+%F %T') $*" >> "$LOGS/slot-session.log" 2>/dev/null
@@ -73,6 +75,10 @@ log() {
 warm_binary() {
 	boot_trace "pre-read binary start"
 	[ -f "$SLOT_BIN" ] || { boot_trace "pre-read binary missing"; return 0; }
+	if [ "${PAPERPLANE:-0}" = 1 ]; then
+		boot_trace "pre-read binary done (skipped on paperplane)"
+		return 0
+	fi
 	size=$(file_size "$SLOT_BIN")
 	if [ "$size" -gt 0 ]; then
 		dd if="$SLOT_BIN" of=/dev/null bs=1048576 count=1 2>/dev/null
@@ -95,30 +101,36 @@ req_val() {
     sed -n "s/^$1=//p" "$REQUEST" 2>/dev/null | tail -n 1
 }
 
+# Keep the last 5 boots of slot.log (slot.log + .1..4) so multi-boot
+# timing runs retain both fast and slow boot traces for comparison.
+rotate_slot_logs() {
+	for _n in 3 2 1; do
+		_next=$((_n + 1))
+		[ -f "$LOGS/slot.log.$_n" ] && mv -f "$LOGS/slot.log.$_n" "$LOGS/slot.log.$_next"
+	done
+	[ -f "$LOGS/slot.log" ] && mv -f "$LOGS/slot.log" "$LOGS/slot.log.1"
+}
+
 # ---------------------------------------------------------------- PaperPlane --
 # One exec, no marker polling: PaperPlane's boot.sh supervises the frontend's
 # exit status itself.  The LED/lid helper loops are BaseOS-only (they talk to
 # the vendor power-supply node) and are not started here.
 if [ "$PAPERPLANE" = 1 ]; then
+	# Keep Mesa's disk shader cache off the FAT32 GAMES partition (HOME=$SD/linkSlot):
+	# linkSlot already caches compiled GL programs via GL_OES_get_program_binary in
+	# Metadata/glcache, and letting Mesa open/validate mesa_shader_cache* on FAT32
+	# adds ~1.6 s inside gbm_create_device() on warm boots.
+	export MESA_SHADER_CACHE_DISABLE=true
+	export XDG_CACHE_HOME=/tmp/linkslot-cache
 	if [ -f "$RUN/slotlink.session" ]; then
-		boot_trace "slotlink down start"
 		sh "$SYS/shell/linkslot-link.sh" link down > /dev/null 2>&1
-		boot_trace "slotlink down done"
 	fi
-	[ -f "$LOGS/slot.log" ] && mv -f "$LOGS/slot.log" "$LOGS/slot.log.1"
-	log "exec $SLOT_BIN (paperplane)"
-	boot_trace "log files prepared"
-	{
-		echo "slot zh-lcd4-r2 launcher (paperplane)"
-		date
-		echo "root=$SD"
-		uname -a
-		ls -l "$SLOT_BIN" 2>/dev/null
-		echo "build=${PAPERPLANE_BUILD_ID:-unknown} cpus=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null)"
-	} >> "$DIAG" 2>&1
+	rotate_slot_logs
+	read -r _up _ < /proc/uptime 2>/dev/null || _up=0
+	printf 'slot zh-lcd4-r2 launcher (paperplane)\nstart=%s exec=%s root=%s build=%s\n' \
+		"$BOOT_START_UP" "$_up" "$SD" "${PAPERPLANE_BUILD_ID:-unknown}" > "$DIAG" 2>/dev/null
 	while :; do
 		echo "r2 launcher: starting linkSlot on PaperPlane; details in Logs/slot-startup-r2.log" > "$LOGS/slot.log"
-		warm_binary
 		# The exit code is linkSlot's own: 0 normal, 78 cannot run, anything
 		# else makes PaperPlane restart and fall back to its failure screen.
 		# 75 with a request file is the TV host-mode handoff: run `--host` on
@@ -158,7 +170,7 @@ if [ "$PAPERPLANE" = 1 ]; then
 				"$SLOT_BIN" --host --ui "$ui" --root "$root" --json >> "$LOGS/slot.log" 2>&1 || true
 			fi
 			log "hostmode finished; relaunching handheld linkSlot (paperplane)"
-			[ -f "$LOGS/slot.log" ] && mv -f "$LOGS/slot.log" "$LOGS/slot.log.1"
+			rotate_slot_logs
 			continue
 		fi
 		if [ "$status" -ne 0 ]; then
@@ -213,7 +225,7 @@ if [ -f "$RUN/slotlink.session" ]; then
 	boot_trace "slotlink down done"
 fi
 
-[ -f "$LOGS/slot.log" ] && mv -f "$LOGS/slot.log" "$LOGS/slot.log.1"
+rotate_slot_logs
 log "exec $SLOT_BIN"
 boot_trace "log files prepared"
 

@@ -22,6 +22,24 @@
 # carries linkSlot/Config/boot_log.off for an uninstrumented timing run.
 set -u
 
+# Ensure only the green power LED is on and the red status LED is off.
+# Mainline sun50i-h700-anbernic-rg35xx-2024.dts mislabels PI11 (red) as
+# "green:status", so never match "*green*" blindly.
+for _led in /sys/class/leds/*; do
+	[ -w "$_led/brightness" ] || continue
+	case "${_led##*/}" in
+	*red* | *lowpwr* | *:status) echo 0 > "$_led/brightness" 2>/dev/null || true ;;
+	*:power)
+		_max=$(cat "$_led/max_brightness" 2>/dev/null || echo 1)
+		echo "${_max:-1}" > "$_led/brightness" 2>/dev/null || true
+		;;
+	esac
+done
+
+# Pre-load Panfrost in parallel with GAMES mount.
+if [ -d /lib/modules ] && [ ! -e /dev/dri/renderD128 ]; then
+	(/bin/busybox modprobe panfrost || modprobe panfrost) >/dev/null 2>&1 &
+fi
 . /lib/paperplane/common.sh
 
 LOG_DIR="${PAPERPLANE_GAMES:-}/linkSlot/Logs"
@@ -104,7 +122,8 @@ fi
 # copy the payload over once.  Normal builds already have launch.sh on GAMES
 # and skip this.
 if [ ! -f "$SLOT_ROOT/System/linkSlot/shell/launch.sh" ]; then
-	log "first boot on this card: copying the payload from BOOT:/linkslot"
+	log "first boot on this card: installing payload from BOOT"
+	printf '\n Installing linkSlot...\n' >> "${TTY:-/dev/tty0}" 2>/dev/null || true
 	BOOT_MNT=/tmp/linkslot-boot
 	if ! mkdir -p "$BOOT_MNT" 2>/dev/null; then
 		log "cannot create $BOOT_MNT"
@@ -113,10 +132,18 @@ if [ ! -f "$SLOT_ROOT/System/linkSlot/shell/launch.sh" ]; then
 		if [ -z "${PART_DEV:-}" ] || ! mount -t vfat -o ro,noatime "$PART_DEV" "$BOOT_MNT" 2>/dev/null; then
 			log "cannot mount BOOT partition (${PART_DEV:-no partition})"
 		else
-			if [ -d "$BOOT_MNT/linkslot/System" ] && [ -d "$BOOT_MNT/linkslot/linkSlot" ]; then
+			if [ -f "$BOOT_MNT/linkslot.tar" ]; then
+				tar -xof "$BOOT_MNT/linkslot.tar" -C "$SLOT_ROOT" 2>/dev/null || true
+				if [ -f "$SLOT_ROOT/System/linkSlot/shell/launch.sh" ]; then
+					chmod +x "$SLOT_ROOT/System/linkSlot/bin/"* "$SLOT_ROOT/System/linkSlot/shell/"*.sh 2>/dev/null || true
+					log "payload extracted from BOOT:/linkslot.tar"
+				else
+					log "payload tar extract failed"
+				fi
+			elif [ -d "$BOOT_MNT/linkslot/System" ] && [ -d "$BOOT_MNT/linkslot/linkSlot" ]; then
 				if cp -R "$BOOT_MNT/linkslot/System" "$SLOT_ROOT/" 2>/dev/null &&
 					cp -R "$BOOT_MNT/linkslot/linkSlot" "$SLOT_ROOT/" 2>/dev/null; then
-					chmod +x "$SLOT_ROOT/System/linkSlot/bin/"* "$SLOT_ROOT/System/linkSlot/shell/"*.sh 2>/dev/null
+					chmod +x "$SLOT_ROOT/System/linkSlot/bin/"* "$SLOT_ROOT/System/linkSlot/shell/"*.sh 2>/dev/null || true
 					log "payload copied from BOOT:/linkslot"
 				else
 					log "payload copy failed"
@@ -133,14 +160,14 @@ fi
 [ -f "$SLOT_ROOT/System/linkSlot/shell/launch.sh" ] ||
 	cannot_start "linkSlot payload missing on GAMES (BOOT:/linkslot copy failed?)"
 
-# GBA BIOS boot animation (design §4.9): PaperPlane has no baseos-boot-anim;
-# the card-side helper draws the baked SBAN frames on fb0 (DRM fbdev
-# emulation) and plays the WAV, then exits.  It returns at once when the
-# animation is disabled, missing or unreadable, so it never blocks the boot.
-BOOTANIM="$SLOT_ROOT/System/linkSlot/bin/slot-bootanim"
-if [ -x "$BOOTANIM" ] && [ -r "$SLOT_ROOT/linkSlot/Config/boot_intro.conf" ]; then
-	log "running slot-bootanim"
-	"$BOOTANIM" --root "$SLOT_ROOT" </dev/null >/dev/null 2>&1 || log "slot-bootanim exited $?"
+# GBA BIOS boot animation is rendered directly inside `slot` (PaperPlaneIntroPlayer)
+# with full shader, color-correction, mask, aspect-fit fill, and ALSA support.
+# Suppress the static quickboot splash when GBA BIOS mode is enabled and baked
+# so the static logo never flashes ahead of the BIOS animation.
+if [ -f "$SLOT_ROOT/linkSlot/Metadata/gba_boot.anim" ] &&
+	grep -Eq '^[[:space:]]*mode[[:space:]]*=[[:space:]]*gba_bios([[:space:]]|$)' \
+		"$SLOT_ROOT/linkSlot/Config/boot_intro.conf" 2>/dev/null; then
+	[ -d "$QB_RUN" ] && : > "$QB_RUN/bootanim.played" 2>/dev/null || true
 fi
 
 # M1 display-only fast splash: prefer the tiny binary on the read-only rootfs;

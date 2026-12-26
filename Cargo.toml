@@ -42,6 +42,7 @@ rustls-pemfile = "2"
 webpki-roots = "1"
 mlua = { version = "0.11", default-features = false }
 roxmltree = "0.21"
+allsorts = { version = "0.17", default-features = false, features = ["flate2_rust"] }
 
 [profile.device]
 inherits = "release"
@@ -50,6 +51,7 @@ inherits = "release"
 # device's splash screen. The working v0.7.x packages were non-LTO builds.
 lto = false
 codegen-units = 1
+strip = "symbols"
 
 # The linkSlot CLI is a separate, small binary built for the handheld: optimise
 # it for size and strip symbols, without touching the frontend's own profiles.

@@ -55,6 +55,28 @@ impl CartFaces {
         }
     }
 
+    /// Enqueue the current shelf's needed cart faces before an OpenGL context
+    /// exists, letting the worker threads bake on-screen carts in parallel with
+    /// boot prebake instead of sitting idle until `upload_boot_faces`.
+    pub fn prefetch(&mut self, app: &App) {
+        let generation = app.face_generation();
+        if generation != self.generation {
+            self.generation = generation;
+            self.pending.clear();
+            self.asked.clear();
+            let (lock, _) = &*self.queue;
+            lock.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .jobs
+                .clear();
+        }
+        let wants = app.face_wants();
+        if wants != self.asked {
+            self.requeue(app, &wants);
+            self.asked = wants;
+        }
+    }
+
     pub fn sync(&mut self, app: &mut App, compositor: &mut Compositor) {
         let generation = app.face_generation();
         if generation != self.generation {
