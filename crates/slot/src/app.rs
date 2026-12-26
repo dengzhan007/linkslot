@@ -21575,14 +21575,31 @@ impl App {
 
     pub fn on_core_ready(&mut self) {
         let Phase::Inserting {
-            cart, core_ready, ..
+            cart,
+            t,
+            core_ready,
+            resumed,
+            ..
         } = &mut self.phase
         else {
             return;
         };
         *core_ready = true;
-        let cart = cart.clone();
-        self.retire_refused_resume(&cart);
+        let cart_name = cart.clone();
+        let immediate_resume = *resumed && *t >= INSERT_S && self.arcade_return.is_none();
+        self.retire_refused_resume(&cart_name);
+        if immediate_resume {
+            if let Phase::Inserting { cart, .. } = &mut self.phase {
+                // 快速恢复开机核心就绪时立刻切到 Playing，避免首轮主循环因
+                // `app.update` 已先运行而仍把核心留在 Paused、白白多换一帧黑屏。
+                self.screen = 1.0;
+                self.phase = Phase::Playing {
+                    cart: std::mem::take(cart),
+                };
+                self.refused_from = None;
+                self.record_cart(Some(cart_name));
+            }
+        }
     }
 
     fn retire_refused_resume(&mut self, stem: &str) {
