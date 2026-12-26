@@ -58,10 +58,10 @@ fn preload_enabled() -> bool {
         })
 }
 
-/// Begin reading the encoded sparse cache into anonymous memory on a
-/// low-priority worker. `read_cache_at` waits for this result if it arrives
-/// while the preload is still active, so the cache file is read only once.
-pub fn start_preload() {
+/// Reserve the preload slot before core startup. The emulator's cache reader
+/// will wait for this reservation; the device calls `launch_armed_preload`
+/// once the small critical reads (resume state/save/core open) are complete.
+pub fn arm_preload() {
     if !preload_enabled() || !cache_enabled() {
         return;
     }
@@ -74,7 +74,7 @@ pub fn start_preload() {
     if !meta.is_file() || meta.len() < FIXED_HEADER_BYTES as u64 || meta.len() > MAX_CACHE_BYTES {
         return;
     }
-    let (lock, wake) = preload_container();
+    let (lock, _) = preload_container();
     {
         let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
         if state.active || state.bytes.as_ref().is_some_and(|(p, _)| p == &cache) {
@@ -83,7 +83,29 @@ pub fn start_preload() {
         state.active = true;
         state.path = Some(cache.clone());
     }
-    let worker_cache = cache.clone();
+}
+
+/// Start the worker armed by `arm_preload`. Called just after the core worker
+/// has been spawned so reading overlaps EGL/compositor setup rather than the
+/// latency-sensitive resume-state and core-open reads.
+pub fn launch_armed_preload() {
+    let (lock, wake) = preload_container();
+    let worker_cache = {
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.active || state.bytes.is_some() {
+            return;
+        }
+        if !preload_enabled()
+            || !cache_enabled()
+            || state.path.as_deref().and_then(|path| fs::metadata(path).ok()).is_none()
+        {
+            state.active = false;
+            state.path = None;
+            wake.notify_all();
+            return;
+        }
+        state.path.clone().unwrap_or_default()
+    };
     let spawned = std::thread::Builder::new()
         .name("slot-fastrom-preload".into())
         .spawn(move || {
