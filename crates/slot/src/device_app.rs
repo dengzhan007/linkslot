@@ -702,6 +702,7 @@ pub fn run() {
         let gameplay_unobstructed = frontend.app().is_gameplay_unobstructed();
         if pending_fast_resume_faces && (!gameplay_unobstructed || hud_needs_faces) {
             pending_fast_resume_faces = false;
+            frontend.start_label_check();
             frontend.upload_boot_faces(&mut compositor);
             frontend.upload_deferred_faces(&mut compositor);
             slot::boot_time::mark("faces (fast-resume lazy)");
@@ -841,12 +842,14 @@ pub fn run() {
         // compete with ROM decompression or state restore.
         if frame_no >= DEFER_FRAMES && (!fast_resume || game_marked) {
             if let Some(card) = deferred.take() {
+                frontend.start_label_check();
                 spawn_fonts(card.clone());
                 let logo = card;
                 let _ = std::thread::Builder::new()
                     .name("slot-bootlogo".into())
                     .spawn(move || {
                         lower_thread_priority();
+                        slot::app::App::finish_deferred_boot_io(&logo);
                         if paperplane {
                             slot_power::configure_short_press_power_on(Some(&logo));
                         }
@@ -957,6 +960,7 @@ pub fn run() {
                     .name("slot-bootlogo".into())
                     .spawn(move || {
                         lower_thread_priority();
+                        slot::app::App::finish_deferred_boot_io(&card);
                         if paperplane {
                             slot_power::configure_short_press_power_on(Some(&card));
                         }
