@@ -13803,6 +13803,7 @@
         if ($('webWallpaperParallax')) $('webWallpaperParallax').checked = data.wallpaper_parallax !== false;
         if ($('webWallpaperVignette')) $('webWallpaperVignette').checked = data.wallpaper_vignette !== false;
         if ($('webHostShowFps')) $('webHostShowFps').checked = !!data.host_show_fps;
+        if ($('webFastRomCache')) $('webFastRomCache').checked = data.fastrom_cache !== false;
         if ($('webFcSettingsStatus')) {
           $('webFcSettingsStatus').textContent = t('web.settings.fcCurrent', {
             state: t(data.fc_no_sprite_limit ? 'web.settings.fcOn' : 'web.settings.fcOff')
@@ -13953,6 +13954,32 @@
         if (status) {
           status.textContent = t('web.settings.save_failed', { message: error.message });
         }
+        showError(error, t('web.settings.save_error'));
+      });
+  }
+
+  /// Fast-Resume sparse ROM cache: default on; the device watcher applies a
+  /// saved toggle within about a second, and turning it off also removes the
+  /// existing cache file from the card.
+  function saveWebFastRomCache() {
+    var status = $('webFastRomCacheStatus');
+    if (!isWritable()) {
+      toast(t('web.settings.readonly'), 'warn');
+      return Promise.resolve();
+    }
+    var on = !!($('webFastRomCache') && $('webFastRomCache').checked);
+    if (status) status.textContent = t('web.settings.saving');
+    return apiWrite('/api/settings', { fastrom_cache: on })
+      .then(function (data) {
+        var savedOn = !!(data && data.fastrom_cache !== false);
+        if ($('webFastRomCache')) $('webFastRomCache').checked = savedOn;
+        var state = t(savedOn ? 'web.settings.fcOn' : 'web.settings.fcOff');
+        var text = t('web.settings.fastRomCacheSaved', { state: state });
+        if (status) status.textContent = text;
+        toast(text, 'ok');
+      })
+      .catch(function (error) {
+        if (status) status.textContent = t('web.settings.save_failed', { message: error.message });
         showError(error, t('web.settings.save_error'));
       });
   }
@@ -14265,6 +14292,13 @@
       hostForm.addEventListener('submit', function (event) {
         event.preventDefault();
         saveWebHostSettings();
+      });
+    }
+    var fastRomForm = $('webFastRomCacheForm');
+    if (fastRomForm) {
+      fastRomForm.addEventListener('submit', function (event) {
+        event.preventDefault();
+        saveWebFastRomCache();
       });
     }
     bindLedEvents();

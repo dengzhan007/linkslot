@@ -646,6 +646,24 @@
           <p id="webPictureStatus" class="hint" role="status"></p>
         </form>
       </section>
+      <section class="card" id="fastRomCacheCard">
+        <h2 data-i18n="web.settings.fastRomCacheTitle">Fast-Resume 快速恢复</h2>
+        <form id="webFastRomCacheForm">
+          <div class="field">
+            <label class="check">
+              <input id="webFastRomCache" type="checkbox" checked>
+              <span data-i18n="web.settings.fastRomCacheLabel">启用 Fast-Resume 稀疏 ROM 缓存</span>
+            </label>
+            <p class="hint" data-i18n="web.settings.fastRomCacheHint">
+              默认开启。首次进入游戏（或更换游戏后的首次）约 8 秒后，会在后台以低优先级生成当前 ROM 的稀疏缓存：只保存非零数据页，通常明显小于原 ROM，一次性写卡并占用约十几到二十几 MiB 空间。生成后再次 Fast-Resume 或启动该游戏可更快加载，但这次首次运行不会提速。关闭并保存后会立即停止读取与生成、删除已有缓存文件；下一次进入游戏生效。只支持不超过 32 MiB 的原始非 ZIP ROM，不会修改 ROM 或存档。
+            </p>
+          </div>
+          <div class="actions">
+            <button class="btn primary" type="submit" id="saveWebFastRomCache" data-i18n="web.common.save">保存设置</button>
+          </div>
+          <p id="webFastRomCacheStatus" class="hint" role="status"></p>
+        </form>
+      </section>
         <section class="card" id="webBootIntroCard">
         <h2>开机画面</h2>
         <div class="banner warn led-unavail-banner" id="webBootIntroUnavailableBanner" hidden>当前系统未检测到 <code>baseos-boot-anim</code>，需升级至 <b>BaseOS-MultiFrontend v1.6.0.1+</b> 才可启用开机动画。</div>

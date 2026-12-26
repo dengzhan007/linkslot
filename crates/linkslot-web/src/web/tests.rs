@@ -2372,6 +2372,61 @@ fn the_console_picture_aspect_is_saved_for_the_next_launch() {
 }
 
 #[test]
+fn fastrom_cache_setting_defaults_on_and_disabling_removes_saved_cache() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let value = body_json(&get(&shared, "/api/settings", ""));
+    assert_eq!(
+        value["fastrom_cache"], true,
+        "Fast-Resume sparse cache is on by default"
+    );
+
+    let cache = dir
+        .path()
+        .join(slot_card_ops::settings::FASTROM_CACHE_REL);
+    std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+    std::fs::write(&cache, b"saved cache").unwrap();
+    std::fs::write(cache.with_extension("tmp"), b"partial").unwrap();
+    let off = post(
+        &shared,
+        "/api/settings",
+        serde_json::json!({"fastrom_cache": false}),
+        true,
+    );
+    assert_eq!(off.status, 200, "{}", body_text(&off));
+    assert_eq!(body_json(&off)["fastrom_cache"], false);
+    assert!(!slot_card_ops::settings::fastrom_cache(dir.path()));
+    assert!(!cache.exists(), "disabling removes the cached image");
+    assert!(!cache.with_extension("tmp").exists());
+    assert_eq!(
+        body_json(&get(&shared, "/api/settings", ""))["fastrom_cache"],
+        false
+    );
+
+    let on = post(
+        &shared,
+        "/api/settings",
+        serde_json::json!({"fastrom_cache": true}),
+        true,
+    );
+    assert_eq!(on.status, 200, "{}", body_text(&on));
+    assert_eq!(body_json(&on)["fastrom_cache"], true);
+    assert!(slot_card_ops::settings::fastrom_cache(dir.path()));
+
+    let bad = post(
+        &shared,
+        "/api/settings",
+        serde_json::json!({"fastrom_cache": "yes"}),
+        true,
+    );
+    assert_eq!(bad.status, 400);
+    assert!(
+        slot_card_ops::settings::fastrom_cache(dir.path()),
+        "rejected write must not change the saved setting"
+    );
+}
+
+#[test]
 fn the_clock_endpoint_queues_a_validated_request() {
     let dir = temp_root();
     let shared = test_support::test_shared(dir.path().to_path_buf());

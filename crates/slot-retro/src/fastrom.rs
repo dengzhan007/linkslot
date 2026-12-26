@@ -9,6 +9,7 @@
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::{Instant, UNIX_EPOCH};
 
@@ -19,6 +20,7 @@ const FIXED_HEADER_BYTES: usize = 48;
 const CACHE_ENV: &str = "SLOT_FASTROM_CACHE";
 
 static CACHE_PATH: OnceLock<PathBuf> = OnceLock::new();
+static RUNTIME_ENABLED: AtomicBool = AtomicBool::new(true);
 
 fn env_disabled() -> bool {
     std::env::var(CACHE_ENV)
@@ -32,7 +34,13 @@ fn env_disabled() -> bool {
 }
 
 pub fn cache_enabled() -> bool {
-    !env_disabled()
+    RUNTIME_ENABLED.load(Ordering::Relaxed) && !env_disabled()
+}
+
+/// Live device policy from the Web setting. Environment override still wins
+/// for A/B debugging; the frontend watcher updates this at most once a second.
+pub fn set_runtime_enabled(enabled: bool) {
+    RUNTIME_ENABLED.store(enabled, Ordering::Relaxed);
 }
 
 /// Installed once by the device frontend before any core loads a ROM.
@@ -245,16 +253,24 @@ pub struct BuildStats {
 
 fn build_error(cache: &Path, temp: &Path, error: io::Error) -> io::Error {
     let _ = fs::remove_file(temp);
-    eprintln!(
-        "slot: fastrom: cache build failed for {} -> {}: {error}",
-        cache.display(),
-        temp.display()
-    );
+    if error.kind() != io::ErrorKind::Interrupted {
+        eprintln!(
+            "slot: fastrom: cache build failed for {} -> {}: {error}",
+            cache.display(),
+            temp.display()
+        );
+    }
     error
 }
 
 fn build_cache_at(cache: &Path, rom: &Path) -> io::Result<BuildOutcome> {
     let started = Instant::now();
+    if !cache_enabled() {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "Fast-Resume cache disabled",
+        ));
+    }
     let Some(source) = source_identity(rom) else {
         return Ok(BuildOutcome::Skipped);
     };
@@ -277,6 +293,12 @@ fn build_cache_at(cache: &Path, rom: &Path) -> io::Result<BuildOutcome> {
     let mut nonzero_pages = 0usize;
     let mut hasher = crc32fast::Hasher::new();
     for (index, page) in bytes.chunks_exact(PAGE_SIZE).enumerate() {
+        if index % 256 == 0 && !cache_enabled() {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Fast-Resume cache disabled during scan",
+            ));
+        }
         if page.iter().any(|byte| *byte != 0) {
             bitmap[index / 8] |= 1 << (index % 8);
             nonzero_pages += 1;
@@ -298,7 +320,13 @@ fn build_cache_at(cache: &Path, rom: &Path) -> io::Result<BuildOutcome> {
         let mut writer = BufWriter::with_capacity(256 * 1024, file);
         writer.write_all(&encode_header(&source, page_count, hasher.finalize()))?;
         writer.write_all(&bitmap)?;
-        for page in bytes.chunks_exact(PAGE_SIZE) {
+        for (index, page) in bytes.chunks_exact(PAGE_SIZE).enumerate() {
+            if index % 64 == 0 && !cache_enabled() {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "Fast-Resume cache disabled during write",
+                ));
+            }
             if page.iter().any(|byte| *byte != 0) {
                 writer.write_all(page)?;
             }

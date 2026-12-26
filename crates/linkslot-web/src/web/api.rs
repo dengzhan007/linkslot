@@ -710,6 +710,7 @@ fn settings_info(shared: &Shared) -> Response {
             "wallpaper_vignette": super::settings::wallpaper_effects(&shared.root).vignette,
             // 主机模式（电视模式）游戏画面右上角的 FPS 叠加；默认关闭。
             "host_show_fps": crate::host_settings::show_fps(&shared.root),
+            "fastrom_cache": super::settings::fastrom_cache(&shared.root),
             // 主机画面（FC/SFC/MD）铺屏用 4:3 还是按源像素。只有 4:3 的屏才有
             // 这个选择，页面靠 `canvas` 判断要不要显示它。
             "picture_aspect": crate::picture_aspect::read(&shared.root).as_str(),
@@ -835,6 +836,12 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
                 localized_error(shared, 400, "web_api.error.invalid_host_show_fps")
             })?),
         };
+        let fastrom_cache = match value.get("fastrom_cache") {
+            None => None,
+            Some(field) => Some(field.as_bool().ok_or_else(|| {
+                localized_error(shared, 400, "web_api.error.invalid_fastrom_cache")
+            })?),
+        };
         if language.is_none()
             && upload.is_none()
             && auto_time.is_none()
@@ -845,6 +852,7 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
             && wallpaper_parallax.is_none()
             && wallpaper_vignette.is_none()
             && host_show_fps.is_none()
+            && fastrom_cache.is_none()
         {
             // `{}` or a body of unrelated keys: nothing was asked to be saved,
             // which is not "a missing language parameter".
@@ -914,6 +922,13 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
             crate::host_settings::write_show_fps(&shared.root, on)
                 .map_err(|error| Response::error(400, error))?;
         }
+        if let Some(on) = fastrom_cache {
+            super::settings::write_fastrom_cache(&shared.root, on)
+                .map_err(|error| Response::error(400, error))?;
+            if !on {
+                super::settings::clear_fastrom_cache(&shared.root);
+            }
+        }
         let effects = super::settings::wallpaper_effects(&shared.root);
         let clock = crate::linkcfg::read_clock_settings(&shared.root);
         Ok(Response::json(
@@ -924,6 +939,7 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
                 "wallpaper_parallax": effects.parallax,
                 "wallpaper_vignette": effects.vignette,
                 "host_show_fps": crate::host_settings::show_fps(&shared.root),
+                "fastrom_cache": super::settings::fastrom_cache(&shared.root),
                 "max_body_mb": super::http::MAX_BODY_BYTES / (1024 * 1024),
                 "upgrade_max_mb": crate::upgrade::MAX_ZIP_BYTES / (1024 * 1024),
                 "upload_limit_bytes": shared.upload_limit(),

@@ -189,7 +189,27 @@ pub fn run() {
     let root = slot_model::resolve_root(None, std::env::var_os("SLOT_ROOT").map(PathBuf::from));
     // Optional sparse Fast-Resume cache. Installed before any emulator/core can
     // load a ROM; absent or invalid files transparently fall back to raw reads.
-    slot_retro::fastrom::set_cache_path(root.join("linkSlot/Metadata/fastrom.cache"));
+    slot_retro::fastrom::set_cache_path(root.join(slot_card_ops::settings::FASTROM_CACHE_REL));
+    let initial_fastrom_cache = slot_card_ops::settings::fastrom_cache(&root);
+    slot_retro::fastrom::set_runtime_enabled(initial_fastrom_cache);
+    // Let a Web-side toggle take effect without rebooting. A 1 Hz low-priority
+    // watcher only reads a tiny config file and updates one atomic; an in-flight
+    // builder checks the atomic between page batches and removes its temp file.
+    let fastrom_watch_root = root.clone();
+    let _ = std::thread::Builder::new()
+        .name("slot-fastrom-setting".into())
+        .spawn(move || {
+            #[cfg(target_os = "linux")]
+            unsafe {
+                libc::setpriority(libc::PRIO_PROCESS, 0, 19);
+            }
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                slot_retro::fastrom::set_runtime_enabled(
+                    slot_card_ops::settings::fastrom_cache(&fastrom_watch_root),
+                );
+            }
+        });
     // Large optional picker/swap sprites live on the card under assets/ui in
     // device builds; nothing is read here.  Each is loaded once, lazily, by
     // the post-first-frame UI-face worker or when its picker is opened.

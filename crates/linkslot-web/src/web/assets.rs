@@ -819,6 +819,8 @@ mod tests {
             );
         }
         assert!(APP_JS.contains("/api/settings"));
+        assert!(INDEX_HTML.contains("id=\"webFastRomCache\""));
+        assert!(APP_JS.contains("fastrom_cache"));
         // The version row reports the bundled LinkSave sync engine.
         assert!(INDEX_HTML.contains("<span>LinkSave</span><b id=\"aboutLinkSlot\">"));
         assert!(!INDEX_HTML.contains("<span>linkSlot CLI</span>"));
