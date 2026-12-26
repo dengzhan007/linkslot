@@ -329,8 +329,41 @@ impl Alsa {
             return;
         }
         if MIXER_INITED.swap(true, Ordering::Relaxed) {
+            let _ = self.write_paperplane_mixer_controls(cards, &[("Speaker Switch", 1)]);
             return;
         }
+        if let Some((ctl_name, ok_count)) =
+            self.write_paperplane_mixer_controls(cards, &PAPERPLANE_H700_MIXER_CONTROLS)
+        {
+            eprintln!(
+                "slot: audio mixer {ctl_name} initialized ({ok_count}/{} controls)",
+                PAPERPLANE_H700_MIXER_CONTROLS.len()
+            );
+        }
+    }
+
+    /// Mute the H700 mainline speaker PA before closing the PCM so `sun4i-codec`
+    /// DAPM tearing down the DAC/Line-Out bias does not pop the speaker.
+    fn mute_paperplane_speaker(&self) {
+        if !slot_device::paperplane::is_paperplane() || !MIXER_INITED.load(Ordering::Relaxed) {
+            return;
+        }
+        let proc_text = std::fs::read_to_string("/proc/asound/cards").unwrap_or_default();
+        let cards = cards_from_proc(&proc_text);
+        if let Some((_, ok_count)) =
+            self.write_paperplane_mixer_controls(&cards, &[("Speaker Switch", 0)])
+        {
+            if ok_count > 0 {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+    }
+
+    fn write_paperplane_mixer_controls(
+        &self,
+        cards: &[AlsaCard],
+        controls: &[(&str, c_long)],
+    ) -> Option<(String, usize)> {
         type CtlOpen = unsafe extern "C" fn(*mut *mut c_void, *const c_char, c_int) -> c_int;
         type CtlClose = unsafe extern "C" fn(*mut c_void) -> c_int;
         type SizeOf = unsafe extern "C" fn() -> usize;
@@ -350,7 +383,7 @@ impl Alsa {
             ($ty:ty, $name:literal) => {
                 match unsafe { self._lib.get::<$ty>(concat!($name, "\0").as_bytes()) } {
                     Ok(s) => *s,
-                    Err(_) => return,
+                    Err(_) => return None,
                 }
             };
         }
@@ -378,9 +411,7 @@ impl Alsa {
             .map(|c| c.index)
             .unwrap_or(0);
         let ctl_name = format!("hw:{card_idx}");
-        let Ok(c_ctl_name) = CString::new(ctl_name.as_str()) else {
-            return;
-        };
+        let c_ctl_name = CString::new(ctl_name.as_str()).ok()?;
         let mut ctl: *mut c_void = std::ptr::null_mut();
         let rc = unsafe { ctl_open(&mut ctl, c_ctl_name.as_ptr(), 0) };
         if rc < 0 || ctl.is_null() {
@@ -388,7 +419,7 @@ impl Alsa {
                 "slot: audio mixer open {ctl_name} failed: {}",
                 self.message(rc)
             );
-            return;
+            return None;
         }
 
         let id_len = unsafe { id_sizeof() }.div_ceil(8).max(1);
@@ -396,7 +427,7 @@ impl Alsa {
         let val_len = unsafe { val_sizeof() }.div_ceil(8).max(1);
         let mut ok_count = 0usize;
 
-        for (name, target) in PAPERPLANE_H700_MIXER_CONTROLS {
+        for &(name, target) in controls {
             let Ok(cname) = CString::new(name) else {
                 continue;
             };
@@ -444,10 +475,7 @@ impl Alsa {
             }
         }
         unsafe { ctl_close(ctl) };
-        eprintln!(
-            "slot: audio mixer {ctl_name} initialized ({ok_count}/{} controls)",
-            PAPERPLANE_H700_MIXER_CONTROLS.len()
-        );
+        Some((ctl_name, ok_count))
     }
 }
 
@@ -682,6 +710,7 @@ impl Playback {
     fn release(&mut self) {
         self.pcm_name = None;
         if let Some(pcm) = self.pcm.take() {
+            self.alsa.mute_paperplane_speaker();
             unsafe {
                 (self.alsa.drop)(pcm);
                 (self.alsa.close)(pcm);
