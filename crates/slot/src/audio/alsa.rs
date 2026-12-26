@@ -482,6 +482,7 @@ impl Alsa {
 pub struct AlsaSink {
     ring: Arc<Ring>,
     device: Option<Device>,
+    preopen: bool,
 }
 
 struct Device {
@@ -494,6 +495,19 @@ impl AlsaSink {
         AlsaSink {
             ring: Arc::new(Ring::new(0)),
             device: None,
+            preopen: false,
+        }
+    }
+
+    /// Open the ALSA PCM immediately once the playback thread starts rather
+    /// than waiting for the first non-silent audio frame. Used on Fast-Resume
+    /// so `open_pcm` (~220 ms) completes before the game's first frame instead
+    /// of blocking the ring consumer and causing ~7000 dropped samples.
+    pub fn new_preopen() -> Self {
+        AlsaSink {
+            ring: Arc::new(Ring::new(0)),
+            device: None,
+            preopen: true,
         }
     }
 
@@ -523,10 +537,11 @@ impl AudioSink for AlsaSink {
         let ring = self.ring.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
+        let preopen = self.preopen;
         let (ready_tx, ready_rx) = mpsc::channel();
         let join = std::thread::Builder::new()
             .name("slot-audio".into())
-            .spawn(move || match play(&ring, sample_rate) {
+            .spawn(move || match play(&ring, sample_rate, preopen) {
                 Ok(mut device) => {
                     let _ = ready_tx.send(Ok(()));
                     device.run(&ring, &flag);
@@ -570,11 +585,12 @@ struct Playback {
     pcm_name: Option<String>,
     stalled: Vec<String>,
     rate: u32,
+    preopen: bool,
     failing: bool,
     fail_streak: u32,
 }
 
-fn play(ring: &Arc<Ring>, sample_rate: u32) -> Result<Playback, AudioError> {
+fn play(ring: &Arc<Ring>, sample_rate: u32, preopen: bool) -> Result<Playback, AudioError> {
     let alsa = Alsa::load()?;
     ring.reopen(sample_rate);
     Ok(Playback {
@@ -583,6 +599,7 @@ fn play(ring: &Arc<Ring>, sample_rate: u32) -> Result<Playback, AudioError> {
         pcm_name: None,
         stalled: Vec::new(),
         rate: sample_rate,
+        preopen,
         failing: false,
         fail_streak: 0,
     })
@@ -592,7 +609,11 @@ impl Playback {
     fn run(&mut self, ring: &Ring, stop: &AtomicBool) {
         let mut buf = vec![0i16; PERIOD_FRAMES * CHANNELS as usize];
         let span = Duration::from_secs_f64(PERIOD_FRAMES as f64 / self.rate as f64);
-        let mut silence = Silence::quiet(RELEASE_AFTER);
+        let mut silence = if self.preopen {
+            Silence::new(RELEASE_AFTER)
+        } else {
+            Silence::quiet(RELEASE_AFTER)
+        };
         let mut pace = Pacer::new(span);
         while !stop.load(Ordering::Relaxed) {
             ring.fill(&mut buf);
