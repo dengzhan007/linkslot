@@ -473,22 +473,18 @@ pub fn run() {
         slot::root::set_defer_warm(true);
         slot_store::cart_meta::set_defer_ensure_all(true);
     }
-    let mut frontend = Frontend::boot_with(Box::new(platform), sink);
+    let mut frontend = Frontend::boot_with_options(Box::new(platform), sink, fast_resume);
     slot_store::cart_meta::set_defer_ensure_all(false);
     slot::root::set_defer_warm(false);
     slot::boot_time::mark("frontend");
-    if !fast_resume {
-        frontend.prefetch_cart_faces();
-    }
-    let mut input = DeviceInput::open(&root);
-    slot::boot_time::mark("input");
     // Probe panel canvas read-only before EGL/fb0 so both boot paths can run
     // CPU-only work while BaseOS's framebuffer boot animation is still playing:
     // - Normal boot: pre-bake CPU boot textures (paper, HUD/shadows, backdrop,
     //   vignette, wallpaper PNG decode).
     // - Fast-Resume: enable driven mode and spawn the libretro core + ROM
-    //   decompression + resume.state restore on the worker thread (pausing at
-    //   frame 0 until the main loop calls step_emulator()).
+    //   decompression + resume.state restore on the worker thread BEFORE
+    //   opening evdev input, so `DeviceInput::open` overlaps with `slot-emu`
+    //   and `slot-egl-libs` instead of delaying `emu: loading`.
     slot_ui::set_canvas(pre_canvas);
     frontend.set_cpu_performance(slot_store::CpuPerformanceMode::Max);
     if fast_resume {
@@ -497,6 +493,11 @@ pub fn run() {
         frontend.drive_emulator();
         frontend.prestart_fast_resume();
     } else {
+        frontend.prefetch_cart_faces();
+    }
+    let mut input = DeviceInput::open(&root);
+    slot::boot_time::mark("input");
+    if !fast_resume {
         frontend.prebake_boot_faces_with(early_prebake.take());
     }
     // PaperPlane early software shelf UI: render the real, pixel-identical
