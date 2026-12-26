@@ -122,35 +122,6 @@ if [ "$PAPERPLANE" = 1 ]; then
 	# adds ~1.6 s inside gbm_create_device() on warm boots.
 	export MESA_SHADER_CACHE_DISABLE=true
 	export XDG_CACHE_HOME=/tmp/linkslot-cache
-	# Fallback Mesa/libgallium sequential readahead for Fast-Resume when
-	# running on an existing PaperPlane rootfs whose start.sh predates
-	# SLOT_MESA_READAHEAD.  Skipped on normal shelf boots and BaseOS.
-	if [ "${SLOT_MESA_READAHEAD:-0}" != 1 ] &&
-		[ ! -e "$SD/linkSlot/Config/mesa_readahead.off" ] &&
-		[ ! -f "$SD/linkSlot/Metadata/fast_resume.guard" ] &&
-		[ -f "$SD/linkSlot/Config/slot.state" ]; then
-		_fr_cart=""
-		_fr_plat=""
-		{ read -r _fr_cart && read -r _fr_plat; } < "$SD/linkSlot/Config/slot.state" 2>/dev/null || true
-		case "$_fr_cart:$_fr_plat" in
-		cart=?*:cart_platform=?*)
-			_mesa_libs=""
-			for _so in \
-				/usr/lib/aarch64-linux-gnu/libgallium-*.so \
-				/usr/lib/aarch64-linux-gnu/libEGL_mesa.so.0 \
-				/usr/lib/aarch64-linux-gnu/gbm/dri_gbm.so \
-				/usr/lib/aarch64-linux-gnu/libgbm.so.1 \
-				/usr/lib/aarch64-linux-gnu/libdrm.so.2; do
-				[ -f "$_so" ] && _mesa_libs="$_mesa_libs $_so"
-			done
-			if [ -n "$_mesa_libs" ]; then
-				# shellcheck disable=SC2086
-				cat $_mesa_libs >/dev/null 2>&1 &
-				export SLOT_MESA_READAHEAD=1
-			fi
-			;;
-		esac
-	fi
 	if [ -f "$RUN/slotlink.session" ]; then
 		sh "$SYS/shell/linkslot-link.sh" link down > /dev/null 2>&1
 	fi
