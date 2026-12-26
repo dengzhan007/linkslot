@@ -1225,6 +1225,7 @@ pub mod tests {
         serde_json::to_string(meta).unwrap()
     }
 
+    #[cfg(test)]
     fn core_meta(id: &str, version: &str, data: &[u8]) -> serde_json::Value {
         let dylib = if id == "arqgba" { "arq_gba" } else { id };
         json!({
@@ -1316,11 +1317,12 @@ pub mod tests {
         .is_err());
     }
 
+    #[cfg(test)]
     fn installed_packs(root: &Path) -> Vec<InstalledPack> {
         installed(root)
     }
 
-
+    #[cfg(test)]
     fn zip_deflate(files: &[(&str, &[u8])]) -> Vec<u8> {
         use std::io::Write;
 
@@ -1347,6 +1349,7 @@ pub mod tests {
     const SO: &str = "System/linkSlot/cores/fbneo/fbneo_libretro.so";
     const DAT: &str = r#"{"schema":1,"sets":[]}"#;
 
+    #[cfg(test)]
     fn dat(platform: &str) -> String {
         dat_for(PACK, platform)
     }
@@ -1355,6 +1358,7 @@ pub mod tests {
         format!("System/linkSlot/extensions/platforms/{pack_id}/metadata/{platform}.dat.json")
     }
 
+    #[cfg(test)]
     fn asset(name: &str) -> String {
         format!("System/linkSlot/extensions/platforms/{PACK}/assets/{name}")
     }
@@ -1482,6 +1486,7 @@ pub mod tests {
     }
 
     /// 被拒的包不许在卡上留下任何痕迹（连目录都不该出现）。
+    #[cfg(test)]
     fn assert_nothing_written(root: &Path) {
         assert!(
             installed(root).is_empty(),
@@ -1496,6 +1501,7 @@ pub mod tests {
         }
     }
 
+    #[cfg(test)]
     fn installs_platform_pack(root: &Path) {
         let bytes = platform_pack(b"\x7fELF fake fbneo");
         install(root, &bytes).expect("a minimal platform pack installs");
@@ -2186,8 +2192,10 @@ pub mod tests {
 
     // ----- 平台包：BIOS / 依赖文件 ----------------------------------------
 
+    #[cfg(test)]
     const BIOS: &str = "BIOS/fbneo/neogeo.zip";
 
+    #[cfg(test)]
     fn platform_files_with_bios(core: &[u8]) -> Vec<(String, Vec<u8>)> {
         let mut files = platform_files(core);
         files.push((BIOS.to_string(), b"PK\x03\x04 neogeo bios".to_vec()));

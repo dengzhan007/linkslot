@@ -159,7 +159,6 @@ impl Supervisor {
                         Ok(None) => {
                             if !startup_done {
                                 let _ = start_tx.send(Err("Web 组件在启动完成前退出".to_string()));
-                                startup_done = true;
                             }
                             reader_shared.exited.store(true, Ordering::Release);
                             reader_shared.busy.store(false, Ordering::Release);
@@ -172,7 +171,6 @@ impl Supervisor {
                             if !startup_done {
                                 let _ = start_tx
                                     .send(Err(format!("Web 组件 IPC 读取失败：{error}")));
-                                startup_done = true;
                             }
                             reader_shared.exited.store(true, Ordering::Release);
                             reader_shared.busy.store(false, Ordering::Release);
