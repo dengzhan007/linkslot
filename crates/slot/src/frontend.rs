@@ -1922,6 +1922,17 @@ impl Frontend {
 
     pub fn upload_boot_faces(&mut self, compositor: &mut Compositor) {
         crate::boot_time::mark("boot faces start");
+        let lang = self.session.app().language();
+        // The menu/link/collection face bake only needs the language and
+        // canvas; it does not consume any prebaked boot texture. Start it
+        // before the join below so it uses the ~80-100 ms the main thread
+        // would otherwise spend asleep waiting for `slot-boot-faces`.
+        // nice 5 keeps the default-priority boot-face worker ahead of it.
+        let generation = self.faces_lang.begin(lang);
+        let early_ui_faces = self.spawn_ui_faces(lang, generation);
+        if early_ui_faces.is_some() {
+            crate::boot_time::mark("ui face build started");
+        }
         if let Some(handle) = self.boot_prebake_worker.take() {
             crate::boot_time::mark("boot faces prebake join start");
             match handle.join() {
@@ -1933,7 +1944,6 @@ impl Frontend {
             }
             crate::boot_time::mark("boot faces prebake join done");
         }
-        let lang = self.session.app().language();
         let mut pre = self
             .prebaked_boot
             .take()
@@ -1951,17 +1961,16 @@ impl Frontend {
             self.cart_faces.sync(self.session.app_mut(), compositor);
         }
         crate::boot_time::mark("cart faces");
-        let generation = self.faces_lang.begin(lang);
-        match self.spawn_ui_faces(lang, generation) {
+        match early_ui_faces {
             Some(rx) => self.ui_faces = Some(rx),
             None => {
                 // No worker thread: build here so the menu still gets labels.
                 let faces = build_ui_faces(lang, slot_ui::canvas());
                 self.faces_lang.baked_now(lang);
                 self.place_ui_faces(compositor, faces);
+                crate::boot_time::mark("ui face build started");
             }
         }
-        crate::boot_time::mark("ui face build started");
         if let Some(p) = pre.as_mut() {
             use slot_store::Platform;
             let icons = p
