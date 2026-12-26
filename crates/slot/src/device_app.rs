@@ -416,9 +416,11 @@ pub fn run() {
     let egl_libs = if early_dumb_enabled {
         None
     } else {
-        if paperplane_intro_active {
+        if paperplane_intro_active || (paperplane && fast_resume) {
             // Let `slot-audio-open` finish `dlopen("libasound.so.2")` (~22 ms)
-            // before `slot-egl-libs` grabs glibc's `_dl_load_lock` for Mesa.
+            // before `slot-egl-libs` grabs glibc's `_dl_load_lock` for Mesa so
+            // Fast-Resume's emulator thread sees the real ALSA sample rate and
+            // draining consumer immediately instead of dropping startup audio.
             let wait_start = Instant::now();
             while sink.ring().sample_rate() == 0
                 && wait_start.elapsed() < Duration::from_millis(150)
@@ -456,7 +458,12 @@ pub fn run() {
     // Platform, Session/App, and input do not touch /dev/fb0 or OpenGL, so
     // build them while EGL dlopen and BaseOS's framebuffer boot animation are
     // still running; only surface/compositor/texture upload wait for fb0.
-    let platform = DevicePlatform::new(root.clone());
+    let mut platform = DevicePlatform::new(root.clone());
+    {
+        use slot_power::Platform as _;
+        platform.set_cpu_performance(slot_store::CpuPerformanceMode::Max);
+    }
+    log_cpu_state("boost");
     eprintln!("slot: {}", platform.report());
     platform.trace_boot();
     slot::boot_time::mark("platform");
@@ -482,7 +489,6 @@ pub fn run() {
     //   frame 0 until the main loop calls step_emulator()).
     slot_ui::set_canvas(pre_canvas);
     frontend.set_cpu_performance(slot_store::CpuPerformanceMode::Max);
-    log_cpu_state("boost");
     if fast_resume {
         write_fast_resume_guard(&root);
         fast_resume_guard_armed = true;
