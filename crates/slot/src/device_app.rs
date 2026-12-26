@@ -281,11 +281,11 @@ pub fn run() {
     slot::boot_time::mark("platform");
     let mut frontend = Frontend::boot_with(Box::new(platform), sink);
     if fast_resume {
-        // Reserve the one-shot cache handoff before the core worker spawns.
-        // Reading starts just after prestart, so resume-state/save/core-open
-        // reads finish without competing bulk I/O. SLOT_FASTROM_PRELOAD=0
-        // keeps an A/B/rollback path.
-        slot_retro::fastrom::arm_preload();
+        // The app/save state is now known. Start pulling the smaller encoded
+        // sparse cache into memory while the core is prepared; the emulator
+        // loader consumes (or waits for) this exact buffer instead of a second
+        // card read. SLOT_FASTROM_PRELOAD=0 keeps an A/B/rollback path.
+        slot_retro::fastrom::start_preload();
     }
     // Start in the waiting reveal state: the top shelf title shows the light
     // skeleton and generated cart labels omit their dynamic title until the
@@ -341,7 +341,6 @@ pub fn run() {
         frontend.set_cpu_performance(slot_store::CpuPerformanceMode::Max);
         frontend.drive_emulator();
         frontend.prestart_fast_resume();
-        slot_retro::fastrom::launch_armed_preload();
         if let Some(rom) = prefetch_rom.as_deref() {
             slot::rom_warm::trigger_fast_resume_prefetch(
                 fast_rom_prefetch,
