@@ -548,135 +548,10 @@ unsafe extern "C" fn input_state(port: c_uint, device: c_uint, index: c_uint, id
     .unwrap_or(0)
 }
 
-#[cfg(all(unix, target_pointer_width = "64"))]
-mod unix_mmap {
-    use std::ffi::{c_int, c_void};
-    use std::os::fd::AsRawFd;
-    use std::path::Path;
-    use std::ptr;
-
-    const PROT_READ: c_int = 0x1;
-    const MAP_PRIVATE: c_int = 0x2;
-    const MAP_FAILED: *mut c_void = !0usize as *mut c_void;
-
-    extern "C" {
-        fn mmap(
-            addr: *mut c_void,
-            length: usize,
-            prot: c_int,
-            flags: c_int,
-            fd: c_int,
-            offset: i64,
-        ) -> *mut c_void;
-        fn munmap(addr: *mut c_void, length: usize) -> c_int;
-    }
-
-    pub(super) struct MappedRom {
-        ptr: *mut c_void,
-        len: usize,
-    }
-
-    // Safety: `MappedRom` holds a private read-only mapping (`PROT_READ`,
-    // `MAP_PRIVATE`) with exclusive ownership until `Drop` calls `munmap`.
-    unsafe impl Send for MappedRom {}
-    unsafe impl Sync for MappedRom {}
-
-    impl MappedRom {
-        pub(super) fn open(path: &Path) -> std::io::Result<Option<Self>> {
-            let file = std::fs::File::open(path)?;
-            let len_u64 = file.metadata()?.len();
-            if len_u64 == 0 {
-                return Ok(None);
-            }
-            let len = usize::try_from(len_u64).map_err(|_| {
-                std::io::Error::new(std::io::ErrorKind::InvalidData, "rom too large")
-            })?;
-            let ptr = unsafe {
-                mmap(
-                    ptr::null_mut(),
-                    len,
-                    PROT_READ,
-                    MAP_PRIVATE,
-                    file.as_raw_fd(),
-                    0,
-                )
-            };
-            if ptr == MAP_FAILED || ptr.is_null() {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(Some(Self { ptr, len }))
-        }
-
-        pub(super) fn as_ptr(&self) -> *const u8 {
-            self.ptr as *const u8
-        }
-
-        pub(super) fn len(&self) -> usize {
-            self.len
-        }
-    }
-
-    impl Drop for MappedRom {
-        fn drop(&mut self) {
-            if !self.ptr.is_null() && self.len > 0 {
-                unsafe {
-                    munmap(self.ptr, self.len);
-                }
-            }
-        }
-    }
-}
-
-/// Backing storage for a ROM passed to `retro_load_game` via `GameInfo.data`.
-///
-/// Uncompressed ROMs for `need_fullpath == false` cores (such as mGBA and
-/// arqGBA) are mapped read-only with `mmap(PROT_READ, MAP_PRIVATE)` on 64-bit
-/// Unix so we avoid allocating and copying 16–32 MiB into a heap `Vec<u8>`
-/// before `retro_load_game` starts.
-enum RomStorage {
-    Empty,
-    Owned(Vec<u8>),
-    #[cfg(all(unix, target_pointer_width = "64"))]
-    Mapped(unix_mmap::MappedRom),
-}
-
-impl RomStorage {
-    fn from_file_readonly(path: &Path) -> Result<Self, CoreError> {
-        #[cfg(all(unix, target_pointer_width = "64"))]
-        {
-            if let Ok(mapped) = unix_mmap::MappedRom::open(path) {
-                return Ok(match mapped {
-                    Some(m) => Self::Mapped(m),
-                    None => Self::Empty,
-                });
-            }
-        }
-        Ok(Self::Owned(std::fs::read(path)?))
-    }
-
-    fn as_ptr(&self) -> *const u8 {
-        match self {
-            Self::Empty => [].as_ptr(),
-            Self::Owned(buf) => buf.as_ptr(),
-            #[cfg(all(unix, target_pointer_width = "64"))]
-            Self::Mapped(map) => map.as_ptr(),
-        }
-    }
-
-    fn len(&self) -> usize {
-        match self {
-            Self::Empty => 0,
-            Self::Owned(buf) => buf.len(),
-            #[cfg(all(unix, target_pointer_width = "64"))]
-            Self::Mapped(map) => map.len(),
-        }
-    }
-}
-
 pub struct LibretroCore {
     api: Api,
     host: Box<Host>,
-    rom: RomStorage,
+    rom: Vec<u8>,
     rom_path: Option<CString>,
     av: AvInfo,
     loaded: bool,
@@ -955,7 +830,7 @@ impl LibretroCore {
         Ok(LibretroCore {
             api,
             host,
-            rom: RomStorage::Empty,
+            rom: Vec::new(),
             rom_path: None,
             av: AvInfo {
                 fps: 0.0,
@@ -984,7 +859,6 @@ impl LibretroCore {
             unsafe { (self.api.unload_game)() };
         }
         self.loaded = false;
-        self.rom = RomStorage::Empty;
         // `retro_unload_game` frees the buffers the memory maps pointed at.
         // `load` clears these too, but waiting for the *next* game leaves a
         // dangling window on `self.host`; anything that reads them before then
@@ -1100,9 +974,9 @@ impl RetroCore for LibretroCore {
         // avoided — on this core it turned a working six-button pad into a
         // three-button one, so X/Y/Z went dead.
         let non_arcade_zip = is_zip_path(rom) && !is_arcade_path(rom);
-        let (storage, effective_path, pass_data) =
+        let (bytes, effective_path, pass_data) =
             if self.path_only || (self.need_fullpath && !non_arcade_zip && !self.six_button) {
-                (RomStorage::Empty, rom.to_path_buf(), false)
+                (Vec::new(), rom.to_path_buf(), false)
             } else if non_arcade_zip {
                 match extract_console_zip_entry(rom)? {
                     Some((mut extracted, entry_name)) => {
@@ -1117,60 +991,51 @@ impl RetroCore for LibretroCore {
                         )?;
                         self.extracted_temp = Some(temp.clone());
                         if self.need_fullpath {
-                            (RomStorage::Empty, temp, false)
+                            (Vec::new(), temp, false)
                         } else {
-                            (RomStorage::Owned(extracted), temp, true)
+                            (extracted, temp, true)
                         }
                     }
                     None => {
                         if self.need_fullpath {
-                            (RomStorage::Empty, rom.to_path_buf(), false)
-                        } else if self.six_button {
+                            (Vec::new(), rom.to_path_buf(), false)
+                        } else {
                             let mut raw = std::fs::read(rom)?;
-                            if !raw.is_empty() {
+                            if self.six_button && !raw.is_empty() {
                                 advertise_md_six_button(&mut raw);
                             }
-                            (RomStorage::Owned(raw), rom.to_path_buf(), true)
-                        } else {
-                            (
-                                RomStorage::from_file_readonly(rom)?,
-                                rom.to_path_buf(),
-                                true,
-                            )
+                            (raw, rom.to_path_buf(), true)
                         }
                     }
                 }
-            } else if self.six_button {
-                let mut raw = std::fs::read(rom)?;
-                if !raw.is_empty() {
-                    advertise_md_six_button(&mut raw);
-                }
-                if self.need_fullpath {
-                    let name = rom
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("rom.md");
-                    if let Ok(temp) =
-                        write_extracted_rom_temp(&extracted_rom_dir(), rom, name, &raw)
-                    {
-                        self.extracted_temp = Some(temp.clone());
-                        (RomStorage::Empty, temp, false)
-                    } else {
-                        (RomStorage::Empty, rom.to_path_buf(), false)
-                    }
-                } else {
-                    (RomStorage::Owned(raw), rom.to_path_buf(), true)
-                }
-            } else if self.need_fullpath {
-                (RomStorage::Empty, rom.to_path_buf(), false)
             } else {
-                (
-                    RomStorage::from_file_readonly(rom)?,
-                    rom.to_path_buf(),
-                    true,
-                )
+                let mut raw = std::fs::read(rom)?;
+                if self.six_button && !raw.is_empty() {
+                    advertise_md_six_button(&mut raw);
+                    if self.need_fullpath {
+                        let name = rom
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("rom.md");
+                        if let Ok(temp) =
+                            write_extracted_rom_temp(&extracted_rom_dir(), rom, name, &raw)
+                        {
+                            self.extracted_temp = Some(temp.clone());
+                            raw.clear();
+                            (raw, temp, false)
+                        } else {
+                            (Vec::new(), rom.to_path_buf(), false)
+                        }
+                    } else {
+                        (raw, rom.to_path_buf(), true)
+                    }
+                } else if self.need_fullpath {
+                    (Vec::new(), rom.to_path_buf(), false)
+                } else {
+                    (raw, rom.to_path_buf(), true)
+                }
             };
-        self.rom = storage;
+        self.rom = bytes;
         self.rom_path = Some(
             CString::new(effective_path.as_os_str().as_encoded_bytes())
                 .map_err(|_| CoreError::Load("rom path contains a nul".into()))?,
@@ -1190,7 +1055,7 @@ impl RetroCore for LibretroCore {
             unsafe { (self.api.load_game)(&info) }
         };
         if !ok {
-            self.rom = RomStorage::Empty;
+            self.rom = Vec::new();
             self.rom_path = None;
             if let Some(temp) = self.extracted_temp.take() {
                 let _ = std::fs::remove_file(temp);
