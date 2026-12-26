@@ -287,6 +287,9 @@ pub fn run() {
     slot_gfx::set_boot_hook(slot::boot_time::mark);
     slot::boot_time::mark("start");
     log_cpu_state("init");
+    slot_power::cpufreq::CpuFreq::probe(std::path::Path::new("/sys"))
+        .set(slot_store::CpuPerformanceMode::Max);
+    log_cpu_state("boost");
     let paperplane = slot_device::paperplane::is_paperplane();
     if paperplane {
         eprintln!(
@@ -387,6 +390,8 @@ pub fn run() {
     let (sink, mut audio_gate) = if early_dumb_enabled && !paperplane_intro_active {
         let (s, g) = slot::audio::deferred_opened_sink_gated();
         (s, Some(g))
+    } else if fast_resume {
+        (slot::audio::deferred_opened_sink_preopen(), None)
     } else {
         (slot::audio::deferred_opened_sink(), None)
     };
