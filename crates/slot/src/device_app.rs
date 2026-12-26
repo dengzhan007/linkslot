@@ -10,6 +10,10 @@ const MIN_FRAME: Duration = Duration::from_millis(12);
 
 const STEP_TIMEOUT: Duration = Duration::from_millis(12);
 
+/// Give Fast-Resume's first emulated frame extra headroom so cold dynarec
+/// translation on Frame 1 does not miss the first vblank and slip by 16.7 ms.
+const FIRST_GAME_STEP_TIMEOUT: Duration = Duration::from_millis(30);
+
 const MARGIN: Duration = Duration::from_micros(1500);
 
 const LOG_SYNC: Duration = Duration::from_secs(5);
@@ -316,6 +320,14 @@ pub fn run() {
     let mut quickboot_published = false;
     let mut deferred: Option<PathBuf> = None;
     slot::boot_time::mark("root resolved");
+    // On Fast-Resume, kick off ALSA pre-open immediately after `root resolved`
+    // so `dlopen("libasound.so.2")` (~37 ms) overlaps with config/cache checks
+    // and `prefetch_scan_fast_resume_async` before `slot-egl-libs` starts.
+    let fast_resume_sink = if fast_resume {
+        Some(slot::audio::deferred_opened_sink_preopen())
+    } else {
+        None
+    };
     let intro_cfg = slot::boot_intro::read_config(&root);
     let intro_wanted = intro_cfg.mode == slot::boot_intro::BootIntroMode::GbaBios
         && (!intro_cfg.fast_resume_only || fast_resume)
@@ -359,36 +371,39 @@ pub fn run() {
     // Probe panel canvas read-only right after `slot-fonts` so normal boots can
     // overlap pure-canvas/root boot-face baking on 2 idle cores with
     // `DevicePlatform::new`, `Frontend::boot_with`, and `DeviceInput::open`.
-    let pre_panel = NativeSurface::probe_panel_size();
-    let pre_window = if pre_panel.0 < pre_panel.1 {
-        (pre_panel.1, pre_panel.0)
-    } else {
-        pre_panel
-    };
-    let pre_canvas = slot::screen::boot_canvas(pre_window);
-    slot_ui::set_canvas(pre_canvas);
-    let mut early_prebake = if !fast_resume {
+    let (pre_canvas, mut early_prebake) = if !fast_resume {
+        let pre_panel = NativeSurface::probe_panel_size();
+        let pre_window = if pre_panel.0 < pre_panel.1 {
+            (pre_panel.1, pre_panel.0)
+        } else {
+            pre_panel
+        };
+        let pre_canvas = slot::screen::boot_canvas(pre_window);
+        slot_ui::set_canvas(pre_canvas);
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        Some(slot::frontend::EarlyBootPrebake::spawn(
-            root.clone(),
-            pre_canvas,
-            seed,
-        ))
+        (
+            Some(pre_canvas),
+            Some(slot::frontend::EarlyBootPrebake::spawn(
+                root.clone(),
+                pre_canvas,
+                seed,
+            )),
+        )
     } else {
-        None
+        (None, None)
     };
     // 音频设备在后台打开：立刻拿到 ring，ALSA 的装载不再卡在启动链上。
     // PaperPlane 直进书架且未开启开机 BIOS 动画时，把 ALSA 打开推迟到首帧上屏后，
     // 避免与首帧抢占 CPU/IO；开启 GBA BIOS 开机动画（含 PaperPlane 前端内置动画
     // 与 BaseOS）或 Fast-Resume 时立刻后台打开，确保开机动画与游戏首帧正常出声。
-    let (sink, mut audio_gate) = if early_dumb_enabled && !paperplane_intro_active {
+    let (sink, mut audio_gate) = if let Some(sink) = fast_resume_sink {
+        (sink, None)
+    } else if early_dumb_enabled && !paperplane_intro_active {
         let (s, g) = slot::audio::deferred_opened_sink_gated();
         (s, Some(g))
-    } else if fast_resume {
-        (slot::audio::deferred_opened_sink_preopen(), None)
     } else {
         (slot::audio::deferred_opened_sink(), None)
     };
@@ -433,6 +448,19 @@ pub fn run() {
         spawn_egl_preload()
     };
     // 着色器二进制缓存：首启编译并写卡，之后的启动直接加载（Mali 支持时）。
+    // On Fast-Resume, defer DRM panel probing until `slot-egl-libs` is already
+    // running in parallel so `kms prepare` starts ~100 ms earlier.
+    let pre_canvas = pre_canvas.unwrap_or_else(|| {
+        let pre_panel = NativeSurface::probe_panel_size();
+        let pre_window = if pre_panel.0 < pre_panel.1 {
+            (pre_panel.1, pre_panel.0)
+        } else {
+            pre_panel
+        };
+        let canvas = slot::screen::boot_canvas(pre_window);
+        slot_ui::set_canvas(canvas);
+        canvas
+    });
     slot_gfx::set_program_cache(root.join("linkSlot/Metadata/glcache"));
     let warm_card = root.join(slot_store::cart_meta::DB_FILE).is_file();
     if !fast_resume {
@@ -790,7 +818,12 @@ pub fn run() {
                 Err(err) => eprintln!("slot: suspend: {err}"),
             }
         }
-        let stepped = frontend.step_emulator(pacer.period, STEP_TIMEOUT);
+        let step_timeout = if fast_resume && !game_marked {
+            FIRST_GAME_STEP_TIMEOUT
+        } else {
+            STEP_TIMEOUT
+        };
+        let stepped = frontend.step_emulator(pacer.period, step_timeout);
         if stepped && !game_marked {
             game_marked = true;
             slot::boot_time::mark("first game frame");
