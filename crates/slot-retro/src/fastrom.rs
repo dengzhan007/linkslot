@@ -2,9 +2,10 @@
 //!
 //! Flash-cartridge ROMs are frequently zero-padded (the test ROM is 32 MiB
 //! with 4,146 whole 4 KiB zero pages). Store a small header, a page bitmap and
-//! only the non-zero pages; loading rebuilds the exact original byte image.
-//! This is deliberately not a general compressor: building costs one scan and
-//! one sequential write, and reconstruction is zero-fill plus page copies.
+//! only the non-zero pages, with zero runs inside those pages encoded as
+//! `00 + LEB128 length`; loading rebuilds the exact original byte image. This
+//! is deliberately not a general compressor: building costs one scan and one
+//! sequential write, and reconstruction is zero-fill, run expansion and copies.
 
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
@@ -13,7 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::{Instant, UNIX_EPOCH};
 
-const MAGIC: &[u8; 8] = b"LSFRZ001";
+const MAGIC_V1: &[u8; 8] = b"LSFRZ001";
+const MAGIC: &[u8; 8] = b"LSFRZ002";
 const PAGE_SIZE: usize = 4096;
 const MAX_ROM_BYTES: u64 = 32 * 1024 * 1024;
 const FIXED_HEADER_BYTES: usize = 48;
@@ -88,6 +90,8 @@ struct CacheHeader {
     page_count: usize,
     payload_crc: u32,
     bitmap_bytes: usize,
+    /// 1 = raw non-zero pages, 2 = zero-run encoded non-zero pages.
+    format: u8,
 }
 
 fn read_u32(file: &mut File) -> Option<u32> {
@@ -105,9 +109,13 @@ fn read_u64(file: &mut File) -> Option<u64> {
 fn read_header(file: &mut File) -> Option<CacheHeader> {
     let mut magic = [0u8; 8];
     file.read_exact(&mut magic).ok()?;
-    if &magic != MAGIC {
+    let format = if &magic == MAGIC {
+        2
+    } else if &magic == MAGIC_V1 {
+        1
+    } else {
         return None;
-    }
+    };
     let page_size = read_u32(file)? as usize;
     let len = read_u64(file)?;
     let page_count = usize::try_from(read_u64(file)?).ok()?;
@@ -135,6 +143,7 @@ fn read_header(file: &mut File) -> Option<CacheHeader> {
         page_count,
         payload_crc,
         bitmap_bytes,
+        format,
     })
 }
 
@@ -167,6 +176,84 @@ fn encode_header(id: &SourceIdentity, page_count: usize, payload_crc: u32) -> Ve
     header
 }
 
+fn decode_zero_runs(encoded: &[u8], expected: usize) -> Option<Vec<u8>> {
+    let mut output = Vec::with_capacity(expected);
+    let mut cursor = 0usize;
+    while cursor < encoded.len() {
+        let byte = encoded[cursor];
+        cursor += 1;
+        if byte != 0 {
+            if output.len() >= expected {
+                return None;
+            }
+            output.push(byte);
+            continue;
+        }
+        let mut run = 0usize;
+        let mut shift = 0u32;
+        loop {
+            if cursor >= encoded.len() || shift >= usize::BITS {
+                return None;
+            }
+            let part = encoded[cursor];
+            cursor += 1;
+            run |= ((part & 0x7F) as usize).checked_shl(shift)?;
+            if part & 0x80 == 0 {
+                break;
+            }
+            shift += 7;
+        }
+        if run == 0 || output.len().checked_add(run)? > expected {
+            return None;
+        }
+        output.resize(output.len() + run, 0);
+    }
+    (output.len() == expected).then_some(output)
+}
+
+fn write_zero_runs<W: Write>(writer: &mut W, data: &[u8]) -> io::Result<usize> {
+    let mut cursor = 0usize;
+    let mut written = 0usize;
+    while cursor < data.len() {
+        let literal_start = cursor;
+        while cursor < data.len() && data[cursor] != 0 {
+            cursor += 1;
+        }
+        if cursor > literal_start {
+            let literals = &data[literal_start..cursor];
+            writer.write_all(literals)?;
+            written += literals.len();
+        }
+        if cursor == data.len() {
+            break;
+        }
+        let zero_start = cursor;
+        while cursor < data.len() && data[cursor] == 0 {
+            cursor += 1;
+        }
+        let mut run = cursor - zero_start;
+        let mut encoded = [0u8; 10];
+        // Zero is the run marker; the bytes after it are an unsigned LEB128
+        // length. Literal non-zero bytes are emitted as themselves.
+        let mut used = 1usize;
+        loop {
+            let mut byte = (run & 0x7F) as u8;
+            run >>= 7;
+            if run != 0 {
+                byte |= 0x80;
+            }
+            encoded[used] = byte;
+            used += 1;
+            if run == 0 {
+                break;
+            }
+        }
+        writer.write_all(&encoded[..used])?;
+        written += used;
+    }
+    Ok(written)
+}
+
 fn read_cache_at(cache: &Path, rom: &Path) -> Option<Vec<u8>> {
     let started = Instant::now();
     let source = source_identity(rom)?;
@@ -182,16 +269,36 @@ fn read_cache_at(cache: &Path, rom: &Path) -> Option<Vec<u8>> {
     let mut bitmap = vec![0u8; header.bitmap_bytes];
     file.read_exact(&mut bitmap).ok()?;
     let stored_pages: usize = bitmap.iter().map(|byte| byte.count_ones() as usize).sum();
-    let payload_len = stored_pages.checked_mul(PAGE_SIZE)?;
-    let expected_file_len = FIXED_HEADER_BYTES as u64
-        + header.id.path.len() as u64
-        + header.bitmap_bytes as u64
-        + payload_len as u64;
-    if cache_len != expected_file_len {
-        return None;
-    }
-    let mut payload = vec![0u8; payload_len];
-    file.read_exact(&mut payload).ok()?;
+    let raw_payload_len = stored_pages.checked_mul(PAGE_SIZE)?;
+    let body_start = FIXED_HEADER_BYTES
+        .checked_add(header.id.path.len())?
+        .checked_add(header.bitmap_bytes)?;
+    let encoded_len = usize::try_from(cache_len).ok()?.checked_sub(body_start)?;
+    let payload = if header.format == 1 {
+        if encoded_len != raw_payload_len {
+            return None;
+        }
+        let mut raw = vec![0u8; raw_payload_len];
+        file.read_exact(&mut raw).ok()?;
+        raw
+    } else {
+        // A zero-run representation is never useful if it exceeds twice the
+        // raw size; bounding it also prevents corrupt lengths allocating huge.
+        if encoded_len == 0
+            || encoded_len > raw_payload_len.checked_mul(2)?
+            || header.bitmap_bytes == 0
+        {
+            return None;
+        }
+        let mut encoded = vec![0u8; encoded_len];
+        file.read_exact(&mut encoded).ok()?;
+        decode_zero_runs(&encoded, raw_payload_len)?
+    };
+    let stored_payload_len = if header.format == 1 {
+        raw_payload_len
+    } else {
+        encoded_len
+    };
     if crc32fast::hash(&payload) != header.payload_crc {
         return None;
     }
@@ -208,7 +315,7 @@ fn read_cache_at(cache: &Path, rom: &Path) -> Option<Vec<u8>> {
     eprintln!(
         "slot: fastrom: sparse cache hit {} stored={} bytes reconstructed={} bytes in {:.1} ms",
         rom.display(),
-        payload_len,
+        stored_payload_len,
         output.len(),
         started.elapsed().as_secs_f64() * 1e3
     );
@@ -279,7 +386,7 @@ fn build_cache_at(cache: &Path, rom: &Path) -> io::Result<BuildOutcome> {
     }
     if let Ok(mut existing) = File::open(cache) {
         if let Some(header) = read_header(&mut existing) {
-            if header_matches(&header, &source) {
+            if header.format == 2 && header_matches(&header, &source) {
                 return Ok(BuildOutcome::AlreadyCached);
             }
         }
@@ -320,6 +427,7 @@ fn build_cache_at(cache: &Path, rom: &Path) -> io::Result<BuildOutcome> {
         let mut writer = BufWriter::with_capacity(256 * 1024, file);
         writer.write_all(&encode_header(&source, page_count, hasher.finalize()))?;
         writer.write_all(&bitmap)?;
+        let mut encoded_payload_bytes = 0usize;
         for (index, page) in bytes.chunks_exact(PAGE_SIZE).enumerate() {
             if index % 64 == 0 && !cache_enabled() {
                 return Err(io::Error::new(
@@ -328,7 +436,7 @@ fn build_cache_at(cache: &Path, rom: &Path) -> io::Result<BuildOutcome> {
                 ));
             }
             if page.iter().any(|byte| *byte != 0) {
-                writer.write_all(page)?;
+                encoded_payload_bytes += write_zero_runs(&mut writer, page)?;
             }
         }
         writer.flush()?;
@@ -341,7 +449,7 @@ fn build_cache_at(cache: &Path, rom: &Path) -> io::Result<BuildOutcome> {
         fs::rename(&temp, cache)?;
         Ok(BuildStats {
             original_bytes: source.len,
-            stored_bytes: payload_len + bitmap.len(),
+            stored_bytes: encoded_payload_bytes + bitmap.len(),
             nonzero_pages,
             total_pages: page_count,
             elapsed_ms: started.elapsed().as_secs_f64() * 1e3,
@@ -394,7 +502,9 @@ mod tests {
         };
         assert_eq!(stats.total_pages, 12);
         assert_eq!(stats.nonzero_pages, 3);
-        assert_eq!(stats.stored_bytes, 3 * PAGE_SIZE + 2);
+        // Page 2 is dense (4096 bytes); the sparse pages encode to 4 and 6
+        // bytes respectively, plus the 2-byte page bitmap.
+        assert_eq!(stats.stored_bytes, 4096 + 4 + 6 + 2);
         let restored = read_cache_at(&cache, &rom).expect("cache hit");
         assert_eq!(restored, original);
         assert!(matches!(
@@ -402,6 +512,29 @@ mod tests {
             BuildOutcome::AlreadyCached
         ));
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn zero_run_codec_roundtrips_long_and_short_runs_and_rejects_malformed_input() {
+        let mut data = Vec::new();
+        data.extend_from_slice(&[0; 1]);
+        data.extend_from_slice(&[1, 2, 3]);
+        data.extend_from_slice(&vec![0; 127]);
+        data.extend_from_slice(&[0xFF]);
+        data.extend_from_slice(&vec![0; 128]);
+        data.extend_from_slice(&[0x80, 0x7F]);
+        data.extend_from_slice(&vec![0; PAGE_SIZE]);
+        let mut encoded = Vec::new();
+        let written = write_zero_runs(&mut encoded, &data).unwrap();
+        assert_eq!(written, encoded.len());
+        assert!(encoded.len() < data.len() / 2);
+        assert_eq!(decode_zero_runs(&encoded, data.len()).unwrap(), data);
+        assert!(decode_zero_runs(&encoded, data.len() + 1).is_none());
+        assert!(decode_zero_runs(&[0], 1).is_none(), "missing run length");
+        assert!(decode_zero_runs(&[0, 0], 1).is_none(), "zero-length run");
+        assert!(decode_zero_runs(&[0, 0x80], 256).is_none(), "truncated varint");
+        assert!(decode_zero_runs(&[0, 0x85, 1], 4).is_none(), "run exceeds output");
+        assert!(decode_zero_runs(&[1, 1], 1).is_none(), "literal exceeds output");
     }
 
     #[test]
