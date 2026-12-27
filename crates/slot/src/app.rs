@@ -366,7 +366,7 @@ const CARD_CHECK_MS: Millis = 2_000;
 
 const BATTERY_CRITICAL: u8 = 5;
 
-const BATTERY_POLL_MS: Millis = 10_000;
+const BATTERY_POLL_MS: Millis = 2_000;
 
 const CHARGE_POLL_MS: Millis = 1_000;
 const HEADPHONES_POLL_MS: Millis = 500;
@@ -21402,12 +21402,10 @@ impl App {
             );
         }
         self.hud.set_alarm(failing, self.now());
-        if self.now() >= self.battery_at {
+        let battery_due = self.now() >= self.battery_at;
+        if battery_due {
             self.battery_at = self.now() + BATTERY_POLL_MS;
-            self.battery = self.power.as_ref().and_then(|p| p.battery());
-            if let Some(b) = self.battery {
-                self.on_battery(b);
-            }
+            self.sample_battery();
         }
         if self.now() >= self.headphones_at {
             self.headphones_at = self.now() + HEADPHONES_POLL_MS;
@@ -21422,8 +21420,19 @@ impl App {
         }
         if self.now() >= self.charge_at {
             self.charge_at = self.now() + CHARGE_POLL_MS;
-            if let (Some(power), Some(b)) = (self.power.as_ref(), self.battery.as_mut()) {
-                b.charge = power.charge();
+            let known = self.battery.map(|b| b.charge);
+            let fresh = self.power.as_ref().map_or(Charge::Unknown, |p| p.charge());
+            // A single unknown or failed status read must not blank a known state.
+            if fresh != Charge::Unknown {
+                if let Some(b) = self.battery.as_mut() {
+                    b.charge = fresh;
+                }
+            }
+            // Plugging or unplugging can move the gauge at once. Read the
+            // percent with the transition instead of pairing the new charger
+            // state with a value cached up to BATTERY_POLL_MS earlier.
+            if self.battery.map(|b| b.charge) != known && !battery_due && self.battery.is_some() {
+                self.sample_battery();
             }
             let state = self.led_state();
             self.set_led(state);
@@ -35076,6 +35085,29 @@ impl App {
         self.powering_off = true;
         self.act_at = self.now() + SHUTDOWN_SHOW_MS;
         self.set_led(LedState::Off);
+    }
+
+    /// Read the gauge without letting one unreadable sample erase the last
+    /// good reading. The battery is fixed hardware; a missing capacity file is
+    /// treated as a transient failure, not as a console without a battery.
+    fn sample_battery(&mut self) {
+        let Some(raw) = self.power.as_ref().and_then(|p| p.battery()) else {
+            return;
+        };
+        // The slow gauge read carries its own status snapshot. Keep a known
+        // charge state if only that snapshot failed, so one bad read cannot
+        // clear charging or trigger the low-battery shutdown by mistake.
+        let charge = if raw.charge == Charge::Unknown {
+            self.battery.map_or(Charge::Unknown, |old| old.charge)
+        } else {
+            raw.charge
+        };
+        let b = Battery {
+            percent: raw.percent,
+            charge,
+        };
+        self.battery = Some(b);
+        self.on_battery(b);
     }
 
     pub fn on_battery(&mut self, b: Battery) {
