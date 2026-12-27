@@ -99,6 +99,9 @@ pub(crate) struct Shared {
     pub(crate) library_changed: Arc<AtomicBool>,
     stop: AtomicBool,
     active: AtomicUsize,
+    /// Elapsed seconds since `started` of the most recent HTTP request, or
+    /// `u64::MAX` if no request has been served yet.
+    last_request_secs: AtomicU64,
     pub(crate) started: Instant,
     pub(crate) port: u16,
     pub(crate) url: String,
@@ -159,6 +162,7 @@ impl Shared {
             library_changed: Arc::new(AtomicBool::new(false)),
             stop: AtomicBool::new(false),
             active: AtomicUsize::new(0),
+            last_request_secs: AtomicU64::new(u64::MAX),
             started: Instant::now(),
             port,
             url: format!("http://{ip}:{port}"),
@@ -298,6 +302,20 @@ impl WebServer {
         Self::bind(root, ip, PORT_START..=PORT_END, canvas)
     }
 
+    /// Start the server using an already-known LAN IPv4 address, avoiding an
+    /// extra `slot-wifi.sh status` fork when the caller just learned the IP.
+    pub fn start_with_ip(
+        root: PathBuf,
+        ip: String,
+        canvas: (u32, u32),
+    ) -> Result<WebServer, String> {
+        let trimmed = ip.trim();
+        if trimmed.is_empty() {
+            return Self::start_with(root, canvas);
+        }
+        Self::bind(root, trimmed.to_string(), PORT_START..=PORT_END, canvas)
+    }
+
     /// Bind the first free port in `ports` and start the accept thread.
     ///
     /// Kept separate from [`WebServer::start`] so unit tests can serve on
@@ -372,6 +390,24 @@ impl WebServer {
     /// this to refuse starting a game mid-sync.
     pub fn busy(&self) -> bool {
         self.shared.busy.load(Ordering::Acquire)
+    }
+
+    /// True if a request is currently in flight, a long-running Web task is
+    /// busy, or any HTTP request was served within `within`.
+    pub fn recently_active(&self, within: Duration) -> bool {
+        if self.busy() || self.shared.active.load(Ordering::Relaxed) > 0 {
+            return true;
+        }
+        let last = self.shared.last_request_secs.load(Ordering::Relaxed);
+        if last == u64::MAX {
+            return false;
+        }
+        self.shared
+            .started
+            .elapsed()
+            .as_secs()
+            .saturating_sub(last)
+            <= within.as_secs()
     }
 
     /// True once since the last call if the Web page replaced a cover or ROM.
@@ -504,6 +540,9 @@ fn serve_connection(mut stream: std::net::TcpStream, shared: &Arc<Shared>) {
         &upgrade_dir,
     ) {
         Ok(request) => {
+            shared
+                .last_request_secs
+                .store(shared.started.elapsed().as_secs(), Ordering::Relaxed);
             let head_only = request.method == Method::Head;
             let response = route(shared, &request);
             let _ = http::write_response(&mut stream, &response, head_only);
