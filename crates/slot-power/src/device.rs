@@ -654,6 +654,10 @@ impl Platform for DevicePlatform {
         self.cpufreq.set_shelf();
     }
 
+    fn set_cpu_boost(&mut self) {
+        self.cpufreq.set_boost();
+    }
+
     fn set_backlight(&mut self, step: u8) {
         let Some(backlight) = &self.backlight else {
             return;
