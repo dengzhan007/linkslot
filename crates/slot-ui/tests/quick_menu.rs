@@ -175,6 +175,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
             "WiFi 连接",
             "蓝牙",
             "启动网络服务器",
+            "连 WiFi 自动开 Web",
             "同步方式",
             "云同步内容",
             "联机与传输",
@@ -697,6 +698,7 @@ fn sync_content_is_the_fifth_network_row_and_cycles_three_modes() {
             "WiFi 连接",
             "蓝牙",
             "启动网络服务器",
+            "连 WiFi 自动开 Web",
             "同步方式",
             "云同步内容",
             "联机与传输",
@@ -704,7 +706,7 @@ fn sync_content_is_the_fifth_network_row_and_cycles_three_modes() {
     );
     let row = QuickRow::SyncContent;
     assert_eq!(row.page(), &QuickRow::NETWORK[..]);
-    assert_eq!(row.position(), 4, "云同步内容 should be the 5th network row");
+    assert_eq!(row.position(), 5, "云同步内容 should be the 6th network row");
     assert_eq!(row.parent(), Some(QuickRow::Network));
     assert_eq!(row.child(), None);
     assert!(
