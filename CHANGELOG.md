@@ -1,6 +1,15 @@
 # Changelog
 
-## 未发布（PaperPlane_dev 阶段汇总：2026-12-27，合入提交 `c0c291c1` / PR #5）
+## 未发布（PaperPlane_dev 续航、背光与 GPU 切频优化：2026-12-27）
+
+- **PaperPlaneOS 货架稳态 CPU 降频至 `720 MHz`**（Release #125，`05e32398`）：
+  - 在 `crates/slot-power/src/cpufreq.rs` 新增独立的书架稳态档位 `set_shelf()`（`480–720 MHz ondemand`，对齐 BaseOS 货架功耗），同时完整保留 `Eco`（`480–1008 MHz`）给 `GB/GBC` 与 `GBA (gpsp/arqgba)` 游戏核心；RG34XX 实机验收通过（货架 `720 MHz`、进 `arqgba` 自动回升 `1008 MHz`、进 `mgba` 切至 `1008–1104 MHz`、退回货架回落 `720 MHz`，全程 `0 samples dropped`，冷启 `uptime 1.77 s` 零回归）。
+- **PaperPlaneOS 非线性 `pwm-backlight` 消除双重伽马**（Release #125，`05e32398`）：
+  - `crates/slot-power/src/device.rs`（覆盖运行时 `set_backlight` 与开机早期 `apply_backlight_step`）检测到 PaperPlane 或内核 `scale == non-linear` 时取消用户态 `t^1.75` 重复加权，改为线性步进并保留 `15%` 夜间低亮下限（`max_brightness=2499` 下 `1 档 = 375 / 1.90% PWM`，`11 档 = 1555 / 30.65% PWM`，`19 档 = 2499 / 100% PWM`），BaseOS 线性 `dispdbg` 曲线保持不变。
+- **开机 / 软渲染 / 插卡动画纯 CPU 加速，消除 GPU 切频告警**（`ee823c4f`）：
+  - 新增 `CpuFreq::set_boost()` / `Platform::set_cpu_boost()`：在开机加速、软渲染与插卡动画期间仅将 CPU 拉满至 `1512 MHz performance`，GPU 保持 `420 MHz performance` 不切频，消除进退游戏期间 `420↔696 MHz` 切频引发的 `panfrost_devfreq_target` / `ccu_helper_wait_for_lock` 内核告警；快进（`now_ff`）与用户手动 `Max` 仍保留 GPU `696 MHz`。
+
+## PaperPlane_dev 阶段汇总（2026-12-27，合入提交 `c0c291c1` / PR #5）
 
 > 覆盖自 `cbd11b19` 以来至 PR #5（Release #124，`c1d9447a`）合入 `PaperPlane_dev` 的全部改动（共 53 个文件），已在 **RG34XX（PaperPlaneOS `build pp-8e969a38`）** 完成真机验证，全程保持 BaseOS 零回归与 `0 samples dropped` 音频底线。
 
