@@ -117,6 +117,34 @@ fn step_zero_is_dark() {
 }
 
 #[test]
+fn nonlinear_backlight_avoids_double_gamma_and_keeps_dim_night_floor() {
+    let d = sysfs("2499", "87");
+    fs::write(
+        d.path().join("class/backlight/backlight-lcd0/scale"),
+        "non-linear\n",
+    )
+    .unwrap();
+    let mut p = platform(&d);
+
+    p.set_backlight(0);
+    assert_eq!(brightness(&d), 0);
+    p.set_backlight(1);
+    assert_eq!(brightness(&d), 375);
+    p.set_backlight(11);
+    assert_eq!(brightness(&d), 1555);
+    p.set_backlight(19);
+    assert_eq!(brightness(&d), 2499);
+
+    let mut last = 0;
+    for step in 1..=19 {
+        p.set_backlight(step);
+        let now = brightness(&d);
+        assert!(now > last, "step {step} wrote {now}, not above {last}");
+        last = now;
+    }
+}
+
+#[test]
 fn the_battery_is_found_past_the_supplies_that_are_not_one() {
     let d = sysfs("255", "87");
     assert_eq!(platform(&d).battery().map(|b| b.percent), Some(87));
