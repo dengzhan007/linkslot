@@ -63,6 +63,11 @@ pub trait Platform: Send {
         self.set_cpu_performance(CpuPerformanceMode::Eco);
     }
 
+    /// 纯 CPU 加速档位；BaseOS 等价于 `Max`，PaperPlane 仅拉满 CPU（GPU 维持 420 MHz）。
+    fn set_cpu_boost(&mut self) {
+        self.set_cpu_performance(CpuPerformanceMode::Max);
+    }
+
     fn relink_adb(&mut self) -> bool {
         false
     }
