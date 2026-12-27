@@ -58,6 +58,11 @@ pub trait Platform: Send {
     /// H700 CPU 性能档位；非设备平台默认空实现。
     fn set_cpu_performance(&mut self, _mode: CpuPerformanceMode) {}
 
+    /// 书架稳态 CPU 性能档位；BaseOS 等价于 `Eco`，PaperPlane 封顶 720 MHz。
+    fn set_cpu_shelf(&mut self) {
+        self.set_cpu_performance(CpuPerformanceMode::Eco);
+    }
+
     fn relink_adb(&mut self) -> bool {
         false
     }
