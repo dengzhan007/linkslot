@@ -1,5 +1,59 @@
 # Changelog
 
+## 未发布（PaperPlane_dev 阶段汇总：2026-12-27，合入提交 `c0c291c1` / PR #5）
+
+> 覆盖自 `cbd11b19` 以来至 PR #5（Release #124，`c1d9447a`）合入 `PaperPlane_dev` 的全部改动（共 53 个文件），已在 **RG34XX（PaperPlaneOS `build pp-8e969a38`）** 完成真机验证，全程保持 BaseOS 零回归与 `0 samples dropped` 音频底线。
+
+### 1. 启动速度优化（冷启动进货架 & Fast-Resume）
+- **早期软件合成器与 DRM Dumb-Buffer 无缝交接（`early_dumb` + `SoftCompositor`）**：
+  - 新增纯 CPU 软件合成后端 `crates/slot-gfx/src/soft.rs`（不透明 memcpy、跳清屏、定点缩放、4 核并行 1:1 alpha 混合与双线性缩放）以及 `KmsDumbDisplay` 零 Mesa 首帧直出，在 Mesa/EGL 初始化完成前即可渲染并交互货架 UI。
+  - 后台线程异步完成 KMS/Panfrost/EGL 初始化后，通过 `Compositor::promote_to_gl` 与 `NativeSurface::claim_master` 无闪烁无缝移交至完整 OpenGL 渲染。
+  - `GlBackend` 对 sprite / bezel / glow shader 改为首次绘制懒编译；`kms.rs` 实现 `drmModePageFlip` 1 帧流水线以重叠 CPU 与 Panfrost GPU 工作。
+- **动态启动字体子集与贴图预烘焙**：
+  - 引入纯 Rust `allsorts 0.17` 实现 Strategy A 动态启动字体子集缓存（`font_load.rs` + `slot-ui` `BOOT_FONT` 槽，优先级 `FULL > PACK > BOOT`），并行解析符号/标签字体，并将 Rust 内置 UI 字面量纳入子集（`SIG_VERSION v2`）。
+  - `prebake_boot_faces` 4 核并行化并引入 LZ4 磁盘缓存；`CartFaces::prefetch` 提前与启动预烘焙重叠；非首帧元素（`ui_faces`、非在卡平台阴影、快捷菜单数值贴图、同步贴图）推迟到首帧后异步构建。
+- **冷启动 I/O 裁剪与按需哈希**：
+  - `cart_meta::ensure_all` 增加只读 SQLite 快速路径并在热卡上推迟到首帧后；`root::warm`、`purge_legacy_carts`、`iw phy`、`slot-engine-probe` 与标签缓存校验均移至首帧后后台执行；复用已加载的 `ControllerRegistry`。
+  - 移除开机全卡 ROM 后台 SHA-256 扫描，拆出 `app::rom_hash` 改为按需计算并按 `(size, mtime)` 持久化缓存。
+  - `launch.sh` 去掉阻塞式 5 MB `dd` 预读、精简 fork、关闭 Mesa FAT32 shader 缓存；`profile.device` 剥离调试符号减小二进制体积；移除启动期冗余的早期 `CpuFreq::probe`（节省约 78 ms）。
+- **Fast-Resume 软件直出与路径加速**：
+  - `SoftCompositor` 扩展支持 `Draw::Game`（含 GBA 240×160 → 720×480 3× 整数行拷贝快路径与通用近邻缩放）与 `Draw::Shot`，并在 `promote_to_gl` 时完整回放 `SoftGameState` 与最新帧，使 Fast-Resume 同样先以 `early_dumb` 出画面再无跳变切入 GL。
+  - `on_core_ready` 在 `resumed=true` 时立刻切入 `Phase::Playing`（消除首帧空转）；启动期先于 `DeviceInput::open` 启动核心、跳过无遮挡游玩时的货架贴图与对时；对 `.zip` 主机 ROM 自动检测 `retro_get_system_info` 的 `need_fullpath` 并解压到 `/tmp`（避免重复读 SD 卡并修正扩展名）；加入崩溃循环保护（`crash-loop guard`）。
+  - 已通过实测证伪并回退的两项实验：`start.sh`/`launch.sh` 后台 `libgallium` readahead（32 MiB ROM 慢约 370 ms）与未压缩 ROM 只读 `mmap`（增加缺页开销，mgba/arqgba 慢约 100 ms）。
+- **RG34XX 真机最佳实测成绩（全链路 `0 samples dropped`）**：
+  - 冷启动进货架：`first ui frame` **640.5 ms**（整机内核 `uptime` **1.75 s**，`first_present` **0.83 s**）
+  - Fast-Resume（`.zip` 16 MiB 绿宝石 + `gpsp`）：`emu: ready` **1051.1 ms**，`first game frame` **1067.9 ms**（`uptime` **2.18 s**）
+  - Fast-Resume（32 MiB `.gba` 水银）：`gpsp` **2028.2 ms**（`uptime` **3.16 s**）/ `mgba` **2452.0 ms**（`uptime` **3.59 s**）/ `arqgba` **2914.7 ms**（`uptime` **4.06 s**）
+
+### 2. GBA BIOS 开机动画与音频链路修复
+- **前端接管 GBA BIOS 开机动画**：在 `boot_intro.rs` 与 `device_app.rs` 实现基于 `KmsDumbDisplay` 的前端 GBA BIOS 播放器，支持保持宽高比背景填充、真 LCD3x 渲染、mGBA Auto 色彩校正（`SBAN_FLAG_COLOR_BAKED`）、启动前提前应用已保存背光亮度、与主程序启动并行播放并安全移交 GL；`slot-bootanim` 在 PaperPlane 下将 BIOS 播放交由前端接管。
+- **音频稳定性与零爆音 / 零丢样**：
+  - 新增 `AudioGate` 与 `deferred_opened_sink_preopen`：货架冷启动对 ALSA 设门控，Fast-Resume 在 Mesa `dlopen` 前预开 ALSA PCM，消除锁竞争与首帧音频欠载。
+  - 修复 HDMI 声卡占 card 0 导致无声的问题（优先非 HDMI 声卡并自动轮换停滞 PCM），补全 PaperPlane H700 ALSA mixer 初始化与重试退避上限。
+  - 关闭 ALSA PCM 前先静音 `Speaker Switch`，消除退出与关机时的扬声器爆音。
+
+### 3. H700 性能调频、GPU 调度与核心适配
+- 校准 PaperPlane H700 四档 `CpuPerformanceMode`（Eco / Balanced / Performance / Max），货架与轻负载游戏将 Eco 底线抬升至 Balanced 保证 60 Hz 流畅动画；关闭 KMS/Panfrost 下的迟到 `Pacer` 睡眠，消除 60 Hz 掉帧。
+- Panfrost `1800000.gpu` devfreq 支持按档位调节，并在游戏内锁定稳定频率；对 `mgba` 等重负载核心强制执行核心内置性能底线。
+- `arqGBA` 检测到 `gba_bios.bin` 时自动传递 Nintendo BIOS 与跳过开场动画选项；修复非街机平台 `arcade::launch_plan` 误传 `system_dir` 的问题。
+
+### 4. PaperPlaneOS 官方镜像构建、硬件电源与工具链
+- **GitHub Actions 官方镜像自动构建（`.github/workflows/release.yml`）**：支持基于官方 PaperPlaneOS release 自动注入构建可刷写 `.img.xz` 镜像，支持 `SLOT_DISABLE_BOOTLOGO=1`（`logo.nologo` 关闭内核企鹅图标）、`BOOT:/linkslot.tar` 流式解包加速首启及构建期随机化 MBR 签名。
+- **开机绿灯 U-Boot（`paperplane/scripts/build-green-uboot.sh`）**：自动编译并注入支持 PI12（`CONFIG_LED_STATUS_BIT=268`）开机即亮绿灯的 H700 U-Boot。
+- **AXP717/AXP2202 128 ms 短按开机**：从 BaseOS v1.7.2 移植 `crates/slot-power/src/axp.rs`，在 PaperPlane 首帧后与关机前写入 128 ms 短按开机寄存器配置。
+- **Windows 读卡助手（`paperplane/scripts/Open-GAMES.bat`）**：注入 `BOOT` 分区，支持新卡一键创建/格式化 8 GB–2 TB FAT32 `GAMES` 分区并自动解包 `linkslot.tar`（保持镜像内 `p1=0x0b` 以兼容首启 `ppgrow` 校验）。
+- **日志与运行时上报**：`launch.sh` 保留 5 份轮转日志（`slot.log` + `.1..4`）；`slot-device` 上报 `menu_first_draw` uptime 至 PaperPlane 运行时目录。
+
+### 5. 网络服务器自启开关（Auto-Start Web Server）
+- 快捷菜单 `网络` 页、`启动网络服务器` 下方新增持久化开关 **`网络服务器自启`**（英文 **`Auto-Start Web Server`**），持久化至 `config.toml` 的 `[wifi] auto_web_on_wifi`（默认 `false`）。
+- Wi-Fi 连接成功后后台异步静默启动 `WebServer`（已有 IP 时直接复用 `WebServer::start_with_ip`），不阻塞冷启动与 Fast-Resume；Wi-Fi 断开或关闭开关后立即停止监听；手动点击 `启动网络服务器` 时若已在后台运行则直接弹出当前 URL 提示框，不重复绑端口；Web 停止改为非阻塞轮询监听。
+- 新增 `WebServer::recently_active()` 请求活跃追踪：后台自启无访问超过 120 s 时不阻断 Wi-Fi 空闲自动关射频，超过 30 s 时不误触发 LED `web_active` 规则；RG34XX 实测无访问空闲时 **VmRSS 0 增长、CPU 0 增长**。
+
+### 6. PaperPlaneOS 双色 LED 控制修复（RG34XX 真机通过）
+- **sysfs 节点发现与 RG34XX 精准映射**（`crates/slot/src/led.rs`、`crates/slot-power/src/device.rs`）：过滤 `mmc / kbd / rfkill / phy / wlan / bt` 等非指示灯节点（如 `rtw88-mmc2:0001:1`），准确映射 `green:power` → 绿灯（`work`）、`green:status` → 红灯（`lowpwr`），同时兼容 `amber / yellow` 充电灯与单灯 `status` 设备（RG34XX 充电橙灯由 AXP717 硬件直驱，无独立 sysfs 节点）。
+- **100 Hz 软件 PWM 调光**：针对主线 `leds-gpio` `max_brightness = 1` 的二值开关特性，为 sysfs 路径实现基于缓存 fd 的 100 Hz（10 ms 帧）gamma 曲线软件 PWM，使绿/红灯的 `breathe` 呼吸灯与 `BGM 律动`（`green` / `red` / `alternate`）均呈现平滑明暗渐变；原 `/dev/mem` `BgmPwmEngine` 仅在 BaseOS 下启用，常亮/空闲时工作线程阻塞于 `rx.recv()`（空闲 CPU 0%，律动时仅约 1.7%–2.3% 单核）。
+- **内核 `trigger` 保存/恢复与零干扰保护**：接管前读取并保存原 `[active]` trigger，预览结束、关闭总开关及关机退出（`WorkerMsg::RestoreAuto` 同步等待）均完整恢复原 trigger；新增 `ever_controlled` 标记，LED 控制未启用时零写入；修复 `Power::set_led` 与 `LedController` 冲突。
+
 ## 未发布（RG34XX v1.5.0 第五次构建：2026-12-24 11:19，恢复25b运行时对照版 `c348831`）
 - **范围**：按用户要求构建 `c348831`，版本仍1.5.0；运行时/ccaf相关测试与最后的v1.4.6 `25b11e0`精确一致。恢复空库打开SQLite的旧行为、旧Web退出逻辑，不带Mesa实验、KMS新打点、FastResume新逻辑或ccaf新日志；这是定位黑屏的受控旧运行时对照，**不是已验证修复或性能优化版**。
 - **arm64重编译**：`rust:1.96-bullseye --platform linux/arm64`，`SLOT_GIT_HASH=c348831 DIRTY=0 BUILD_DATE=2026-12-24`，release 11m25s成功，仅既有`host_dock.rs` unused assignment warning。`linkslot` **45,847,160 B** SHA-256 `08710b56e307f4a9a586ee01ecfa69feafa657efeab2d757004c7b1f1364112b`；容器实际`--init-root`输出`slot: version: linkslot 1.5.0 (c348831)`；二进制确认不含 `kms: modules`、`kms: gbm surface`、`fast-resume prestart requested`、`fast-resume hold startup frame`、`slot: web: started url=`、`slot: web: stop finished in`。`slot-bootanim`541,360B SHA`1fb120cde847397f06b49a8b4c86c59ff4bf9aed22453bba5114bd57f33b99ae`、`slot-quickboot`336,480B SHA`43f07e739fd709b87f1dbe967e19f7d277d85e1c14d500b67630d00c6e1c19c8`；三产物已复制payload。
