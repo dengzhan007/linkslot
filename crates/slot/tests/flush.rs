@@ -309,23 +309,134 @@ fn the_charge_state_is_picked_up_inside_a_second() {
 }
 
 #[test]
-fn the_percent_survives_a_fast_tick_that_only_moved_the_charge_state() {
+fn a_charge_change_refreshes_the_percent_in_the_same_tick() {
     let d = tmp_root_with_carts(&["Emerald"]);
     let (mut a, charge, percent) = common::app_playing_with_charge(d.path(), "Emerald");
     a.tick_ms(10_000);
     assert_eq!(
-        a.battery().map(|b| b.percent),
-        Some(50),
-        "percent as the slow tick cached it"
+        a.battery(),
+        Some(at(50, Charge::Discharging)),
+        "the slow tick establishes the baseline reading"
     );
-    percent.store(9, Ordering::Relaxed);
+    percent.store(49, Ordering::Relaxed);
     charge.store(2, Ordering::Relaxed);
+    a.tick_ms(11_000);
+    assert_eq!(
+        a.battery(),
+        Some(at(49, Charge::Charging)),
+        "plugging in must not pair the new charger state with the old percent"
+    );
+    assert_eq!(a.led_state(), LedState::Charging);
+}
+
+#[test]
+fn a_transient_unknown_charge_state_keeps_the_last_known_state() {
+    let d = tmp_root_with_carts(&["Emerald"]);
+    let (mut a, charge, _percent) = common::app_playing_with_charge(d.path(), "Emerald");
+    charge.store(2, Ordering::Relaxed);
+    a.tick_ms(10_000);
+    assert_eq!(
+        a.battery().map(|b| b.charge),
+        Some(Charge::Charging),
+        "the baseline state is charging"
+    );
+    charge.store(0, Ordering::Relaxed);
+    a.tick_ms(11_000);
+    assert_eq!(
+        a.battery().map(|b| b.charge),
+        Some(Charge::Charging),
+        "one unknown status read must not erase a known charging state"
+    );
+    assert_eq!(
+        a.led_state(),
+        LedState::Charging,
+        "the charge LED must not drop out on one unknown status read"
+    );
+    a.tick_ms(20_000);
+    assert_eq!(
+        a.battery().map(|b| b.charge),
+        Some(Charge::Charging),
+        "the slow gauge read must keep the known state too when its status failed"
+    );
+    charge.store(1, Ordering::Relaxed);
+    a.tick_ms(21_000);
+    assert_eq!(
+        a.battery().map(|b| b.charge),
+        Some(Charge::Discharging),
+        "a definite discharging state still replaces the retained state"
+    );
+}
+
+#[test]
+fn the_regular_percent_poll_stays_on_a_ten_second_cadence() {
+    let d = tmp_root_with_carts(&["Emerald"]);
+    let (mut a, _charge, percent) = common::app_playing_with_charge(d.path(), "Emerald");
+    a.tick_ms(10_000);
+    assert_eq!(a.battery(), Some(at(50, Charge::Discharging)));
+    percent.store(49, Ordering::Relaxed);
     a.tick_ms(11_000);
     assert_eq!(
         a.battery().map(|b| b.percent),
         Some(50),
-        "the fast tick must not have re-read a percent that moved after the slow tick cached it"
+        "the regular gauge read is deliberately every ten seconds"
     );
+    a.tick_ms(19_999);
+    assert_eq!(
+        a.battery().map(|b| b.percent),
+        Some(50),
+        "an unchanged charge state must not force an earlier percent read"
+    );
+    a.tick_ms(20_000);
+    assert_eq!(
+        a.battery().map(|b| b.percent),
+        Some(49),
+        "the next ten-second slow tick picks up the new percent"
+    );
+}
+
+#[test]
+fn an_unreadable_percent_keeps_the_last_valid_battery_reading() {
+    let d = tmp_root_with_carts(&["Emerald"]);
+    let (mut a, _charge, percent) = common::app_playing_with_charge(d.path(), "Emerald");
+    a.tick_ms(10_000);
+    assert_eq!(a.battery(), Some(at(50, Charge::Discharging)));
+    percent.store(255, Ordering::Relaxed);
+    a.tick_ms(20_000);
+    assert_eq!(
+        a.battery(),
+        Some(at(50, Charge::Discharging)),
+        "one unreadable capacity sample must not blank the gauge"
+    );
+    percent.store(48, Ordering::Relaxed);
+    a.tick_ms(30_000);
+    assert_eq!(
+        a.battery(),
+        Some(at(48, Charge::Discharging)),
+        "the next good sample must replace the retained reading"
+    );
+}
+
+#[test]
+fn unplugging_at_a_critical_battery_runs_the_power_off_policy_on_the_fast_tick() {
+    let d = tmp_root_with_carts(&["Emerald"]);
+    let (mut a, charge, percent) = common::app_playing_with_charge(d.path(), "Emerald");
+    charge.store(2, Ordering::Relaxed);
+    percent.store(3, Ordering::Relaxed);
+    a.tick_ms(10_000);
+    assert!(
+        !a.powering_off(),
+        "a critical battery that is charging must keep running"
+    );
+    charge.store(1, Ordering::Relaxed);
+    a.tick_ms(11_000);
+    assert!(
+        a.powering_off(),
+        "unplugging at a critical level must not wait for the slow poll"
+    );
+    assert!(StateRing::new(d.path(), Platform::Gba, Core::Mgba, "Emerald")
+        .read_resume()
+        .unwrap()
+        .is_some());
 }
 
 #[test]
