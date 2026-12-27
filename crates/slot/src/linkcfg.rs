@@ -485,6 +485,9 @@ pub struct WifiConfig {
     /// Connect the saved network in the background when the handheld boots to
     /// the shelf; skipped when the boot goes straight into a game.
     pub auto_connect_on_boot: bool,
+    /// Automatically start the built-in Web management server in the background
+    /// whenever Wi-Fi is connected.
+    pub auto_web_on_wifi: bool,
 }
 
 impl Default for WifiConfig {
@@ -495,6 +498,7 @@ impl Default for WifiConfig {
             manage: true,
             auto_off_minutes: DEFAULT_AUTO_OFF_MINUTES,
             auto_connect_on_boot: false,
+            auto_web_on_wifi: false,
         }
     }
 }
@@ -1533,6 +1537,19 @@ pub fn write_wifi_auto_connect(root: &Path, on: bool) -> Result<(), String> {
     write_config(root, &updated)
 }
 
+/// Save `wifi.auto_web_on_wifi`: automatically start the built-in Web server in
+/// the background whenever Wi-Fi is connected. Preserves every other key.
+pub fn write_wifi_auto_web(root: &Path, on: bool) -> Result<(), String> {
+    let text = ensure_config(root)?;
+    let edits = [Edit {
+        section: Section::Wifi,
+        key: "auto_web_on_wifi",
+        value: EditValue::Bool(on),
+    }];
+    let updated = apply_edits(&text, &edits);
+    write_config(root, &updated)
+}
+
 /// Validate + save `[sync] mode`, preserving every other key and section.
 ///
 /// A missing `[sync]` section is appended with just this key; other sections
@@ -1572,6 +1589,7 @@ pub(crate) struct RawConfig {
     manage: Option<bool>,
     auto_off_minutes: Option<u16>,
     auto_connect_on_boot: Option<bool>,
+    auto_web_on_wifi: Option<bool>,
     wifi_timeout_secs: Option<u32>,
 }
 
@@ -1644,6 +1662,7 @@ pub(crate) fn parse_document(text: &str) -> LinkConfig {
             manage: raw.manage.unwrap_or(true),
             auto_off_minutes: raw.auto_off_minutes.unwrap_or(DEFAULT_AUTO_OFF_MINUTES),
             auto_connect_on_boot: raw.auto_connect_on_boot.unwrap_or(false),
+            auto_web_on_wifi: raw.auto_web_on_wifi.unwrap_or(false),
         },
         sync: SyncConfig {
             mode: raw.mode.unwrap_or_default(),
@@ -1756,6 +1775,11 @@ pub(crate) fn parse_raw(text: &str) -> RawConfig {
                 "auto_connect_on_boot" => {
                     if let Some(on) = parse_toml_bool(value) {
                         raw.auto_connect_on_boot = Some(on);
+                    }
+                }
+                "auto_web_on_wifi" => {
+                    if let Some(on) = parse_toml_bool(value) {
+                        raw.auto_web_on_wifi = Some(on);
                     }
                 }
                 "timeout_secs" => {
@@ -3274,6 +3298,37 @@ this line is not toml
         let wifi = read_warmup_wifi_credentials(root.path());
         assert_eq!(wifi.ssid, "live");
         assert_eq!(wifi.psk, "pw");
+    }
+
+    #[test]
+    fn auto_web_on_wifi_defaults_off_and_round_trips() {
+        let root = temp_root();
+        write_config(root.path(), "[wifi]\nssid = \"home\"\n");
+        assert!(!read(root.path()).wifi.auto_web_on_wifi, "默认关闭");
+
+        for (value, expected) in [("true", true), ("false", false), ("1", false)] {
+            write_config(
+                root.path(),
+                &format!("[wifi]\nauto_web_on_wifi = {value}\n"),
+            );
+            assert_eq!(
+                read(root.path()).wifi.auto_web_on_wifi,
+                expected,
+                "{value}"
+            );
+        }
+
+        write_config(root.path(), FULL_CONFIG);
+        write_wifi_auto_web(root.path(), true).expect("write on");
+        assert!(read(root.path()).wifi.auto_web_on_wifi);
+        let text = read_text(root.path());
+        assert!(text.contains("auto_web_on_wifi = true"), "{text}");
+        assert!(text.contains("ssid = \"old-wifi\""), "{text}");
+        assert!(text.contains("auto_off_minutes = 30"), "{text}");
+
+        write_wifi_auto_web(root.path(), false).expect("write off");
+        assert!(!read(root.path()).wifi.auto_web_on_wifi);
+        assert!(read_text(root.path()).contains("auto_web_on_wifi = false"));
     }
 
     #[test]
