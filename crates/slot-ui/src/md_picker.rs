@@ -24,15 +24,14 @@
 
 use slot_store::{Cart, Core};
 
-use crate::art;
+use crate::assets::UiAsset;
 use crate::cart::CartFace;
 use crate::text;
 
-const STAGE_PNG: &[u8] = include_bytes!("../assets/md/stage.png");
-const CHIP_BASE_PNG: &[u8] = include_bytes!("../assets/md/chip_base.png");
-const SOCKET_BASE_PNG: &[u8] = include_bytes!("../assets/md/socket_base.png");
-const EXTENSION_PNG: &[u8] = include_bytes!("../assets/md/extension.png");
-const CLOUD_GBA_PNG: &[u8] = include_bytes!("../assets/md/cloud_gba.png");
+const CHIP_BASE_PNG: UiAsset = UiAsset::MdChipBase;
+const SOCKET_BASE_PNG: UiAsset = UiAsset::MdSocketBase;
+const EXTENSION_PNG: UiAsset = UiAsset::MdExtension;
+const CLOUD_GBA_PNG: UiAsset = UiAsset::MdCloudGba;
 
 /// The baked textures are 3× logical density. The baseline 720-wide picker draws
 /// them at 27/32 of that native logical size (9/32 of a texture pixel).
@@ -116,9 +115,8 @@ pub fn offset() -> (f32, f32) {
     (dx, dy)
 }
 
-fn decode_asset(bytes: &[u8]) -> CartFace {
-    let (rgba, w, h) = art::decode_bytes(bytes).expect("embedded MD picker asset must decode");
-    CartFace { rgba, w, h }
+fn decode_asset(id: UiAsset) -> CartFace {
+    crate::assets::face_or_placeholder(id)
 }
 
 fn over_pixel(dst: &mut [u8], sr: u8, sg: u8, sb: u8, sa: f32) {
@@ -269,7 +267,7 @@ pub fn link_save_face() -> CartFace {
 /// Opened MD cartridge stage: original charcoal shell mouldings around the new PCB,
 /// with the fixed `LinkSave` wordmark in the horizontal ROM bay. The game name is never drawn.
 pub fn stage_face(cart: &Cart) -> CartFace {
-    let mut face = decode_asset(STAGE_PNG);
+    let mut face = crate::assets::stage_face_or_placeholder(crate::assets::UiAsset::MdStage);
     crate::picker_shell::tint_plastic(
         &mut face,
         crate::shell::shell_for(cart).colour,

@@ -14,13 +14,12 @@
 
 use slot_store::{Cart, Core};
 
-use crate::art;
+use crate::assets::UiAsset;
 use crate::cart::CartFace;
 use crate::text;
 
-const STAGE_PNG: &[u8] = include_bytes!("../assets/fc/stage.png");
-const STAGE_SHELL_MASK_PNG: &[u8] = include_bytes!("../assets/fc/stage_shell_mask.png");
-const EXTENSION_PNG: &[u8] = include_bytes!("../assets/fc/extension.png");
+const STAGE_SHELL_MASK_PNG: UiAsset = UiAsset::FcStageShellMask;
+const EXTENSION_PNG: UiAsset = UiAsset::FcExtension;
 
 /// Full 720×480 logical stage at 2× density (the stage is transparent outside the cartridge).
 pub const STAGE_X: f32 = 0.0;
@@ -129,9 +128,8 @@ pub fn offset() -> (f32, f32) {
     (dx, dy)
 }
 
-fn decode_asset(bytes: &[u8]) -> CartFace {
-    let (rgba, w, h) = art::decode_bytes(bytes).expect("embedded FC picker asset must decode");
-    CartFace { rgba, w, h }
+fn decode_asset(id: UiAsset) -> CartFace {
+    crate::assets::face_or_placeholder(id)
 }
 
 fn over_pixel(dst: &mut [u8], sr: u8, sg: u8, sb: u8, sa: f32) {
@@ -230,7 +228,7 @@ pub fn stage_face_for_sync(
     skin_png: Option<&[u8]>,
     fallback_label: Option<&str>,
 ) -> CartFace {
-    let mut face = decode_asset(STAGE_PNG);
+    let mut face = crate::assets::stage_face_or_placeholder(crate::assets::UiAsset::FcStage);
     let mark = link_save_face();
     // Stage texture is 2× logical. Centre the wordmark face on the ROM DIP's screen centre.
     let ox = (ROM_TITLE_CX * 2.0 - mark.w as f32 / 2.0).round() as u32;

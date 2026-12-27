@@ -220,6 +220,25 @@ pub fn run_host(args: &[String]) -> i32 {
     };
     prepare_env(&opts);
     let root = resolve_root(&opts);
+    // Host UI font lives on the card now (wide SlotHost-UI.ttf): preflight and
+    // parse it before begin_host_app touches display/audio/backlight.  A
+    // missing or broken file returns the existing precondition code with a
+    // clear path-bearing log and never leaves hardware switched to HDMI.
+    let mut preloaded_text = if opts.ui == "testcard" {
+        None
+    } else {
+        let font_path = root.join(slot_host::ui::text::HOST_UI_FONT_REL);
+        match slot_host::ui::text::TextRenderer::from_file(&font_path) {
+            Ok(text) => Some(text),
+            Err(err) => {
+                eprintln!(
+                    "slot: host: host UI font unavailable at {}: {err}",
+                    font_path.display()
+                );
+                return slot_host::cli::EXIT_PRECONDITION;
+            }
+        }
+    };
     let paths = Paths::from_env();
     eprintln!(
         "slot: host: starting (ui={} root={} run_dir={})",
@@ -252,6 +271,18 @@ pub fn run_host(args: &[String]) -> i32 {
         Ok(host) => host,
         Err(code) => {
             eprintln!("slot: host: enter failed with code {code}");
+            // The EGL preload thread may still be inside dlopen. Returning
+            // from main now would let process teardown run concurrently with
+            // the loader and crashed with SIGSEGV in `slot-egl-libs` on the
+            // H700 when the HDMI self-check rejected the entry. Wait for the
+            // preload to finish before returning the precondition code.
+            if let Some(handle) = egl_libs {
+                match handle.join() {
+                    Ok(Ok(_libs)) => {}
+                    Ok(Err(err)) => eprintln!("slot: host: egl libs: {err}"),
+                    Err(_) => eprintln!("slot: host: egl libs worker panicked"),
+                }
+            }
             return code;
         }
     };
@@ -377,6 +408,7 @@ pub fn run_host(args: &[String]) -> i32 {
             resolution,
             native_1080p_supported,
             resume.take(),
+            &mut preloaded_text,
         );
         drop(surface);
 
@@ -2746,7 +2778,7 @@ fn begin_exit(
             .as_ref()
             .map(|ui| ui.native_1080p_supported())
             .unwrap_or(false);
-        match HostSession::load_with_resolution(root, resolution) {
+        match HostSession::load_with_card_font(root, resolution) {
             Ok(mut loaded) => {
                 loaded.set_native_1080p_supported(native_1080p);
                 if let Some((platform, Some(stem))) = previous {
@@ -3107,6 +3139,7 @@ fn run_host_loop(
     resolution: HostResolution,
     native_1080p_supported: bool,
     resume: Option<(HostPlatform, String)>,
+    preloaded_text: &mut Option<slot_host::ui::text::TextRenderer>,
 ) -> LoopExit {
     let window = surface.window_size();
     let host_show_fps = slot::host_settings::show_fps(root);
@@ -3134,7 +3167,11 @@ let mut mode = if opts.ui == "testcard" {
     };
     let mut session: Option<HostSession> = None;
     if matches!(mode, Mode::Host) {
-        match HostSession::load_with_resolution(root, resolution) {
+        let loaded = match preloaded_text.take() {
+            Some(text) => HostSession::load_with_resolution_and_text(root, resolution, text),
+            None => HostSession::load_with_card_font(root, resolution),
+        };
+        match loaded {
             Ok(mut loaded) => {
                 loaded.set_native_1080p_supported(native_1080p_supported);
                 if let Some((platform, stem)) = resume.as_ref() {

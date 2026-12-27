@@ -1,12 +1,22 @@
 //! Dynamic boot font subsetting and background full-face loader.
 //!
+//! Dynamic boot font subsetting and background full-face loader.
+//!
 //! Strategy A:
 //! - On boot, `install_cached_boot_font` checks whether
 //!   `linkSlot/Metadata/font-boot.ttf` matches the active full font (either the
 //!   active theme pack's `font.{otf,ttf,ttc}` or the card's default
 //!   `System/linkSlot/assets/fonts/SlotSimplifiedChinese.ttf`). When it matches,
-//!   the tiny (~300–500 KB) cached subset is parsed in ~120–150 ms instead of
-//!   the 2.1 MB embedded GB2312 subset (~600 ms) or a multi-MB theme font.
+//!   the tiny (~300-500 KB) cached subset is parsed in ~120-150 ms instead of
+//!   the embedded subset (~600 ms) or a multi-MB theme font.
+//! - The frontend boots with the narrow embedded subset (printable ASCII,
+//!   punctuation and every non-ASCII character in the translations and Rust
+//!   sources).  The full 7.4 MB face ships on the card and is parsed on a
+//!   low-priority worker once the first frame is up; every face rebuilt
+//!   afterwards uses it, so rare titles keep their glyphs without paying the
+//!   parse on the boot path.  The worker reports a terminal Ready/Failed state so
+//!   the UI can fall back to the embedded face when the file is missing, broken
+//!   or stalls instead of hiding dynamic titles forever.
 //! - After the first frame settles, `FullFace::spawn` loads the active full
 //!   font on a low-priority worker so rare glyphs are always available, and
 //!   regenerates `font-boot.ttf` whenever the active font or the card's game
@@ -14,9 +24,9 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
-use std::time::{Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use allsorts::binary::read::ReadScope;
 use allsorts::font::{Font, MatchingPresentation};
@@ -294,36 +304,57 @@ fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
+/// How long the UI waits after the full-face worker starts before revealing
+/// titles with the embedded face instead of keeping the skeleton/placeholder.
+/// The historical parse on the H700 is ~1.7 s; 4 s leaves room for SD reads
+/// while still bounding a stuck/missing worker.
+pub const FULL_FACE_UI_TIMEOUT: Duration = Duration::from_secs(4);
+
+const STATE_LOADING: u8 = 0;
+const STATE_READY: u8 = 1;
+const STATE_FAILED: u8 = 2;
+
 /// Watches a worker that parses the active full face from the card and keeps
 /// `linkSlot/Metadata/font-boot.ttf` up to date for subsequent boots.
 pub struct FullFace {
     done: Arc<AtomicBool>,
+    state: Arc<AtomicU8>,
+    started: Instant,
 }
 
 impl FullFace {
     /// Start parsing the active full face (theme pack font if enabled, else
     /// `<root>/System/linkSlot/assets/fonts/SlotSimplifiedChinese.ttf`) on a
     /// low-priority worker, and regenerate the dynamic boot subset cache when
-    /// needed.
+    /// needed.  Never blocks; a missing or bad file marks the worker Failed so
+    /// the UI can fall back to the embedded subset.
     pub fn spawn(root: &Path, extra_texts: Vec<String>) -> Self {
         let done = Arc::new(AtomicBool::new(false));
+        let state = Arc::new(AtomicU8::new(STATE_LOADING));
+        let started = Instant::now();
         let flag = done.clone();
+        let status = state.clone();
         let root_buf = root.to_path_buf();
         let debug = crate::diag::enabled(root, crate::linkcfg::LogLevel::Debug);
         let spawned = std::thread::Builder::new()
             .name("slot-full-font".into())
             .spawn(move || {
+                let worker_started = Instant::now();
                 #[cfg(target_os = "linux")]
                 unsafe {
                     libc::setpriority(libc::PRIO_PROCESS, 0, 10);
                 }
                 let Some(source) = active_source(&root_buf) else {
+                    status.store(STATE_FAILED, Ordering::Release);
                     if debug {
                         crate::diag::write(
                             &root_buf,
                             crate::linkcfg::LogLevel::Debug,
                             "font",
-                            format!("full face not present: {}", root_buf.join(CARD_FACE).display()),
+                            format!(
+                                "full face not present: {}",
+                                root_buf.join(CARD_FACE).display()
+                            ),
                         );
                     }
                     return;
@@ -331,6 +362,7 @@ impl FullFace {
                 let bytes = match std::fs::read(&source.path) {
                     Ok(bytes) => bytes,
                     Err(error) => {
+                        status.store(STATE_FAILED, Ordering::Release);
                         eprintln!(
                             "slot: font: full face: {}: {error}",
                             source.path.display()
@@ -341,10 +373,20 @@ impl FullFace {
                 // If a theme pack's full face was already installed synchronously
                 // on first boot (before the cache existed), skip re-parsing it
                 // into FULL_FONT; otherwise install it so rare glyphs take over.
-                if !(source.is_theme_pack && slot_ui::pack_face_loaded()) {
-                    if slot_ui::install_full_font(bytes.clone()) {
-                        flag.store(true, Ordering::Release);
-                    }
+                if source.is_theme_pack && slot_ui::pack_face_loaded() {
+                    status.store(STATE_READY, Ordering::Release);
+                    flag.store(true, Ordering::Release);
+                } else if slot_ui::install_full_font(bytes.clone()) {
+                    status.store(STATE_READY, Ordering::Release);
+                    flag.store(true, Ordering::Release);
+                    eprintln!(
+                        "slot: font: full face installed in {:.1} ms",
+                        worker_started.elapsed().as_secs_f64() * 1000.0
+                    );
+                } else {
+                    // Rejection is logged by slot-ui; mark the worker so the boot
+                    // UI does not wait for a result that will never arrive.
+                    status.store(STATE_FAILED, Ordering::Release);
                 }
                 // Keep `linkSlot/Metadata/font-boot.ttf` in sync with the active
                 // font and the card's current game/folder names.
@@ -392,9 +434,14 @@ impl FullFace {
                 }
             });
         if spawned.is_err() {
+            state.store(STATE_FAILED, Ordering::Release);
             eprintln!("slot: font: full face: could not start the loader");
         }
-        Self { done }
+        Self {
+            done,
+            state,
+            started,
+        }
     }
 
     /// True once, when the worker installed the full face; call once a frame
@@ -402,17 +449,200 @@ impl FullFace {
     pub fn take_done(&self) -> bool {
         self.done.swap(false, Ordering::AcqRel)
     }
+
+    /// True when the worker finished without installing the full face (missing
+    /// file, read error, rejected font or failed thread start).
+    pub fn failed(&self) -> bool {
+        self.state.load(Ordering::Acquire) == STATE_FAILED
+    }
+
+    /// True once the worker successfully installed the full face.
+    pub fn ready(&self) -> bool {
+        self.state.load(Ordering::Acquire) == STATE_READY
+    }
+
+    /// When the worker was started; UI fallback timeouts count from here.
+    pub fn started(&self) -> Instant {
+        self.started
+    }
+
+    /// Whether this worker has been running longer than `timeout` at `now`.
+    pub fn timed_out_at(&self, timeout: Duration, now: Instant) -> bool {
+        now.saturating_duration_since(self.started) >= timeout
+    }
+
+    /// Whether this worker has been running longer than `timeout`.
+    pub fn timed_out(&self, timeout: Duration) -> bool {
+        self.started.elapsed() >= timeout
+    }
+}
+
+/// One-shot decision produced by [`BootReveal::poll`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum FullFaceUpdate {
+    /// Still waiting, or the transition was already requested.
+    None,
+    /// The full face just became available (once per worker).
+    Ready,
+    /// The worker failed or timed out; reveal the embedded fallback (once).
+    Fallback,
+}
+
+/// Shared boot-loop state for the full-face worker.  Keeps the Ready/Fallback
+/// decisions idempotent so repeated frames never re-trigger a fade or log, and
+/// still reports a late Ready after a timeout fallback so the UI can upgrade
+/// from the embedded face to the full one.
+pub struct BootReveal {
+    timeout: Duration,
+    full_font_ready: bool,
+    fallback_started: bool,
+}
+
+impl BootReveal {
+    pub fn new(timeout: Duration) -> Self {
+        Self {
+            timeout,
+            full_font_ready: false,
+            fallback_started: false,
+        }
+    }
+
+    pub fn full_font_ready(&self) -> bool {
+        self.full_font_ready
+    }
+
+    pub fn fallback_started(&self) -> bool {
+        self.fallback_started
+    }
+
+    /// Poll the worker once per frame.  `face` is `None` until the boot loop
+    /// satisfies its spawn condition (first UI frame + boost/settle guards):
+    /// that is still Waiting, never a timeout.
+    pub fn poll(&mut self, face: Option<&FullFace>, now: Instant) -> FullFaceUpdate {
+        let Some(face) = face else {
+            return FullFaceUpdate::None;
+        };
+        if !self.full_font_ready && face.take_done() {
+            self.full_font_ready = true;
+            return FullFaceUpdate::Ready;
+        }
+        if !self.full_font_ready
+            && !self.fallback_started
+            && (face.failed() || face.timed_out_at(self.timeout, now))
+        {
+            self.fallback_started = true;
+            return FullFaceUpdate::Fallback;
+        }
+        FullFaceUpdate::None
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    fn wait_until(mut check: impl FnMut() -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if check() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+
+    fn fake_face(started: Instant) -> (FullFace, Arc<AtomicBool>, Arc<AtomicU8>) {
+        let done = Arc::new(AtomicBool::new(false));
+        let state = Arc::new(AtomicU8::new(STATE_LOADING));
+        (
+            FullFace {
+                done: done.clone(),
+                state: state.clone(),
+                started,
+            },
+            done,
+            state,
+        )
+    }
+
+    #[test]
+    fn a_missing_full_face_reports_failed_instead_of_loading_forever() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let face = FullFace::spawn(dir.path(), Vec::new());
+        assert!(
+            wait_until(|| face.failed()),
+            "missing file must settle as Failed"
+        );
+        assert!(!face.ready());
+        assert!(!face.take_done());
+    }
+
+    #[test]
+    fn a_bad_full_face_file_reports_failed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(CARD_FACE);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, vec![0u8; 64]).unwrap();
+        let face = FullFace::spawn(dir.path(), Vec::new());
+        assert!(wait_until(|| face.failed()), "garbage font must fail");
+        assert!(!face.take_done());
+    }
+
+    #[test]
+    fn boot_reveal_reports_fallback_once_for_failure_and_repeated_polls() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let face = FullFace::spawn(dir.path(), Vec::new());
+        let mut reveal = BootReveal::new(Duration::from_secs(4));
+        assert_eq!(reveal.poll(None, Instant::now()), FullFaceUpdate::None);
+        assert!(!reveal.fallback_started());
+        assert!(wait_until(|| reveal.poll(Some(&face), Instant::now()) == FullFaceUpdate::Fallback));
+        assert!(reveal.fallback_started());
+        for _ in 0..5 {
+            assert_eq!(reveal.poll(Some(&face), Instant::now()), FullFaceUpdate::None);
+        }
+    }
+
+    #[test]
+    fn boot_reveal_falls_back_on_timeout_then_upgrades_on_late_ready() {
+        let now = Instant::now();
+        let started = now - Duration::from_secs(5);
+        let (face, done, state) = fake_face(started);
+        let mut reveal = BootReveal::new(Duration::from_secs(4));
+        assert_eq!(reveal.poll(Some(&face), now), FullFaceUpdate::Fallback);
+        assert_eq!(reveal.poll(Some(&face), now), FullFaceUpdate::None);
+
+        // The worker finishes after the fallback already started.
+        state.store(STATE_READY, Ordering::Release);
+        done.store(true, Ordering::Release);
+        assert_eq!(reveal.poll(Some(&face), now), FullFaceUpdate::Ready);
+        assert!(reveal.full_font_ready());
+        assert_eq!(reveal.poll(Some(&face), now), FullFaceUpdate::None);
+        assert_eq!(reveal.poll(Some(&face), now), FullFaceUpdate::None);
+    }
+
+    #[test]
+    fn boot_reveal_does_not_timeout_before_the_worker_is_spawned() {
+        let mut reveal = BootReveal::new(Duration::from_secs(4));
+        let later = Instant::now() + Duration::from_secs(30);
+        assert_eq!(reveal.poll(None, later), FullFaceUpdate::None);
+        assert!(!reveal.fallback_started());
+    }
+}
+
+#[cfg(test)]
+mod subset_tests {
+    use super::*;
 
     #[test]
     fn subset_font_parses_and_rasterises_with_fontdue() {
         let font_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../slot-ui/assets/SlotSimplifiedChinese-ui.ttf");
-        let full = std::fs::read(&font_path).expect("read embedded ui font");
+            .join("../slot-ui/assets/SlotSimplifiedChinese.ttf");
+        // Production subsets the card's full 7.4 MB face; the merged branch's
+        // embedded narrow UI font is already a subset and cannot shrink the
+        // same way.
+        let full = std::fs::read(&font_path).expect("read full ui font");
         let chars = collect_required_chars(&[
             "超级马里奥兄弟".to_string(),
             "口袋妖怪 绿宝石".to_string(),

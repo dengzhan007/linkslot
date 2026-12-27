@@ -2,10 +2,12 @@ use std::path::PathBuf;
 
 use slot_store::{scan, Cart, CartModel, Outline, Platform, ShellChoice, ShellFinish};
 use slot_ui::{
-    cart_box, cart_face, cart_face_with, clean_label, fc_label_panel, foot_y, gb_label_panel,
+    cart_box, cart_face, cart_face_with, cart_face_with_title_mode, clean_label, fc_label_panel,
+    foot_y, gb_label_panel,
     gb_silhouette, label_rect, label_size,
     label_colour, label_panel, label_text, labelled_cart_face, labelled_cart_shadow, rest_y,
-    seated_box, shell_for, silhouette, Finish, GbShell, CART_H, CART_W, DEFAULT_SHELL, FC_BASE_H,
+    seated_box, shell_for, silhouette, Finish, GbShell, LabelTitleMode, CART_H, CART_W,
+    DEFAULT_SHELL, FC_BASE_H,
     FC_BASE_W, FC_CART_H,
     FC_CART_W, GB_CART_H, GB_CART_W, GB_LABEL_H, GB_LABEL_W, GB_LABEL_X, GB_LABEL_Y, LABEL_H,
     LABEL_W, LABEL_X, LABEL_Y, MOUTH_H, OUT_H, PLATE_H,
@@ -879,4 +881,102 @@ fn the_66slot_model_uses_its_own_art_and_label_windows() {
     let slot66_sfc = cart_face(&cart(Platform::Sfc, CartModel::Slot66));
     let slot66_snes = cart_face(&cart(Platform::Sfc, CartModel::Slot66Snes));
     assert_ne!(slot66_sfc.rgba, slot66_snes.rgba);
+}
+
+fn opaque_art(cart: &Cart) -> Vec<u8> {
+    let (w, h) = label_size(cart);
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for i in 0..(w * h) as usize {
+        rgba.extend_from_slice(&[
+            (i % 251) as u8,
+            (i % 241) as u8,
+            (i % 239) as u8,
+            255,
+        ]);
+    }
+    rgba
+}
+
+#[test]
+fn hidden_generated_label_matches_full_outside_the_dynamic_title() {
+    let d = tmp_root();
+    write_rom(&d, "Golden Sun.gba", "GOLDENSUN");
+    write_gb_rom(&d, "GB", "Chrono.gb", 0);
+    let carts = scan(d.path()).unwrap();
+
+    for platform in [Platform::Gba, Platform::Gb] {
+        let cart = carts
+            .iter()
+            .find(|c| c.platform == platform)
+            .unwrap_or_else(|| panic!("missing {platform:?} cart"));
+        let full = cart_face_with_title_mode(cart, None, LabelTitleMode::Full);
+        let hidden = cart_face_with_title_mode(cart, None, LabelTitleMode::Hidden);
+        assert_eq!((full.w, full.h), (hidden.w, hidden.h), "{platform:?} size");
+        assert_eq!(full.rgba.len(), hidden.rgba.len());
+        assert_eq!(
+            cart_face_with(cart, None).rgba,
+            full.rgba,
+            "legacy cart_face_with must stay Full"
+        );
+
+        let (lx, ly, lw, lh) = label_rect(cart.platform, cart.model);
+        let mut differing = 0usize;
+        let mut cream = 0usize;
+        for y in 0..full.h {
+            for x in 0..full.w {
+                let at = ((y * full.w + x) * 4) as usize;
+                assert_eq!(
+                    full.rgba[at + 3],
+                    hidden.rgba[at + 3],
+                    "{platform:?} alpha changed at ({x},{y})"
+                );
+                let changed = full.rgba[at..at + 4] != hidden.rgba[at..at + 4];
+                if changed {
+                    differing += 1;
+                    assert!(
+                        x >= lx && x < lx + lw && y >= ly && y < ly + lh,
+                        "{platform:?}: title difference at ({x},{y}) outside label {lx},{ly},{lw},{lh}"
+                    );
+                    let rel_y = y - ly;
+                    assert!(
+                        rel_y >= 10 && rel_y + 8 < lh,
+                        "{platform:?}: difference at label row {rel_y} overlaps static captions"
+                    );
+                }
+                if x >= lx && x < lx + lw && y >= ly && y < ly + lh {
+                    let rel_x = x - lx;
+                    let rel_y = y - ly;
+                    let [r, g, b] = [hidden.rgba[at], hidden.rgba[at + 1], hidden.rgba[at + 2]];
+                    // Platform code sits top-left on the dark cover; the sun is
+                    // centred/right, so bright pixels there are the caption ink.
+                    if rel_x < 64 && rel_y < 14 && r > 110 && g > 100 && b > 80 {
+                        cream += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            differing > 20,
+            "{platform:?}: Hidden must omit the painted dynamic title"
+        );
+        assert!(
+            cream > 0,
+            "{platform:?}: Hidden must keep static captions/platform code (found {cream})"
+        );
+    }
+}
+
+#[test]
+fn custom_label_art_ignores_the_title_mode() {
+    let d = tmp_root();
+    write_rom(&d, "Art.gba", "ART");
+    let carts = scan(d.path()).unwrap();
+    let cart = &carts[0];
+    let art = opaque_art(cart);
+    let full = cart_face_with_title_mode(cart, Some(art.clone()), LabelTitleMode::Full);
+    let hidden = cart_face_with_title_mode(cart, Some(art.clone()), LabelTitleMode::Hidden);
+    assert_eq!((full.w, full.h), (hidden.w, hidden.h));
+    assert_eq!(full.rgba, hidden.rgba, "custom label art must not change");
+    let legacy = cart_face_with(cart, Some(art));
+    assert_eq!(legacy.rgba, full.rgba);
 }

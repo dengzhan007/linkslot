@@ -1,5 +1,6 @@
 mod core;
 mod ffi;
+pub mod fastrom;
 mod libretro;
 mod link;
 mod mock;

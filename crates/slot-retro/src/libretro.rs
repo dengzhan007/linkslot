@@ -1009,7 +1009,7 @@ impl RetroCore for LibretroCore {
                     }
                 }
             } else {
-                let mut raw = std::fs::read(rom)?;
+                let mut raw = read_rom_file(rom)?;
                 if self.six_button && !raw.is_empty() {
                     advertise_md_six_button(&mut raw);
                     if self.need_fullpath {
@@ -2667,6 +2667,17 @@ fn write_extracted_rom_temp(
     let dest = dir.join(file_name);
     std::fs::write(&dest, bytes)?;
     Ok(dest)
+}
+
+/// Read a ROM image from disk, preferring the Fast-Resume sparse cache for
+/// plain (non-archive) files.  Zip archives are always opened directly.
+fn read_rom_file(rom: &Path) -> Result<Vec<u8>, CoreError> {
+    if !is_zip_path(rom) {
+        if let Some(bytes) = crate::fastrom::read_cached_if_available(rom) {
+            return Ok(bytes);
+        }
+    }
+    Ok(std::fs::read(rom)?)
 }
 
 #[cfg(test)]

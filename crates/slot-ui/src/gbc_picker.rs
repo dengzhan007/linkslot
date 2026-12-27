@@ -31,17 +31,17 @@
 use slot_store::{Cart, Core, ShellFinish};
 
 use crate::art;
+use crate::assets::UiAsset;
 use crate::cart::CartFace;
 use crate::text;
 
-const STAGE_PNG: &[u8] = include_bytes!("../assets/gbc/stage.png");
-const STAGE_SHELL_MASK_PNG: &[u8] = include_bytes!("../assets/gbc/stage_shell_mask.png");
-const CHIP_LABEL_MGBA_PNG: &[u8] = include_bytes!("../assets/gbc/chip_label_mgba.png");
-const CHIP_LABEL_BLANK_PNG: &[u8] = include_bytes!("../assets/gbc/chip_label_blank.png");
-const EXTENSION_PNG: &[u8] = include_bytes!("../assets/gbc/extension.png");
-const EXT_ARQGBA_PNG: &[u8] = include_bytes!("../assets/gbc/ext_armgba.png");
-const EXT_GPSP_PNG: &[u8] = include_bytes!("../assets/gbc/ext_gpsp.png");
-const EXT_GPSP_BLANK_PNG: &[u8] = include_bytes!("../assets/gbc/ext_gpsp_blank.png");
+const STAGE_SHELL_MASK_PNG: UiAsset = UiAsset::GbcStageShellMask;
+const CHIP_LABEL_MGBA_PNG: UiAsset = UiAsset::GbcChipLabelMgba;
+const CHIP_LABEL_BLANK_PNG: UiAsset = UiAsset::GbcChipLabelBlank;
+const EXTENSION_PNG: UiAsset = UiAsset::GbcExtension;
+const EXT_ARQGBA_PNG: UiAsset = UiAsset::GbcExtArmgba;
+const EXT_GPSP_PNG: UiAsset = UiAsset::GbcExtGpsp;
+const EXT_GPSP_BLANK_PNG: UiAsset = UiAsset::GbcExtGpspBlank;
 
 /// Baked opened-card texture dimensions and its screen rectangle on the baseline 720×480.
 /// Mirrors the approved 720-wide composition: main card 250.8×284 left of the 246px-tall
@@ -225,9 +225,8 @@ pub fn offset() -> (f32, f32) {
     (dx, dy)
 }
 
-fn decode_asset(bytes: &[u8]) -> CartFace {
-    let (rgba, w, h) = art::decode_bytes(bytes).expect("embedded GBC picker asset must decode");
-    CartFace { rgba, w, h }
+fn decode_asset(id: UiAsset) -> CartFace {
+    crate::assets::face_or_placeholder(id)
 }
 
 fn over_pixel(dst: &mut [u8], sr: u8, sg: u8, sb: u8, sa: f32) {
@@ -251,7 +250,7 @@ fn over_pixel(dst: &mut [u8], sr: u8, sg: u8, sb: u8, sa: f32) {
 
 /// Dye the opened shell plastic from the cart's actual `shell_for(cart).colour`, preserving
 /// the photo's illumination curve but leaving every protected PCB pixel untouched.
-fn tint_photographic_shell(face: &mut CartFace, colour: [u8; 3], mask_png: &[u8]) {
+fn tint_photographic_shell(face: &mut CartFace, colour: [u8; 3], mask_png: UiAsset) {
     let mask = decode_asset(mask_png);
     debug_assert_eq!((face.w, face.h), (mask.w, mask.h));
     for (dst, m) in face.rgba.chunks_exact_mut(4).zip(mask.rgba.chunks_exact(4)) {
@@ -325,7 +324,7 @@ pub fn stage_face_for_sync(
     skin_png: Option<&[u8]>,
     fallback_label: Option<&str>,
 ) -> CartFace {
-    let mut face = decode_asset(STAGE_PNG);
+    let mut face = crate::assets::stage_face_or_placeholder(crate::assets::UiAsset::GbcStage);
     if !uses_native_clear_shell(cart) {
         tint_photographic_shell(
             &mut face,
@@ -448,7 +447,7 @@ pub fn extension_chip_face(core: Core) -> CartFace {
 /// halo, lights the slate-blue body with a soft cyan travelling band and fades back into the
 /// original lit mint LED as the long-press preview completes.
 pub fn cloud_led_sweep_frames() -> Vec<CartFace> {
-    let stage = decode_asset(STAGE_PNG);
+    let stage = crate::assets::stage_face_or_placeholder(crate::assets::UiAsset::GbcStage);
     let (w, h) = (CLOUD_LED_TEX_W, CLOUD_LED_TEX_H);
     let mut frames = Vec::with_capacity(CLOUD_LED_SWEEP_FRAMES);
     for frame in 0..CLOUD_LED_SWEEP_FRAMES {

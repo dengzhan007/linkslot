@@ -422,6 +422,17 @@ pub fn to_raw_map(ev: Ev, map: PadMap) -> Option<RawEvent> {
     }
 }
 
+/// Whether an evdev key represents MENU on this node's table. Checked before
+/// `to_raw_map` so the diagnostic trace can also show autorepeat (value 2),
+/// which the raw event converter deliberately drops.
+pub fn is_menu_code(code: u16, map: PadMap) -> bool {
+    code == match map {
+        PadMap::Vendor => 0x138,
+        PadMap::Standard => 0x13c,
+        PadMap::PaperPlane => 0x13c,
+    }
+}
+
 pub fn code_to_btn(code: u16) -> Option<Btn> {
     Some(match code {
         0x130 => Btn::A,
