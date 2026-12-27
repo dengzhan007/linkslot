@@ -176,6 +176,7 @@ pub fn gpu_plan(
 enum AppliedTarget {
     Mode(CpuPerformanceMode),
     PaperPlaneShelf,
+    PaperPlaneCpuBoost,
 }
 
 /// cpufreq 与 PaperPlane GPU devfreq 状态：探测合法频点/governor，写入去重。
@@ -296,6 +297,9 @@ impl CpuFreq {
             AppliedTarget::PaperPlaneShelf => {
                 Some(plan_paperplane_shelf(&self.freqs, &self.governors).max_khz)
             }
+            AppliedTarget::PaperPlaneCpuBoost => {
+                Some(self.plan_for(CpuPerformanceMode::Max).max_khz)
+            }
         }
     }
 
@@ -349,6 +353,23 @@ impl CpuFreq {
         let fp = plan_paperplane_shelf(&self.freqs, &self.governors);
         self.apply_plan(&fp);
         self.applied = Some(AppliedTarget::PaperPlaneShelf);
+    }
+
+    /// 纯 CPU 加速档位（开机收尾、软渲染、插卡动画）：
+    /// BaseOS 等价于 `Max`；PaperPlane 将 CPU 拉满 1512 MHz，同时将 GPU 保持在 420 MHz，
+    /// 避免插卡/开机期间无意义的 420↔696 MHz 切频触发 `ccu_helper_wait_for_lock` 告警。
+    pub fn set_boost(&mut self) {
+        if !self.paperplane {
+            self.set(CpuPerformanceMode::Max);
+            return;
+        }
+        self.set_gpu(CpuPerformanceMode::Eco);
+        if self.applied == Some(AppliedTarget::PaperPlaneCpuBoost) {
+            return;
+        }
+        let fp = self.plan_for(CpuPerformanceMode::Max);
+        self.apply_plan(&fp);
+        self.applied = Some(AppliedTarget::PaperPlaneCpuBoost);
     }
 }
 
@@ -630,6 +651,70 @@ mod tests {
         assert_eq!(
             fs::read_to_string(policy.join("scaling_max_freq")).unwrap(),
             "720000"
+        );
+    }
+
+    #[test]
+    fn paperplane_cpu_boost_raises_cpu_to_max_without_switching_gpu() {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = dir.path().join(CPUFREQ_POLICY);
+        fs::create_dir_all(&policy).unwrap();
+        fs::write(
+            policy.join("scaling_available_frequencies"),
+            "480000 720000 1008000 1032000 1104000 1200000 1416000 1512000",
+        )
+        .unwrap();
+        fs::write(
+            policy.join("scaling_available_governors"),
+            "ondemand performance",
+        )
+        .unwrap();
+        let gpu = dir.path().join(PAPERPLANE_GPU_DEVFREQ);
+        fs::create_dir_all(&gpu).unwrap();
+        fs::write(
+            gpu.join("available_frequencies"),
+            "420000000 456000000 504000000 552000000 600000000 696000000",
+        )
+        .unwrap();
+        fs::write(
+            gpu.join("available_governors"),
+            "simple_ondemand performance",
+        )
+        .unwrap();
+        fs::write(gpu.join("max_freq"), "0\n").unwrap();
+
+        let mut cpu = CpuFreq::probe_with_platform(dir.path(), true);
+        cpu.set_shelf();
+        assert_eq!(
+            fs::read_to_string(gpu.join("max_freq")).unwrap().trim(),
+            "420000000"
+        );
+
+        // Sentinel on GPU max_freq verifies set_boost() does NOT rewrite GPU devfreq.
+        fs::write(gpu.join("max_freq"), "1\n").unwrap();
+        cpu.set_boost();
+        assert_eq!(
+            fs::read_to_string(policy.join("scaling_governor")).unwrap(),
+            "performance"
+        );
+        assert_eq!(
+            fs::read_to_string(policy.join("scaling_min_freq")).unwrap(),
+            "1512000"
+        );
+        assert_eq!(
+            fs::read_to_string(policy.join("scaling_max_freq")).unwrap(),
+            "1512000"
+        );
+        assert_eq!(
+            fs::read_to_string(gpu.join("max_freq")).unwrap().trim(),
+            "1"
+        );
+
+        // Explicit Max (fast-forward / manual Max) still raises GPU to 696 MHz.
+        cpu.set(CpuPerformanceMode::Max);
+        assert_eq!(
+            fs::read_to_string(gpu.join("max_freq")).unwrap().trim(),
+            "696000000"
         );
     }
 }
