@@ -67,6 +67,10 @@ impl Power {
         self.platform.set_cpu_shelf();
     }
 
+    pub fn set_cpu_boost(&mut self) {
+        self.platform.set_cpu_boost();
+    }
+
     pub fn relink_adb(&mut self) -> bool {
         self.platform.relink_adb()
     }
