@@ -1881,7 +1881,7 @@ impl LedController {
                     let baseos = baseos_led_available();
                     let mut bgm_pwm = BgmPwmEngine::new();
                     let mut sysfs_pwm = if baseos { None } else { Some(SysfsPwm::new()) };
-                    let mut handle = |msg: WorkerMsg,
+                    let handle = |msg: WorkerMsg,
                                       bgm_pwm: &mut BgmPwmEngine,
                                       sysfs_pwm: &mut Option<SysfsPwm>| {
                         match msg {
