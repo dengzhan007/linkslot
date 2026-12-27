@@ -6,8 +6,12 @@
   - 在 `crates/slot-power/src/cpufreq.rs` 新增独立的书架稳态档位 `set_shelf()`（`480–720 MHz ondemand`，对齐 BaseOS 货架功耗），同时完整保留 `Eco`（`480–1008 MHz`）给 `GB/GBC` 与 `GBA (gpsp/arqgba)` 游戏核心；RG34XX 实机验收通过（货架 `720 MHz`、进 `arqgba` 自动回升 `1008 MHz`、进 `mgba` 切至 `1008–1104 MHz`、退回货架回落 `720 MHz`，全程 `0 samples dropped`，冷启 `uptime 1.77 s` 零回归）。
 - **PaperPlaneOS 非线性 `pwm-backlight` 消除双重伽马**（Release #125，`05e32398`）：
   - `crates/slot-power/src/device.rs`（覆盖运行时 `set_backlight` 与开机早期 `apply_backlight_step`）检测到 PaperPlane 或内核 `scale == non-linear` 时取消用户态 `t^1.75` 重复加权，改为线性步进并保留 `15%` 夜间低亮下限（`max_brightness=2499` 下 `1 档 = 375 / 1.90% PWM`，`11 档 = 1555 / 30.65% PWM`，`19 档 = 2499 / 100% PWM`），BaseOS 线性 `dispdbg` 曲线保持不变。
-- **开机 / 软渲染 / 插卡动画纯 CPU 加速，消除 GPU 切频告警**（`ee823c4f`）：
-  - 新增 `CpuFreq::set_boost()` / `Platform::set_cpu_boost()`：在开机加速、软渲染与插卡动画期间仅将 CPU 拉满至 `1512 MHz performance`，GPU 保持 `420 MHz performance` 不切频，消除进退游戏期间 `420↔696 MHz` 切频引发的 `panfrost_devfreq_target` / `ccu_helper_wait_for_lock` 内核告警；快进（`now_ff`）与用户手动 `Max` 仍保留 GPU `696 MHz`。
+- **开机 / 软渲染 / 插卡动画纯 CPU 加速，消除运行期 GPU 切频告警**（Release #126，`ee823c4f` / `785afea9`）：
+  - 新增 `CpuFreq::set_boost()` / `Platform::set_cpu_boost()`：在开机加速、软渲染与插卡动画期间仅将 CPU 拉满至 `1512 MHz performance`，GPU 保持 `420 MHz performance` 不切频；快进（`now_ff`）与用户手动 `Max` 仍保留 GPU `696 MHz`。
+  - RG34XX 实机验收通过：两次插卡动画 GPU 全程锁定 `420 MHz`，进退 `arqgba` 与 `mgba` 游戏期间 `dmesg` `ccu_helper_wait_for_lock` 新增次数归 `0`，快进正常升 `696 MHz` 并回落 `420 MHz`，全程 `0 samples dropped`，冷启 `first ui frame 646.2 ms` / `uptime 1.75 s`。
+- **修复 Panfrost 首次初始化 `696→420 MHz` 尖峰切频**（Release #127，`22a4bc22`）：
+  - 调整 `crates/slot-power/src/cpufreq.rs` 中 `set_gpu()` 写入顺序，先写 `min_freq` / `max_freq`（封顶 `420 MHz`）再切 `governor=performance`，消除 Panfrost 初始 `max_freq=0` 时先飙升至 `696 MHz` 再被拉回的多余切频。
+  - RG34XX 实机验收通过：开机 `dmesg` 中的 `governor_store` 与 `max_freq_store` 告警完全消失，仅剩 Panfrost 初始 `432 MHz` 对齐最低 OPP `420 MHz` 所需的唯一一次物理切换（冷启 `first ui frame 664.6 ms` / `uptime 1.77 s`）。
 
 ## PaperPlane_dev 阶段汇总（2026-12-27，合入提交 `c0c291c1` / PR #5）
 
