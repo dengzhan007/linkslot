@@ -176,6 +176,22 @@ pub fn write_request(path: &Path, command: &str) -> Result<(), String> {
     Ok(())
 }
 
+
+/// Write `/proc/uptime`'s first token to `$PAPERPLANE_RUN/menu_first_draw` so
+/// PaperPlane's boot record and A/B `bootctl_step()` observe the first UI frame.
+pub fn mark_menu_first_draw() {
+    let Some(run_dir) = std::env::var_os(ENV_RUN)
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+    else {
+        return;
+    };
+    let uptime = std::fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|s| s.split_whitespace().next().map(str::to_string))
+        .unwrap_or_else(|| "0".into());
+    let _ = std::fs::write(run_dir.join("menu_first_draw"), format!("{uptime}\n"));
+}
 /// Map a PaperPlane `PP_DEVICE_NAME` to linkSlot's `BASEOS_TARGET` style
 /// target ("rg34xx", "rg34xxsp", "rgsp", ...).
 ///

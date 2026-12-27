@@ -21,6 +21,46 @@ pub struct Layout {
 /// [`install_font`] runs; a failed parse leaves the embedded face in place.
 static PACK_FONT: OnceLock<Font> = OnceLock::new();
 
+/// A dynamically generated minimal boot subset cached on the card
+/// (`linkSlot/Metadata/font-boot.ttf`). Contains only ASCII + punctuation +
+/// UI strings + the card's game titles, so it parses ~3-4x faster than the
+/// embedded 2.1 MB GB2312 subset and matches the active theme pack font.
+static BOOT_FONT: OnceLock<Font> = OnceLock::new();
+
+/// Install a dynamically cached boot subset face. Must run before labels are
+/// rasterised; superseded automatically once [`install_full_font`] completes.
+pub fn install_boot_font(bytes: Vec<u8>) -> bool {
+    if BOOT_FONT.get().is_some() {
+        return true;
+    }
+    let len = bytes.len();
+    let settings = FontSettings {
+        load_substitutions: false,
+        ..FontSettings::default()
+    };
+    match Font::from_bytes(bytes, settings) {
+        Ok(font) => {
+            if BOOT_FONT.set(font).is_ok() {
+                FONT_GENERATION.fetch_add(1, Ordering::Relaxed);
+                if let Some(cache) = GLYPHS.get() {
+                    cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                }
+                eprintln!("slot: font: boot subset installed ({len} bytes)");
+            }
+            true
+        }
+        Err(error) => {
+            eprintln!("slot: font: boot subset rejected: {error}");
+            false
+        }
+    }
+}
+
+/// Whether a theme pack's full face was installed synchronously at boot.
+pub fn pack_face_loaded() -> bool {
+    PACK_FONT.get().is_some()
+}
+
 /// Install a card-supplied face. Must run before any label is rasterised;
 /// later calls are ignored (the first successful load wins).
 pub fn install_font(bytes: Vec<u8>) -> bool {
@@ -49,12 +89,15 @@ pub fn install_font(bytes: Vec<u8>) -> bool {
 }
 
 pub fn label_font() -> Option<&'static Font> {
+    // The card's full face (default or theme pack), once loaded in the
+    // background, has every glyph the boot subset left out.
+    if let Some(font) = FULL_FONT.get() {
+        return Some(font);
+    }
     if let Some(font) = PACK_FONT.get() {
         return Some(font);
     }
-    // The card's full face, when it finished loading in the background, has
-    // every glyph the subset left out; it renders the same design.
-    if let Some(font) = FULL_FONT.get() {
+    if let Some(font) = BOOT_FONT.get() {
         return Some(font);
     }
     static FONT: OnceLock<Option<Font>> = OnceLock::new();

@@ -73,7 +73,9 @@ pub mod sync_menu;
 pub mod sync_overlay;
 mod sync_stage;
 pub mod text;
-pub use text::{full_face_loaded, install_font, install_full_font};
+pub use text::{
+    full_face_loaded, install_boot_font, install_font, install_full_font, pack_face_loaded,
+};
 mod theme;
 mod toast;
 pub mod transfer_docket;
@@ -120,7 +122,7 @@ pub use hud::{
     badge_at, ff_badge, FfState, Hud, HudKind, LinkBadge, Millis, HUD_BAR_H, HUD_ICON_PX, HUD_INK,
     HUD_MS, LINK_HOST_INK, LINK_JOIN_INK, PLATE_H,
 };
-pub use icon::{badge_face, icon_box, icon_face, warm_fonts, Badge, Icon};
+pub use icon::{badge_face, icon_box, icon_face, warm_fonts, warm_symbols_font, Badge, Icon};
 pub use link_art::{
     capacity_face, link_art, port_w, LinkArt, ADAPTER_BASE_X, ADAPTER_BASE_Y, ADAPTER_H, ADAPTER_W,
     ARCS, ARROW_H, ARROW_LEFT_X, ARROW_RIGHT_X, ARROW_W, ARROW_Y, CAPACITY_H, CAPACITY_W, CLICKS_H,

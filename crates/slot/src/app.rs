@@ -81,6 +81,8 @@ use crate::web::WebServer;
 use crate::wifi_job::{self, WifiJob, WifiMsg, WifiStatus};
 use crate::bt_job::{self, BtDevice, BtJob, BtKind, BtMsg};
 
+mod rom_hash;
+
 /// Retry a failed automatic SNTP lookup this often while Wi-Fi stays up.
 /// How many times a host may fail to arm its listener before the pair is
 /// declared dead (a port another copy holds fails instantly, forever).
@@ -2583,6 +2585,9 @@ pub struct App {
     web: Option<WebServer>,
     web_starting: Option<Receiver<Result<WebServer, String>>>,
     web_cancel: bool,
+    wifi_auto_web: bool,
+    web_auto_started: bool,
+    web_auto_retry_at: Millis,
     wifi_pending: Option<(String, String)>,
     playtime_dir: Option<PathBuf>,
     playtime_ms: u64,
@@ -3840,6 +3845,9 @@ impl App {
             web: None,
             web_starting: None,
             web_cancel: false,
+            wifi_auto_web: false,
+            web_auto_started: false,
+            web_auto_retry_at: 0,
             wifi_pending: None,
             playtime_dir: None,
             playtime_ms: 0,
@@ -4368,25 +4376,36 @@ impl App {
     }
 
     pub fn boot(root: &Path) -> Self {
+        Self::boot_with_controllers(root, None)
+    }
+
+    pub fn boot_with_controllers(root: &Path, controllers: Option<ControllerRegistry>) -> Self {
         crate::root::ensure(root);
-        let purged = crate::root::purge_legacy_carts(root);
-        if purged > 0 {
-            eprintln!("slot: carts: removed {purged} legacy stock nameplate(s)");
+        if !crate::root::defer_warm() {
+            let purged = crate::root::purge_legacy_carts(root);
+            if purged > 0 {
+                eprintln!("slot: carts: removed {purged} legacy stock nameplate(s)");
+            }
         }
         crate::boot_time::mark("root ready");
         // A theme pack is resolved before anything rasterises: the label font
         // and the palette are baked into cached textures for the whole run.
         let pack = crate::theme_pack::active(root);
         if let Some(font) = pack.as_ref().and_then(|pack| pack.font()) {
-            match std::fs::read(&font) {
-                Ok(bytes) => {
-                    slot_ui::install_font(bytes);
-                }
-                Err(error) => {
-                    eprintln!(
-                        "slot: theme pack: could not read {}: {error}",
-                        font.display()
-                    );
+            // When `linkSlot/Metadata/font-boot.ttf` already matches this theme
+            // pack's font, `slot-fonts` loads the tiny boot subset and
+            // `FullFace` installs the full theme font after Frame 1 settles.
+            if !crate::font_load::boot_subset_matches_active(root) {
+                match std::fs::read(&font) {
+                    Ok(bytes) => {
+                        slot_ui::install_font(bytes);
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "slot: theme pack: could not read {}: {error}",
+                            font.display()
+                        );
+                    }
                 }
             }
         }
@@ -4407,7 +4426,9 @@ impl App {
             );
         }
         crate::boot_time::mark("root and theme");
-        crate::ons::cleanup_interrupted(root);
+        if !crate::root::defer_warm() {
+            crate::ons::cleanup_interrupted(root);
+        }
         crate::boot_time::mark("scan start");
         let mut carts = Self::take_prefetched_scan(root)
             .unwrap_or_else(|| scan_cached(root).unwrap_or_default());
@@ -4427,7 +4448,9 @@ impl App {
         app.root = Some(root.to_path_buf());
         app.reload_arcade_links();
         app.reload_link_trust();
-        app.ensure_import_dir();
+        if !crate::root::defer_warm() {
+            app.ensure_import_dir();
+        }
         // 平台包记录现在读得到：把两台柜子补进书架（没装包时这是一次空操作）。
         app.sync_hosted_platforms();
         let library: Vec<Cart> = app.carts().cloned().collect();
@@ -4438,11 +4461,9 @@ impl App {
         app.force_network_time = clock_settings.force_network_time;
         app.link_band = linkcfg::read_link_band(root);
         app.developer_mode = linkcfg::read_developer_mode(root);
-        app.five_ghz_supported = linkcfg::five_ghz_supported();
-        if !app.five_ghz_supported && app.link_band == linkcfg::LinkBand::FiveGhz {
-            app.link_band = linkcfg::LinkBand::TwoPointFourGhz;
-            let _ = linkcfg::write_link_band(root, app.link_band);
-        }
+        // Defer synchronous `iw phy` probing off the boot critical path;
+        // `finish_deferred_boot_io` probes in the background after Frame 1 and
+        // `open_link_band_menu` probes on demand.
         crate::link_radio::set_hotspot_freq(app.link_band.frequency());
         app.rom_index = rom_index;
         // A marker left by the last run means it died mid-game or while linked
@@ -4470,7 +4491,7 @@ impl App {
         // the built-in profile on first boot of this version.  The settings UI
         // edits the built-in profile's copy, and the legacy global files are
         // still kept in step as a downgrade fallback.
-        let controllers = ControllerRegistry::load(root);
+        let controllers = controllers.unwrap_or_else(|| ControllerRegistry::load(root));
         app.controls = controllers.builtin().controls;
         app.shortcuts = controllers.builtin().shortcuts;
         app.controllers = Some(controllers);
@@ -4479,6 +4500,7 @@ impl App {
         crate::boot_time::mark("restock");
         let config = linkcfg::read(root);
         app.wifi_auto_off_minutes = config.wifi.auto_off_minutes;
+        app.wifi_auto_web = config.wifi.auto_web_on_wifi;
         app.sync_mode = config.sync.mode;
         app.sync_mod_overrides = slot_store::read_sync_mod_overrides(root);
         app.wifi_radio_poll_at = 0;
@@ -4498,6 +4520,21 @@ impl App {
             }
         }
         app
+    }
+
+    /// Finish non-critical boot maintenance deferred off the critical startup
+    /// path (warm-card ONS cleanup, import dir, and 5 GHz radio probe).
+    pub fn finish_deferred_boot_io(root: &Path) {
+        crate::ons::cleanup_interrupted(root);
+        if let Err(error) = crate::import_packs::ensure_dir(root) {
+            eprintln!("slot: create {}: {error}", crate::import_packs::IMPORT_DIR);
+        }
+        if !linkcfg::five_ghz_supported()
+            && linkcfg::read_link_band(root) == linkcfg::LinkBand::FiveGhz
+        {
+            let _ = linkcfg::write_link_band(root, linkcfg::LinkBand::TwoPointFourGhz);
+            crate::link_radio::set_hotspot_freq(linkcfg::LinkBand::TwoPointFourGhz.frequency());
+        }
     }
 
     fn start(&mut self) {
@@ -8146,6 +8183,7 @@ impl App {
             QuickRow::PowerHoldOff => Some(QuickValue::flag(self.state.power_hold_off)),
             QuickRow::GbaBiosIntro => Some(QuickValue::flag(self.state.gba_bios_intro)),
             QuickRow::DeveloperMode => Some(QuickValue::flag(self.developer_mode)),
+            QuickRow::WebAutoStart => Some(QuickValue::flag(self.wifi_auto_web)),
             QuickRow::DpadGuard => Some(Self::dpad_guard_quick_value(self.state.dpad_guard)),
             QuickRow::ShelfBgm
             | QuickRow::ShelfSwitchSfx
@@ -9103,6 +9141,27 @@ impl App {
             .iter()
             .filter(|(rack, _)| rack.platform().is_some())
             .flat_map(|(_, shelf)| shelf.carts.iter())
+    }
+
+    /// Collect all game titles, ROM stems, and folder paths on the card so the
+    /// background font subsetter keeps every character needed on boot.
+    pub fn boot_font_texts(&self) -> Vec<String> {
+        let mut out =
+            Vec::with_capacity(self.library.len() * 2 + self.folder_catalog.groups.len());
+        for cart in &self.library {
+            if !cart.title.is_empty() {
+                out.push(cart.title.clone());
+            }
+            if !cart.stem.is_empty() {
+                out.push(cart.stem.clone());
+            }
+        }
+        for group in &self.folder_catalog.groups {
+            if !group.path.is_empty() {
+                out.push(group.path.clone());
+            }
+        }
+        out
     }
 
     pub fn seated_cart(&self) -> Option<&Cart> {
@@ -10352,138 +10411,6 @@ impl App {
         }
     }
 
-    /// Persist SHA-256 values the background index finished since the last
-    /// frame.  `set_sha256` re-checks the file stamp, so a ROM replaced after
-    /// the worker read it is not labelled with the old content.
-    fn persist_rom_sha_updates(&mut self) {
-        let updates = self.rom_index.take_sha_updates();
-        if updates.is_empty() {
-            return;
-        }
-        let Some(root) = self.root.as_deref() else {
-            return;
-        };
-        let updates: Vec<_> = updates
-            .into_iter()
-            .map(|update| (update.path, update.sha256, update.size, update.mtime))
-            .collect();
-        let _ = slot_store::cart_meta::set_sha256_many(root, &updates);
-    }
-
-    /// Start the background content-hash index for the current shelves.
-    pub fn start_rom_index(&mut self) {
-        let Some(root) = self.root.clone() else {
-            return;
-        };
-        let carts: Vec<PathBuf> = self
-            .shelves
-            .iter()
-            .flat_map(|(_, shelf)| shelf.carts.iter())
-            .map(|cart| cart.rom.clone())
-            .collect();
-        self.rom_index.start(&root, carts);
-    }
-
-    /// Find the local cart for a peer's announced game.
-    pub fn app_find_follow(&mut self, game: &crate::cable::GameStart) -> Option<String> {
-        self.find_follow_cart_named(game.platform, game.core, game.rom, &game.name)
-    }
-
-    /// A joiner pressing A over a different cart on the four-seat page.
-    pub fn room_follow_host(&mut self) -> bool {
-        if self.link_client_id() == Some(0) || !self.link_capacity.is_four() {
-            return false;
-        }
-        let Some(host) = self.peer_game().cloned() else {
-            return false;
-        };
-        let Some(stem) = self.app_find_follow(&host) else {
-            return false;
-        };
-        if self.follow_game(&stem, host.core).is_err() {
-            return false;
-        }
-        self.room_ready = false;
-        self.close_room_panel();
-        true
-    }
-
-    /// A cart's SHA-256, from the persisted index when possible.
-    pub fn cart_hash(&self, stem: &str, path: &Path) -> Digest {
-        if let Some(hash) = self.rom_index.hash(path) {
-            return hash;
-        }
-        if let Some(hash) = self.rom_hashes.get(stem) {
-            return *hash;
-        }
-        rom_id::digest_file(path).unwrap_or([0u8; 32])
-    }
-
-    /// Find the cart the peer is playing: same machine, same ROM **content**.
-    ///
-    /// Once the background index is running this touches only memory; the
-    /// fallback below exists for the desktop host and for tests that boot an
-    /// `App` without a session.
-    pub fn find_follow_cart(&mut self, platform: u8, _core: u8, rom: Digest) -> Option<String> {
-        let want = Platform::ALL
-            .into_iter()
-            .find(|candidate| candidate.index() as u8 == platform)?;
-        let carts: Vec<(String, PathBuf)> = self
-            .shelves
-            .iter()
-            .flat_map(|(_, shelf)| shelf.carts.iter())
-            .filter(|cart| cart.platform == want)
-            .map(|cart| (cart.stem.clone(), cart.rom.clone()))
-            .collect();
-        for (stem, path) in carts {
-            let hash = match self.rom_index.hash(&path) {
-                Some(hash) => Some(hash),
-                None if self.rom_hashes.contains_key(&stem) => {
-                    self.rom_hashes.get(&stem).copied()
-                }
-                None => {
-                    let hash = rom_id::digest_file(&path).unwrap_or([0u8; 32]);
-                    self.rom_hashes.insert(stem.clone(), hash);
-                    Some(hash)
-                }
-            };
-            if hash == Some(rom) {
-                return Some(stem);
-            }
-        }
-        None
-    }
-
-    /// The hash match above, then a name fallback for a cart the index has not
-    /// reached yet. A name is only trusted while that cart's content hash is
-    /// unknown; once the index knows it, a same-name different ROM must not
-    /// be silently followed.
-    pub fn find_follow_cart_named(
-        &mut self,
-        platform: u8,
-        core: u8,
-        rom: Digest,
-        name: &str,
-    ) -> Option<String> {
-        if let Some(stem) = self.find_follow_cart(platform, core, rom) {
-            return Some(stem);
-        }
-        if !self.rom_index.started() {
-            return None;
-        }
-        let want = Platform::ALL
-            .into_iter()
-            .find(|candidate| candidate.index() as u8 == platform)?;
-        self.shelves
-            .iter()
-            .flat_map(|(_, shelf)| shelf.carts.iter())
-            .find(|cart| {
-                cart.platform == want
-                    && cart.stem.eq_ignore_ascii_case(name)
-                    && self.rom_index.hash(&cart.rom).is_none()
-            })
-            .map(|cart| cart.stem.clone())
-    }
 
     /// Switch to the peer's cart: leave the current game, then insert theirs.
     ///
@@ -17012,6 +16939,7 @@ impl App {
             QuickRow::Wifi => self.open_wifi(),
             QuickRow::Bluetooth => self.open_bluetooth(),
             QuickRow::Web => self.open_web(),
+            QuickRow::WebAutoStart => {}
             QuickRow::SyncStorage => self.open_sync_storage(),
             // 「云同步内容」只有左右三档，A 没有子页面（proposal §8.2）。
             QuickRow::SyncContent => {}
@@ -19221,9 +19149,17 @@ impl App {
 
     fn open_web(&mut self) {
         let lang = self.language;
-        if self.web.is_some() || self.web_starting.is_some() {
+        if let Some(url) = self.web.as_ref().map(|web| web.url().to_string()) {
+            self.wifi_activity_started();
+            self.web_popup = Some(WebPopup::Started { url });
             return;
         }
+        if self.web_starting.is_some() {
+            self.wifi_activity_started();
+            self.web_popup = Some(WebPopup::Starting);
+            return;
+        }
+        self.web_auto_started = false;
         self.wifi_activity_started();
         let Some(root) = self.root.clone() else {
             self.web_popup = Some(WebPopup::Failed {
@@ -19255,6 +19191,43 @@ impl App {
         }
     }
 
+    /// Silently start the built-in Web server in the background when Wi-Fi is
+    /// connected and the user enabled "Auto-Start Web on Wi-Fi". Never opens
+    /// `WebPopup` and never blocks shelf boot or Fast-Resume.
+    fn maybe_auto_start_web(&mut self, known_ip: Option<String>) {
+        if !self.wifi_auto_web
+            || !self.wifi_connected
+            || self.web.is_some()
+            || self.web_starting.is_some()
+            || self.shutting_down()
+            || matches!(self.phase, Phase::Doze { .. })
+            || self.now() < self.web_auto_retry_at
+        {
+            return;
+        }
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let canvas = {
+            let canvas = slot_ui::canvas();
+            (canvas.w(), canvas.h())
+        };
+        let (tx, rx) = mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("slot-web-start".into())
+            .spawn(move || {
+                let res = match known_ip.filter(|s| !s.is_empty()) {
+                    Some(ip) => WebServer::start_with_ip(root, ip, canvas),
+                    None => WebServer::start_with(root, canvas),
+                };
+                let _ = tx.send(res);
+            });
+        if spawned.is_ok() {
+            self.web_starting = Some(rx);
+            self.web_auto_started = true;
+        }
+    }
+
     fn poll_web_start(&mut self) {
         let lang = self.language;
         let mut outcome: Option<Result<WebServer, String>> = None;
@@ -19273,6 +19246,7 @@ impl App {
         self.web_starting = None;
         let cancelled = std::mem::take(&mut self.web_cancel);
         if cancelled {
+            self.web_auto_started = false;
             if let Ok(mut server) = result {
                 server.stop();
             }
@@ -19284,9 +19258,20 @@ impl App {
                 server.set_writable(self.web_writable());
                 server.set_developer_mode(self.developer_mode);
                 self.web = Some(server);
-                self.web_popup = Some(WebPopup::Started { url });
+                self.web_auto_retry_at = 0;
+                if !self.web_auto_started || self.web_popup.is_some() {
+                    self.web_popup = Some(WebPopup::Started { url });
+                }
             }
-            Err(message) => self.web_popup = Some(WebPopup::Failed { message }),
+            Err(message) => {
+                if self.web_auto_started && self.web_popup.is_none() {
+                    self.web_auto_started = false;
+                    self.web_auto_retry_at = self.now().saturating_add(15_000);
+                } else {
+                    self.web_auto_started = false;
+                    self.web_popup = Some(WebPopup::Failed { message });
+                }
+            }
         }
     }
 
@@ -19338,8 +19323,12 @@ impl App {
                 action,
                 Action::GbaDown(Btn::B) | Action::GbaDown(Btn::A) | Action::QuickMenu
             ) {
-                self.web_cancel = true;
-                self.web_popup = None;
+                if self.wifi_auto_web && self.wifi_connected && self.web_auto_started {
+                    self.web_popup = None;
+                } else {
+                    self.web_cancel = true;
+                    self.web_popup = None;
+                }
             }
             return;
         }
@@ -19347,7 +19336,27 @@ impl App {
             action,
             Action::GbaDown(Btn::B) | Action::GbaDown(Btn::A) | Action::QuickMenu
         ) {
-            self.stop_web();
+            if self.wifi_auto_web
+                && self.wifi_connected
+                && matches!(&self.web_popup, Some(WebPopup::Started { .. }))
+            {
+                self.poll_web_clock();
+                self.poll_web_bgm();
+                self.poll_web_wallpaper_effects();
+                let library_changed = self
+                    .web
+                    .as_ref()
+                    .is_some_and(|web| web.take_library_changed());
+                self.web_popup = None;
+                self.web_auto_started = true;
+                self.wifi_activity_finished();
+                self.invalidate_shelf_playtime();
+                if library_changed {
+                    self.refresh_library_after_web();
+                }
+            } else {
+                self.stop_web();
+            }
         }
     }
 
@@ -19362,6 +19371,7 @@ impl App {
             .is_some_and(|web| web.take_library_changed());
         self.web_starting = None;
         self.web_cancel = false;
+        self.web_auto_started = false;
         self.web_popup = None;
         if let Some(mut server) = self.web.take() {
             server.stop();
@@ -19380,9 +19390,15 @@ impl App {
     }
 
     fn wifi_power_busy(&self) -> bool {
+        let web_busy = if !self.web_auto_started || self.web_popup.is_some() {
+            self.web.is_some() || self.web_starting.is_some()
+        } else {
+            self.web
+                .as_ref()
+                .is_some_and(|w| w.recently_active(std::time::Duration::from_secs(120)))
+        };
         self.wifi_ui.is_some()
-            || self.web.is_some()
-            || self.web_starting.is_some()
+            || web_busy
             || matches!(
                 self.shelf_sync,
                 ShelfSync::Holding { .. } | ShelfSync::Running { .. }
@@ -19439,6 +19455,9 @@ impl App {
                         self.wifi_idle.reset();
                         self.wifi_off_retry_at = 0;
                         self.wifi_radio_poll_at = now.saturating_add(RADIO_POLL_MS);
+                        if self.web_auto_started && self.web_popup.is_none() {
+                            self.stop_web();
+                        }
                     }
                     WifiMsg::Radio(Ok(true)) => {
                         self.wifi_radio_on = Some(true);
@@ -19625,6 +19644,7 @@ impl App {
     fn poll_wifi(&mut self) {
         let lang = self.language;
         let mut persist: Option<(String, String)> = None;
+        let mut stop_auto_web = false;
         let root = self.root.clone();
         if let Some(ui) = &mut self.wifi_ui {
             if let Some(job) = &mut ui.radio_job {
@@ -19653,6 +19673,9 @@ impl App {
                             ui.selected = ui.selected.min(1);
                             ui.offset = 0;
                             ui.status = slot_i18n::t(lang, "device.app.wifi.off").into();
+                            if self.web_auto_started && self.web_popup.is_none() {
+                                stop_auto_web = true;
+                            }
                         }
                     }
                     Some(WifiMsg::Radio(Err(message))) => {
@@ -19730,6 +19753,7 @@ impl App {
                         }
                         self.wifi_connected = true;
                         self.begin_clock_sync();
+                        self.maybe_auto_start_web(Some(ip));
                     }
                     Some(WifiMsg::Connect(Ok(WifiStatus::Disconnected))) => {
                         ui.connecting = None;
@@ -19749,6 +19773,9 @@ impl App {
                     None => {}
                 }
             }
+        }
+        if stop_auto_web {
+            self.stop_web();
         }
         if let Some((ssid, psk)) = persist {
             if let Some(root) = self.root.clone() {
@@ -19816,6 +19843,28 @@ impl App {
         }
     }
 
+    fn toggle_wifi_auto_web(&mut self) {
+        let next = !self.wifi_auto_web;
+        let Some(root) = self.root.as_deref() else {
+            self.refuse();
+            return;
+        };
+        if let Err(error) = linkcfg::write_wifi_auto_web(root, next) {
+            eprintln!("slot: wifi auto web: could not save setting: {error}");
+            self.refuse();
+            return;
+        }
+        self.wifi_auto_web = next;
+        self.web_auto_retry_at = 0;
+        if next {
+            if self.wifi_connected {
+                self.maybe_auto_start_web(None);
+            }
+        } else if self.web_auto_started && self.web_popup.is_none() {
+            self.stop_web();
+        }
+    }
+
     fn theme_choice(row: QuickRow) -> Option<ThemePreset> {
         match row {
             QuickRow::ThemeDefault => Some(ThemePreset::Warm),
@@ -19852,6 +19901,10 @@ impl App {
         }
         if row == QuickRow::DeveloperMode {
             self.toggle_developer_mode();
+            return;
+        }
+        if row == QuickRow::WebAutoStart {
+            self.toggle_wifi_auto_web();
             return;
         }
         if let Some(preset) = Self::theme_choice(row) {
@@ -20151,6 +20204,8 @@ impl App {
             | QuickRow::Language
             // 维护与更新 → 开发者模式, handled above via `toggle_developer_mode`.
             | QuickRow::DeveloperMode
+            // 网络 → 连 WiFi 自动开 Web, handled above via `toggle_wifi_auto_web`.
+            | QuickRow::WebAutoStart
             // 手柄 opens its own overlay; left/right has nothing to change.
             | QuickRow::Controllers
             // Sub-page / group headers: A opens them, left/right does nothing.
@@ -21015,6 +21070,15 @@ impl App {
             self.poll_web_clock();
             self.poll_web_bgm();
             self.poll_web_wallpaper_effects();
+            if self.web_popup.is_none()
+                && matches!(self.phase, Phase::Shelf)
+                && self
+                    .web
+                    .as_ref()
+                    .is_some_and(|web| web.take_library_changed())
+            {
+                self.refresh_library_after_web();
+            }
         }
         self.poll_led_controller();
         self.poll_wifi_power();
@@ -21084,6 +21148,11 @@ impl App {
                 self.begin_clock_sync();
             }
             self.wifi_connected = connected;
+            if connected {
+                self.maybe_auto_start_web(None);
+            } else if self.web_auto_started && self.web_popup.is_none() {
+                self.stop_web();
+            }
         }
         if let Some(GameMenu::Linked {
             since,
@@ -21141,11 +21210,17 @@ impl App {
             return;
         }
         self.last_led = Some(state);
-        if state == LedState::Off && self.shutting_down() {
+        let shutting_down_off = state == LedState::Off && self.shutting_down();
+        if shutting_down_off {
             self.led_ctrl.restore_auto_sync();
         }
-        if let Some(power) = self.power.as_mut() {
-            power.set_led(state);
+        if shutting_down_off
+            || !self.led_ctrl.available()
+            || !self.led_ctrl.config().enabled
+        {
+            if let Some(power) = self.power.as_mut() {
+                power.set_led(state);
+            }
         }
     }
 
@@ -21187,7 +21262,13 @@ impl App {
         let quick_menu = self.quick_menu().is_some() || self.game_menu.is_some();
         let syncing = self.sync_ui.is_some() || self.web.as_ref().is_some_and(|w| w.busy());
         let link_active = self.link_active() || self.transfer.is_some();
-        let web_active = self.web.is_some();
+        let web_active = self.web.is_some()
+            && (!self.web_auto_started
+                || self.web_popup.is_some()
+                || self
+                    .web
+                    .as_ref()
+                    .is_some_and(|w| w.recently_active(std::time::Duration::from_secs(30))));
         let bgm_active = self.bgm_rhythm_active;
         let state_key: u16 = (in_game as u16)
             | ((sleeping as u16) << 1)
@@ -21656,14 +21737,31 @@ impl App {
 
     pub fn on_core_ready(&mut self) {
         let Phase::Inserting {
-            cart, core_ready, ..
+            cart,
+            t,
+            core_ready,
+            resumed,
+            ..
         } = &mut self.phase
         else {
             return;
         };
         *core_ready = true;
-        let cart = cart.clone();
-        self.retire_refused_resume(&cart);
+        let cart_name = cart.clone();
+        let immediate_resume = *resumed && *t >= INSERT_S && self.arcade_return.is_none();
+        self.retire_refused_resume(&cart_name);
+        if immediate_resume {
+            if let Phase::Inserting { cart, .. } = &mut self.phase {
+                // 快速恢复开机核心就绪时立刻切到 Playing，避免首轮主循环因
+                // `app.update` 已先运行而仍把核心留在 Paused、白白多换一帧黑屏。
+                self.screen = 1.0;
+                self.phase = Phase::Playing {
+                    cart: std::mem::take(cart),
+                };
+                self.refused_from = None;
+                self.record_cart(Some(cart_name));
+            }
+        }
     }
 
     fn retire_refused_resume(&mut self, stem: &str) {

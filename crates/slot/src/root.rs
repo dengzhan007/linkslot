@@ -1,8 +1,19 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub use slot_model::layout::{SYSTEM_ASSETS, SYSTEM_BIN, SYSTEM_CORES, SYSTEM_SHELL};
+
+static DEFER_WARM: AtomicBool = AtomicBool::new(false);
+
+pub fn set_defer_warm(defer: bool) {
+    DEFER_WARM.store(defer, Ordering::Relaxed);
+}
+
+pub fn defer_warm() -> bool {
+    DEFER_WARM.load(Ordering::Relaxed)
+}
 
 /// 每张卡在首次开机时补齐的目录。
 ///
@@ -83,6 +94,9 @@ pub const DIRS: [&str; 67] = [
 ];
 
 pub fn ensure(root: &Path) {
+    if defer_warm() {
+        return;
+    }
     warm(root);
     // Warm the engine capability probe off the render thread so the first sync
     // can decide instantly whether the card still has a pre-0.0.3 engine.
@@ -129,7 +143,10 @@ pub fn warm(root: &Path) {
     }
     match slot_mods::migrate_legacy_mods(root) {
         Ok(0) => {}
-        Ok(moved) => eprintln!("slot: mods: migrated {moved} legacy entr{}", if moved == 1 { "y" } else { "ies" }),
+        Ok(moved) => eprintln!(
+            "slot: mods: migrated {moved} legacy entr{}",
+            if moved == 1 { "y" } else { "ies" }
+        ),
         Err(e) => eprintln!("slot: mods: {e}"),
     }
 }
@@ -201,10 +218,8 @@ pub fn purge_legacy_carts(root: &Path) -> usize {
         let Ok(actual) = crate::rom_id::sha256_file(&path) else {
             continue;
         };
-        if actual.eq_ignore_ascii_case(digest) {
-            if std::fs::remove_file(&path).is_ok() {
-                removed += 1;
-            }
+        if actual.eq_ignore_ascii_case(digest) && std::fs::remove_file(&path).is_ok() {
+            removed += 1;
         }
     }
     removed

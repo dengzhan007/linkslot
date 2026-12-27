@@ -86,6 +86,7 @@ fn the_quick_menu_hangs_the_network_page_off_the_main_menu() {
             QuickRow::Wifi,
             QuickRow::Bluetooth,
             QuickRow::Web,
+            QuickRow::WebAutoStart,
             QuickRow::SyncStorage,
             QuickRow::SyncContent,
             QuickRow::LinkTransfer,
@@ -97,6 +98,7 @@ fn the_quick_menu_hangs_the_network_page_off_the_main_menu() {
             "WiFi 连接",
             "蓝牙",
             "启动网络服务器",
+            "连 WiFi 自动开 Web",
             "同步方式",
             "云同步内容",
             "联机与传输",
@@ -120,7 +122,11 @@ fn the_quick_menu_hangs_the_network_page_off_the_main_menu() {
             assert_eq!(row.child(), None, "{row:?}");
         }
         assert!(
-            row.opens() || matches!(row, QuickRow::SyncContent | QuickRow::HotspotBand),
+            row.opens()
+                || matches!(
+                    row,
+                    QuickRow::WebAutoStart | QuickRow::SyncContent | QuickRow::HotspotBand
+                ),
             "{row:?}"
         );
     }
@@ -143,7 +149,8 @@ fn the_quick_menu_hangs_the_network_page_off_the_main_menu() {
     assert_eq!(QuickRow::Wifi.position(), 0);
     assert_eq!(QuickRow::Bluetooth.position(), 1);
     assert_eq!(QuickRow::Web.position(), 2);
-    assert_eq!(QuickRow::SyncContent.position(), 4);
+    assert_eq!(QuickRow::WebAutoStart.position(), 3);
+    assert_eq!(QuickRow::SyncContent.position(), 5);
 
     // The shelf deliberately has no link page any more: linking lives in the
     // in-game menu only.
@@ -213,7 +220,8 @@ fn the_quick_menu_hangs_the_network_page_off_the_main_menu() {
     assert_eq!(QuickRow::Shelf.down(), QuickRow::Game);
     assert_eq!(QuickRow::Wifi.down(), QuickRow::Bluetooth);
     assert_eq!(QuickRow::Bluetooth.down(), QuickRow::Web);
-    assert_eq!(QuickRow::Web.down(), QuickRow::SyncStorage);
+    assert_eq!(QuickRow::Web.down(), QuickRow::WebAutoStart);
+    assert_eq!(QuickRow::WebAutoStart.down(), QuickRow::SyncStorage);
     assert_eq!(QuickRow::SyncStorage.down(), QuickRow::SyncContent);
     assert_eq!(QuickRow::SyncContent.down(), QuickRow::LinkTransfer);
     assert_eq!(QuickRow::LinkTransfer.down(), QuickRow::Wifi);
@@ -221,7 +229,8 @@ fn the_quick_menu_hangs_the_network_page_off_the_main_menu() {
     assert_eq!(QuickRow::Bluetooth.up(), QuickRow::Wifi);
     assert_eq!(QuickRow::LinkTransfer.up(), QuickRow::SyncContent);
     assert_eq!(QuickRow::Web.up(), QuickRow::Bluetooth);
-    assert_eq!(QuickRow::SyncStorage.up(), QuickRow::Web);
+    assert_eq!(QuickRow::WebAutoStart.up(), QuickRow::Web);
+    assert_eq!(QuickRow::SyncStorage.up(), QuickRow::WebAutoStart);
     assert_eq!(QuickRow::SyncContent.up(), QuickRow::SyncStorage);
     assert_eq!(QuickRow::CartTransfer.down(), QuickRow::HotspotBand);
     assert_eq!(QuickRow::HotspotBand.down(), QuickRow::CartTransfer);

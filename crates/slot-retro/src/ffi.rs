@@ -85,6 +85,15 @@ pub struct GameInfo {
 }
 
 #[repr(C)]
+pub struct SystemInfo {
+    pub library_name: *const c_char,
+    pub library_version: *const c_char,
+    pub valid_extensions: *const c_char,
+    pub need_fullpath: bool,
+    pub block_extract: bool,
+}
+
+#[repr(C)]
 #[derive(Default)]
 pub struct GameGeometry {
     pub base_width: c_uint,
@@ -174,6 +183,7 @@ pub struct Api {
     pub init: unsafe extern "C" fn(),
     pub deinit: unsafe extern "C" fn(),
     pub api_version: unsafe extern "C" fn() -> c_uint,
+    pub get_system_info: Option<unsafe extern "C" fn(*mut SystemInfo)>,
     pub get_system_av_info: unsafe extern "C" fn(*mut SystemAvInfo),
     pub set_environment: unsafe extern "C" fn(EnvironmentFn),
     pub set_video_refresh: unsafe extern "C" fn(VideoRefreshFn),
@@ -209,6 +219,7 @@ impl Api {
             init: get!("retro_init"),
             deinit: get!("retro_deinit"),
             api_version: get!("retro_api_version"),
+            get_system_info: lib.get(b"retro_get_system_info\0").ok().map(|f| *f),
             get_system_av_info: get!("retro_get_system_av_info"),
             set_environment: get!("retro_set_environment"),
             set_video_refresh: get!("retro_set_video_refresh"),

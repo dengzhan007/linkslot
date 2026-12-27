@@ -246,13 +246,28 @@ fn frame(font: &Font, px: f32) -> Frame {
     }
 }
 
-pub fn warm_fonts() {
+pub fn warm_symbols_font() {
     let _ = symbols_font();
-    let _ = crate::text::label_font();
+}
+
+pub fn warm_fonts() {
+    std::thread::scope(|s| {
+        let h_label = s.spawn(|| {
+            let _ = crate::text::label_font();
+        });
+        let _ = symbols_font();
+        let _ = h_label.join();
+    });
 }
 
 pub(crate) fn symbols_font() -> Option<&'static Font> {
     static FONT: OnceLock<Option<Font>> = OnceLock::new();
-    FONT.get_or_init(|| Font::from_bytes(SYMBOLS_TTF, FontSettings::default()).ok())
-        .as_ref()
+    FONT.get_or_init(|| {
+        let settings = FontSettings {
+            load_substitutions: false,
+            ..FontSettings::default()
+        };
+        Font::from_bytes(SYMBOLS_TTF, settings).ok()
+    })
+    .as_ref()
 }

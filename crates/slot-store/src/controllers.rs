@@ -298,6 +298,7 @@ impl fmt::Display for AssignError {
 impl std::error::Error for AssignError {}
 
 /// All saved controller profiles, keyed by stable identity.
+#[derive(Clone)]
 pub struct ControllerRegistry {
     root: PathBuf,
     profiles: BTreeMap<ControllerId, ControllerProfile>,

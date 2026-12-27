@@ -562,6 +562,13 @@ pub struct LibretroCore {
     /// ONS style path-only loading: hand the core the path in `GameInfo.path`
     /// without slurping the file/archive into memory.
     path_only: bool,
+    /// Whether the core declared `retro_system_info.need_fullpath = true`
+    /// (e.g. Genesis Plus GX, gpSP, FBNeo), meaning it reads `GameInfo.path`
+    /// directly from disk instead of consuming `GameInfo.data`.
+    need_fullpath: bool,
+    /// Temporary extracted ROM materialized in `/tmp/linkslot-rom` for
+    /// non-arcade `.zip` archives (cleaned up on unload/drop).
+    extracted_temp: Option<PathBuf>,
     /// A core whose `retro_serialize_size()` is 0 (ONS): report it once instead
     /// of printing a line for every snapshot request.
     no_state_warned: bool,
@@ -809,6 +816,17 @@ impl LibretroCore {
             (api.set_input_state)(input_state);
             (api.init)();
         }
+        let need_fullpath = api.get_system_info.is_some_and(|get_info| {
+            let mut sys = SystemInfo {
+                library_name: ptr::null(),
+                library_version: ptr::null(),
+                valid_extensions: ptr::null(),
+                need_fullpath: false,
+                block_extract: false,
+            };
+            unsafe { get_info(&mut sys) };
+            sys.need_fullpath
+        });
         Ok(LibretroCore {
             api,
             host,
@@ -822,12 +840,17 @@ impl LibretroCore {
             six_button: false,
             four_player: false,
             path_only,
+            need_fullpath,
+            extracted_temp: None,
             no_state_warned: false,
             _lib: lib,
         })
     }
 
     fn unload(&mut self) {
+        if let Some(temp) = self.extracted_temp.take() {
+            let _ = std::fs::remove_file(temp);
+        }
         if !self.loaded {
             return;
         }
@@ -950,27 +973,81 @@ impl RetroCore for LibretroCore {
         // device through `retro_set_controller_port_device` is deliberately
         // avoided — on this core it turned a working six-button pad into a
         // three-button one, so X/Y/Z went dead.
-        let mut bytes = if self.path_only {
-            Vec::new()
-        } else {
-            read_rom_bytes(rom)?
-        };
-        if self.six_button && !bytes.is_empty() {
-            advertise_md_six_button(&mut bytes);
-        }
+        let non_arcade_zip = is_zip_path(rom) && !is_arcade_path(rom);
+        let (bytes, effective_path, pass_data) =
+            if self.path_only || (self.need_fullpath && !non_arcade_zip && !self.six_button) {
+                (Vec::new(), rom.to_path_buf(), false)
+            } else if non_arcade_zip {
+                match extract_console_zip_entry(rom)? {
+                    Some((mut extracted, entry_name)) => {
+                        if self.six_button && !extracted.is_empty() {
+                            advertise_md_six_button(&mut extracted);
+                        }
+                        let temp = write_extracted_rom_temp(
+                            &extracted_rom_dir(),
+                            rom,
+                            &entry_name,
+                            &extracted,
+                        )?;
+                        self.extracted_temp = Some(temp.clone());
+                        if self.need_fullpath {
+                            (Vec::new(), temp, false)
+                        } else {
+                            (extracted, temp, true)
+                        }
+                    }
+                    None => {
+                        if self.need_fullpath {
+                            (Vec::new(), rom.to_path_buf(), false)
+                        } else {
+                            let mut raw = std::fs::read(rom)?;
+                            if self.six_button && !raw.is_empty() {
+                                advertise_md_six_button(&mut raw);
+                            }
+                            (raw, rom.to_path_buf(), true)
+                        }
+                    }
+                }
+            } else {
+                let mut raw = std::fs::read(rom)?;
+                if self.six_button && !raw.is_empty() {
+                    advertise_md_six_button(&mut raw);
+                    if self.need_fullpath {
+                        let name = rom
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("rom.md");
+                        if let Ok(temp) =
+                            write_extracted_rom_temp(&extracted_rom_dir(), rom, name, &raw)
+                        {
+                            self.extracted_temp = Some(temp.clone());
+                            raw.clear();
+                            (raw, temp, false)
+                        } else {
+                            (Vec::new(), rom.to_path_buf(), false)
+                        }
+                    } else {
+                        (raw, rom.to_path_buf(), true)
+                    }
+                } else if self.need_fullpath {
+                    (Vec::new(), rom.to_path_buf(), false)
+                } else {
+                    (raw, rom.to_path_buf(), true)
+                }
+            };
         self.rom = bytes;
         self.rom_path = Some(
-            CString::new(rom.as_os_str().as_encoded_bytes())
+            CString::new(effective_path.as_os_str().as_encoded_bytes())
                 .map_err(|_| CoreError::Load("rom path contains a nul".into()))?,
         );
         let info = GameInfo {
             path: self.rom_path.as_ref().map_or(ptr::null(), |p| p.as_ptr()),
-            data: if self.path_only {
-                ptr::null()
-            } else {
+            data: if pass_data {
                 self.rom.as_ptr() as *const c_void
+            } else {
+                ptr::null()
             },
-            size: if self.path_only { 0 } else { self.rom.len() },
+            size: if pass_data { self.rom.len() } else { 0 },
             meta: ptr::null(),
         };
         let ok = {
@@ -980,6 +1057,9 @@ impl RetroCore for LibretroCore {
         if !ok {
             self.rom = Vec::new();
             self.rom_path = None;
+            if let Some(temp) = self.extracted_temp.take() {
+                let _ = std::fs::remove_file(temp);
+            }
             return Err(CoreError::Load(format!("core refused {}", rom.display())));
         }
         self.loaded = true;
@@ -2522,30 +2602,124 @@ fn is_console_rom_ext(name: &str) -> bool {
     )
 }
 
-/// Read ROM bytes from disk. For non-arcade `.zip` archives, extract the first
-/// matching console ROM entry so standard libretro cores receive raw ROM bytes.
-fn read_rom_bytes(rom: &Path) -> Result<Vec<u8>, CoreError> {
-    let is_zip = rom
-        .extension()
+fn is_zip_path(rom: &Path) -> bool {
+    rom.extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("zip"));
-    if is_zip && !is_arcade_path(rom) {
-        let file = std::fs::File::open(rom)?;
-        if let Ok(mut archive) = zip::ZipArchive::new(file) {
-            for i in 0..archive.len() {
-                if let Ok(mut entry) = archive.by_index(i) {
-                    if !entry.is_file() {
-                        continue;
-                    }
-                    let name = entry.name().to_string();
-                    if is_console_rom_ext(&name) {
-                        let mut buf = Vec::with_capacity(entry.size() as usize);
-                        std::io::Read::read_to_end(&mut entry, &mut buf)?;
-                        return Ok(buf);
-                    }
-                }
+        .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+}
+
+fn extracted_rom_dir() -> PathBuf {
+    std::env::temp_dir().join("linkslot-rom")
+}
+
+fn rewritten_zip_rom_path(rom: &Path, entry_name: &str) -> PathBuf {
+    match entry_name.rsplit_once('.') {
+        Some((_, ext)) if !ext.is_empty() => rom.with_extension(ext),
+        _ => rom.to_path_buf(),
+    }
+}
+
+/// Extract the first matching console ROM entry from a `.zip` archive.
+fn extract_console_zip_entry(rom: &Path) -> Result<Option<(Vec<u8>, String)>, CoreError> {
+    let file = std::fs::File::open(rom)?;
+    let Ok(mut archive) = zip::ZipArchive::new(file) else {
+        return Ok(None);
+    };
+    for i in 0..archive.len() {
+        if let Ok(mut entry) = archive.by_index(i) {
+            if !entry.is_file() {
+                continue;
+            }
+            let name = entry.name().to_string();
+            if is_console_rom_ext(&name) {
+                let mut buf = Vec::with_capacity(entry.size() as usize);
+                std::io::Read::read_to_end(&mut entry, &mut buf)?;
+                return Ok(Some((buf, name)));
             }
         }
     }
-    Ok(std::fs::read(rom)?)
+    Ok(None)
+}
+
+/// Materialize an extracted/patched console ROM into a RAM-backed temp directory
+/// (`/tmp/linkslot-rom/<stem>.<ext>` on Linux) so `need_fullpath = true` cores
+/// such as Genesis Plus GX and gpSP can `fopen(info->path)` directly with the
+/// true ROM extension while keeping SD wear at zero.
+fn write_extracted_rom_temp(
+    dir: &Path,
+    rom: &Path,
+    entry_name: &str,
+    bytes: &[u8],
+) -> Result<PathBuf, CoreError> {
+    std::fs::create_dir_all(dir)?;
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+    let file_name = rewritten_zip_rom_path(rom, entry_name)
+        .file_name()
+        .map(std::ffi::OsString::from)
+        .unwrap_or_else(|| std::ffi::OsString::from("rom.bin"));
+    let dest = dir.join(file_name);
+    std::fs::write(&dest, bytes)?;
+    Ok(dest)
+}
+
+#[cfg(test)]
+mod zip_rom_path_tests {
+    use super::{is_arcade_path, rewritten_zip_rom_path, write_extracted_rom_temp};
+    use std::path::Path;
+
+    #[test]
+    fn rewrites_zip_extension_to_inner_console_rom_extension() {
+        assert_eq!(
+            rewritten_zip_rom_path(Path::new("/roms/MD/sor2.zip"), "Streets of Rage 2.md"),
+            Path::new("/roms/MD/sor2.md")
+        );
+        assert_eq!(
+            rewritten_zip_rom_path(Path::new("/roms/GBA/pokemon.zip"), "nested/game.gba"),
+            Path::new("/roms/GBA/pokemon.gba")
+        );
+    }
+
+    #[test]
+    fn arcade_and_neogeo_paths_stay_unextracted() {
+        assert!(is_arcade_path(Path::new("/mnt/games/Roms/ARCADE/kof97.zip")));
+        assert!(is_arcade_path(Path::new("/mnt/games/Roms/NEOGEO/mslug.zip")));
+        assert!(!is_arcade_path(Path::new("/mnt/games/Roms/MD/sor2.zip")));
+        assert!(!is_arcade_path(Path::new("/mnt/games/Roms/GBA/game.zip")));
+    }
+
+    #[test]
+    fn write_extracted_rom_temp_replaces_stale_files_with_inner_extension() {
+        let dir = std::env::temp_dir().join(format!(
+            "linkslot-rom-test-{}",
+            std::process::id()
+        ));
+        let first = write_extracted_rom_temp(
+            &dir,
+            Path::new("/roms/MD/sor2.zip"),
+            "Streets of Rage 2.md",
+            b"SEGA",
+        )
+        .unwrap();
+        assert_eq!(first, dir.join("sor2.md"));
+        assert_eq!(std::fs::read(&first).unwrap(), b"SEGA");
+
+        let second = write_extracted_rom_temp(
+            &dir,
+            Path::new("/roms/GBA/emerald.zip"),
+            "nested/emerald.gba",
+            b"GBA!",
+        )
+        .unwrap();
+        assert_eq!(second, dir.join("emerald.gba"));
+        assert!(!first.exists(), "previous extracted ROM must be cleaned up");
+        assert_eq!(std::fs::read(&second).unwrap(), b"GBA!");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

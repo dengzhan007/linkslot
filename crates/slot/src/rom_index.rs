@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 
 use crate::rom_id::{self, Digest};
@@ -44,11 +44,11 @@ pub struct ShaUpdate {
 /// The in-memory index plus the optional worker filling it.
 pub struct RomIndex {
     path: PathBuf,
-    entries: HashMap<PathBuf, Entry>,
+    entries: Mutex<HashMap<PathBuf, Entry>>,
     rx: Option<Receiver<Update>>,
     pause: Arc<AtomicBool>,
     started: bool,
-    sha_updates: Vec<ShaUpdate>,
+    sha_updates: Mutex<Vec<ShaUpdate>>,
 }
 
 impl RomIndex {
@@ -56,11 +56,11 @@ impl RomIndex {
     pub fn empty() -> Self {
         Self {
             path: PathBuf::new(),
-            entries: HashMap::new(),
+            entries: Mutex::new(HashMap::new()),
             rx: None,
             pause: Arc::new(AtomicBool::new(false)),
             started: false,
-            sha_updates: Vec::new(),
+            sha_updates: Mutex::new(Vec::new()),
         }
     }
 
@@ -69,11 +69,11 @@ impl RomIndex {
         let entries = read_index(&path);
         Self {
             path,
-            entries,
+            entries: Mutex::new(entries),
             rx: None,
             pause: Arc::new(AtomicBool::new(false)),
             started: false,
-            sha_updates: Vec::new(),
+            sha_updates: Mutex::new(Vec::new()),
         }
     }
 
@@ -87,14 +87,61 @@ impl RomIndex {
         let size = meta.len();
         let mtime = modified_stamp(&meta);
         self.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
             .get(path)
             .filter(|entry| entry.size == size && entry.mtime == mtime)
             .map(|entry| entry.digest)
     }
 
+    /// SHA-256 for `path`, computing and persisting it on demand when the
+    /// index does not have a fresh entry yet.
+    pub fn hash_or_compute(&self, path: &Path) -> Option<Digest> {
+        let meta = fs::metadata(path).ok()?;
+        let size = meta.len();
+        let mtime = modified_stamp(&meta);
+        {
+            let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = entries
+                .get(path)
+                .filter(|entry| entry.size == size && entry.mtime == mtime)
+            {
+                return Some(entry.digest);
+            }
+        }
+        let digest = rom_id::digest_file(path).ok()?;
+        let entry = Entry {
+            size,
+            mtime,
+            digest,
+        };
+        {
+            let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            entries.insert(path.to_path_buf(), entry);
+            if !self.path.as_os_str().is_empty() {
+                write_index(&self.path, &entries);
+            }
+        }
+        self.sha_updates
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(ShaUpdate {
+                path: path.to_path_buf(),
+                sha256: rom_id::digest_hex(&digest),
+                size,
+                mtime,
+            });
+        Some(digest)
+    }
+
     /// Drain completed SHA-256 values for persistence after [`Self::poll`].
     pub fn take_sha_updates(&mut self) -> Vec<ShaUpdate> {
-        std::mem::take(&mut self.sha_updates)
+        std::mem::take(
+            &mut *self
+                .sha_updates
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        )
     }
 
     /// Kick off the background fill. One worker per app; a second call is a
@@ -109,7 +156,11 @@ impl RomIndex {
         self.rx = Some(rx);
         let pause = Arc::clone(&self.pause);
         let path = self.path.clone();
-        let mut entries = self.entries.clone();
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let _ = std::thread::Builder::new()
             .name("slot-rom-index".into())
             .spawn(move || fill(&path, &mut entries, carts, tx, pause));
@@ -120,14 +171,19 @@ impl RomIndex {
         let Some(rx) = &self.rx else {
             return;
         };
+        let mut updates = self
+            .sha_updates
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         while let Ok(update) = rx.try_recv() {
-            self.sha_updates.push(ShaUpdate {
+            updates.push(ShaUpdate {
                 path: update.path.clone(),
                 sha256: rom_id::digest_hex(&update.entry.digest),
                 size: update.entry.size,
                 mtime: update.entry.mtime,
             });
-            self.entries.insert(update.path, update.entry);
+            entries.insert(update.path, update.entry);
         }
     }
 
@@ -139,7 +195,7 @@ impl RomIndex {
     /// Number of fresh entries, for diagnostics and tests.
     #[cfg(test)]
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.entries.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 }
 
@@ -191,7 +247,9 @@ fn fill(
         // game; a 32 MB read is already the bulk of the work.
         std::thread::sleep(Duration::from_millis(20));
     }
-    write_index(index_path, entries);
+    if done > 0 {
+        write_index(index_path, entries);
+    }
     eprintln!("slot: rom index: {done}/{total} updated");
 }
 
@@ -394,5 +452,22 @@ mod tests {
         write_index(&d.path().join(INDEX_FILE), &entries);
         let loaded = read_index(&d.path().join(INDEX_FILE));
         assert_eq!(loaded.get(&path), Some(&entry));
+    }
+
+    #[test]
+    fn hash_or_compute_caches_and_persists_without_starting_worker() {
+        let d = tempfile::tempdir().unwrap();
+        let path = cart(d.path(), "Ruby.gba", b"ruby");
+        let digest = rom_id::digest_file(&path).unwrap();
+        let mut index = RomIndex::load(d.path());
+        assert!(!index.started());
+        assert_eq!(index.hash(&path), None);
+        assert_eq!(index.hash_or_compute(&path), Some(digest));
+        assert!(!index.started());
+        assert_eq!(index.hash(&path), Some(digest));
+        assert_eq!(index.take_sha_updates().len(), 1);
+
+        let loaded = RomIndex::load(d.path());
+        assert_eq!(loaded.hash(&path), Some(digest));
     }
 }

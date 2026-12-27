@@ -4,13 +4,31 @@
 //! hex over the full ROM bytes.  The local link protocol uses the 32-byte
 //! digest directly; SQLite and TSV files use the hex form.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::UNIX_EPOCH;
 
 use sha2::Sha256;
 
 const BUFFER: usize = 1024 * 1024;
+/// Only cache real ROM-sized files (>= 64 KiB) so tiny synthetic files in
+/// tests always hash fresh bytes even on coarse-mtime filesystems.
+const CACHE_MIN_BYTES: u64 = 64 * 1024;
+
+fn digest_cache() -> &'static Mutex<HashMap<PathBuf, (u64, u64, Digest)>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (u64, u64, Digest)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn modified_stamp(meta: &std::fs::Metadata) -> u64 {
+    meta.modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |elapsed| elapsed.as_nanos() as u64)
+}
 
 /// Raw SHA-256 of a ROM, used on the cable wire.
 pub type Digest = [u8; 32];
@@ -27,8 +45,26 @@ pub fn digest_bytes(bytes: &[u8]) -> Digest {
 }
 
 pub fn digest_file(path: &Path) -> std::io::Result<Digest> {
+    let meta = std::fs::metadata(path)?;
+    let size = meta.len();
+    let mtime = modified_stamp(&meta);
+    if size >= CACHE_MIN_BYTES {
+        let cache = digest_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&(cached_size, cached_mtime, digest)) = cache.get(path) {
+            if cached_size == size && cached_mtime == mtime {
+                return Ok(digest);
+            }
+        }
+    }
     let file = File::open(path)?;
-    digest_reader(file)
+    let digest = digest_reader(file)?;
+    if size >= CACHE_MIN_BYTES {
+        digest_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(path.to_path_buf(), (size, mtime, digest));
+    }
+    Ok(digest)
 }
 
 pub fn digest_reader<R: Read>(mut reader: R) -> std::io::Result<Digest> {

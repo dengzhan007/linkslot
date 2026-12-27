@@ -137,17 +137,34 @@ impl DevicePlatform {
         let battery = first_dir(&sysfs.join("class/power_supply"), is_battery);
         let rtc = first_dir(&sysfs.join("class/rtc"), |_| true);
         let motor = Motor::open(sysfs);
-        let led = first_dir(&sysfs.join("class/leds"), |d| {
-            d.join("multi_intensity").is_file() || d.join("brightness").is_file()
-        })
-        .map(|dir| {
-            if dir.join("multi_intensity").is_file() {
-                Led::Multi(dir)
-            } else {
-                let max = read_number(&dir.join("max_brightness")).unwrap_or(255);
-                Led::Mono { dir, max }
-            }
-        });
+        let leds_dir = sysfs.join("class/leds");
+        let led = first_dir(&leds_dir, |d| d.join("multi_intensity").is_file())
+            .map(Led::Multi)
+            .or_else(|| {
+                first_dir(&leds_dir, |d| {
+                    if !d.join("brightness").is_file() {
+                        return false;
+                    }
+                    let name = d
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                        .unwrap_or_default();
+                    if name.contains("mmc")
+                        || name.contains("kbd")
+                        || name.contains("rfkill")
+                        || name.contains("phy")
+                        || name.contains("wlan")
+                        || name.contains("bt")
+                    {
+                        return false;
+                    }
+                    name.contains("work") || name.contains("green")
+                })
+                .map(|dir| {
+                    let max = read_number(&dir.join("max_brightness")).unwrap_or(255);
+                    Led::Mono { dir, max }
+                })
+            });
         DevicePlatform {
             root,
             sysfs: sysfs.to_path_buf(),
@@ -179,6 +196,9 @@ impl DevicePlatform {
         self.set_backlight(0);
         let _ = Command::new("sync").status();
         release_logs();
+        if command.trim() == "poweroff" {
+            crate::axp::configure_short_press_power_on(Some(&self.root));
+        }
         match slot_device::paperplane::write_request(&path, command) {
             Ok(()) => eprintln!(
                 "slot: {command}: PaperPlane request written to {}",
@@ -525,6 +545,47 @@ fn backlight_value(step: u8, max: u32) -> u32 {
     let floor = (f64::from(max) * BACKLIGHT_FLOOR).round().max(1.0);
     let span = f64::from(max) - floor;
     (floor + span * t.powf(BACKLIGHT_CURVE)).round() as u32
+}
+
+/// Immediately apply a saved brightness step to the panel backlight without
+/// probing battery/RTC/motor/LED/cpufreq, so PaperPlane boots drop from
+/// U-Boot's 100% default before the BIOS intro or first frame is painted.
+pub fn apply_backlight_step(step: u8) {
+    let sysfs = Path::new("/sys");
+    let class = first_dir(&sysfs.join("class/backlight"), |d| {
+        d.join("brightness").is_file()
+    });
+    let max_brightness = class
+        .as_ref()
+        .and_then(|d| read_number(&d.join("max_brightness")))
+        .unwrap_or(DISPDBG_MAX);
+    let backlight = match class {
+        Some(dir) => Some(Backlight::Class(dir)),
+        None => {
+            let dbg = sysfs.join("kernel/debug/dispdbg");
+            dbg.join("param")
+                .is_file()
+                .then_some(Backlight::Dispdbg(dbg))
+        }
+    };
+    let Some(backlight) = backlight else {
+        return;
+    };
+    let value = backlight_value(step, max_brightness);
+    let write = |file: PathBuf, body: String| {
+        if let Err(e) = fs::write(&file, body) {
+            eprintln!("slot: {}: {e}", file.display());
+        }
+    };
+    match backlight {
+        Backlight::Class(dir) => write(dir.join("brightness"), value.to_string()),
+        Backlight::Dispdbg(dir) => {
+            write(dir.join("name"), "lcd0".to_string());
+            write(dir.join("command"), "setbl".to_string());
+            write(dir.join("param"), value.to_string());
+            write(dir.join("start"), "1".to_string());
+        }
+    }
 }
 
 impl Platform for DevicePlatform {

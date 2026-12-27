@@ -5,11 +5,20 @@ use slot_model::CpuPerformanceMode;
 
 /// H700 policy0 的 cpufreq sysfs 目录。
 pub const CPUFREQ_POLICY: &str = "devices/system/cpu/cpufreq/policy0";
+/// PaperPlane H700 Panfrost GPU devfreq sysfs 目录。
+pub const PAPERPLANE_GPU_DEVFREQ: &str = "class/devfreq/1800000.gpu";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FrequencyPlan {
     pub min_khz: u32,
     pub max_khz: u32,
+    pub governor: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GpuFrequencyPlan {
+    pub min_hz: u32,
+    pub max_hz: u32,
     pub governor: String,
 }
 
@@ -20,6 +29,40 @@ pub fn target_range(mode: CpuPerformanceMode) -> (u32, u32, &'static [&'static s
         CpuPerformanceMode::Balanced => (600_000, 1_008_000, &["ondemand", "schedutil"]),
         CpuPerformanceMode::Performance => (1_008_000, 1_200_000, &["ondemand", "schedutil"]),
         CpuPerformanceMode::Max => (1_512_000, 1_512_000, &["performance"]),
+    }
+}
+
+/// PaperPlane H700 CPU 目标区间（kHz）与 governor 优先顺序。
+/// 基于 RG34XX 实机 OPP 表（480 / 720 / 1008 / 1032 / 1104 / 1200 / 1416 / 1512 MHz）
+/// 与全平台 0 掉帧压测结果标定：
+/// - Eco (480–1008 MHz ondemand): 书架、GB/GBC、GBA gpSP/arqGBA
+/// - Balanced (1008–1104 MHz ondemand): GBA mGBA、FC、MD、ONS
+/// - Performance (1200 MHz performance): SFC、Arcade/NeoGeo FBNeo
+/// - Max (1512 MHz performance): 开机加速、快进、手动满血档
+pub fn paperplane_target_range(mode: CpuPerformanceMode) -> (u32, u32, &'static [&'static str]) {
+    match mode {
+        CpuPerformanceMode::Eco => (480_000, 1_008_000, &["ondemand", "schedutil"]),
+        CpuPerformanceMode::Balanced => (1_008_000, 1_104_000, &["ondemand", "schedutil"]),
+        CpuPerformanceMode::Performance => {
+            (1_200_000, 1_200_000, &["performance", "ondemand"])
+        }
+        CpuPerformanceMode::Max => (1_512_000, 1_512_000, &["performance"]),
+    }
+}
+
+/// PaperPlane H700 Panfrost GPU 目标频点区间（Hz）与 governor 优先顺序。
+/// 实机可用频点：420 / 456 / 504 / 552 / 600 / 696 MHz。
+/// 实机压测证实所有平台（含 SFC/FBNeo）在 GPU 420 MHz 下均可稳定 60 fps 0 掉帧；
+/// Eco/Balanced/Performance 统一锁定 performance 420 MHz（既避免游戏中途切频触发
+/// `ccu_helper_wait_for_lock` 告警，又显著降低 GPU 功耗与发热），仅 Max/快进锁定 696 MHz。
+pub fn gpu_target_range(mode: CpuPerformanceMode) -> (u32, u32, &'static [&'static str]) {
+    match mode {
+        CpuPerformanceMode::Eco
+        | CpuPerformanceMode::Balanced
+        | CpuPerformanceMode::Performance => {
+            (420_000_000, 420_000_000, &["performance", "simple_ondemand"])
+        }
+        CpuPerformanceMode::Max => (696_000_000, 696_000_000, &["performance", "simple_ondemand"]),
     }
 }
 
@@ -50,13 +93,11 @@ pub fn choose_governor<'a>(preferred: &[&str], available: &'a [String]) -> Optio
     available.first().map(String::as_str)
 }
 
-/// 用启动时读到的合法频点/governor 生成实际写入计划。
-pub fn plan(
-    mode: CpuPerformanceMode,
+fn plan_from_range(
+    (lo, hi, preferred): (u32, u32, &[&str]),
     available_freqs: &[u32],
     available_governors: &[String],
 ) -> FrequencyPlan {
-    let (lo, hi, preferred) = target_range(mode);
     let mut min_khz = align_frequency(lo, available_freqs);
     let mut max_khz = align_frequency(hi, available_freqs);
     if max_khz < min_khz {
@@ -74,17 +115,73 @@ pub fn plan(
     }
 }
 
-/// cpufreq 状态：启动时探测一次合法频点/governor，写入去重。
+/// 用启动时读到的合法频点/governor 生成实际写入计划（BaseOS）。
+pub fn plan(
+    mode: CpuPerformanceMode,
+    available_freqs: &[u32],
+    available_governors: &[String],
+) -> FrequencyPlan {
+    plan_from_range(target_range(mode), available_freqs, available_governors)
+}
+
+/// 用启动时读到的合法频点/governor 生成 PaperPlane 实际写入计划。
+pub fn plan_paperplane(
+    mode: CpuPerformanceMode,
+    available_freqs: &[u32],
+    available_governors: &[String],
+) -> FrequencyPlan {
+    plan_from_range(
+        paperplane_target_range(mode),
+        available_freqs,
+        available_governors,
+    )
+}
+
+/// 用探测到的 GPU devfreq 合法频点/governor 生成写入计划。
+pub fn gpu_plan(
+    mode: CpuPerformanceMode,
+    available_freqs: &[u32],
+    available_governors: &[String],
+) -> GpuFrequencyPlan {
+    let (lo, hi, preferred) = gpu_target_range(mode);
+    let mut min_hz = align_frequency(lo, available_freqs);
+    let mut max_hz = align_frequency(hi, available_freqs);
+    if max_hz < min_hz {
+        let mid = align_frequency((lo + hi) / 2, available_freqs);
+        min_hz = mid;
+        max_hz = mid;
+    }
+    let governor = choose_governor(preferred, available_governors)
+        .unwrap_or("simple_ondemand")
+        .to_string();
+    GpuFrequencyPlan {
+        min_hz,
+        max_hz,
+        governor,
+    }
+}
+
+/// cpufreq 与 PaperPlane GPU devfreq 状态：探测合法频点/governor，写入去重。
 pub struct CpuFreq {
     dir: PathBuf,
+    gpu_dir: PathBuf,
     freqs: Vec<u32>,
     governors: Vec<String>,
+    gpu_freqs: Vec<u32>,
+    gpu_governors: Vec<String>,
+    paperplane: bool,
     applied: Option<CpuPerformanceMode>,
+    gpu_applied: Option<GpuFrequencyPlan>,
 }
 
 impl CpuFreq {
     pub fn probe(sysfs: &Path) -> Self {
+        Self::probe_with_platform(sysfs, slot_device::paperplane::is_paperplane())
+    }
+
+    fn probe_with_platform(sysfs: &Path, paperplane: bool) -> Self {
         let dir = sysfs.join(CPUFREQ_POLICY);
+        let gpu_dir = sysfs.join(PAPERPLANE_GPU_DEVFREQ);
         let freqs = fs::read_to_string(dir.join("scaling_available_frequencies"))
             .map(|s| {
                 s.split_whitespace()
@@ -97,17 +194,91 @@ impl CpuFreq {
             .unwrap_or_default();
         CpuFreq {
             dir,
+            gpu_dir,
             freqs,
             governors,
+            gpu_freqs: Vec::new(),
+            gpu_governors: Vec::new(),
+            paperplane,
             applied: None,
+            gpu_applied: None,
+        }
+    }
+
+    fn probe_gpu_if_needed(&mut self) -> bool {
+        if !self.gpu_freqs.is_empty() {
+            return true;
+        }
+        let Ok(raw_freqs) = fs::read_to_string(self.gpu_dir.join("available_frequencies")) else {
+            return false;
+        };
+        let freqs: Vec<u32> = raw_freqs
+            .split_whitespace()
+            .filter_map(|v| v.parse::<u32>().ok())
+            .collect();
+        if freqs.is_empty() {
+            return false;
+        }
+        let governors = fs::read_to_string(self.gpu_dir.join("available_governors"))
+            .map(|s| s.split_whitespace().map(str::to_string).collect())
+            .unwrap_or_default();
+        self.gpu_freqs = freqs;
+        self.gpu_governors = governors;
+        true
+    }
+
+    fn set_gpu(&mut self, mode: CpuPerformanceMode) {
+        if !self.paperplane {
+            return;
+        }
+        // On PaperPlane H700, Panfrost's devfreq node (`1800000.gpu`) appears
+        // after `modprobe panfrost`, so probe lazily until it exists.
+        if !self.probe_gpu_if_needed() {
+            return;
+        }
+        let gp = gpu_plan(mode, &self.gpu_freqs, &self.gpu_governors);
+        if self.gpu_applied.as_ref() == Some(&gp) {
+            return;
+        }
+        let write = |name: &str, value: u32| {
+            let _ = fs::write(self.gpu_dir.join(name), format!("{value}\n"));
+        };
+        let _ = fs::write(self.gpu_dir.join("governor"), format!("{}\n", gp.governor));
+        // devfreq uses 0 to mean "uncapped"; only raise max_freq first when an
+        // active non-zero cap is below the new min_freq.
+        let current_max = fs::read_to_string(self.gpu_dir.join("max_freq"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .filter(|&v| v > 0)
+            .or_else(|| self.gpu_applied.as_ref().map(|old| old.max_hz));
+        let raise_max_first = match current_max {
+            Some(cur_max) => gp.min_hz > cur_max,
+            None => false,
+        };
+        if raise_max_first {
+            write("max_freq", gp.max_hz);
+            write("min_freq", gp.min_hz);
+        } else {
+            write("min_freq", gp.min_hz);
+            write("max_freq", gp.max_hz);
+        }
+        self.gpu_applied = Some(gp);
+    }
+
+    fn plan_for(&self, mode: CpuPerformanceMode) -> FrequencyPlan {
+        if self.paperplane {
+            plan_paperplane(mode, &self.freqs, &self.governors)
+        } else {
+            plan(mode, &self.freqs, &self.governors)
         }
     }
 
     pub fn set(&mut self, mode: CpuPerformanceMode) {
+        self.set_gpu(mode);
         if self.applied == Some(mode) {
             return;
         }
-        let fp = plan(mode, &self.freqs, &self.governors);
+        let fp = self.plan_for(mode);
         let write = |name: &str, value: u32| {
             let _ = fs::write(self.dir.join(name), value.to_string());
         };
@@ -119,10 +290,7 @@ impl CpuFreq {
         let current_max = fs::read_to_string(self.dir.join("scaling_max_freq"))
             .ok()
             .and_then(|s| s.trim().parse::<u32>().ok())
-            .or_else(|| {
-                self.applied
-                    .map(|old| plan(old, &self.freqs, &self.governors).max_khz)
-            });
+            .or_else(|| self.applied.map(|old| self.plan_for(old).max_khz));
         let raise_max_first = match current_max {
             Some(cur_max) => fp.min_khz > cur_max,
             None => false,
@@ -178,6 +346,41 @@ mod tests {
     }
 
     #[test]
+    fn gpu_plans_follow_shelf_and_game_tiers() {
+        let freqs = [
+            420_000_000,
+            456_000_000,
+            504_000_000,
+            552_000_000,
+            600_000_000,
+            696_000_000,
+        ];
+        let govs = governors(&["simple_ondemand", "performance"]);
+        for mode in [
+            CpuPerformanceMode::Eco,
+            CpuPerformanceMode::Balanced,
+            CpuPerformanceMode::Performance,
+        ] {
+            assert_eq!(
+                gpu_plan(mode, &freqs, &govs),
+                GpuFrequencyPlan {
+                    min_hz: 420_000_000,
+                    max_hz: 420_000_000,
+                    governor: "performance".to_string(),
+                }
+            );
+        }
+        assert_eq!(
+            gpu_plan(CpuPerformanceMode::Max, &freqs, &govs),
+            GpuFrequencyPlan {
+                min_hz: 696_000_000,
+                max_hz: 696_000_000,
+                governor: "performance".to_string(),
+            }
+        );
+    }
+
+    #[test]
     fn governor_fallback() {
         let govs = governors(&["schedutil", "performance"]);
         assert_eq!(
@@ -203,7 +406,7 @@ mod tests {
             "ondemand schedutil performance",
         )
         .unwrap();
-        let mut cpu = CpuFreq::probe(dir.path());
+        let mut cpu = CpuFreq::probe_with_platform(dir.path(), false);
         cpu.set(CpuPerformanceMode::Balanced);
         // 去重：改文件内容后重复设置不应被覆盖。
         fs::write(policy.join("scaling_max_freq"), "1").unwrap();
@@ -216,6 +419,113 @@ mod tests {
         assert_eq!(
             fs::read_to_string(policy.join("scaling_governor")).unwrap(),
             "performance"
+        );
+        assert_eq!(
+            fs::read_to_string(policy.join("scaling_min_freq")).unwrap(),
+            "1512000"
+        );
+    }
+
+    #[test]
+    fn paperplane_gpu_devfreq_lazy_probe_and_tier_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = dir.path().join(CPUFREQ_POLICY);
+        fs::create_dir_all(&policy).unwrap();
+        fs::write(
+            policy.join("scaling_available_frequencies"),
+            "480000 720000 1008000 1032000 1104000 1200000 1416000 1512000",
+        )
+        .unwrap();
+        fs::write(
+            policy.join("scaling_available_governors"),
+            "ondemand performance",
+        )
+        .unwrap();
+
+        let mut cpu = CpuFreq::probe_with_platform(dir.path(), true);
+        // Panfrost not loaded yet: no panic, CPU still applied (Eco 480–1008 MHz).
+        cpu.set(CpuPerformanceMode::Eco);
+        assert_eq!(
+            fs::read_to_string(policy.join("scaling_min_freq")).unwrap(),
+            "480000"
+        );
+        assert_eq!(
+            fs::read_to_string(policy.join("scaling_max_freq")).unwrap(),
+            "1008000"
+        );
+
+        // Simulate `modprobe panfrost` creating the devfreq sysfs node later.
+        let gpu = dir.path().join(PAPERPLANE_GPU_DEVFREQ);
+        fs::create_dir_all(&gpu).unwrap();
+        fs::write(
+            gpu.join("available_frequencies"),
+            "420000000 456000000 504000000 552000000 600000000 696000000",
+        )
+        .unwrap();
+        fs::write(
+            gpu.join("available_governors"),
+            "simple_ondemand performance",
+        )
+        .unwrap();
+        fs::write(gpu.join("max_freq"), "0\n").unwrap();
+
+        cpu.set(CpuPerformanceMode::Eco);
+        assert_eq!(
+            fs::read_to_string(gpu.join("governor")).unwrap().trim(),
+            "performance"
+        );
+        assert_eq!(
+            fs::read_to_string(gpu.join("min_freq")).unwrap().trim(),
+            "420000000"
+        );
+        assert_eq!(
+            fs::read_to_string(gpu.join("max_freq")).unwrap().trim(),
+            "420000000"
+        );
+
+        // Dedup across Eco -> Balanced -> Performance: GPU plan stays 420 MHz so no sysfs rewrite.
+        fs::write(gpu.join("max_freq"), "1\n").unwrap();
+        cpu.set(CpuPerformanceMode::Balanced);
+        assert_eq!(
+            fs::read_to_string(gpu.join("max_freq")).unwrap().trim(),
+            "1"
+        );
+        assert_eq!(
+            fs::read_to_string(policy.join("scaling_min_freq")).unwrap(),
+            "1008000"
+        );
+        assert_eq!(
+            fs::read_to_string(policy.join("scaling_max_freq")).unwrap(),
+            "1104000"
+        );
+
+        cpu.set(CpuPerformanceMode::Performance);
+        assert_eq!(
+            fs::read_to_string(gpu.join("max_freq")).unwrap().trim(),
+            "1"
+        );
+        assert_eq!(
+            fs::read_to_string(policy.join("scaling_governor")).unwrap(),
+            "performance"
+        );
+        assert_eq!(
+            fs::read_to_string(policy.join("scaling_min_freq")).unwrap(),
+            "1200000"
+        );
+        assert_eq!(
+            fs::read_to_string(policy.join("scaling_max_freq")).unwrap(),
+            "1200000"
+        );
+
+        // Max (fast-forward / boot boost): CPU 1512 MHz, GPU 696 MHz.
+        cpu.set(CpuPerformanceMode::Max);
+        assert_eq!(
+            fs::read_to_string(gpu.join("min_freq")).unwrap().trim(),
+            "696000000"
+        );
+        assert_eq!(
+            fs::read_to_string(gpu.join("max_freq")).unwrap().trim(),
+            "696000000"
         );
         assert_eq!(
             fs::read_to_string(policy.join("scaling_min_freq")).unwrap(),

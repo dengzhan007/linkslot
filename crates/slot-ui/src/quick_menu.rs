@@ -334,13 +334,15 @@ pub enum QuickRow {
     HostMode,
     /// 维护与更新 → 开发者模式：开启时自动切 Debug 日志并放开 Web 文件浏览限制。
     DeveloperMode,
+    /// 网络 → 连 WiFi 自动开 Web：Wi-Fi 连上后后台自动启动 Web 管理服务（默认关）。
+    WebAutoStart,
     /// The link session page: who is on the other end, and start/stop.  This
     /// row is intentionally absent from QuickRow::ALL.
     SplitLink,
 }
 
 impl QuickRow {
-    pub const ALL: [QuickRow; 150] = [
+    pub const ALL: [QuickRow; 151] = [
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Screen,
@@ -485,6 +487,7 @@ impl QuickRow {
         QuickRow::Maintenance,
         QuickRow::HostMode,
         QuickRow::DeveloperMode,
+        QuickRow::WebAutoStart,
     ];
 
     pub const MAIN: [QuickRow; 6] = [
@@ -592,10 +595,11 @@ impl QuickRow {
         QuickRow::DeveloperMode,
     ];
 
-    pub const NETWORK: [QuickRow; 6] = [
+    pub const NETWORK: [QuickRow; 7] = [
         QuickRow::Wifi,
         QuickRow::Bluetooth,
         QuickRow::Web,
+        QuickRow::WebAutoStart,
         QuickRow::SyncStorage,
         QuickRow::SyncContent,
         QuickRow::LinkTransfer,
@@ -809,6 +813,7 @@ impl QuickRow {
             QuickRow::Wifi
             | QuickRow::Bluetooth
             | QuickRow::Web
+            | QuickRow::WebAutoStart
             | QuickRow::SyncStorage
             | QuickRow::SyncContent
             | QuickRow::LinkTransfer
@@ -1046,6 +1051,7 @@ impl QuickRow {
             QuickRow::Wifi => MenuIcon::Wifi,
             QuickRow::Bluetooth => MenuIcon::Bluetooth,
             QuickRow::Web => MenuIcon::Web,
+            QuickRow::WebAutoStart => MenuIcon::Globe,
             QuickRow::SyncStorage => MenuIcon::Cloud,
             QuickRow::SyncContent => MenuIcon::Content,
             QuickRow::ShelfKeys => MenuIcon::Arrows,
@@ -1221,6 +1227,7 @@ impl QuickRow {
             QuickRow::Wifi => "device.quick.label.wifi",
             QuickRow::Bluetooth => "device.quick.label.bluetooth",
             QuickRow::Web => "device.quick.label.web",
+            QuickRow::WebAutoStart => "device.quick.label.web_auto_start",
             QuickRow::SyncStorage => "device.quick.label.sync_storage",
             QuickRow::ShelfKeys => "device.quick.label.shelf_keys",
             QuickRow::ShelfPrev => "device.quick.label.shelf_prev",
@@ -1455,6 +1462,7 @@ impl QuickRow {
             QuickRow::Wifi
             | QuickRow::Bluetooth
             | QuickRow::Web
+            | QuickRow::WebAutoStart
             | QuickRow::SyncStorage
             | QuickRow::SyncContent
             | QuickRow::LinkTransfer
@@ -1599,6 +1607,7 @@ impl QuickRow {
                     | QuickRow::GbaBiosIntro
                     | QuickRow::DpadGuard
                     | QuickRow::DeveloperMode
+                    | QuickRow::WebAutoStart
                     | QuickRow::ShelfSwitchSfx
                     | QuickRow::ShelfCartSfx
                     | QuickRow::BgmEnabled
@@ -2677,10 +2686,14 @@ mod tests {
             &QuickRow::SHELF[..],
             &QuickRow::GAME[..],
             &QuickRow::BUTTON_SETTINGS[..],
-            &QuickRow::NETWORK[..],
         ] {
             assert!(page.len() <= MAX_ROWS, "{page:?} would scroll");
         }
+        // 网络 gained 连 WiFi 自动开 Web as a seventh row, scrolling one row
+        // at the bottom while keeping WiFi 连接 pinned first.
+        assert_eq!(QuickRow::NETWORK.len(), 7);
+        assert_eq!(page_window(&QuickRow::NETWORK, 0), (0, 6));
+        assert_eq!(page_window(&QuickRow::NETWORK, 6), (1, 6));
         // 系统设置 gained 主机模式 as a seventh row: it scrolls one row at
         // the bottom while keeping 日期与时间 pinned as the first visible row.
         assert_eq!(QuickRow::SYSTEM_SETTINGS.len(), 7);

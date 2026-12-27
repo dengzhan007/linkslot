@@ -28,6 +28,7 @@ mod power;
 mod program_cache;
 mod quad;
 mod shaders;
+mod soft;
 mod surface;
 mod system;
 
@@ -40,9 +41,9 @@ pub use egl::EglLibs;
 #[cfg(unix)]
 pub use fbdev::FbdevSurface;
 #[cfg(unix)]
-pub use kms::{KmsSurface, KmsTarget};
+pub use kms::{KmsDumbDisplay, KmsSurface, KmsTarget};
 #[cfg(unix)]
-pub use native::NativeSurface;
+pub use native::{NativePreload, NativeSurface};
 pub use fbo::{canvas_size, canvas_size_wide, Compositor, BACKDROP};
 pub use grade::{blue_light_gain, BLUE_LIGHT_MAX};
 #[cfg(target_os = "macos")]

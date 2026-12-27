@@ -45,6 +45,17 @@ pub fn apply_card_options(core: &mut LibretroCore, which: Core, root: &Path) {
                 core.set_option("gpsp_boot_mode", "game_rom");
             }
         }
+        Core::Arqgba => {
+            if root::has_real_bios(root) {
+                core.set_option("arq_gba_bios", "nintendo");
+            }
+            let skip = if slot_store::read_slot_state(root).gba_bios_intro {
+                "disabled"
+            } else {
+                "enabled"
+            };
+            core.set_option("arq_gba_skip_bios", skip);
+        }
         _ => {}
     }
 }

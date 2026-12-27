@@ -2,6 +2,7 @@
   "schema": 1,
   "language": "zh-CN",
   "strings": {
+    "device.quick.label.web_auto_start": "网络服务器自启",
     "device.quick.about.author": "作者：{author}",
     "device.quick.about.back_label": "返回",
     "device.quick.about.back": "B / M 返回",

@@ -1,5 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row};
@@ -591,7 +593,60 @@ pub fn ensure(root: &Path, cart: &Cart) -> std::io::Result<bool> {
     Ok(true)
 }
 
+static DEFER_ENSURE_ALL: AtomicBool = AtomicBool::new(false);
+static PENDING_ENSURE_ALL: Mutex<Option<(PathBuf, Vec<Cart>)>> = Mutex::new(None);
+
+/// Defer `ensure_all` on warm cards (when `library.db` already exists) so boot
+/// does not block ~1.1 s on SQLite WAL open/checkpoint over FAT32 before the
+/// first frame is drawn.  Call [`flush_deferred_ensure_all`] on a background
+/// thread right after the first frame.
+pub fn set_defer_ensure_all(defer: bool) {
+    DEFER_ENSURE_ALL.store(defer, Ordering::Release);
+}
+
+/// Run any `ensure_all` deferred during boot.  Returns `Ok(0)` if nothing was
+/// deferred.
+pub fn flush_deferred_ensure_all() -> std::io::Result<usize> {
+    let pending = PENDING_ENSURE_ALL
+        .lock()
+        .ok()
+        .and_then(|mut guard| guard.take());
+    let Some((root, carts)) = pending else {
+        return Ok(0);
+    };
+    ensure_all_now(&root, &carts)
+}
+
 pub fn ensure_all(root: &Path, carts: &[Cart]) -> std::io::Result<usize> {
+    if DEFER_ENSURE_ALL.load(Ordering::Acquire) && db_path(root).is_file() {
+        if let Ok(mut guard) = PENDING_ENSURE_ALL.lock() {
+            *guard = Some((root.to_path_buf(), carts.to_vec()));
+            return Ok(0);
+        }
+    }
+    ensure_all_now(root, carts)
+}
+
+fn ensure_all_now(root: &Path, carts: &[Cart]) -> std::io::Result<usize> {
+    if carts.is_empty() && db_path(root).is_file() {
+        return Ok(0);
+    }
+    // Fast read-only check: on warm boots where every cart already has a row
+    // in `library.db`, avoid opening SQLite read-write or starting a write
+    // transaction (which can stall ~2 s on FAT32/exFAT sync/journal).
+    if let Some(ro) = open_read(root) {
+        if let Ok(mut statement) = ro.prepare("SELECT rom FROM carts") {
+            if let Ok(rows) = statement.query_map([], |row| row.get::<_, String>(0)) {
+                let existing: HashSet<String> = rows.flatten().collect();
+                if carts
+                    .iter()
+                    .all(|cart| existing.contains(&relative(root, &cart.rom)))
+                {
+                    return Ok(0);
+                }
+            }
+        }
+    }
     let mut conn = open(root).map_err(io_from_sql)?;
     let mut existing = HashSet::new();
     {
@@ -606,13 +661,24 @@ pub fn ensure_all(root: &Path, carts: &[Cart]) -> std::io::Result<usize> {
         }
     }
 
+    let missing: Vec<(&Cart, String)> = carts
+        .iter()
+        .filter_map(|cart| {
+            let rom = relative(root, &cart.rom);
+            if existing.contains(&rom) {
+                None
+            } else {
+                Some((cart, rom))
+            }
+        })
+        .collect();
+    if missing.is_empty() {
+        return Ok(0);
+    }
+
     let tx = conn.transaction().map_err(io_from_sql)?;
     let mut written = 0;
-    for cart in carts {
-        let rom = relative(root, &cart.rom);
-        if existing.contains(&rom) {
-            continue;
-        }
+    for (cart, rom) in missing {
         let mut meta = CartMeta::from_cart(root, cart);
         meta.rom = rom;
         written += execute_insert_ignore(&tx, &meta).map_err(io_from_sql)?;

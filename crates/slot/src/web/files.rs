@@ -969,7 +969,8 @@ mod tests {
         let query = "path=escape/outside.txt";
 
         let listed = list(&shared, "");
-        let names: Vec<&str> = body_json(&listed)["entries"]
+        let listed_json = body_json(&listed);
+        let names: Vec<&str> = listed_json["entries"]
             .as_array()
             .unwrap()
             .iter()

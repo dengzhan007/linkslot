@@ -50,9 +50,10 @@ encoding_rs = "0.8"
 openh264 = { version = "0.9.9", features = ["source"] }
 mp4 = "0.14.0"
 symphonia = { version = "0.5", default-features = false, features = ["wav", "pcm", "ogg", "vorbis", "mp3"] }
+allsorts = { workspace = true }
 
 [dev-dependencies]
 slot-gfx = { path = "../slot-gfx", default-features = false, features = ["test-support"] }
 tempfile = { workspace = true }
 png = { workspace = true }
-
+fontdue = { workspace = true }

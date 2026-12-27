@@ -6,6 +6,16 @@ use crate::surface::GfxError;
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct TexId(usize);
 
+impl TexId {
+    pub(crate) fn index(self) -> usize {
+        self.0
+    }
+
+    pub(crate) const fn from_index(id: usize) -> Self {
+        TexId(id)
+    }
+}
+
 #[cfg(feature = "test-support")]
 impl TexId {
     pub const fn from_raw(id: usize) -> Self {
@@ -49,18 +59,24 @@ pub enum Draw {
     },
 }
 
-pub struct Sprites {
+#[derive(Copy, Clone)]
+struct SpriteProgram {
     prog: gl::types::GLuint,
-    white: gl::types::GLuint,
-    textures: Vec<gl::types::GLuint>,
     u_rect: gl::types::GLint,
     u_colour: gl::types::GLint,
     u_turn: gl::types::GLint,
 }
 
+pub struct Sprites {
+    canvas: Canvas,
+    program: Option<SpriteProgram>,
+    program_failed: bool,
+    white: gl::types::GLuint,
+    textures: Vec<gl::types::GLuint>,
+}
+
 impl Sprites {
     pub fn new(canvas: Canvas) -> Result<Self, GfxError> {
-        let prog = crate::shaders::program(SPRITE_VERT, SPRITE_FRAG)?;
         let white = crate::gl::texture(
             1,
             1,
@@ -69,27 +85,52 @@ impl Sprites {
             gl::RGBA,
             Some(&[255u8; 4]),
         );
-        let (u_rect, u_colour, u_turn);
-        unsafe {
-            gl::UseProgram(prog);
-            gl::Uniform1i(crate::gl::uniform_location(prog, "u_tex"), 0);
-            gl::Uniform2f(
-                crate::gl::uniform_location(prog, "u_target"),
-                canvas.w() as f32,
-                canvas.h() as f32,
-            );
-            u_rect = crate::gl::uniform_location(prog, "u_rect");
-            u_colour = crate::gl::uniform_location(prog, "u_colour");
-            u_turn = crate::gl::uniform_location(prog, "u_turn");
-        }
         Ok(Sprites {
-            prog,
+            canvas,
+            program: None,
+            program_failed: false,
             white,
             textures: Vec::new(),
-            u_rect,
-            u_colour,
-            u_turn,
         })
+    }
+
+    fn ensure_program(&mut self) -> Option<SpriteProgram> {
+        if let Some(p) = self.program {
+            return Some(p);
+        }
+        if self.program_failed {
+            return None;
+        }
+        match crate::shaders::program(SPRITE_VERT, SPRITE_FRAG) {
+            Ok(prog) => {
+                let (u_rect, u_colour, u_turn);
+                unsafe {
+                    gl::UseProgram(prog);
+                    gl::Uniform1i(crate::gl::uniform_location(prog, "u_tex"), 0);
+                    gl::Uniform2f(
+                        crate::gl::uniform_location(prog, "u_target"),
+                        self.canvas.w() as f32,
+                        self.canvas.h() as f32,
+                    );
+                    u_rect = crate::gl::uniform_location(prog, "u_rect");
+                    u_colour = crate::gl::uniform_location(prog, "u_colour");
+                    u_turn = crate::gl::uniform_location(prog, "u_turn");
+                }
+                let p = SpriteProgram {
+                    prog,
+                    u_rect,
+                    u_colour,
+                    u_turn,
+                };
+                self.program = Some(p);
+                Some(p)
+            }
+            Err(e) => {
+                self.program_failed = true;
+                eprintln!("slot-gfx: sprite shader unavailable: {e}");
+                None
+            }
+        }
     }
 
     pub fn create_texture(&mut self, w: u32, h: u32, rgba: &[u8]) -> TexId {
@@ -103,6 +144,13 @@ impl Sprites {
     fn push(&mut self, w: u32, h: u32, rgba: &[u8], filter: gl::types::GLenum) -> TexId {
         let tex = crate::gl::texture(w, h, filter, gl::CLAMP_TO_EDGE, gl::RGBA, Some(rgba));
         self.textures.push(tex);
+        TexId(self.textures.len() - 1)
+    }
+
+    /// Reserve a deleted texture slot so `TexId` indices stay identical when
+    /// promoting from the software compositor to OpenGL.
+    pub(crate) fn push_deleted(&mut self) -> TexId {
+        self.textures.push(0);
         TexId(self.textures.len() - 1)
     }
 
@@ -123,7 +171,7 @@ impl Sprites {
         let Some(tex) = self.textures.get(id.0) else {
             return;
         };
-        if rgba.len() < (w * h * 4) as usize {
+        if *tex == 0 || rgba.len() < (w * h * 4) as usize {
             return;
         }
         unsafe {
@@ -147,11 +195,22 @@ impl Sprites {
         self.textures.get(id.0).copied()
     }
 
-    pub fn draw(&self, items: &[Draw], quad: &Quad) {
+    pub fn draw(&mut self, items: &[Draw], quad: &Quad) {
+        if !items.iter().any(|item| {
+            matches!(
+                item,
+                Draw::Rect { .. } | Draw::Tex { .. } | Draw::Turned { .. }
+            )
+        }) {
+            return;
+        }
+        let Some(p) = self.ensure_program() else {
+            return;
+        };
         unsafe {
             gl::Enable(gl::BLEND);
             gl::BlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
-            gl::UseProgram(self.prog);
+            gl::UseProgram(p.prog);
             gl::ActiveTexture(gl::TEXTURE0);
         }
         for item in items {
@@ -165,8 +224,8 @@ impl Sprites {
                     tex,
                     alpha,
                 } => match self.textures.get(tex.0) {
-                    Some(t) => (x, y, w, h, *t, [1.0, 1.0, 1.0, alpha], 0.0),
-                    None => continue,
+                    Some(t) if *t != 0 => (x, y, w, h, *t, [1.0, 1.0, 1.0, alpha], 0.0),
+                    _ => continue,
                 },
                 Draw::Turned {
                     x,
@@ -177,8 +236,8 @@ impl Sprites {
                     alpha,
                     turn,
                 } => match self.textures.get(tex.0) {
-                    Some(t) => (x, y, w, h, *t, [1.0, 1.0, 1.0, alpha], turn),
-                    None => continue,
+                    Some(t) if *t != 0 => (x, y, w, h, *t, [1.0, 1.0, 1.0, alpha], turn),
+                    _ => continue,
                 },
                 Draw::Game | Draw::Glow | Draw::Shot { .. } => continue,
             };
@@ -189,9 +248,9 @@ impl Sprites {
             };
             unsafe {
                 gl::BindTexture(gl::TEXTURE_2D, tex);
-                gl::Uniform4f(self.u_rect, x, y, w, h);
-                gl::Uniform2f(self.u_turn, cos, sin);
-                gl::Uniform4f(self.u_colour, colour[0], colour[1], colour[2], colour[3]);
+                gl::Uniform4f(p.u_rect, x, y, w, h);
+                gl::Uniform2f(p.u_turn, cos, sin);
+                gl::Uniform4f(p.u_colour, colour[0], colour[1], colour[2], colour[3]);
             }
             quad.draw();
         }
@@ -204,7 +263,9 @@ impl Drop for Sprites {
         unsafe {
             gl::DeleteTextures(self.textures.len() as i32, self.textures.as_ptr());
             gl::DeleteTextures(1, &self.white);
-            gl::DeleteProgram(self.prog);
+            if let Some(p) = self.program {
+                gl::DeleteProgram(p.prog);
+            }
         }
     }
 }

@@ -127,7 +127,8 @@ impl Slot {
         // same way the device frontend does.
         if self.full_face.is_none() {
             if let Some(root) = self.frontend.app().root() {
-                self.full_face = Some(slot::font_load::FullFace::spawn(root));
+                let extra_texts = self.frontend.app().boot_font_texts();
+                self.full_face = Some(slot::font_load::FullFace::spawn(root, extra_texts));
             }
         }
         if self.full_face.as_ref().is_some_and(|face| face.take_done()) {
