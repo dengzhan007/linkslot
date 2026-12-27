@@ -490,7 +490,7 @@ pub fn run() {
     let mut platform = DevicePlatform::new(root.clone());
     {
         use slot_power::Platform as _;
-        platform.set_cpu_performance(slot_store::CpuPerformanceMode::Max);
+        platform.set_cpu_boost();
     }
     log_cpu_state("boost");
     eprintln!("slot: {}", platform.report());
@@ -513,7 +513,7 @@ pub fn run() {
     //   opening evdev input, so `DeviceInput::open` overlaps with `slot-emu`
     //   and `slot-egl-libs` instead of delaying `emu: loading`.
     slot_ui::set_canvas(pre_canvas);
-    frontend.set_cpu_performance(slot_store::CpuPerformanceMode::Max);
+    frontend.set_cpu_boost();
     if fast_resume {
         write_fast_resume_guard(&root);
         fast_resume_guard_armed = true;
@@ -751,30 +751,34 @@ pub fn run() {
         if boot_boost_until.is_some() && !boot_settling {
             boot_boost_until = None;
         }
-        let wanted = if now_ff
-            || boot_settling
-            || compositor.is_software()
-            || frontend.app().is_inserting()
-        {
-            Some(slot_store::CpuPerformanceMode::Max)
+        enum WantedCpu {
+            Mode(slot_store::CpuPerformanceMode),
+            Boost,
+            Shelf,
+        }
+        let wanted = if now_ff {
+            WantedCpu::Mode(slot_store::CpuPerformanceMode::Max)
+        } else if boot_settling || compositor.is_software() || frontend.app().is_inserting() {
+            WantedCpu::Boost
         } else if let Some(mode) = game_mode {
-            Some(if paperplane {
+            WantedCpu::Mode(if paperplane {
                 paperplane_game_mode(mode, frontend.app().platform(), frontend.app().core().id())
             } else {
                 mode
             })
         } else if frontend.app().in_arcade_ui() {
-            Some(slot_store::CpuPerformanceMode::Balanced)
+            WantedCpu::Mode(slot_store::CpuPerformanceMode::Balanced)
         } else {
-            None
+            WantedCpu::Shelf
         };
         if now_ff != ff_active {
             ff_active = now_ff;
         }
         if ui_frame {
             match wanted {
-                Some(mode) => frontend.set_cpu_performance(mode),
-                None => frontend.set_cpu_shelf(),
+                WantedCpu::Mode(mode) => frontend.set_cpu_performance(mode),
+                WantedCpu::Boost => frontend.set_cpu_boost(),
+                WantedCpu::Shelf => frontend.set_cpu_shelf(),
             }
         }
         if frontend.restarting() {
