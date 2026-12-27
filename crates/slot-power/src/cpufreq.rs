@@ -261,7 +261,10 @@ impl CpuFreq {
         let write = |name: &str, value: u32| {
             let _ = fs::write(self.gpu_dir.join(name), format!("{value}\n"));
         };
-        let _ = fs::write(self.gpu_dir.join("governor"), format!("{}\n", gp.governor));
+        // Write min_freq/max_freq BEFORE switching governor: when Panfrost first
+        // probes (`max_freq=0`, uncapped), switching to `performance` first spikes
+        // GPU to 696 MHz before `max_freq=420 MHz` pulls it right back, causing two
+        // unnecessary PLL transitions (`ccu_helper_wait_for_lock`).
         // devfreq uses 0 to mean "uncapped"; only raise max_freq first when an
         // active non-zero cap is below the new min_freq.
         let current_max = fs::read_to_string(self.gpu_dir.join("max_freq"))
@@ -280,6 +283,7 @@ impl CpuFreq {
             write("min_freq", gp.min_hz);
             write("max_freq", gp.max_hz);
         }
+        let _ = fs::write(self.gpu_dir.join("governor"), format!("{}\n", gp.governor));
         self.gpu_applied = Some(gp);
     }
 
