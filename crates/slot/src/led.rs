@@ -827,7 +827,10 @@ pub fn discover_sysfs_leds(dir: &Path) -> SysfsLeds {
         .collect();
     found.sort_by(|a, b| a.0.cmp(&b.0));
     for (name, path) in &found {
-        let slot = if name.contains("work") || name.contains("green") {
+        let slot = if name.contains("work")
+            || name.contains("power")
+            || (name.contains("green") && !name.contains("status"))
+        {
             &mut out.work
         } else if name.contains("lowpwr") || name.contains("red") {
             &mut out.lowpwr
@@ -852,6 +855,17 @@ pub fn discover_sysfs_leds(dir: &Path) -> SysfsLeds {
                 && out.chg.as_deref() != Some(path.as_path())
             {
                 out.work = Some(path.clone());
+                break;
+            }
+        }
+    }
+    if out.lowpwr.is_none() {
+        for (name, path) in &found {
+            if name.contains("status")
+                && out.work.as_deref() != Some(path.as_path())
+                && out.chg.as_deref() != Some(path.as_path())
+            {
+                out.lowpwr = Some(path.clone());
                 break;
             }
         }
@@ -2799,6 +2813,20 @@ mod tests {
         assert_eq!(leds.work.as_deref(), Some(dir.path().join("status").as_path()));
         assert_eq!(leds.lowpwr.as_deref(), Some(dir.path().join("red:lowpwr").as_path()));
         assert_eq!(leds.chg.as_deref(), Some(dir.path().join("amber:charging").as_path()));
+    }
+
+    #[test]
+    fn discover_sysfs_leds_maps_rg34xx_green_power_and_green_status() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["green:power", "green:status", "rtw88-mmc2:0001:1"] {
+            let node = dir.path().join(name);
+            std::fs::create_dir_all(&node).unwrap();
+            std::fs::write(node.join("brightness"), "0\n").unwrap();
+        }
+        let leds = discover_sysfs_leds(dir.path());
+        assert_eq!(leds.work.as_deref(), Some(dir.path().join("green:power").as_path()));
+        assert_eq!(leds.lowpwr.as_deref(), Some(dir.path().join("green:status").as_path()));
+        assert_eq!(leds.chg, None);
     }
 
     #[test]
