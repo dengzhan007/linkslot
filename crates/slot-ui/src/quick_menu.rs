@@ -334,13 +334,15 @@ pub enum QuickRow {
     HostMode,
     /// 维护与更新 → 开发者模式：开启时自动切 Debug 日志并放开 Web 文件浏览限制。
     DeveloperMode,
+    /// 网络 → 连 WiFi 自动开 Web：Wi-Fi 连上后后台自动启动 Web 管理服务（默认关）。
+    WebAutoStart,
     /// The link session page: who is on the other end, and start/stop.  This
     /// row is intentionally absent from QuickRow::ALL.
     SplitLink,
 }
 
 impl QuickRow {
-    pub const ALL: [QuickRow; 150] = [
+    pub const ALL: [QuickRow; 151] = [
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Screen,
@@ -485,6 +487,7 @@ impl QuickRow {
         QuickRow::Maintenance,
         QuickRow::HostMode,
         QuickRow::DeveloperMode,
+        QuickRow::WebAutoStart,
     ];
 
     pub const MAIN: [QuickRow; 6] = [
@@ -592,10 +595,11 @@ impl QuickRow {
         QuickRow::DeveloperMode,
     ];
 
-    pub const NETWORK: [QuickRow; 6] = [
+    pub const NETWORK: [QuickRow; 7] = [
         QuickRow::Wifi,
         QuickRow::Bluetooth,
         QuickRow::Web,
+        QuickRow::WebAutoStart,
         QuickRow::SyncStorage,
         QuickRow::SyncContent,
         QuickRow::LinkTransfer,
@@ -809,6 +813,7 @@ impl QuickRow {
             QuickRow::Wifi
             | QuickRow::Bluetooth
             | QuickRow::Web
+            | QuickRow::WebAutoStart
             | QuickRow::SyncStorage
             | QuickRow::SyncContent
             | QuickRow::LinkTransfer
