@@ -6093,6 +6093,11 @@ impl Frontend {
         self.session.app_mut().set_cpu_performance(mode);
     }
 
+    /// 书架稳态 CPU 性能档位（BaseOS 等价于 `Eco`，PaperPlane 封顶 720 MHz）。
+    pub fn set_cpu_shelf(&mut self) {
+        self.session.app_mut().set_cpu_shelf();
+    }
+
     /// Open one of linkSlot's existing full-screen settings pages from the host
     /// M menu.
     pub fn open_host_settings(&mut self, page: slot_host::ui::SettingsPage) {
