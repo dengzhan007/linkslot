@@ -49,6 +49,10 @@ pub fn paperplane_target_range(mode: CpuPerformanceMode) -> (u32, u32, &'static 
         CpuPerformanceMode::Max => (1_512_000, 1_512_000, &["performance"]),
     }
 }
+/// PaperPlane H700 书架稳态目标区间：在 `Eco`（480–1008 MHz，供 GB/GBC/gpSP/arqGBA 使用）
+/// 之外单独为书架待机封顶 720 MHz，对齐 BaseOS 货架功耗而不影响轻负载游戏核心。
+pub const PAPERPLANE_SHELF_RANGE: (u32, u32, &[&str]) =
+    (480_000, 720_000, &["ondemand", "schedutil"]);
 
 /// PaperPlane H700 Panfrost GPU 目标频点区间（Hz）与 governor 优先顺序。
 /// 实机可用频点：420 / 456 / 504 / 552 / 600 / 696 MHz。
@@ -136,6 +140,13 @@ pub fn plan_paperplane(
         available_governors,
     )
 }
+/// 用启动时读到的合法频点/governor 生成 PaperPlane 书架稳态写入计划（480–720 MHz）。
+pub fn plan_paperplane_shelf(
+    available_freqs: &[u32],
+    available_governors: &[String],
+) -> FrequencyPlan {
+    plan_from_range(PAPERPLANE_SHELF_RANGE, available_freqs, available_governors)
+}
 
 /// 用探测到的 GPU devfreq 合法频点/governor 生成写入计划。
 pub fn gpu_plan(
@@ -161,6 +172,12 @@ pub fn gpu_plan(
     }
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum AppliedTarget {
+    Mode(CpuPerformanceMode),
+    PaperPlaneShelf,
+}
+
 /// cpufreq 与 PaperPlane GPU devfreq 状态：探测合法频点/governor，写入去重。
 pub struct CpuFreq {
     dir: PathBuf,
@@ -170,7 +187,7 @@ pub struct CpuFreq {
     gpu_freqs: Vec<u32>,
     gpu_governors: Vec<String>,
     paperplane: bool,
-    applied: Option<CpuPerformanceMode>,
+    applied: Option<AppliedTarget>,
     gpu_applied: Option<GpuFrequencyPlan>,
 }
 
@@ -273,12 +290,16 @@ impl CpuFreq {
         }
     }
 
-    pub fn set(&mut self, mode: CpuPerformanceMode) {
-        self.set_gpu(mode);
-        if self.applied == Some(mode) {
-            return;
+    fn applied_max_khz(&self) -> Option<u32> {
+        match self.applied? {
+            AppliedTarget::Mode(old) => Some(self.plan_for(old).max_khz),
+            AppliedTarget::PaperPlaneShelf => {
+                Some(plan_paperplane_shelf(&self.freqs, &self.governors).max_khz)
+            }
         }
-        let fp = self.plan_for(mode);
+    }
+
+    fn apply_plan(&self, fp: &FrequencyPlan) {
         let write = |name: &str, value: u32| {
             let _ = fs::write(self.dir.join(name), value.to_string());
         };
@@ -290,7 +311,7 @@ impl CpuFreq {
         let current_max = fs::read_to_string(self.dir.join("scaling_max_freq"))
             .ok()
             .and_then(|s| s.trim().parse::<u32>().ok())
-            .or_else(|| self.applied.map(|old| self.plan_for(old).max_khz));
+            .or_else(|| self.applied_max_khz());
         let raise_max_first = match current_max {
             Some(cur_max) => fp.min_khz > cur_max,
             None => false,
@@ -302,7 +323,32 @@ impl CpuFreq {
             write("scaling_min_freq", fp.min_khz);
             write("scaling_max_freq", fp.max_khz);
         }
-        self.applied = Some(mode);
+    }
+
+    pub fn set(&mut self, mode: CpuPerformanceMode) {
+        self.set_gpu(mode);
+        let target = AppliedTarget::Mode(mode);
+        if self.applied == Some(target) {
+            return;
+        }
+        let fp = self.plan_for(mode);
+        self.apply_plan(&fp);
+        self.applied = Some(target);
+    }
+
+    /// 书架稳态档位：BaseOS 等价于 `Eco`，PaperPlane 封顶 720 MHz（GPU 仍锁 420 MHz）。
+    pub fn set_shelf(&mut self) {
+        if !self.paperplane {
+            self.set(CpuPerformanceMode::Eco);
+            return;
+        }
+        self.set_gpu(CpuPerformanceMode::Eco);
+        if self.applied == Some(AppliedTarget::PaperPlaneShelf) {
+            return;
+        }
+        let fp = plan_paperplane_shelf(&self.freqs, &self.governors);
+        self.apply_plan(&fp);
+        self.applied = Some(AppliedTarget::PaperPlaneShelf);
     }
 }
 
@@ -530,6 +576,60 @@ mod tests {
         assert_eq!(
             fs::read_to_string(policy.join("scaling_min_freq")).unwrap(),
             "1512000"
+        );
+    }
+
+    #[test]
+    fn paperplane_shelf_caps_cpu_at_720mhz_without_touching_eco_games() {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = dir.path().join(CPUFREQ_POLICY);
+        fs::create_dir_all(&policy).unwrap();
+        fs::write(
+            policy.join("scaling_available_frequencies"),
+            "480000 720000 1008000 1032000 1104000 1200000 1416000 1512000",
+        )
+        .unwrap();
+        fs::write(
+            policy.join("scaling_available_governors"),
+            "ondemand performance",
+        )
+        .unwrap();
+
+        let mut cpu = CpuFreq::probe_with_platform(dir.path(), true);
+        cpu.set_shelf();
+        assert_eq!(
+            fs::read_to_string(policy.join("scaling_governor")).unwrap(),
+            "ondemand"
+        );
+        assert_eq!(
+            fs::read_to_string(policy.join("scaling_min_freq")).unwrap(),
+            "480000"
+        );
+        assert_eq!(
+            fs::read_to_string(policy.join("scaling_max_freq")).unwrap(),
+            "720000"
+        );
+
+        // Deduplicated on repeated shelf calls.
+        fs::write(policy.join("scaling_max_freq"), "1").unwrap();
+        cpu.set_shelf();
+        assert_eq!(
+            fs::read_to_string(policy.join("scaling_max_freq")).unwrap(),
+            "1"
+        );
+
+        // Entering an Eco game (GB/GBC/gpSP/arqGBA) still gets full 1008 MHz ceiling.
+        cpu.set(CpuPerformanceMode::Eco);
+        assert_eq!(
+            fs::read_to_string(policy.join("scaling_max_freq")).unwrap(),
+            "1008000"
+        );
+
+        // Returning to shelf drops back to 720 MHz.
+        cpu.set_shelf();
+        assert_eq!(
+            fs::read_to_string(policy.join("scaling_max_freq")).unwrap(),
+            "720000"
         );
     }
 }
