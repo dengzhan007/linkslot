@@ -2,6 +2,7 @@
   "schema": 1,
   "language": "en-US",
   "strings": {
+    "device.quick.label.web_auto_start": "Auto-Start Web on Wi-Fi",
     "device.quick.about.author": "Author: {author}",
     "device.quick.about.back_label": "Back",
     "device.quick.about.back": "B / M back",
