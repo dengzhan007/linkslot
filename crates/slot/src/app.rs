@@ -19149,11 +19149,9 @@ impl App {
 
     fn open_web(&mut self) {
         let lang = self.language;
-        if let Some(web) = self.web.as_ref() {
+        if let Some(url) = self.web.as_ref().map(|web| web.url().to_string()) {
             self.wifi_activity_started();
-            self.web_popup = Some(WebPopup::Started {
-                url: web.url().to_string(),
-            });
+            self.web_popup = Some(WebPopup::Started { url });
             return;
         }
         if self.web_starting.is_some() {
@@ -19397,7 +19395,7 @@ impl App {
         } else {
             self.web
                 .as_ref()
-                .is_some_and(|w| w.recently_active(Duration::from_secs(120)))
+                .is_some_and(|w| w.recently_active(std::time::Duration::from_secs(120)))
         };
         self.wifi_ui.is_some()
             || web_busy
@@ -19646,6 +19644,7 @@ impl App {
     fn poll_wifi(&mut self) {
         let lang = self.language;
         let mut persist: Option<(String, String)> = None;
+        let mut stop_auto_web = false;
         let root = self.root.clone();
         if let Some(ui) = &mut self.wifi_ui {
             if let Some(job) = &mut ui.radio_job {
@@ -19675,7 +19674,7 @@ impl App {
                             ui.offset = 0;
                             ui.status = slot_i18n::t(lang, "device.app.wifi.off").into();
                             if self.web_auto_started && self.web_popup.is_none() {
-                                self.stop_web();
+                                stop_auto_web = true;
                             }
                         }
                     }
@@ -19774,6 +19773,9 @@ impl App {
                     None => {}
                 }
             }
+        }
+        if stop_auto_web {
+            self.stop_web();
         }
         if let Some((ssid, psk)) = persist {
             if let Some(root) = self.root.clone() {
@@ -21266,7 +21268,7 @@ impl App {
                 || self
                     .web
                     .as_ref()
-                    .is_some_and(|w| w.recently_active(Duration::from_secs(30))));
+                    .is_some_and(|w| w.recently_active(std::time::Duration::from_secs(30))));
         let bgm_active = self.bgm_rhythm_active;
         let state_key: u16 = (in_game as u16)
             | ((sleeping as u16) << 1)
