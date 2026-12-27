@@ -756,23 +756,26 @@ pub fn run() {
             || compositor.is_software()
             || frontend.app().is_inserting()
         {
-            slot_store::CpuPerformanceMode::Max
+            Some(slot_store::CpuPerformanceMode::Max)
         } else if let Some(mode) = game_mode {
-            if paperplane {
+            Some(if paperplane {
                 paperplane_game_mode(mode, frontend.app().platform(), frontend.app().core().id())
             } else {
                 mode
-            }
+            })
         } else if frontend.app().in_arcade_ui() {
-            slot_store::CpuPerformanceMode::Balanced
+            Some(slot_store::CpuPerformanceMode::Balanced)
         } else {
-            slot_store::CpuPerformanceMode::Eco
+            None
         };
         if now_ff != ff_active {
             ff_active = now_ff;
         }
         if ui_frame {
-            frontend.set_cpu_performance(wanted);
+            match wanted {
+                Some(mode) => frontend.set_cpu_performance(mode),
+                None => frontend.set_cpu_shelf(),
+            }
         }
         if frontend.restarting() {
             if fast_resume_guard_armed {
