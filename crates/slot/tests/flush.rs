@@ -352,18 +352,45 @@ fn a_transient_unknown_charge_state_keeps_the_last_known_state() {
         LedState::Charging,
         "the charge LED must not drop out on one unknown status read"
     );
-    a.tick_ms(12_000);
+    a.tick_ms(20_000);
     assert_eq!(
         a.battery().map(|b| b.charge),
         Some(Charge::Charging),
         "the slow gauge read must keep the known state too when its status failed"
     );
     charge.store(1, Ordering::Relaxed);
-    a.tick_ms(13_000);
+    a.tick_ms(21_000);
     assert_eq!(
         a.battery().map(|b| b.charge),
         Some(Charge::Discharging),
         "a definite discharging state still replaces the retained state"
+    );
+}
+
+#[test]
+fn the_regular_percent_poll_stays_on_a_ten_second_cadence() {
+    let d = tmp_root_with_carts(&["Emerald"]);
+    let (mut a, _charge, percent) = common::app_playing_with_charge(d.path(), "Emerald");
+    a.tick_ms(10_000);
+    assert_eq!(a.battery(), Some(at(50, Charge::Discharging)));
+    percent.store(49, Ordering::Relaxed);
+    a.tick_ms(11_000);
+    assert_eq!(
+        a.battery().map(|b| b.percent),
+        Some(50),
+        "the regular gauge read is deliberately every ten seconds"
+    );
+    a.tick_ms(19_999);
+    assert_eq!(
+        a.battery().map(|b| b.percent),
+        Some(50),
+        "an unchanged charge state must not force an earlier percent read"
+    );
+    a.tick_ms(20_000);
+    assert_eq!(
+        a.battery().map(|b| b.percent),
+        Some(49),
+        "the next ten-second slow tick picks up the new percent"
     );
 }
 
@@ -374,14 +401,14 @@ fn an_unreadable_percent_keeps_the_last_valid_battery_reading() {
     a.tick_ms(10_000);
     assert_eq!(a.battery(), Some(at(50, Charge::Discharging)));
     percent.store(255, Ordering::Relaxed);
-    a.tick_ms(12_000);
+    a.tick_ms(20_000);
     assert_eq!(
         a.battery(),
         Some(at(50, Charge::Discharging)),
         "one unreadable capacity sample must not blank the gauge"
     );
     percent.store(48, Ordering::Relaxed);
-    a.tick_ms(14_000);
+    a.tick_ms(30_000);
     assert_eq!(
         a.battery(),
         Some(at(48, Charge::Discharging)),
