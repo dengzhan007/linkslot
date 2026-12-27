@@ -137,17 +137,34 @@ impl DevicePlatform {
         let battery = first_dir(&sysfs.join("class/power_supply"), is_battery);
         let rtc = first_dir(&sysfs.join("class/rtc"), |_| true);
         let motor = Motor::open(sysfs);
-        let led = first_dir(&sysfs.join("class/leds"), |d| {
-            d.join("multi_intensity").is_file() || d.join("brightness").is_file()
-        })
-        .map(|dir| {
-            if dir.join("multi_intensity").is_file() {
-                Led::Multi(dir)
-            } else {
-                let max = read_number(&dir.join("max_brightness")).unwrap_or(255);
-                Led::Mono { dir, max }
-            }
-        });
+        let leds_dir = sysfs.join("class/leds");
+        let led = first_dir(&leds_dir, |d| d.join("multi_intensity").is_file())
+            .map(Led::Multi)
+            .or_else(|| {
+                first_dir(&leds_dir, |d| {
+                    if !d.join("brightness").is_file() {
+                        return false;
+                    }
+                    let name = d
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                        .unwrap_or_default();
+                    if name.contains("mmc")
+                        || name.contains("kbd")
+                        || name.contains("rfkill")
+                        || name.contains("phy")
+                        || name.contains("wlan")
+                        || name.contains("bt")
+                    {
+                        return false;
+                    }
+                    name.contains("work") || name.contains("green")
+                })
+                .map(|dir| {
+                    let max = read_number(&dir.join("max_brightness")).unwrap_or(255);
+                    Led::Mono { dir, max }
+                })
+            });
         DevicePlatform {
             root,
             sysfs: sysfs.to_path_buf(),
