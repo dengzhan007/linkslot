@@ -6098,6 +6098,11 @@ impl Frontend {
         self.session.app_mut().set_cpu_shelf();
     }
 
+    /// 纯 CPU 加速档位（BaseOS 等价于 `Max`，PaperPlane 仅拉满 CPU、GPU 维持 420 MHz）。
+    pub fn set_cpu_boost(&mut self) {
+        self.session.app_mut().set_cpu_boost();
+    }
+
     /// Open one of linkSlot's existing full-screen settings pages from the host
     /// M menu.
     pub fn open_host_settings(&mut self, page: slot_host::ui::SettingsPage) {
