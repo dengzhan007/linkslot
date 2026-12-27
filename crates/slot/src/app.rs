@@ -2585,6 +2585,9 @@ pub struct App {
     web: Option<WebServer>,
     web_starting: Option<Receiver<Result<WebServer, String>>>,
     web_cancel: bool,
+    wifi_auto_web: bool,
+    web_auto_started: bool,
+    web_auto_retry_at: Millis,
     wifi_pending: Option<(String, String)>,
     playtime_dir: Option<PathBuf>,
     playtime_ms: u64,
@@ -3842,6 +3845,9 @@ impl App {
             web: None,
             web_starting: None,
             web_cancel: false,
+            wifi_auto_web: false,
+            web_auto_started: false,
+            web_auto_retry_at: 0,
             wifi_pending: None,
             playtime_dir: None,
             playtime_ms: 0,
@@ -4494,6 +4500,7 @@ impl App {
         crate::boot_time::mark("restock");
         let config = linkcfg::read(root);
         app.wifi_auto_off_minutes = config.wifi.auto_off_minutes;
+        app.wifi_auto_web = config.wifi.auto_web_on_wifi;
         app.sync_mode = config.sync.mode;
         app.sync_mod_overrides = slot_store::read_sync_mod_overrides(root);
         app.wifi_radio_poll_at = 0;
@@ -8176,6 +8183,7 @@ impl App {
             QuickRow::PowerHoldOff => Some(QuickValue::flag(self.state.power_hold_off)),
             QuickRow::GbaBiosIntro => Some(QuickValue::flag(self.state.gba_bios_intro)),
             QuickRow::DeveloperMode => Some(QuickValue::flag(self.developer_mode)),
+            QuickRow::WebAutoStart => Some(QuickValue::flag(self.wifi_auto_web)),
             QuickRow::DpadGuard => Some(Self::dpad_guard_quick_value(self.state.dpad_guard)),
             QuickRow::ShelfBgm
             | QuickRow::ShelfSwitchSfx
@@ -16931,6 +16939,7 @@ impl App {
             QuickRow::Wifi => self.open_wifi(),
             QuickRow::Bluetooth => self.open_bluetooth(),
             QuickRow::Web => self.open_web(),
+            QuickRow::WebAutoStart => {}
             QuickRow::SyncStorage => self.open_sync_storage(),
             // 「云同步内容」只有左右三档，A 没有子页面（proposal §8.2）。
             QuickRow::SyncContent => {}
@@ -19140,9 +19149,19 @@ impl App {
 
     fn open_web(&mut self) {
         let lang = self.language;
-        if self.web.is_some() || self.web_starting.is_some() {
+        if let Some(web) = self.web.as_ref() {
+            self.wifi_activity_started();
+            self.web_popup = Some(WebPopup::Started {
+                url: web.url().to_string(),
+            });
             return;
         }
+        if self.web_starting.is_some() {
+            self.wifi_activity_started();
+            self.web_popup = Some(WebPopup::Starting);
+            return;
+        }
+        self.web_auto_started = false;
         self.wifi_activity_started();
         let Some(root) = self.root.clone() else {
             self.web_popup = Some(WebPopup::Failed {
@@ -19174,6 +19193,43 @@ impl App {
         }
     }
 
+    /// Silently start the built-in Web server in the background when Wi-Fi is
+    /// connected and the user enabled "Auto-Start Web on Wi-Fi". Never opens
+    /// `WebPopup` and never blocks shelf boot or Fast-Resume.
+    fn maybe_auto_start_web(&mut self, known_ip: Option<String>) {
+        if !self.wifi_auto_web
+            || !self.wifi_connected
+            || self.web.is_some()
+            || self.web_starting.is_some()
+            || self.shutting_down()
+            || matches!(self.phase, Phase::Doze { .. })
+            || self.now() < self.web_auto_retry_at
+        {
+            return;
+        }
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let canvas = {
+            let canvas = slot_ui::canvas();
+            (canvas.w(), canvas.h())
+        };
+        let (tx, rx) = mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("slot-web-start".into())
+            .spawn(move || {
+                let res = match known_ip.filter(|s| !s.is_empty()) {
+                    Some(ip) => WebServer::start_with_ip(root, ip, canvas),
+                    None => WebServer::start_with(root, canvas),
+                };
+                let _ = tx.send(res);
+            });
+        if spawned.is_ok() {
+            self.web_starting = Some(rx);
+            self.web_auto_started = true;
+        }
+    }
+
     fn poll_web_start(&mut self) {
         let lang = self.language;
         let mut outcome: Option<Result<WebServer, String>> = None;
@@ -19192,6 +19248,7 @@ impl App {
         self.web_starting = None;
         let cancelled = std::mem::take(&mut self.web_cancel);
         if cancelled {
+            self.web_auto_started = false;
             if let Ok(mut server) = result {
                 server.stop();
             }
@@ -19203,9 +19260,20 @@ impl App {
                 server.set_writable(self.web_writable());
                 server.set_developer_mode(self.developer_mode);
                 self.web = Some(server);
-                self.web_popup = Some(WebPopup::Started { url });
+                self.web_auto_retry_at = 0;
+                if !self.web_auto_started || self.web_popup.is_some() {
+                    self.web_popup = Some(WebPopup::Started { url });
+                }
             }
-            Err(message) => self.web_popup = Some(WebPopup::Failed { message }),
+            Err(message) => {
+                if self.web_auto_started && self.web_popup.is_none() {
+                    self.web_auto_started = false;
+                    self.web_auto_retry_at = self.now().saturating_add(15_000);
+                } else {
+                    self.web_auto_started = false;
+                    self.web_popup = Some(WebPopup::Failed { message });
+                }
+            }
         }
     }
 
@@ -19257,8 +19325,12 @@ impl App {
                 action,
                 Action::GbaDown(Btn::B) | Action::GbaDown(Btn::A) | Action::QuickMenu
             ) {
-                self.web_cancel = true;
-                self.web_popup = None;
+                if self.wifi_auto_web && self.wifi_connected && self.web_auto_started {
+                    self.web_popup = None;
+                } else {
+                    self.web_cancel = true;
+                    self.web_popup = None;
+                }
             }
             return;
         }
@@ -19266,7 +19338,27 @@ impl App {
             action,
             Action::GbaDown(Btn::B) | Action::GbaDown(Btn::A) | Action::QuickMenu
         ) {
-            self.stop_web();
+            if self.wifi_auto_web
+                && self.wifi_connected
+                && matches!(&self.web_popup, Some(WebPopup::Started { .. }))
+            {
+                self.poll_web_clock();
+                self.poll_web_bgm();
+                self.poll_web_wallpaper_effects();
+                let library_changed = self
+                    .web
+                    .as_ref()
+                    .is_some_and(|web| web.take_library_changed());
+                self.web_popup = None;
+                self.web_auto_started = true;
+                self.wifi_activity_finished();
+                self.invalidate_shelf_playtime();
+                if library_changed {
+                    self.refresh_library_after_web();
+                }
+            } else {
+                self.stop_web();
+            }
         }
     }
 
@@ -19281,6 +19373,7 @@ impl App {
             .is_some_and(|web| web.take_library_changed());
         self.web_starting = None;
         self.web_cancel = false;
+        self.web_auto_started = false;
         self.web_popup = None;
         if let Some(mut server) = self.web.take() {
             server.stop();
@@ -19299,9 +19392,15 @@ impl App {
     }
 
     fn wifi_power_busy(&self) -> bool {
+        let web_busy = if !self.web_auto_started || self.web_popup.is_some() {
+            self.web.is_some() || self.web_starting.is_some()
+        } else {
+            self.web
+                .as_ref()
+                .is_some_and(|w| w.recently_active(Duration::from_secs(120)))
+        };
         self.wifi_ui.is_some()
-            || self.web.is_some()
-            || self.web_starting.is_some()
+            || web_busy
             || matches!(
                 self.shelf_sync,
                 ShelfSync::Holding { .. } | ShelfSync::Running { .. }
@@ -19358,6 +19457,9 @@ impl App {
                         self.wifi_idle.reset();
                         self.wifi_off_retry_at = 0;
                         self.wifi_radio_poll_at = now.saturating_add(RADIO_POLL_MS);
+                        if self.web_auto_started && self.web_popup.is_none() {
+                            self.stop_web();
+                        }
                     }
                     WifiMsg::Radio(Ok(true)) => {
                         self.wifi_radio_on = Some(true);
@@ -19572,6 +19674,9 @@ impl App {
                             ui.selected = ui.selected.min(1);
                             ui.offset = 0;
                             ui.status = slot_i18n::t(lang, "device.app.wifi.off").into();
+                            if self.web_auto_started && self.web_popup.is_none() {
+                                self.stop_web();
+                            }
                         }
                     }
                     Some(WifiMsg::Radio(Err(message))) => {
@@ -19649,6 +19754,7 @@ impl App {
                         }
                         self.wifi_connected = true;
                         self.begin_clock_sync();
+                        self.maybe_auto_start_web(Some(ip));
                     }
                     Some(WifiMsg::Connect(Ok(WifiStatus::Disconnected))) => {
                         ui.connecting = None;
@@ -19735,6 +19841,28 @@ impl App {
         }
     }
 
+    fn toggle_wifi_auto_web(&mut self) {
+        let next = !self.wifi_auto_web;
+        let Some(root) = self.root.as_deref() else {
+            self.refuse();
+            return;
+        };
+        if let Err(error) = linkcfg::write_wifi_auto_web(root, next) {
+            eprintln!("slot: wifi auto web: could not save setting: {error}");
+            self.refuse();
+            return;
+        }
+        self.wifi_auto_web = next;
+        self.web_auto_retry_at = 0;
+        if next {
+            if self.wifi_connected {
+                self.maybe_auto_start_web(None);
+            }
+        } else if self.web_auto_started && self.web_popup.is_none() {
+            self.stop_web();
+        }
+    }
+
     fn theme_choice(row: QuickRow) -> Option<ThemePreset> {
         match row {
             QuickRow::ThemeDefault => Some(ThemePreset::Warm),
@@ -19771,6 +19899,10 @@ impl App {
         }
         if row == QuickRow::DeveloperMode {
             self.toggle_developer_mode();
+            return;
+        }
+        if row == QuickRow::WebAutoStart {
+            self.toggle_wifi_auto_web();
             return;
         }
         if let Some(preset) = Self::theme_choice(row) {
@@ -20070,6 +20202,8 @@ impl App {
             | QuickRow::Language
             // 维护与更新 → 开发者模式, handled above via `toggle_developer_mode`.
             | QuickRow::DeveloperMode
+            // 网络 → 连 WiFi 自动开 Web, handled above via `toggle_wifi_auto_web`.
+            | QuickRow::WebAutoStart
             // 手柄 opens its own overlay; left/right has nothing to change.
             | QuickRow::Controllers
             // Sub-page / group headers: A opens them, left/right does nothing.
@@ -20934,6 +21068,15 @@ impl App {
             self.poll_web_clock();
             self.poll_web_bgm();
             self.poll_web_wallpaper_effects();
+            if self.web_popup.is_none()
+                && matches!(self.phase, Phase::Shelf)
+                && self
+                    .web
+                    .as_ref()
+                    .is_some_and(|web| web.take_library_changed())
+            {
+                self.refresh_library_after_web();
+            }
         }
         self.poll_led_controller();
         self.poll_wifi_power();
@@ -21003,6 +21146,11 @@ impl App {
                 self.begin_clock_sync();
             }
             self.wifi_connected = connected;
+            if connected {
+                self.maybe_auto_start_web(None);
+            } else if self.web_auto_started && self.web_popup.is_none() {
+                self.stop_web();
+            }
         }
         if let Some(GameMenu::Linked {
             since,
@@ -21060,11 +21208,17 @@ impl App {
             return;
         }
         self.last_led = Some(state);
-        if state == LedState::Off && self.shutting_down() {
+        let shutting_down_off = state == LedState::Off && self.shutting_down();
+        if shutting_down_off {
             self.led_ctrl.restore_auto_sync();
         }
-        if let Some(power) = self.power.as_mut() {
-            power.set_led(state);
+        if shutting_down_off
+            || !self.led_ctrl.available()
+            || !self.led_ctrl.config().enabled
+        {
+            if let Some(power) = self.power.as_mut() {
+                power.set_led(state);
+            }
         }
     }
 
@@ -21106,7 +21260,13 @@ impl App {
         let quick_menu = self.quick_menu().is_some() || self.game_menu.is_some();
         let syncing = self.sync_ui.is_some() || self.web.as_ref().is_some_and(|w| w.busy());
         let link_active = self.link_active() || self.transfer.is_some();
-        let web_active = self.web.is_some();
+        let web_active = self.web.is_some()
+            && (!self.web_auto_started
+                || self.web_popup.is_some()
+                || self
+                    .web
+                    .as_ref()
+                    .is_some_and(|w| w.recently_active(Duration::from_secs(30))));
         let bgm_active = self.bgm_rhythm_active;
         let state_key: u16 = (in_game as u16)
             | ((sleeping as u16) << 1)
