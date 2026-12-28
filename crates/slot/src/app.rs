@@ -11452,6 +11452,18 @@ impl App {
         }
     }
 
+    pub fn set_cpu_shelf(&mut self) {
+        if let Some(power) = &mut self.power {
+            power.set_cpu_shelf();
+        }
+    }
+
+    pub fn set_cpu_boost(&mut self) {
+        if let Some(power) = &mut self.power {
+            power.set_cpu_boost();
+        }
+    }
+
     pub fn set_audio_control(&mut self, control: Option<crate::audio::AudioControl>) {
         self.audio_control = control;
     }

@@ -18,6 +18,11 @@ const BACKLIGHT_FLOOR: f64 = 8.0 / 255.0;
 
 const BACKLIGHT_CURVE: f64 = 1.75;
 
+/// PaperPlane 主线 `pwm-backlight` 内核驱动已内置 CIE 1931 感知曲线（实测约 x^2.42）。
+/// 用户态改为线性步进避免双重伽马叠加，下限取 15%（`~375/2499`，实机约 `1.0%` PWM）
+/// 以保留比 BaseOS（`3.1%`）更暗的夜间低亮档位。
+const NONLINEAR_BACKLIGHT_FLOOR: f64 = 0.15;
+
 const DEV_INPUT: &str = "/dev/input";
 
 const RUN_DIR: &str = "/run";
@@ -101,6 +106,7 @@ pub struct DevicePlatform {
     sysfs: PathBuf,
     backlight: Option<Backlight>,
     max_brightness: u32,
+    backlight_nonlinear: bool,
     battery: Option<PathBuf>,
     rtc: Option<PathBuf>,
     motor: Option<Motor>,
@@ -118,6 +124,7 @@ impl DevicePlatform {
     }
 
     pub fn probe(sysfs: &Path, root: PathBuf) -> Self {
+        let paperplane = slot_device::paperplane::is_paperplane();
         let class = first_dir(&sysfs.join("class/backlight"), |d| {
             d.join("brightness").is_file()
         });
@@ -125,6 +132,9 @@ impl DevicePlatform {
             .as_ref()
             .and_then(|d| read_number(&d.join("max_brightness")))
             .unwrap_or(DISPDBG_MAX);
+        let backlight_nonlinear = class
+            .as_ref()
+            .is_some_and(|d| backlight_is_nonlinear(d, paperplane));
         let backlight = match class {
             Some(dir) => Some(Backlight::Class(dir)),
             None => {
@@ -170,6 +180,7 @@ impl DevicePlatform {
             sysfs: sysfs.to_path_buf(),
             backlight,
             max_brightness,
+            backlight_nonlinear,
             battery,
             rtc,
             motor,
@@ -536,12 +547,27 @@ fn headphones_in(gpio: &str) -> bool {
         .is_some_and(|(_, state)| state.split_whitespace().nth(1) == Some("hi"))
 }
 
-fn backlight_value(step: u8, max: u32) -> u32 {
+fn backlight_is_nonlinear(dir: &Path, paperplane: bool) -> bool {
+    if paperplane {
+        return true;
+    }
+    fs::read_to_string(dir.join("scale"))
+        .is_ok_and(|s| s.trim().eq_ignore_ascii_case("non-linear"))
+}
+
+fn backlight_value(step: u8, max: u32, nonlinear_kernel: bool) -> u32 {
     let step = u32::from(step).min(TOP_STEP);
     if step == 0 {
         return 0;
     }
     let t = f64::from(step - 1) / f64::from(TOP_STEP - 1);
+    if nonlinear_kernel {
+        let floor = (f64::from(max) * NONLINEAR_BACKLIGHT_FLOOR)
+            .round()
+            .max(1.0);
+        let span = f64::from(max) - floor;
+        return (floor + span * t).round() as u32;
+    }
     let floor = (f64::from(max) * BACKLIGHT_FLOOR).round().max(1.0);
     let span = f64::from(max) - floor;
     (floor + span * t.powf(BACKLIGHT_CURVE)).round() as u32
@@ -552,6 +578,7 @@ fn backlight_value(step: u8, max: u32) -> u32 {
 /// U-Boot's 100% default before the BIOS intro or first frame is painted.
 pub fn apply_backlight_step(step: u8) {
     let sysfs = Path::new("/sys");
+    let paperplane = slot_device::paperplane::is_paperplane();
     let class = first_dir(&sysfs.join("class/backlight"), |d| {
         d.join("brightness").is_file()
     });
@@ -559,6 +586,9 @@ pub fn apply_backlight_step(step: u8) {
         .as_ref()
         .and_then(|d| read_number(&d.join("max_brightness")))
         .unwrap_or(DISPDBG_MAX);
+    let nonlinear = class
+        .as_ref()
+        .is_some_and(|d| backlight_is_nonlinear(d, paperplane));
     let backlight = match class {
         Some(dir) => Some(Backlight::Class(dir)),
         None => {
@@ -571,7 +601,7 @@ pub fn apply_backlight_step(step: u8) {
     let Some(backlight) = backlight else {
         return;
     };
-    let value = backlight_value(step, max_brightness);
+    let value = backlight_value(step, max_brightness, nonlinear);
     let write = |file: PathBuf, body: String| {
         if let Err(e) = fs::write(&file, body) {
             eprintln!("slot: {}: {e}", file.display());
@@ -620,11 +650,19 @@ impl Platform for DevicePlatform {
         self.cpufreq.set(mode);
     }
 
+    fn set_cpu_shelf(&mut self) {
+        self.cpufreq.set_shelf();
+    }
+
+    fn set_cpu_boost(&mut self) {
+        self.cpufreq.set_boost();
+    }
+
     fn set_backlight(&mut self, step: u8) {
         let Some(backlight) = &self.backlight else {
             return;
         };
-        let value = backlight_value(step, self.max_brightness);
+        let value = backlight_value(step, self.max_brightness, self.backlight_nonlinear);
         let write = |file: PathBuf, body: String| {
             if let Err(e) = fs::write(&file, body) {
                 eprintln!("slot: {}: {e}", file.display());

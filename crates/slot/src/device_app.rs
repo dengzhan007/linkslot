@@ -618,7 +618,7 @@ pub fn run() {
     let mut platform = DevicePlatform::new(root.clone());
     {
         use slot_power::Platform as _;
-        platform.set_cpu_performance(slot_store::CpuPerformanceMode::Max);
+        platform.set_cpu_boost();
     }
     log_cpu_state("boost");
     eprintln!("slot: {}", platform.report());
@@ -673,7 +673,7 @@ pub fn run() {
         None
     };
     slot_ui::set_canvas(pre_canvas);
-    frontend.set_cpu_performance(slot_store::CpuPerformanceMode::Max);
+    frontend.set_cpu_boost();
     if fast_resume {
         write_fast_resume_guard(&root);
         fast_resume_guard_armed = true;
@@ -976,28 +976,35 @@ pub fn run() {
         if boost_exit.is_some() {
             boot_boost_until = None;
         }
-        let wanted = if now_ff
-            || boot_settling
-            || compositor.is_software()
-            || frontend.app().is_inserting()
-        {
-            slot_store::CpuPerformanceMode::Max
+        enum WantedCpu {
+            Mode(slot_store::CpuPerformanceMode),
+            Boost,
+            Shelf,
+        }
+        let wanted = if now_ff {
+            WantedCpu::Mode(slot_store::CpuPerformanceMode::Max)
+        } else if boot_settling || compositor.is_software() || frontend.app().is_inserting() {
+            WantedCpu::Boost
         } else if let Some(mode) = game_mode {
-            if paperplane {
+            WantedCpu::Mode(if paperplane {
                 paperplane_game_mode(mode, frontend.app().platform(), frontend.app().core().id())
             } else {
                 mode
-            }
+            })
         } else if frontend.app().in_arcade_ui() {
-            slot_store::CpuPerformanceMode::Balanced
+            WantedCpu::Mode(slot_store::CpuPerformanceMode::Balanced)
         } else {
-            slot_store::CpuPerformanceMode::Eco
+            WantedCpu::Shelf
         };
         if now_ff != ff_active {
             ff_active = now_ff;
         }
         if ui_frame {
-            frontend.set_cpu_performance(wanted);
+            match wanted {
+                WantedCpu::Mode(mode) => frontend.set_cpu_performance(mode),
+                WantedCpu::Boost => frontend.set_cpu_boost(),
+                WantedCpu::Shelf => frontend.set_cpu_shelf(),
+            }
         }
         if let Some(reason) = boost_exit.and_then(BootBoostState::mark) {
             slot::boot_time::mark(reason);
