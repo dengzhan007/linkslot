@@ -1091,6 +1091,25 @@ pre.log:empty::before { content: "—"; color: var(--text-muted); }
 #maskNudgeDown { grid-column: 2; grid-row: 2; }
 #maskNudgeRight { grid-column: 3; grid-row: 2; }
 #maskCanvas:focus-visible { outline: 2px solid var(--accent, #5ac8fa); outline-offset: 2px; }
+/* 「调整遮罩 / 调整画面」：编辑对象切换与画面窗口读数。 */
+.mask-target { display: flex; gap: 8px; flex-wrap: wrap; }
+.mask-target .btn[aria-pressed="true"] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.mask-window-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--muted);
+}
+.mask-window-row #maskWindowValue { color: var(--text); }
+.mask-window-row .btn { margin-left: auto; }
+#maskCanvas.mask-frame-mode { cursor: move; }
+#maskCanvas.mask-frame-mode.dragging { cursor: grabbing; }
 @media (max-width: 900px) {
   .mask-editor { grid-template-columns: 1fr; }
 }

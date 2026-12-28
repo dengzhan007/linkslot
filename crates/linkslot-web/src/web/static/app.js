@@ -11579,7 +11579,11 @@
         name: '',
         zoom: 1,
         dx: 0,
-        dy: 0
+        dy: 0,
+        frame: null,
+        target: 'mask',
+        dirtyImage: false,
+        cardName: ''
       };
     }
     return masks.work[platform];
@@ -11655,11 +11659,12 @@
     ctx.fillRect(0, 0, cw, ch);
   }
 
-  /// The rect the machine's picture takes on the device's canvas.
+  /// The rect the machine's picture takes on the device's canvas when a mask
+  /// has no custom picture window.
   ///
   /// Prefers the server's `game` rect, which uses the same rules the handheld
   /// does; falls back to fitting the machine's source aspect into the canvas.
-  function maskGameRect() {
+  function maskDefaultGameRect() {
     var cw = masks.canvas.width;
     var ch = masks.canvas.height;
     var row = maskRow(masks.platform);
@@ -11687,6 +11692,79 @@
     };
   }
 
+  /// 当前画面窗口：有自定义窗口用自定义的，否则用服务端给的自动矩形。
+  function maskGameRect() {
+    var work = maskWork(masks.platform);
+    if (work.frame) {
+      return {
+        x: work.frame.x,
+        y: work.frame.y,
+        w: work.frame.w,
+        h: work.frame.h
+      };
+    }
+    return maskDefaultGameRect();
+  }
+
+  function maskWindowSupported(platform) {
+    var row = maskRow(platform);
+    return !!(row && row.window_supported);
+  }
+
+  function maskClampFrame(frame) {
+    var cw = masks.canvas.width;
+    var ch = masks.canvas.height;
+    var minSide = 48;
+    var w = Math.max(minSide, Math.min(Math.round(frame.w), cw));
+    var h = Math.max(minSide, Math.min(Math.round(frame.h), ch));
+    var x = Math.max(0, Math.min(Math.round(frame.x), cw - w));
+    var y = Math.max(0, Math.min(Math.round(frame.y), ch - h));
+    return { x: x, y: y, w: w, h: h };
+  }
+
+  function maskFrameCorners(frame) {
+    return [
+      { name: 'nw', x: frame.x, y: frame.y },
+      { name: 'ne', x: frame.x + frame.w, y: frame.y },
+      { name: 'sw', x: frame.x, y: frame.y + frame.h },
+      { name: 'se', x: frame.x + frame.w, y: frame.y + frame.h }
+    ];
+  }
+
+  function maskOppositeCorner(frame, handle) {
+    var left = handle.indexOf('w') >= 0;
+    var top = handle.indexOf('n') >= 0;
+    return {
+      x: left ? frame.x + frame.w : frame.x,
+      y: top ? frame.y + frame.h : frame.y
+    };
+  }
+
+  /// 拖四角等比缩放：以对角为锚点，比例取默认矩形（源画面）的宽/高。
+  function maskScaleFrameFromDrag(drag, point) {
+    var start = drag.startFrame;
+    var anchor = drag.anchor;
+    var handle = drag.handle;
+    var ratio = start.w / start.h;
+    var d0x = handle.indexOf('e') >= 0 ? start.w : -start.w;
+    var d0y = handle.indexOf('s') >= 0 ? start.h : -start.h;
+    var vx = point.x - anchor.x;
+    var vy = point.y - anchor.y;
+    var scale = (vx * d0x + vy * d0y) / (d0x * d0x + d0y * d0y);
+    var minScale = Math.max(48 / start.w, 48 / start.h);
+    var cw = masks.canvas.width;
+    var ch = masks.canvas.height;
+    var freeW = handle.indexOf('w') >= 0 ? anchor.x : cw - anchor.x;
+    var freeH = handle.indexOf('n') >= 0 ? anchor.y : ch - anchor.y;
+    var maxScale = Math.max(minScale, Math.min(freeW / start.w, freeH / start.h));
+    scale = Math.max(minScale, Math.min(scale, maxScale));
+    var w = Math.max(48, Math.round(start.w * scale));
+    var h = Math.max(48, Math.round(w / ratio));
+    var x = handle.indexOf('w') >= 0 ? anchor.x - w : anchor.x;
+    var y = handle.indexOf('n') >= 0 ? anchor.y - h : anchor.y;
+    return maskClampFrame({ x: x, y: y, w: w, h: h });
+  }
+
   // The picture rect, drawn under the mask so the player can see what stays
   // visible through the transparent part of their PNG.
   function maskDrawGameFrame(ctx) {
@@ -11700,16 +11778,41 @@
     ctx.save();
     ctx.fillStyle = 'rgba(8, 8, 10, 0.55)';
     ctx.fillRect(x, y, w, h);
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
-    ctx.lineWidth = 2;
-    ctx.setLineDash([8, 6]);
-    ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
-    ctx.setLineDash([]);
     ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
     ctx.font = '600 ' + Math.max(12, Math.round(ch / 30)) + 'px system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(t('web.settings.masksGameFrame'), cw / 2, y + h / 2);
+    ctx.fillText(t('web.settings.masksGameFrame'), x + w / 2, y + h / 2);
+    ctx.restore();
+  }
+
+  /// 画面窗口的虚线轮廓与四角手柄：画在最上层，黑底栏上也能看清边界。
+  function maskDrawWindowOverlay(ctx) {
+    var work = maskWork(masks.platform);
+    var frame = maskGameRect();
+    var editing = work.target === 'frame' && maskWindowSupported(masks.platform);
+    var x = frame.x;
+    var y = frame.y;
+    var w = frame.w;
+    var h = frame.h;
+    ctx.save();
+    if (editing) {
+      ctx.strokeStyle = 'rgba(255, 214, 102, 0.95)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([10, 6]);
+    } else {
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([6, 6]);
+    }
+    ctx.strokeRect(x + 0.5, y + 0.5, Math.max(0, w - 1), Math.max(0, h - 1));
+    ctx.setLineDash([]);
+    if (editing) {
+      ctx.fillStyle = 'rgba(255, 214, 102, 0.95)';
+      maskFrameCorners(frame).forEach(function (corner) {
+        ctx.fillRect(corner.x - 4, corner.y - 4, 8, 8);
+      });
+    }
     ctx.restore();
   }
 
@@ -11728,18 +11831,99 @@
     maskDrawGameFrame(ctx);
     var work = maskWork(masks.platform);
     if (work.image) maskDrawImage(ctx, work.image, work.zoom, work.dx, work.dy);
+    maskDrawWindowOverlay(ctx);
   }
 
-  /// 把一个像素级别的位移加到当前工作图上。
+  /// 把一个像素级别的位移加到当前工作对象上：遮罩模式下挪遮罩图，画面
+  /// 模式下挪画面窗口。
   ///
   /// 拖动适合粗调，最后一两个像素总对不准；这里给按钮和方向键用，步长默认 1
   /// 像素（画布像素，不是屏幕像素），按住 Shift 变 10。
   function maskNudge(dx, dy) {
     var work = maskWork(masks.platform);
+    if (maskWindowSupported(masks.platform) && work.target === 'frame') {
+      var frame = work.frame || maskDefaultGameRect();
+      work.frame = maskClampFrame({
+        x: frame.x + dx,
+        y: frame.y + dy,
+        w: frame.w,
+        h: frame.h
+      });
+      renderMaskWindow();
+      drawMaskStage();
+      return;
+    }
     if (!work.image) return;
     work.dx += dx;
     work.dy += dy;
+    work.dirtyImage = true;
     drawMaskStage();
+  }
+
+  /// 刷新「调整遮罩 / 调整画面」与画面窗口读数；不支持的机种锁在遮罩模式。
+  function renderMaskWindow() {
+    var work = maskWork(masks.platform);
+    var supported = maskWindowSupported(masks.platform);
+    if (!supported) {
+      work.target = 'mask';
+      work.frame = null;
+    }
+    var maskButton = $('maskTargetMask');
+    if (maskButton) {
+      maskButton.setAttribute('aria-pressed', work.target === 'mask' ? 'true' : 'false');
+    }
+    var pictureButton = $('maskTargetPicture');
+    if (pictureButton) {
+      pictureButton.hidden = !supported;
+      pictureButton.setAttribute('aria-pressed', work.target === 'frame' ? 'true' : 'false');
+    }
+    var reset = $('maskWindowReset');
+    if (reset) {
+      reset.hidden = !supported;
+      reset.disabled = !work.frame;
+    }
+    var value = $('maskWindowValue');
+    if (value) {
+      if (!supported) {
+        value.textContent = t('web.settings.masksWindowUnsupported');
+      } else if (work.frame) {
+        var frame = maskClampFrame(work.frame);
+        value.textContent = '(' + frame.x + ', ' + frame.y + ') ' + frame.w + '×' + frame.h;
+      } else {
+        value.textContent = t('web.settings.masksWindowAuto');
+      }
+    }
+    var hint = $('maskWindowHint');
+    if (hint) hint.hidden = !supported;
+    var zoom = $('maskZoom');
+    if (zoom) zoom.disabled = work.target === 'frame';
+    var canvas = maskCanvasEl();
+    if (canvas) canvas.classList.toggle('mask-frame-mode', work.target === 'frame' && supported);
+  }
+
+  /// 鼠标悬停在画面模式下的画布上时，按角/框给出对应的光标。
+  function maskFrameCursor(event) {
+    var canvas = maskCanvasEl();
+    var work = maskWork(masks.platform);
+    if (!canvas || !maskWindowSupported(masks.platform) || work.target !== 'frame') {
+      return '';
+    }
+    var rect = canvas.getBoundingClientRect();
+    var ratio = rect.width ? masks.canvas.width / rect.width : 1;
+    var point = {
+      x: (event.clientX - rect.left) * ratio,
+      y: (event.clientY - rect.top) * ratio
+    };
+    var corners = maskFrameCorners(maskGameRect());
+    for (var index = 0; index < corners.length; index++) {
+      var corner = corners[index];
+      if (Math.hypot(point.x - corner.x, point.y - corner.y) <= 14) {
+        return corner.name === 'nw' || corner.name === 'se'
+          ? 'nwse-resize'
+          : 'nesw-resize';
+      }
+    }
+    return 'move';
   }
 
   // 机种 tab 就是面板顶部那条平台子 tab，这里只保持两边平台一致。
@@ -11828,6 +12012,7 @@
     var zoom = $('maskZoom');
     if (zoom) zoom.value = String(Math.round(work.zoom * 100));
     renderMaskStatus(message);
+    renderMaskWindow();
     drawMaskStage();
   }
 
@@ -11861,12 +12046,18 @@
       });
   }
 
-  function maskLoadImage(src, platform, name, message) {
+  function maskLoadImage(src, platform, name, message, picture, fresh) {
     var image = new Image();
     image.onload = function () {
       var work = maskWork(platform);
       work.image = image;
       work.name = name;
+      work.frame = picture
+        ? { x: picture.x, y: picture.y, w: picture.w, h: picture.h }
+        : null;
+      work.target = 'mask';
+      work.cardName = fresh ? '' : name;
+      work.dirtyImage = !!fresh;
       maskFit(platform);
       if (masks.platform === platform) {
         var input = $('maskName');
@@ -11890,7 +12081,9 @@
         reader.result,
         platform,
         maskNextName(platform),
-        t('web.settings.masksLoaded', { name: '' })
+        t('web.settings.masksLoaded', { name: '' }),
+        null,
+        true
       );
     };
     reader.readAsDataURL(file);
@@ -11923,6 +12116,8 @@
     return name;
   }
 
+  /// 保存当前遮罩。图没改过、名字没变、卡上已有同名遮罩时只改画面窗口
+  /// （`POST /api/masks/window`），省掉重传 PNG。
   function saveMask() {
     var platform = masks.platform;
     var work = maskWork(platform);
@@ -11936,6 +12131,39 @@
       renderMaskStatus(t('web.settings.masksNoImage'));
       return Promise.resolve();
     }
+    var supported = maskWindowSupported(platform);
+    var frame = work.frame && supported ? maskClampFrame(work.frame) : null;
+    if (frame) work.frame = frame;
+    var row = maskRow(platform);
+    var existing = null;
+    ((row && row.masks) || []).forEach(function (mask) {
+      if (mask.name.toLowerCase() === name.toLowerCase()) existing = mask.name;
+    });
+    var windowOnly =
+      !work.dirtyImage &&
+      !!work.cardName &&
+      work.cardName.toLowerCase() === name.toLowerCase() &&
+      !!existing;
+    if (windowOnly) {
+      return apiWrite('/api/masks/window', {
+        platform: platform,
+        name: existing,
+        picture: frame
+      })
+        .then(function () {
+          work.name = existing;
+          work.cardName = existing;
+          work.dirtyImage = false;
+          toast(t('web.settings.masksSaved', { name: existing }), 'ok');
+          return loadMasks();
+        })
+        .catch(function (error) {
+          showError(error, t('web.settings.masksFailed', { message: '' }));
+        });
+    }
+    var pictureQuery = frame
+      ? '&picture=' + [frame.x, frame.y, frame.w, frame.h].join(',')
+      : '';
     return maskCompositeBlob()
       .then(function (blob) {
         if (!blob) {
@@ -11946,11 +12174,14 @@
           '/api/masks?platform=' +
             encodeURIComponent(platform) +
             '&name=' +
-            encodeURIComponent(name),
+            encodeURIComponent(name) +
+            pictureQuery,
           blob,
           'image/png'
         ).then(function () {
           work.name = name;
+          work.cardName = name;
+          work.dirtyImage = false;
           toast(t('web.settings.masksSaved', { name: name }), 'ok');
           return loadMasks();
         });
@@ -12006,11 +12237,17 @@
         var name = edit.getAttribute('data-mask-edit');
         var row = maskRow(masks.platform);
         if (!row) return;
+        var entry = null;
+        (row.masks || []).forEach(function (mask) {
+          if (mask.name === name) entry = mask;
+        });
         maskLoadImage(
           '/api/files/view?path=' + encodePath(row.dir + '/' + name) + '&v=' + Date.now(),
           masks.platform,
           name,
-          t('web.settings.masksLoaded', { name: name })
+          t('web.settings.masksLoaded', { name: name }),
+          entry && entry.picture ? entry.picture : null,
+          false
         );
       });
     }
@@ -12019,6 +12256,7 @@
       zoom.addEventListener('input', function () {
         var work = maskWork(masks.platform);
         work.zoom = Math.max(0.1, Math.min(3, Number(zoom.value) / 100 || 1));
+        work.dirtyImage = true;
         drawMaskStage();
       });
     }
@@ -12026,8 +12264,31 @@
     if (fit) {
       fit.addEventListener('click', function () {
         maskFit(masks.platform);
+        maskWork(masks.platform).dirtyImage = true;
         var range = $('maskZoom');
         if (range) range.value = '100';
+        drawMaskStage();
+      });
+    }
+    // 「调整遮罩 / 调整画面」：切换当前拖动和方向键作用的对象。
+    var bindTarget = function (id, target) {
+      var button = $(id);
+      if (!button) return;
+      button.addEventListener('click', function () {
+        var work = maskWork(masks.platform);
+        if (target === 'frame' && !maskWindowSupported(masks.platform)) return;
+        work.target = target;
+        renderMaskWindow();
+        drawMaskStage();
+      });
+    };
+    bindTarget('maskTargetMask', 'mask');
+    bindTarget('maskTargetPicture', 'frame');
+    var resetWindow = $('maskWindowReset');
+    if (resetWindow) {
+      resetWindow.addEventListener('click', function () {
+        maskWork(masks.platform).frame = null;
+        renderMaskWindow();
         drawMaskStage();
       });
     }
@@ -12050,30 +12311,90 @@
     if (canvas) {
       canvas.addEventListener('pointerdown', function (event) {
         var work = maskWork(masks.platform);
-        if (!work.image) return;
         var rect = canvas.getBoundingClientRect();
+        // Screen pixels per canvas pixel: the canvas is CSS-scaled down.
+        var ratio = rect.width ? masks.canvas.width / rect.width : 1;
+        if (maskWindowSupported(masks.platform) && work.target === 'frame') {
+          var point = {
+            x: (event.clientX - rect.left) * ratio,
+            y: (event.clientY - rect.top) * ratio
+          };
+          var frame = maskGameRect();
+          var startFrame = { x: frame.x, y: frame.y, w: frame.w, h: frame.h };
+          var handle = '';
+          var corners = maskFrameCorners(startFrame);
+          for (var index = 0; index < corners.length; index++) {
+            var corner = corners[index];
+            if (Math.hypot(point.x - corner.x, point.y - corner.y) <= 14) {
+              handle = corner.name;
+              break;
+            }
+          }
+          masks.drag = {
+            kind: handle ? 'scale' : 'move',
+            handle: handle,
+            x: event.clientX,
+            y: event.clientY,
+            ratio: ratio,
+            startFrame: startFrame,
+            anchor: handle ? maskOppositeCorner(startFrame, handle) : null
+          };
+          canvas.classList.add('dragging');
+          if (canvas.setPointerCapture) canvas.setPointerCapture(event.pointerId);
+          event.preventDefault();
+          return;
+        }
+        if (!work.image) return;
         masks.drag = {
+          kind: 'mask',
           x: event.clientX,
           y: event.clientY,
           dx: work.dx,
           dy: work.dy,
-          // Screen pixels per canvas pixel: the canvas is CSS-scaled down.
-          ratio: rect.width ? masks.canvas.width / rect.width : 1
+          ratio: ratio
         };
         canvas.classList.add('dragging');
         if (canvas.setPointerCapture) canvas.setPointerCapture(event.pointerId);
       });
       canvas.addEventListener('pointermove', function (event) {
-        if (!masks.drag) return;
+        if (!masks.drag) {
+          canvas.style.cursor = maskFrameCursor(event);
+          return;
+        }
         var work = maskWork(masks.platform);
+        if (masks.drag.kind === 'move') {
+          work.frame = maskClampFrame({
+            x: masks.drag.startFrame.x + (event.clientX - masks.drag.x) * masks.drag.ratio,
+            y: masks.drag.startFrame.y + (event.clientY - masks.drag.y) * masks.drag.ratio,
+            w: masks.drag.startFrame.w,
+            h: masks.drag.startFrame.h
+          });
+          renderMaskWindow();
+          drawMaskStage();
+          return;
+        }
+        if (masks.drag.kind === 'scale') {
+          var rect = canvas.getBoundingClientRect();
+          var ratio = rect.width ? masks.canvas.width / rect.width : 1;
+          var point = {
+            x: (event.clientX - rect.left) * ratio,
+            y: (event.clientY - rect.top) * ratio
+          };
+          work.frame = maskScaleFrameFromDrag(masks.drag, point);
+          renderMaskWindow();
+          drawMaskStage();
+          return;
+        }
         work.dx = masks.drag.dx + (event.clientX - masks.drag.x) * masks.drag.ratio;
         work.dy = masks.drag.dy + (event.clientY - masks.drag.y) * masks.drag.ratio;
+        work.dirtyImage = true;
         drawMaskStage();
       });
       var endDrag = function (event) {
         if (!masks.drag) return;
         masks.drag = null;
         canvas.classList.remove('dragging');
+        canvas.style.cursor = '';
         if (canvas.releasePointerCapture && event.pointerId !== undefined) {
           try {
             canvas.releasePointerCapture(event.pointerId);
@@ -12084,6 +12405,9 @@
       };
       canvas.addEventListener('pointerup', endDrag);
       canvas.addEventListener('pointercancel', endDrag);
+      canvas.addEventListener('pointerleave', function () {
+        if (!masks.drag) canvas.style.cursor = '';
+      });
       // 方向键微调：canvas 带 tabindex，点一下就能聚焦；不拦默认行为会滚动页面。
       canvas.addEventListener('keydown', function (event) {
         var step = event.shiftKey ? 10 : 1;

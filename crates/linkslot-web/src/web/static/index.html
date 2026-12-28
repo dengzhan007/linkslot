@@ -1096,6 +1096,18 @@
             <p class="hint" data-i18n="web.settings.masksNudgeHint">
               方向键或上面的按钮可以一个像素一个像素地挪；按住 Shift 一次挪 10 像素。
             </p>
+            <div class="mask-target" role="group" data-i18n-aria="web.settings.masksTargetGroup" aria-label="调整对象">
+              <button class="btn small" type="button" id="maskTargetMask" data-i18n="web.settings.masksTargetMask" aria-pressed="true">调整遮罩</button>
+              <button class="btn small" type="button" id="maskTargetPicture" data-i18n="web.settings.masksTargetPicture" aria-pressed="false">调整画面</button>
+            </div>
+            <div class="mask-window-row">
+              <span data-i18n="web.settings.masksWindowLabel">画面窗口</span>
+              <span id="maskWindowValue">自动居中</span>
+              <button class="btn small" type="button" id="maskWindowReset" data-i18n="web.settings.masksWindowReset">恢复默认</button>
+            </div>
+            <p class="hint" id="maskWindowHint" data-i18n="web.settings.masksWindowHint">
+              切到「调整画面」后拖动虚线圈移动画面，拖四角等比缩放；方向键微调 1 像素，Shift 一次 10 像素。画面窗口会随遮罩保存，实机按这个位置显示。
+            </p>
             <div class="actions">
               <button class="btn" type="button" id="maskFit" data-i18n="web.settings.masksFit">铺满画布</button>
               <button class="btn" type="button" id="maskSave" data-i18n="web.settings.masksSave">保存到掌机</button>

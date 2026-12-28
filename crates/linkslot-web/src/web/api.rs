@@ -156,6 +156,7 @@ pub const ROUTES: &[Route] = &[
     route!(Post, "/api/bezel/delete", super::bezels::delete),
     route!(Get, "/api/masks", super::masks::list),
     route!(Put, "/api/masks", super::masks::save),
+    route!(Post, "/api/masks/window", super::masks::set_window),
     route!(Post, "/api/masks/delete", super::masks::delete),
     route!(Post, "/api/settings", settings_save),
     route!(Get, "/api/led", super::led::info),

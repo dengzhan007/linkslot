@@ -18,6 +18,7 @@ use std::path::PathBuf;
 
 use serde_json::{json, Value};
 
+use crate::mask_window;
 use crate::web::http::{self, Request, Response};
 use crate::web::util::png_size;
 use crate::web::Shared;
@@ -179,19 +180,30 @@ pub(crate) fn list(shared: &Shared, _request: &Request) -> Response {
     let rows: Vec<Value> = platforms
         .iter()
         .map(|platform| {
-            let masks = files(&shared.root.join(DIR_REL).join(platform));
+            let dir = shared.root.join(DIR_REL).join(platform);
+            let masks = files(&dir);
             let chosen = effective(&state, platform, &masks);
             let game = platform_of(platform).map(|machine| {
                 let (x, y, w, h) = crate::geometry::machine_picture_rect(canvas, machine, aspect);
                 json!({ "x": x, "y": y, "w": w, "h": h })
             });
+            let window_supported =
+                platform_of(platform).is_some_and(mask_window::platform_supported);
             json!({
                 "platform": platform,
                 "dir": format!("{DIR_REL}/{platform}"),
                 "game": game,
+                "window_supported": window_supported,
                 "masks": masks
                     .iter()
-                    .map(|(name, size)| json!({ "name": name, "size": size }))
+                    .map(|(name, size)| {
+                        let picture = if window_supported {
+                            mask_window::read(&dir, name, shared.canvas)
+                        } else {
+                            None
+                        };
+                        json!({ "name": name, "size": size, "picture": picture_json(picture) })
+                    })
                     .collect::<Vec<Value>>(),
                 "selected": chosen,
             })
@@ -222,6 +234,75 @@ fn platform_of(id: &str) -> Option<slot_model::Platform> {
     })
 }
 
+/// `picture`（JSON 对象）或 null，给列表与保存接口共用。
+fn picture_json(picture: Option<mask_window::Picture>) -> Value {
+    match picture {
+        Some(p) => json!({ "x": p.x, "y": p.y, "w": p.w, "h": p.h }),
+        None => Value::Null,
+    }
+}
+
+/// 解析 `PUT /api/masks` 的 `picture=x,y,w,h` 查询参数。
+/// 缺省 / 空串 = 清除窗口；其余必须恰好 4 个非负整数且落在当前画布内。
+fn parse_picture_param(
+    raw: Option<&str>,
+    canvas: (u32, u32),
+) -> Result<Option<mask_window::Picture>, Response> {
+    let Some(text) = raw.map(str::trim).filter(|text| !text.is_empty()) else {
+        return Ok(None);
+    };
+    let parts: Vec<&str> = text.split(',').map(str::trim).collect();
+    let [x, y, w, h] = parts.as_slice() else {
+        return Err(Response::error(400, "画面窗口参数格式应为 x,y,w,h"));
+    };
+    let number = |text: &str| {
+        text.parse::<u32>()
+            .map_err(|_| Response::error(400, "画面窗口参数必须是非负整数"))
+    };
+    let picture = mask_window::Picture {
+        x: number(x)?,
+        y: number(y)?,
+        w: number(w)?,
+        h: number(h)?,
+    };
+    mask_window::validate(picture, canvas)
+        .map_err(|error| Response::error(400, error.to_string()))?;
+    Ok(Some(picture))
+}
+
+/// 解析 `POST /api/masks/window` body 里的 `picture` 字段。
+/// 缺省 / null = 清除窗口；否则必须是 `{x,y,w,h}` 且落在当前画布内。
+fn parse_picture_value(
+    value: Option<&Value>,
+    canvas: (u32, u32),
+) -> Result<Option<mask_window::Picture>, Response> {
+    let value = match value {
+        None | Some(Value::Null) => return Ok(None),
+        Some(value) => value,
+    };
+    let field = |key: &str| -> Result<u32, Response> {
+        value
+            .get(key)
+            .and_then(Value::as_u64)
+            .and_then(|number| u32::try_from(number).ok())
+            .ok_or_else(|| Response::error(400, "画面窗口参数不可用"))
+    };
+    let picture = mask_window::Picture {
+        x: field("x")?,
+        y: field("y")?,
+        w: field("w")?,
+        h: field("h")?,
+    };
+    mask_window::validate(picture, canvas)
+        .map_err(|error| Response::error(400, error.to_string()))?;
+    Ok(Some(picture))
+}
+
+/// 机种是否支持自定义画面窗口（只有六台卡带机）。
+fn window_supported(id: &str) -> bool {
+    platform_of(id).is_some_and(mask_window::platform_supported)
+}
+
 pub(crate) fn save(shared: &Shared, request: &Request) -> Response {
     let handled = (|| -> Result<Response, Response> {
         super::api::guard_write(shared, request)?;
@@ -233,6 +314,19 @@ pub(crate) fn save(shared: &Shared, request: &Request) -> Response {
             .map_err(|error| Response::error(error.status, error.message))?
             .ok_or_else(|| Response::error(400, "缺少遮罩名"))?;
         let name = clean_name(&raw).ok_or_else(|| Response::error(400, "遮罩名不可用"))?;
+        let raw_picture = http::query_param(request, "picture")
+            .map_err(|error| Response::error(error.status, error.message))?;
+        // 先解析并校验窗口参数：任何不合法都在落盘前拒绝，PNG 与 JSON 都不写。
+        let picture = if raw_picture
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|value| !value.is_empty())
+            && !window_supported(id)
+        {
+            return Err(Response::error(400, "该机种不支持自定义画面窗口"));
+        } else {
+            parse_picture_param(raw_picture.as_deref(), shared.canvas)?
+        };
         if request.body.is_empty() {
             return Err(Response::error(400, "遮罩图为空"));
         }
@@ -265,6 +359,9 @@ pub(crate) fn save(shared: &Shared, request: &Request) -> Response {
         let target = dir.join(&name);
         std::fs::rename(&temp, &target)
             .map_err(|error| Response::error(500, format!("保存遮罩失败：{error}")))?;
+        // 老前端不带 `picture` 时等价于「保存后清除窗口」，不会留下与图不匹配的旧窗口。
+        mask_window::write(&dir, &name, shared.canvas, picture)
+            .map_err(|error| Response::error(500, format!("保存画面窗口失败：{error}")))?;
         Ok(Response::json(
             200,
             json!({
@@ -272,6 +369,41 @@ pub(crate) fn save(shared: &Shared, request: &Request) -> Response {
                 "platform": id,
                 "name": name,
                 "path": format!("{DIR_REL}/{id}/{name}"),
+                "picture": picture_json(picture),
+            }),
+        ))
+    })();
+    handled.unwrap_or_else(|response| response)
+}
+
+/// 只改某张遮罩的自定义画面窗口，不重传 PNG。
+pub(crate) fn set_window(shared: &Shared, request: &Request) -> Response {
+    let handled = (|| -> Result<Response, Response> {
+        super::api::guard_write(shared, request)?;
+        let value = http::json_body(request)
+            .map_err(|error| Response::error(error.status, error.message))?;
+        let platform = http::json_string(&value, "platform")
+            .ok_or_else(|| Response::error(400, "缺少机种参数"))?;
+        let (id, dir) = machine_of(shared, &platform)?;
+        let raw = http::json_string(&value, "name")
+            .ok_or_else(|| Response::error(400, "缺少遮罩名"))?;
+        let name = clean_name(&raw).ok_or_else(|| Response::error(400, "遮罩名不可用"))?;
+        if !window_supported(id) {
+            return Err(Response::error(400, "该机种不支持自定义画面窗口"));
+        }
+        let picture = parse_picture_value(value.get("picture"), shared.canvas)?;
+        if !dir.join(&name).is_file() {
+            return Err(Response::error(404, "遮罩不存在"));
+        }
+        mask_window::write(&dir, &name, shared.canvas, picture)
+            .map_err(|error| Response::error(500, format!("保存画面窗口失败：{error}")))?;
+        Ok(Response::json(
+            200,
+            json!({
+                "ok": true,
+                "platform": id,
+                "name": name,
+                "picture": picture_json(picture),
             }),
         ))
     })();
@@ -294,6 +426,9 @@ pub(crate) fn delete(shared: &Shared, request: &Request) -> Response {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(Response::error(500, format!("删除遮罩失败：{error}"))),
         }
+        // 同名 sidecar 一起删掉；不存在也视为成功。
+        mask_window::write(&dir, &name, shared.canvas, None)
+            .map_err(|error| Response::error(500, format!("删除画面窗口失败：{error}")))?;
         Ok(Response::json(200, json!({ "ok": true, "platform": id, "name": name })))
     })();
     handled.unwrap_or_else(|response| response)

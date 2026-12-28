@@ -61,6 +61,21 @@ fn screen_rect_from(canvas: Canvas, base_w: f32, base_h: f32, t: f32) -> (f32, f
     )
 }
 
+/// 遮罩的自定义画面窗口在开关机动画里的当前矩形（画布像素、左上原点）。
+///
+/// `t = 1` 就是窗口本身；收起时收向窗口自己的中心，而不是画布中心，
+/// 这样带偏移的窗口不会在动画结束/开始时跳一下。
+pub fn window_rect(canvas: Canvas, window: [f32; 4], t: f32) -> (f32, f32, f32, f32) {
+    let w = window[2] * screen_width_on(canvas, t);
+    let h = window[3] * screen_scale_on(canvas, t);
+    (
+        window[0] + (window[2] - w) / 2.0,
+        window[1] + (window[3] - h) / 2.0,
+        w,
+        h,
+    )
+}
+
 /// Wide 基线包装（720×480 的历史语义）。
 pub fn screen_rect_wide(src_w: u32, src_h: u32, t: f32) -> (f32, f32, f32, f32) {
     screen_rect(Canvas::WIDE, src_w, src_h, t)
@@ -126,5 +141,27 @@ mod tests {
             screen_rect_aspect(Canvas::WIDE, 4.0 / 3.0, 1.0),
             (40.0, 0.0, 640.0, 480.0)
         );
+    }
+
+    #[test]
+    fn a_custom_window_settles_on_itself_and_collapses_to_its_centre() {
+        // GBA 在 640×480 上贴着顶、底部让出 53px 的窗口。
+        let window = [0.0, 0.0, 640.0, 427.0];
+        assert_eq!(window_rect(Canvas::STANDARD, window, 1.0), (0.0, 0.0, 640.0, 427.0));
+
+        // 偏心的窗口：收起时落在窗口中心，不是画布中心。
+        let offset = [20.0, 0.0, 600.0, 400.0];
+        let (x, y, w, h) = window_rect(Canvas::STANDARD, offset, 0.0);
+        assert!(w <= 2.0 && h <= 2.0, "collapsed to {w}x{h} at t=0");
+        let cx = x + w / 2.0;
+        let cy = y + h / 2.0;
+        assert!((cx - 320.0).abs() < 0.5, "centre x is {cx}");
+        assert!((cy - 200.0).abs() < 0.5, "centre y is {cy}");
+
+        // 中间值在两者之间，中心不动（宽度在 DOT_T=0.12 内先弹开，取更早的时刻看缩放）。
+        let (mx, my, mw, mh) = window_rect(Canvas::STANDARD, offset, 0.06);
+        assert!(mw > 2.0 && mw < 600.0, "mid width is {mw}");
+        assert!(mh > 2.0 && mh < 400.0, "mid height is {mh}");
+        assert!((mx + mw / 2.0 - 320.0).abs() < 0.01 && (my + mh / 2.0 - 200.0).abs() < 0.01);
     }
 }

@@ -65,6 +65,9 @@ pub struct GamePass {
     fit_aspect: Option<f32>,
     /// 街机开局/大屏模式：把整幅游戏画到指定输出矩形（x,y,w,h）。
     target: Option<[f32; 4]>,
+    /// 遮罩的自定义画面窗口（画布像素、左上原点）。`None` = 自动居中/铺满。
+    /// 优先级在 `target` 之后、`fit`/整数倍之前。
+    window: Option<[f32; 4]>,
 }
 
 impl GamePass {
@@ -116,6 +119,7 @@ impl GamePass {
             fit_aspect: None,
             fit_from_picture: false,
             target: None,
+            window: None,
         })
     }
 
@@ -341,6 +345,12 @@ impl GamePass {
         self.target = rect;
     }
 
+    /// 遮罩的自定义画面窗口（画布像素、左上原点）。`None` 恢复自动居中；
+    /// 只在没有 `target` 时生效，开关机动画收向窗口中心。
+    pub fn set_window(&mut self, rect: Option<[f32; 4]>) {
+        self.window = rect;
+    }
+
     /// Keep the source aspect while filling the screen height (SFC/FC L1).
     pub fn set_fit(&mut self, fit: bool) {
         self.fit = fit;
@@ -434,6 +444,8 @@ impl GamePass {
         };
         let (x, y, w, h) = if let Some(rect) = self.target {
             (rect[0], rect[1], rect[2], rect[3])
+        } else if let Some(window) = self.window {
+            crate::power::window_rect(self.canvas, window, self.power)
         } else if self.fit {
             match self.fit_aspect {
                 Some(aspect) => crate::power::screen_rect_aspect(self.canvas, aspect, self.power),

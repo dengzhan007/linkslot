@@ -3365,6 +3365,308 @@ fn a_mask_upload_needs_the_slot_header() {
     assert!(!dir.path().join("Overlay/FC/A.png").exists());
 }
 
+/// 自定义画面窗口：`GET /api/masks` 报能力与每张遮罩的窗口，`PUT` 带 `picture`
+/// 落 sidecar、不带则清除。画布取 128×96，好放一个真正小于画布的窗口。
+#[test]
+fn mask_picture_windows_round_trip_and_clear() {
+    let dir = rom_fixture();
+    let server = start_server_on(dir.path(), (128, 96));
+    let shared = &server.shared;
+    let body = png_of(128, 96);
+
+    // 没传过窗口时：六台卡带机都支持，遮罩列表为空；装了街机包后 ARCADE 不支持。
+    let list = body_json(&get(&shared, "/api/masks", ""));
+    for row in list["platforms"].as_array().unwrap() {
+        assert_eq!(row["window_supported"], true, "{row}");
+    }
+    install_arcade_pack(dir.path());
+    let list = body_json(&get(&shared, "/api/masks", ""));
+    let rows = list["platforms"].as_array().unwrap();
+    for platform in ["ARCADE", "NEOGEO"] {
+        let row = rows.iter().find(|row| row["platform"] == platform).unwrap();
+        assert_eq!(row["window_supported"], false, "{row}");
+    }
+
+    let saved = put(
+        &shared,
+        "/api/masks",
+        "platform=GBA&name=My%20GBA.png&picture=8,4,112,84",
+        &body,
+        true,
+    );
+    assert_eq!(saved.status, 200, "{}", body_text(&saved));
+    let saved = body_json(&saved);
+    assert_eq!(saved["picture"]["x"], 8);
+    assert_eq!(saved["picture"]["y"], 4);
+    assert_eq!(saved["picture"]["w"], 112);
+    assert_eq!(saved["picture"]["h"], 84);
+    assert!(dir.path().join("Overlay/GBA/My GBA.json").is_file());
+    assert_eq!(
+        crate::mask_window::read(
+            &dir.path().join("Overlay/GBA"),
+            "My GBA.png",
+            (128, 96)
+        ),
+        Some(crate::mask_window::Picture {
+            x: 8,
+            y: 4,
+            w: 112,
+            h: 84
+        })
+    );
+
+    let list = body_json(&get(&shared, "/api/masks", ""));
+    let gba = list["platforms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["platform"] == "GBA")
+        .unwrap();
+    assert_eq!(gba["masks"][0]["picture"]["x"], 8, "{gba}");
+    assert_eq!(gba["masks"][0]["picture"]["h"], 84, "{gba}");
+
+    // 老前端 / 恢复自动：不带 picture 再保存同名遮罩，窗口被清掉。
+    let cleared = put(
+        &shared,
+        "/api/masks",
+        "platform=GBA&name=My%20GBA.png",
+        &body,
+        true,
+    );
+    assert_eq!(cleared.status, 200, "{}", body_text(&cleared));
+    assert!(body_json(&cleared)["picture"].is_null());
+    assert!(!dir.path().join("Overlay/GBA/My GBA.json").exists());
+    let list = body_json(&get(&shared, "/api/masks", ""));
+    let gba = list["platforms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["platform"] == "GBA")
+        .unwrap();
+    assert!(gba["masks"][0]["picture"].is_null(), "{gba}");
+}
+
+#[test]
+fn bad_mask_picture_parameters_are_refused_before_writing() {
+    let dir = rom_fixture();
+    let server = start_server_on(dir.path(), (128, 96));
+    let shared = &server.shared;
+    let body = png_of(128, 96);
+    for picture in ["0,0,200,96", "0,0,40,40", "1,2,3", "a,b,c,d", "1,2,3,4,5"] {
+        let refused = put(
+            &shared,
+            "/api/masks",
+            &format!("platform=GBA&name=Bad.png&picture={picture}"),
+            &body,
+            true,
+        );
+        assert_eq!(refused.status, 400, "picture={picture}: {}", body_text(&refused));
+    }
+    let gba = dir.path().join("Overlay/GBA");
+    let leftovers: Vec<String> = std::fs::read_dir(&gba)
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(leftovers.is_empty(), "refused uploads left files: {leftovers:?}");
+
+    // 空字符串等价于「不带 picture」：保存 PNG，清掉窗口。
+    let empty = put(
+        &shared,
+        "/api/masks",
+        "platform=GBA&name=Empty.png&picture=",
+        &body,
+        true,
+    );
+    assert_eq!(empty.status, 200, "{}", body_text(&empty));
+    assert!(body_json(&empty)["picture"].is_null());
+    assert!(gba.join("Empty.png").is_file());
+    assert!(!gba.join("Empty.json").exists());
+}
+
+#[test]
+fn arcade_masks_refuse_a_custom_picture_window() {
+    let dir = rom_fixture();
+    let server = start_server_on(dir.path(), (128, 96));
+    let shared = &server.shared;
+    install_arcade_pack(dir.path());
+
+    let refused = put(
+        shared,
+        "/api/masks",
+        "platform=ARCADE&name=Arcade01.png&picture=0,0,128,96",
+        &png_of(128, 96),
+        true,
+    );
+    assert_eq!(refused.status, 400, "{}", body_text(&refused));
+    assert!(!dir.path().join("Overlay/ARCADE/Arcade01.png").exists());
+    assert!(!dir.path().join("Overlay/ARCADE/Arcade01.json").exists());
+
+    // 没带 picture 仍然能正常上传街机遮罩。
+    let saved = put(
+        shared,
+        "/api/masks",
+        "platform=ARCADE&name=Arcade01.png",
+        &png_of(128, 96),
+        true,
+    );
+    assert_eq!(saved.status, 200, "{}", body_text(&saved));
+
+    let refused = post(
+        shared,
+        "/api/masks/window",
+        serde_json::json!({
+            "platform": "ARCADE",
+            "name": "Arcade01.png",
+            "picture": { "x": 0, "y": 0, "w": 128, "h": 96 }
+        }),
+        true,
+    );
+    assert_eq!(refused.status, 400, "{}", body_text(&refused));
+}
+
+#[test]
+fn a_mask_window_can_be_changed_without_reuploading_the_png() {
+    let dir = rom_fixture();
+    let server = start_server_on(dir.path(), (128, 96));
+    let shared = &server.shared;
+    let body = png_of(128, 96);
+    let saved = put(shared, "/api/masks", "platform=GBA&name=GBA01.png", &body, true);
+    assert_eq!(saved.status, 200, "{}", body_text(&saved));
+    let png = dir.path().join("Overlay/GBA/GBA01.png");
+    let before = std::fs::read(&png).unwrap();
+
+    let changed = post(
+        shared,
+        "/api/masks/window",
+        serde_json::json!({
+            "platform": "GBA",
+            "name": "GBA01.png",
+            "picture": { "x": 0, "y": 0, "w": 128, "h": 80 }
+        }),
+        true,
+    );
+    assert_eq!(changed.status, 200, "{}", body_text(&changed));
+    let changed = body_json(&changed);
+    assert_eq!(changed["picture"]["w"], 128);
+    assert_eq!(changed["picture"]["h"], 80);
+    assert_eq!(std::fs::read(&png).unwrap(), before, "PNG was rewritten");
+    assert_eq!(
+        crate::mask_window::read(&dir.path().join("Overlay/GBA"), "GBA01.png", (128, 96))
+            .map(|p| (p.x, p.y, p.w, p.h)),
+        Some((0, 0, 128, 80))
+    );
+
+    let list = body_json(&get(shared, "/api/masks", ""));
+    let gba = list["platforms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["platform"] == "GBA")
+        .unwrap();
+    assert_eq!(gba["masks"][0]["picture"]["h"], 80, "{gba}");
+
+    // 非法窗口拒绝且不破坏已有 sidecar。
+    let refused = post(
+        shared,
+        "/api/masks/window",
+        serde_json::json!({
+            "platform": "GBA",
+            "name": "GBA01.png",
+            "picture": { "x": 0, "y": 0, "w": 10, "h": 10 }
+        }),
+        true,
+    );
+    assert_eq!(refused.status, 400, "{}", body_text(&refused));
+    assert_eq!(
+        crate::mask_window::read(&dir.path().join("Overlay/GBA"), "GBA01.png", (128, 96))
+            .map(|p| (p.w, p.h)),
+        Some((128, 80))
+    );
+
+    // picture: null 删 sidecar，PNG 还在。
+    let cleared = post(
+        shared,
+        "/api/masks/window",
+        serde_json::json!({
+            "platform": "GBA",
+            "name": "GBA01.png",
+            "picture": serde_json::Value::Null
+        }),
+        true,
+    );
+    assert_eq!(cleared.status, 200, "{}", body_text(&cleared));
+    assert!(body_json(&cleared)["picture"].is_null());
+    assert!(!dir.path().join("Overlay/GBA/GBA01.json").exists());
+    assert_eq!(std::fs::read(&png).unwrap(), before);
+
+    // 遮罩 PNG 不存在 → 404。
+    let missing = post(
+        shared,
+        "/api/masks/window",
+        serde_json::json!({
+            "platform": "GBA",
+            "name": "Gone.png",
+            "picture": { "x": 0, "y": 0, "w": 128, "h": 96 }
+        }),
+        true,
+    );
+    assert_eq!(missing.status, 404, "{}", body_text(&missing));
+}
+
+#[test]
+fn deleting_a_mask_removes_its_picture_window_and_bad_json_is_ignored() {
+    let dir = rom_fixture();
+    let server = start_server_on(dir.path(), (128, 96));
+    let shared = &server.shared;
+    let body = png_of(128, 96);
+    let saved = put(
+        shared,
+        "/api/masks",
+        "platform=GBA&name=GBA01.png&picture=8,4,112,84",
+        &body,
+        true,
+    );
+    assert_eq!(saved.status, 200, "{}", body_text(&saved));
+    assert!(dir.path().join("Overlay/GBA/GBA01.json").is_file());
+
+    let removed = post(
+        shared,
+        "/api/masks/delete",
+        serde_json::json!({ "platform": "GBA", "name": "GBA01.png" }),
+        true,
+    );
+    assert_eq!(removed.status, 200, "{}", body_text(&removed));
+    assert!(!dir.path().join("Overlay/GBA/GBA01.png").exists());
+    assert!(!dir.path().join("Overlay/GBA/GBA01.json").exists());
+
+    // 手写坏 JSON 与为别的画布保存的 JSON 都只算「自动居中」，列表不能 500。
+    write_file(dir.path(), "Overlay/GBA/Broken.png", &body);
+    write_file(dir.path(), "Overlay/GBA/Broken.json", b"{broken");
+    write_file(dir.path(), "Overlay/GBA/Small.png", &body);
+    // 为一块不存在的 200×200 画布写的窗口，对 128×96 必须被忽略。
+    write_file(
+        dir.path(),
+        "Overlay/GBA/Small.json",
+        br#"{"version":1,"canvas":{"width":200,"height":200},"picture":{"x":0,"y":0,"w":128,"h":80}}"#,
+    );
+    let list = body_json(&get(shared, "/api/masks", ""));
+    let gba = list["platforms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["platform"] == "GBA")
+        .unwrap();
+    let masks = gba["masks"].as_array().unwrap();
+    assert_eq!(masks.len(), 2, "{gba}");
+    for mask in masks {
+        assert!(mask["picture"].is_null(), "{mask}");
+    }
+}
+
 #[test]
 fn a_user_crypto_key_is_persisted_and_used_by_default() {
     let dir = rom_fixture();
