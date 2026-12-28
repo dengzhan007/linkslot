@@ -88,8 +88,7 @@ fn the_quick_menu_hangs_the_network_page_off_the_main_menu() {
             QuickRow::Web,
             QuickRow::SyncStorage,
             QuickRow::SyncContent,
-            QuickRow::CartTransfer,
-            QuickRow::HotspotBand,
+            QuickRow::LinkTransfer,
         ]
     );
     assert_eq!(
@@ -100,9 +99,16 @@ fn the_quick_menu_hangs_the_network_page_off_the_main_menu() {
             "启动网络服务器",
             "同步方式",
             "云同步内容",
-            "卡带传输模式",
-            "热点频段",
+            "联机与传输",
         ]
+    );
+    assert_eq!(
+        QuickRow::LINK_TRANSFER,
+        [QuickRow::CartTransfer, QuickRow::HotspotBand]
+    );
+    assert_eq!(
+        QuickRow::LINK_TRANSFER.map(|row| row.label(Language::ZhCn)),
+        ["卡带传输模式", "热点频段"]
     );
     for &row in &QuickRow::MAIN {
         assert_eq!(row.page(), &QuickRow::MAIN[..], "{row:?}");
@@ -110,9 +116,22 @@ fn the_quick_menu_hangs_the_network_page_off_the_main_menu() {
     for &row in &QuickRow::NETWORK {
         assert_eq!(row.page(), &QuickRow::NETWORK[..], "{row:?}");
         assert_eq!(row.parent(), Some(QuickRow::Network), "{row:?}");
-        assert_eq!(row.child(), None, "{row:?}");
+        if row != QuickRow::LinkTransfer {
+            assert_eq!(row.child(), None, "{row:?}");
+        }
         assert!(
             row.opens() || matches!(row, QuickRow::SyncContent | QuickRow::HotspotBand),
+            "{row:?}"
+        );
+    }
+    assert_eq!(QuickRow::LinkTransfer.child(), Some(QuickRow::CartTransfer));
+    assert!(QuickRow::LinkTransfer.opens());
+    for &row in &QuickRow::LINK_TRANSFER {
+        assert_eq!(row.page(), &QuickRow::LINK_TRANSFER[..], "{row:?}");
+        assert_eq!(row.parent(), Some(QuickRow::LinkTransfer), "{row:?}");
+        assert_eq!(row.child(), None, "{row:?}");
+        assert!(
+            row.opens() || matches!(row, QuickRow::HotspotBand),
             "{row:?}"
         );
     }
@@ -142,9 +161,13 @@ fn the_quick_menu_hangs_the_network_page_off_the_main_menu() {
         assert_eq!(row.page(), &QuickRow::DISPLAY_EFFECTS[..], "{row:?}");
         assert_eq!(row.parent(), Some(QuickRow::DisplayEffects), "{row:?}");
     }
-    for &row in &QuickRow::SHELF_LOOK {
-        assert_eq!(row.page(), &QuickRow::SHELF_LOOK[..], "{row:?}");
-        assert_eq!(row.parent(), Some(QuickRow::ShelfLook), "{row:?}");
+    for &row in &QuickRow::SHELF {
+        assert_eq!(row.page(), &QuickRow::SHELF[..], "{row:?}");
+        assert_eq!(row.parent(), Some(QuickRow::Shelf), "{row:?}");
+    }
+    for &row in &QuickRow::SHELF_SOUND {
+        assert_eq!(row.page(), &QuickRow::SHELF_SOUND[..], "{row:?}");
+        assert_eq!(row.parent(), Some(QuickRow::ShelfSound), "{row:?}");
     }
     for &row in &QuickRow::GAME {
         assert_eq!(row.page(), &QuickRow::GAME[..], "{row:?}");
@@ -192,15 +215,17 @@ fn the_quick_menu_hangs_the_network_page_off_the_main_menu() {
     assert_eq!(QuickRow::Bluetooth.down(), QuickRow::Web);
     assert_eq!(QuickRow::Web.down(), QuickRow::SyncStorage);
     assert_eq!(QuickRow::SyncStorage.down(), QuickRow::SyncContent);
-    assert_eq!(QuickRow::SyncContent.down(), QuickRow::CartTransfer);
-    assert_eq!(QuickRow::CartTransfer.down(), QuickRow::HotspotBand);
-    assert_eq!(QuickRow::HotspotBand.down(), QuickRow::Wifi);
-    assert_eq!(QuickRow::Wifi.up(), QuickRow::HotspotBand);
+    assert_eq!(QuickRow::SyncContent.down(), QuickRow::LinkTransfer);
+    assert_eq!(QuickRow::LinkTransfer.down(), QuickRow::Wifi);
+    assert_eq!(QuickRow::Wifi.up(), QuickRow::LinkTransfer);
     assert_eq!(QuickRow::Bluetooth.up(), QuickRow::Wifi);
-    assert_eq!(QuickRow::HotspotBand.up(), QuickRow::CartTransfer);
+    assert_eq!(QuickRow::LinkTransfer.up(), QuickRow::SyncContent);
     assert_eq!(QuickRow::Web.up(), QuickRow::Bluetooth);
     assert_eq!(QuickRow::SyncStorage.up(), QuickRow::Web);
     assert_eq!(QuickRow::SyncContent.up(), QuickRow::SyncStorage);
+    assert_eq!(QuickRow::CartTransfer.down(), QuickRow::HotspotBand);
+    assert_eq!(QuickRow::HotspotBand.down(), QuickRow::CartTransfer);
+    assert_eq!(QuickRow::HotspotBand.up(), QuickRow::CartTransfer);
 }
 
 #[test]

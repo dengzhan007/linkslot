@@ -1,4 +1,4 @@
-﻿//! Four devices, one Famicom: the headless room demo.
+//! Four devices, one Famicom: the headless room demo.
 //!
 //! The transports are in-memory queues, so the test exercises the real
 //! [`RoomHost`]/[`RoomClient`] state machines and the real [`Cable`] packets
@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use slot::cable::{self, Hello, Pairing};
-use slot::room::{HostStep, RoomClient, RoomHost};
+use slot::room::{CoreAdapter, HostStep, RoomClient, RoomHost};
 use slot_retro::{ButtonMask, LinkChannel, MockCore, RetroCore};
 use slot_store::{Core, Platform};
 
@@ -104,13 +104,13 @@ fn one_host_and_three_joiners_run_the_same_four_pad_frames() {
     let mut host_ran = 0u64;
     for tick in 0..10_000 {
         if host_ran < 300 {
-            if let HostStep::Ran { .. } = host.step(&mut host_core, masks[0]) {
+            if let HostStep::Ran { .. } = host.step(&mut CoreAdapter(&mut host_core), masks[0]) {
                 host_ran += 1;
             }
         }
         for (index, client) in clients.iter_mut().enumerate() {
             if cores[index].frames() < 300 {
-                let _ = client.step(&mut cores[index], masks[index + 1]);
+                let _ = client.step(&mut CoreAdapter(&mut cores[index]), masks[index + 1]);
             }
         }
         if host_ran == 300 && cores.iter().all(|core| core.frames() == 300) {

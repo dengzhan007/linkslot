@@ -184,6 +184,17 @@ pub fn library_rescan(lang: Language) -> UndoFace {
     )
 }
 
+/// Confirm entering TV host mode from the system settings menu.
+pub fn hostmode(lang: Language) -> UndoFace {
+    face(
+        slot_i18n::t(lang, "device.app.hostmode.confirm_title"),
+        slot_i18n::t(lang, "device.app.hostmode.confirm_heading"),
+        slot_i18n::t(lang, "device.app.hostmode.confirm_body"),
+        slot_i18n::t(lang, "device.app.hostmode.confirm_ok"),
+        slot_i18n::t(lang, "device.app.hostmode.confirm_cancel"),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -14,6 +14,7 @@ SYNC="${AGS_SYNC:-sync}"
 POWEROFF="${AGS_POWEROFF:-poweroff}"
 SLEEP="${AGS_SLEEP:-sleep}"
 WIFI_WAIT="${AGS_WIFI_WAIT:-5}"
+LINKDOCK_ACTIVE="${LINKDOCK_ACTIVE:-/run/linkdock.active}"
 
 now() {
 	read -r up _ < "$UPTIME" 2>/dev/null || up=0
@@ -47,6 +48,10 @@ power_off() {
 }
 
 check() {
+	if [ -e "$LINKDOCK_ACTIVE" ]; then
+		rm -f "$CLOSED"
+		return 1
+	fi
 	if [ "$(cat "$PSY/hallkey" 2>/dev/null)" != 0 ]; then
 		rm -f "$CLOSED"
 		return 1

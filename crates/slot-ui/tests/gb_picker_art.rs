@@ -193,7 +193,7 @@ fn gb_pcb_shows_static_link_save_wordmark_instead_of_game_title() {
 
 #[test]
 fn gb_and_current_gbc_share_identical_core_label_and_companion_artwork() {
-    for core in [Core::Mgba, Core::Gpsp, Core::Armgba, Core::Nes] {
+    for core in [Core::Mgba, Core::Gpsp, Core::Arqgba, Core::Nes] {
         assert_eq!(
             gb_picker::core_chip_face(core).rgba,
             slot_ui::gbc_picker::core_chip_face(core).rgba
@@ -289,8 +289,8 @@ fn gb_restores_the_close_sage_olive_expansion_board_with_two_physical_bays() {
         gb_picker::EXPANSION_CENTER_X,
         gb_picker::EXTENSION_X + gb_picker::EXTENSION_W / 2.0
     );
-    // armGBA owns the upper bay, gpSP and fallback labels use the lower bay.
-    assert_eq!(gb_picker::standby_bay(Core::Armgba), 0);
+    // arqGBA owns the upper bay, gpSP and fallback labels use the lower bay.
+    assert_eq!(gb_picker::standby_bay(Core::Arqgba), 0);
     assert_eq!(gb_picker::standby_bay(Core::Gpsp), 1);
     assert_eq!(gb_picker::standby_bay(Core::Mgba), 1);
     let (ux, uy, uw, uh) = gb_picker::extension_bay_rect(0);
@@ -305,7 +305,7 @@ fn gb_restores_the_close_sage_olive_expansion_board_with_two_physical_bays() {
     );
     assert!(
         uy > gb_picker::EXTENSION_Y && ly > uy + uh - 2.0,
-        "upper armGBA and lower gpSP bays should be distinct rows"
+        "upper arqGBA and lower gpSP bays should be distinct rows"
     );
     assert!(ly + lh < gb_picker::EXTENSION_Y + gb_picker::EXTENSION_H);
 }

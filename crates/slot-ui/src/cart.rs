@@ -184,6 +184,11 @@ pub const FC_LABEL_66_H: u32 = fc_label_panel_66slot(FC_CART_W, FC_CART_H).3 - F
 /// The SFC and MD label windows, measured on each art set: the classic
 /// cassettes and the 66SLOT mouldings sit their labels differently.
 pub const SFC_LABEL: (u32, u32, u32, u32) = (27, 15, 305, 106);
+/// The ONS extension pack's book-shaped cartridge: 240x300 (4:5), an ivory
+/// label window inset in a deep green cloth cover with gold rules and a red
+/// ribbon bookmark.
+pub const ONS_LABEL: (u32, u32, u32, u32) = (64, 66, 112, 168);
+
 pub const SFC_LABEL_66: (u32, u32, u32, u32) = (27, 16, 304, 101);
 pub const MD_LABEL: (u32, u32, u32, u32) = (52, 4, 256, 206);
 pub const MD_LABEL_66: (u32, u32, u32, u32) = (53, 2, 254, 207);
@@ -249,7 +254,8 @@ pub fn gb_shell_of(cart: &Cart) -> Option<GbShell> {
         | Platform::Sfc
         | Platform::Md
         | Platform::Arcade
-        | Platform::Neogeo => None,
+        | Platform::Neogeo
+        | Platform::Ons => None,
         Platform::Gb | Platform::Gbc => Some(match cart.shell.map(|c| c.outline) {
             Some(Outline::Notched) => GbShell::Notched,
             Some(Outline::Rounded) => GbShell::Rounded,
@@ -397,7 +403,7 @@ pub fn seated_box(platform: Platform) -> (u32, u32) {
         Platform::Gb | Platform::Gbc => (SEATED_W, GB_SEATED_H),
         // TODO(phase 4): 街机在柜子里不"落座"，MVS 卡座也是另一种形状；
         // 先按 MD 的高度摆，保证布局不塌。
-        Platform::Arcade | Platform::Neogeo => (SEATED_W, MD_SEATED_H),
+        Platform::Arcade | Platform::Neogeo | Platform::Ons => (SEATED_W, MD_SEATED_H),
     }
 }
 
@@ -412,7 +418,7 @@ pub fn cart_art_box(platform: Platform) -> (u32, u32) {
         Platform::Md => Shape::Md,
         Platform::Gb | Platform::Gbc => Shape::Gb(GbShell::Notched),
         // 借 MD 的卡面几何（`reference_art` 也指向 MD 的图）。
-        Platform::Arcade | Platform::Neogeo => Shape::Md,
+        Platform::Arcade | Platform::Neogeo | Platform::Ons => Shape::Md,
     });
     reference_spec(&mut s, platform);
     (s.w, s.h)
@@ -425,7 +431,7 @@ pub fn cart_box(platform: Platform) -> (u32, u32) {
         Platform::Sfc => Shape::Sfc,
         Platform::Md => Shape::Md,
         Platform::Gb | Platform::Gbc => Shape::Gb(GbShell::Notched),
-        Platform::Arcade | Platform::Neogeo => Shape::Md,
+        Platform::Arcade | Platform::Neogeo | Platform::Ons => Shape::Md,
     });
     reference_spec(&mut s, platform);
     match platform {
@@ -582,7 +588,12 @@ fn labelled_face(
         Some(CartSticker::Text) => generated_sticker(s, label, true),
         Some(CartSticker::TextOnly) => generated_sticker(s, label, false),
         Some(CartSticker::Art { rgba, w, h }) => sticker_art(s, rgba, w, h),
-        None => generated_label(s, label, platform.unwrap_or(Platform::Gba)),
+        None => generated_label(
+            s,
+            label,
+            platform.unwrap_or(Platform::Gba),
+            LabelTitleMode::Full,
+        ),
     };
     if let Some(platform) = platform {
         if reference_art(platform).is_some() {
@@ -626,7 +637,7 @@ fn card_shape(platform: Platform, gb_shell: Option<GbShell>) -> Shape {
             Platform::Md => Shape::Md,
             Platform::Gba => Shape::Gba,
             // 卡面借用 MD 的图，形状也必须跟着 MD，否则阴影轮廓对不上。
-            Platform::Arcade | Platform::Neogeo => Shape::Md,
+            Platform::Arcade | Platform::Neogeo | Platform::Ons => Shape::Md,
         },
     }
 }
@@ -674,6 +685,7 @@ static REF_FC: OnceLock<Option<ReferenceArt>> = OnceLock::new();
 static REF_NES: OnceLock<Option<ReferenceArt>> = OnceLock::new();
 static REF_SFC: OnceLock<Option<ReferenceArt>> = OnceLock::new();
 static REF_MD: OnceLock<Option<ReferenceArt>> = OnceLock::new();
+static REF_ONS: OnceLock<Option<ReferenceArt>> = OnceLock::new();
 // 66SLOT shells.
 static REF_GBA_66: OnceLock<Option<ReferenceArt>> = OnceLock::new();
 static REF_GB_66: OnceLock<Option<ReferenceArt>> = OnceLock::new();
@@ -743,6 +755,11 @@ fn classic_art_source(platform: Platform) -> ArtSource {
             bytes: &include_bytes!("../assets/sfc_cart.png")[..],
             label: SFC_LABEL,
         },
+        Platform::Ons => ArtSource {
+            slot: &REF_ONS,
+            bytes: &include_bytes!("../assets/ons_cart.png")[..],
+            label: ONS_LABEL,
+        },
         Platform::Md | Platform::Arcade | Platform::Neogeo => ArtSource {
             slot: &REF_MD,
             bytes: &include_bytes!("../assets/md_cart.png")[..],
@@ -789,6 +806,11 @@ fn slot66_art_source(platform: Platform, model: CartModel) -> ArtSource {
             slot: &REF_SFC_66,
             bytes: &include_bytes!("../assets/sfc_cart_66slot.png")[..],
             label: SFC_LABEL_66,
+        },
+        (Platform::Ons, _) => ArtSource {
+            slot: &REF_ONS,
+            bytes: &include_bytes!("../assets/ons_cart.png")[..],
+            label: ONS_LABEL,
         },
         (Platform::Md | Platform::Arcade | Platform::Neogeo, _) => ArtSource {
             slot: &REF_MD_66,
@@ -1045,7 +1067,7 @@ fn shape_of_platform(platform: Platform) -> Shape {
         Platform::Sfc => Shape::Sfc,
         Platform::Md => Shape::Md,
         // 借 MD 的卡面，形状也跟 MD 走（见 `reference_art`）。
-        Platform::Arcade | Platform::Neogeo => Shape::Md,
+        Platform::Arcade | Platform::Neogeo | Platform::Ons => Shape::Md,
     }
 }
 
@@ -1084,12 +1106,32 @@ pub fn label_rect(platform: Platform, model: CartModel) -> (u32, u32, u32, u32) 
         (Platform::Md, _) => Shape::Md,
         (Platform::Gb | Platform::Gbc, _) => Shape::Gb(GbShell::Notched),
         (Platform::Gba, _) => Shape::Gba,
-        (Platform::Arcade | Platform::Neogeo, _) => Shape::Md,
+        (Platform::Arcade | Platform::Neogeo | Platform::Ons, _) => Shape::Md,
     };
     spec(shape).label
 }
 
+/// Whether a generated placeholder label paints its dynamic game title.
+/// `Full` is the historical behaviour; `Hidden` keeps the warm paper, shell,
+/// platform code, `NO COVER` and static captions and only omits the dynamic
+/// title block while the boot subset cannot draw arbitrary game names yet.
+/// Custom label art (`art = Some`) is baked independently and ignores this.
+#[derive(Copy, Clone, Eq, PartialEq, Debug, Default)]
+pub enum LabelTitleMode {
+    #[default]
+    Full,
+    Hidden,
+}
+
 pub fn cart_face_with(cart: &Cart, art: Option<Vec<u8>>) -> CartFace {
+    cart_face_with_title_mode(cart, art, LabelTitleMode::Full)
+}
+
+pub fn cart_face_with_title_mode(
+    cart: &Cart,
+    art: Option<Vec<u8>>,
+    mode: LabelTitleMode,
+) -> CartFace {
     let shape = shape_of(cart);
     let is_fc = matches!(shape, Shape::Fc | Shape::Nes);
     let mut s = spec(shape);
@@ -1097,7 +1139,7 @@ pub fn cart_face_with(cart: &Cart, art: Option<Vec<u8>>) -> CartFace {
     let art_sticker = art.is_some();
     let label = match art {
         Some(rgba) => rgba,
-        None => generated_label(&s, &label_text(cart), cart.platform),
+        None => generated_label(&s, &label_text(cart), cart.platform, mode),
     };
     let mut face = if reference_art_model(cart.platform, cart.model).is_some() {
         // Follow the cartridge's actual/default shell colour, not the fixed
@@ -1161,7 +1203,7 @@ pub fn original_shell_face(cart: &Cart) -> Option<CartFace> {
     reference_spec_model(&mut s, cart.platform, cart.model);
     let label = match art {
         Some(rgba) => rgba,
-        None => generated_label(&s, &label_text(cart), cart.platform),
+        None => generated_label(&s, &label_text(cart), cart.platform, LabelTitleMode::Full),
     };
     let mut face = reference_face(&s, cart.platform, cart.model, &label, None, art_sticker);
     if let Some(front) = cart.front.as_deref() {
@@ -1691,7 +1733,12 @@ fn sticker_art(s: &Spec, src: &[u8], aw: u32, ah: u32) -> Vec<u8> {
     face.rgba
 }
 
-fn generated_label(s: &Spec, title: &str, platform: Platform) -> Vec<u8> {
+fn generated_label(
+    s: &Spec,
+    title: &str,
+    platform: Platform,
+    mode: LabelTitleMode,
+) -> Vec<u8> {
     let (_, _, lw, lh) = s.label;
     let mut rgba = vec![0u8; (lw * lh * 4) as usize];
     paint_warm_cover(&mut rgba, lw, lh, platform);
@@ -1711,6 +1758,7 @@ fn generated_label(s: &Spec, title: &str, platform: Platform) -> Vec<u8> {
             Platform::Sfc => 15.0,
             Platform::Md => 19.0,
             Platform::Arcade | Platform::Neogeo => 16.0,
+            Platform::Ons => 19.0,
         }
     };
     let title_w = if narrow {
@@ -1723,12 +1771,16 @@ fn generated_label(s: &Spec, title: &str, platform: Platform) -> Vec<u8> {
             Platform::Sfc => lw as f32 * 0.56,
             Platform::Md => lw as f32 * 0.60,
             Platform::Arcade | Platform::Neogeo => lw as f32 * 0.62,
+            Platform::Ons => lw as f32 * 0.62,
         }
     };
     let title_h = if portrait { lh as f32 * 0.40 } else { lh as f32 * 0.48 };
+    // Keep the fitted layout in both modes so the static captions around the
+    // title keep exactly the same geometry; only the title paint is skipped.
     let title = text::fit_box(font, title, title_w, title_h, 2, title_px, 8.0);
     let line_h = text::line_height(title.px);
     let block_h = line_h * title.lines.len() as f32;
+    let show_title = mode == LabelTitleMode::Full;
 
     let cream = [0xff, 0xf4, 0xd9];
     let muted = [0xd8, 0xcb, 0xb4];
@@ -1754,22 +1806,34 @@ fn generated_label(s: &Spec, title: &str, platform: Platform) -> Vec<u8> {
 
     if portrait {
         let top = 30.0;
-        paint_text(&mut rgba, lw, lh, &title, cream, 13.0, top + line_height_offset(title.px));
+        if show_title {
+            paint_text(
+                &mut rgba,
+                lw,
+                lh,
+                &title,
+                cream,
+                13.0,
+                top + line_height_offset(title.px),
+            );
+        }
         if !narrow {
             let sub = text::fit(font, "GAME TITLE", title_w, 1, 6.0, 5.0);
             paint_text(&mut rgba, lw, lh, &sub, muted, 13.0, top + block_h + 14.0);
         }
     } else {
         let title_top = (lh as f32 - 30.0 - block_h).max(20.0);
-        paint_text(
-            &mut rgba,
-            lw,
-            lh,
-            &title,
-            cream,
-            13.0,
-            title_top + line_height_offset(title.px),
-        );
+        if show_title {
+            paint_text(
+                &mut rgba,
+                lw,
+                lh,
+                &title,
+                cream,
+                13.0,
+                title_top + line_height_offset(title.px),
+            );
+        }
         let sub = text::fit(font, "GAME TITLE · PLACEHOLDER", lw as f32 * 0.70, 1, 6.0, 5.0);
         paint_text(&mut rgba, lw, lh, &sub, muted, 13.0, lh as f32 - 12.0);
     }
@@ -1827,6 +1891,7 @@ fn platform_code(platform: Platform) -> &'static str {
         Platform::Md => "MD",
         Platform::Arcade => "ARC",
         Platform::Neogeo => "NEO",
+        Platform::Ons => "ONS",
     }
 }
 

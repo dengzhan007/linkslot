@@ -112,6 +112,9 @@ fn the_sfc_game_menu_link_row_opens_the_link_menu() {
     let (mut a, _log) = playing_sfc(d.path(), "Mario");
 
     a.apply(Action::QuickMenu);
+    // A short MENU tap opens the game menu on release; the press alone only
+    // arms the hold-to-exit gesture.
+    a.apply(Action::MenuUp);
     let (title, rows, _) = a.utility_text().expect("the game menu did not open");
     assert_eq!(title, "游戏菜单");
     assert!(

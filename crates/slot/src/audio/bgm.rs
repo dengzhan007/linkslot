@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+#[cfg(feature = "media-inprocess")]
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -6,12 +7,19 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use slot_store::{BgmPlayMode, BGM_VOLUME_MAX};
+#[cfg(feature = "media-inprocess")]
 use symphonia::core::audio::SampleBuffer;
+#[cfg(feature = "media-inprocess")]
 use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_NULL};
+#[cfg(feature = "media-inprocess")]
 use symphonia::core::errors::Error as SymphoniaError;
+#[cfg(feature = "media-inprocess")]
 use symphonia::core::formats::{FormatOptions, FormatReader};
+#[cfg(feature = "media-inprocess")]
 use symphonia::core::io::MediaSourceStream;
+#[cfg(feature = "media-inprocess")]
 use symphonia::core::meta::MetadataOptions;
+#[cfg(feature = "media-inprocess")]
 use symphonia::core::probe::Hint;
 
 use crate::audio::Ring;
@@ -313,6 +321,85 @@ pub fn scan_bgm_dir(root: &Path) -> Vec<PathBuf> {
     scan_bgm_tracks_for_platform(root, None).1
 }
 
+/// Validate a background-music file with the exact decoder the handheld uses.
+///
+/// Returns `(source sample rate, source channels)` after at least one block of
+/// real PCM has been decoded. Used before a Web upload replaces a live file, so
+/// a renamed text file or unsupported codec never ends up in the playlist.
+#[cfg(feature = "media-inprocess")]
+pub fn probe_bgm_file(path: &Path) -> Result<(u32, usize), String> {
+    let ext = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if !matches!(ext.as_str(), "wav" | "ogg" | "mp3") {
+        return Err("仅支持 WAV、OGG、MP3 背景音乐".to_string());
+    }
+    let mut decoder = TrackDecoder::open(path)?;
+    let mut samples = Vec::new();
+    let frames = decoder.read_stereo(48_000, 512, &mut samples);
+    if frames == 0 || samples.is_empty() {
+        return Err("音频文件无法解码出有效声音".to_string());
+    }
+    Ok((decoder.src_rate, decoder.channels))
+}
+
+#[cfg(all(not(feature = "media-inprocess"), feature = "media-helper"))]
+fn bgm_helper_error(err: String) -> String {
+    if err.contains("media helper missing") || err.contains("failed to start") {
+        eprintln!("slot: bgm: {err}");
+        format!("BGM 解码组件缺失（linkslot-media）：{err}")
+    } else {
+        err
+    }
+}
+
+#[cfg(all(not(feature = "media-inprocess"), feature = "media-helper"))]
+pub fn probe_bgm_file(path: &Path) -> Result<(u32, usize), String> {
+    let ext = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if !matches!(ext.as_str(), "wav" | "ogg" | "mp3") {
+        return Err("仅支持 WAV、OGG、MP3 背景音乐".to_string());
+    }
+    let abs = std::path::absolute(path).map_err(|e| format!("open: {e}"))?;
+    let args: Vec<std::ffi::OsString> = vec![
+        "probe-bgm".into(),
+        "--path".into(),
+        abs.into_os_string(),
+    ];
+    let mut info: Option<String> = None;
+    crate::media_helper::run_helper(&args, crate::media_helper::idle_timeout(), |message| {
+        if let crate::media_helper::HelperMessage::ProbeInfo(payload) = message {
+            info = Some(payload);
+        }
+        Ok(true)
+    })
+    .map_err(bgm_helper_error)?;
+    let Some(info) = info else {
+        return Err("音频文件无法解码出有效声音".to_string());
+    };
+    let value: serde_json::Value =
+        serde_json::from_str(&info).map_err(|e| format!("probe: {e}"))?;
+    let rate = value
+        .get("source_rate")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| "probe: missing source_rate".to_string())? as u32;
+    let channels = value
+        .get("channels")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| "probe: missing channels".to_string())? as usize;
+    Ok((rate, channels))
+}
+
+#[cfg(not(any(feature = "media-inprocess", feature = "media-helper")))]
+pub fn probe_bgm_file(_path: &Path) -> Result<(u32, usize), String> {
+    Err("当前构建未启用背景音乐解码组件".to_string())
+}
+
 fn collect_audio(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -458,6 +545,7 @@ impl Playlist {
     }
 }
 
+#[cfg(feature = "media-inprocess")]
 struct TrackDecoder {
     format: Box<dyn FormatReader>,
     decoder: Box<dyn Decoder>,
@@ -470,6 +558,7 @@ struct TrackDecoder {
     src_pos: f64,
 }
 
+#[cfg(feature = "media-inprocess")]
 impl TrackDecoder {
     fn open(path: &Path) -> Result<Self, String> {
         let file = File::open(path).map_err(|e| format!("open: {e}"))?;
@@ -600,6 +689,155 @@ impl TrackDecoder {
                 Err(_) => return false,
             }
         }
+    }
+}
+
+#[cfg(all(not(feature = "media-inprocess"), feature = "media-helper"))]
+struct MediaTrack {
+    rx: Option<std::sync::mpsc::Receiver<Result<Vec<f32>, String>>>,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    first: Option<Vec<f32>>,
+    eof: bool,
+    src_rate: u32,
+    channels: usize,
+}
+
+#[cfg(all(not(feature = "media-inprocess"), feature = "media-helper"))]
+impl MediaTrack {
+    fn open(path: &Path) -> Result<Self, String> {
+        let abs = std::path::absolute(path).map_err(|e| format!("open: {e}"))?;
+        let args: Vec<std::ffi::OsString> = vec![
+            "bgm".into(),
+            "--path".into(),
+            abs.into_os_string(),
+            "--out-rate".into(),
+            "48000".into(),
+            "--channels".into(),
+            "2".into(),
+            "--packet-frames".into(),
+            CHUNK_FRAMES.to_string().into(),
+        ];
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Result<Vec<f32>, String>>(2);
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancel_thread = cancel.clone();
+        let thread = std::thread::Builder::new()
+            .name("slot-bgm-media".into())
+            .spawn(move || {
+                let result = crate::media_helper::run_helper_cancellable(
+                    &args,
+                    crate::media_helper::idle_timeout(),
+                    &cancel_thread,
+                    |message| match message {
+                        crate::media_helper::HelperMessage::Frame(header, payload)
+                            if header.kind == linkslot_media::proto::KIND_PCM =>
+                        {
+                            if payload.len() % 4 != 0 {
+                                return Err("media helper bad PCM payload length".into());
+                            }
+                            let samples: Vec<f32> = payload
+                                .chunks_exact(4)
+                                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                                .collect();
+                            match tx.send(Ok(samples)) {
+                                Ok(()) => Ok(true),
+                                Err(_) => Ok(false),
+                            }
+                        }
+                        _ => Ok(true),
+                    },
+                );
+                if let Err(err) = result {
+                    let _ = tx.send(Err(err));
+                }
+            })
+            .map_err(|e| format!("spawn bgm helper: {e}"))?;
+        let mut track = Self {
+            rx: Some(rx),
+            cancel,
+            thread: Some(thread),
+            first: None,
+            eof: false,
+            src_rate: 48_000,
+            channels: 2,
+        };
+        match track.recv_chunk() {
+            Ok(Some(chunk)) => track.first = Some(chunk),
+            Ok(None) => track.eof = true,
+            Err(err) => {
+                track.shutdown();
+                return Err(err);
+            }
+        }
+        Ok(track)
+    }
+
+    fn recv_chunk(&mut self) -> Result<Option<Vec<f32>>, String> {
+        let Some(rx) = self.rx.as_ref() else {
+            return Ok(None);
+        };
+        match rx.recv() {
+            Ok(Ok(chunk)) => Ok(Some(chunk)),
+            Ok(Err(err)) => Err(err),
+            Err(_) => Ok(None),
+        }
+    }
+
+    fn read_stereo(&mut self, _out_rate: u32, _frames: usize, out: &mut Vec<f32>) -> usize {
+        out.clear();
+        let chunk = if let Some(first) = self.first.take() {
+            Some(first)
+        } else if self.eof {
+            None
+        } else {
+            match self.recv_chunk() {
+                Ok(chunk) => chunk,
+                Err(err) => {
+                    eprintln!("slot: bgm: media helper: {err}");
+                    self.eof = true;
+                    None
+                }
+            }
+        };
+        if let Some(samples) = chunk {
+            out.extend_from_slice(&samples);
+            out.len() / 2
+        } else {
+            0
+        }
+    }
+
+    fn shutdown(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        self.rx.take();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+#[cfg(all(not(feature = "media-inprocess"), feature = "media-helper"))]
+impl Drop for MediaTrack {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+#[cfg(feature = "media-inprocess")]
+type DecodeSource = TrackDecoder;
+#[cfg(all(not(feature = "media-inprocess"), feature = "media-helper"))]
+type DecodeSource = MediaTrack;
+#[cfg(not(any(feature = "media-inprocess", feature = "media-helper")))]
+struct DecodeSource;
+
+#[cfg(not(any(feature = "media-inprocess", feature = "media-helper")))]
+impl DecodeSource {
+    fn open(_path: &Path) -> Result<Self, String> {
+        Err("当前构建未启用背景音乐解码组件".to_string())
+    }
+    fn read_stereo(&mut self, _out_rate: u32, _frames: usize, out: &mut Vec<f32>) -> usize {
+        out.clear();
+        0
     }
 }
 
@@ -734,7 +972,7 @@ impl RhythmTracker {
         if flux > 0.24 && since_beat >= 320.0 {
             self.last_beat_ms = self.elapsed_ms;
             self.beat_count = self.beat_count.wrapping_add(1);
-            if self.beat_count % 2 == 0 {
+            if self.beat_count.is_multiple_of(2) {
                 self.alt_target = if self.alt_target < 0.5 { 1.0 } else { 0.0 };
                 self.last_alt_flip_ms = self.elapsed_ms;
             }
@@ -784,7 +1022,7 @@ fn dir_mtime(root: &Path, platform: Option<&str>) -> Option<SystemTime> {
 
 fn worker_loop(ring: Arc<Ring>, state: Arc<(Mutex<Shared>, Condvar)>, rhythm: Arc<AtomicU32>) {
     let mut playlist = Playlist::new();
-    let mut decoder: Option<TrackDecoder> = None;
+    let mut decoder: Option<DecodeSource> = None;
     let mut fade_gain: f32 = 0.0;
     let mut fade_in_secs: f32 = FADE_IN_SECS;
     let mut float_buf: Vec<f32> = Vec::with_capacity(CHUNK_FRAMES * 2);
@@ -879,7 +1117,7 @@ fn worker_loop(ring: Arc<Ring>, state: Arc<(Mutex<Shared>, Condvar)>, rhythm: Ar
             if idx < playlist.tracks.len() {
                 playlist.index = idx;
                 let next_path = playlist.tracks[idx].clone();
-                decoder = TrackDecoder::open(&next_path).ok();
+                decoder = DecodeSource::open(&next_path).ok();
                 fade_gain = 0.0;
                 fade_in_secs = SKIP_FADE_IN_SECS;
                 let (lock, _) = &*state;
@@ -889,7 +1127,7 @@ fn worker_loop(ring: Arc<Ring>, state: Arc<(Mutex<Shared>, Condvar)>, rhythm: Ar
         } else if skip_delta != 0 {
             if let Some(next_path) = playlist.advance(desired.mode, skip_delta) {
                 let next_path = next_path.clone();
-                decoder = TrackDecoder::open(&next_path).ok();
+                decoder = DecodeSource::open(&next_path).ok();
                 fade_gain = 0.0;
                 fade_in_secs = SKIP_FADE_IN_SECS;
                 let (lock, _) = &*state;
@@ -910,7 +1148,7 @@ fn worker_loop(ring: Arc<Ring>, state: Arc<(Mutex<Shared>, Condvar)>, rhythm: Ar
                 continue;
             }
             if let Some(path) = playlist.current().cloned() {
-                match TrackDecoder::open(&path) {
+                match DecodeSource::open(&path) {
                     Ok(dec) => {
                         eprintln!(
                             "slot: bgm: playing {} ({} Hz, {} ch)",
@@ -1018,6 +1256,23 @@ mod tests {
     }
 
     #[test]
+    fn background_music_probe_accepts_playable_wav_and_rejects_junk() {
+        let dir = tempfile::tempdir().unwrap();
+        let good = dir.path().join("theme.wav");
+        let pcm = vec![0i16; 800];
+        std::fs::write(&good, crate::audio::switch_sfx::encode_wav_mono_48k(&pcm)).unwrap();
+        assert!(probe_bgm_file(&good).is_ok());
+
+        let junk = dir.path().join("junk.mp3");
+        std::fs::write(&junk, b"this is not an audio stream").unwrap();
+        assert!(probe_bgm_file(&junk).is_err());
+
+        let unsupported = dir.path().join("theme.flac");
+        std::fs::write(&unsupported, b"anything").unwrap();
+        assert!(probe_bgm_file(&unsupported).is_err());
+    }
+
+    #[test]
     fn playlist_modes_folder_single_and_shuffle() {
         let mut pl = Playlist::new();
         pl.set_tracks(vec![
@@ -1122,5 +1377,30 @@ mod tests {
         let (scope_none, tracks_none) = scan_bgm_tracks_for_platform(root, None);
         assert_eq!(scope_none, "common");
         assert_eq!(tracks_none.len(), 1);
+    }
+
+    #[test]
+    fn bgm_worker_streams_decoded_chunks_in_both_backends() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("BGM")).unwrap();
+        let wav = crate::audio::switch_sfx::encode_wav_mono_48k(&vec![4096i16; 2400]);
+        std::fs::write(dir.path().join("BGM/theme.wav"), wav).unwrap();
+        let ring = Arc::new(Ring::new(crate::audio::ring_capacity(48_000)));
+        ring.reopen(48_000);
+        let mut player = BgmPlayer::new(ring.clone());
+        let mut desired = BgmDesired::default();
+        desired.active = true;
+        desired.bgm_volume = Some(10);
+        desired.master_volume = 100;
+        player.update(Some(dir.path()), desired.clone());
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut sink = vec![0i16; 2048];
+        while std::time::Instant::now() < deadline && !player.is_rhythm_active() {
+            ring.fill(&mut sink);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(player.is_rhythm_active(), "worker did not feed decoded audio");
+        desired.active = false;
+        player.update(Some(dir.path()), desired);
     }
 }

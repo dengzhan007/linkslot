@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "kind": "core",
+  "id": "arqgba",
+  "name": "GBA 核心 · arqGBA",
+  "version": "2.5.0",
+  "min_app": "1.4.1",
+  "license": "GPL-2.0-or-later",
+  "source": "https://github.com/Arqulation/arqGBA/tree/17e84e839598033c006921d174bb0e72e33852bc",
+  "files": []
+}

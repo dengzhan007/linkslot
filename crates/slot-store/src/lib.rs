@@ -73,11 +73,12 @@ pub use performance::{
 pub use slot_model::{CpuPerformanceMode, Machine, MachineId, Platform};
 pub use ring::{state_dir, StateEntry, StateRing, RING_MAX};
 pub use scan::{
-    initial, is_hidden, listing, request_rescan, rescan_requested, scan, scan_cached, scan_fast_resume, scan_quiet,
-    sort_key, Cart, StoreError,
+    initial, is_hidden, listing, ons_game_state, ons_root_script, request_rescan,
+    rescan_requested, scan, scan_cached, scan_fast_resume, scan_quiet, sort_key, Cart,
+    OnsGameState, StoreError,
 };
 pub use slot_state::{
-    BgmPlayMode, DpadGuardMode,
+    BgmPlayMode, Blending, DpadGuardMode,
     read_slot_state, write_slot_state, ButtonLayout, Recent, ResumeKind, Shader, SlotState,
     BGM_VOLUME_MAX, BLUE_LIGHT_MAX, BRIGHTNESS_MAX, BRIGHTNESS_MIN, FF_SPEEDS,
     FF_SPEED_DEFAULT, RECENTS_MAX, UTC_OFFSET_MAX, UTC_OFFSET_MIN, VOLUME_MAX,

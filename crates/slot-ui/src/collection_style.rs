@@ -86,6 +86,13 @@ pub const NEOGEO: AccentStyle = AccentStyle {
     on_light: Some([0x8f, 0x55, 0x0b]),
 };
 
+/// ONS：书形卡带的墨绿封皮与琥珀金压线。
+pub const ONS: AccentStyle = AccentStyle {
+    base: [0x1e, 0x6f, 0x5f],
+    on_dark: [0x8f, 0xd6, 0xbe],
+    on_light: Some([0x14, 0x4f, 0x43]),
+};
+
 pub fn platform(platform: Platform) -> AccentStyle {
     match platform {
         Platform::Gba => GBA,
@@ -96,6 +103,7 @@ pub fn platform(platform: Platform) -> AccentStyle {
         Platform::Md => MD,
         Platform::Arcade => ARCADE,
         Platform::Neogeo => NEOGEO,
+        Platform::Ons => ONS,
     }
 }
 

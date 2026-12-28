@@ -21,27 +21,27 @@
 //!   solder mask and the rest of the stage byte-for-byte photographic.
 //!
 //! The independent companion board on the right is the approved sage-olive photographed
-//! expansion PCB (`extension.png`, 392×856). Its two QFP bays (armGBA upper, gpSP lower) are
+//! expansion PCB (`extension.png`, 392×856). Its two QFP bays (arqGBA upper, gpSP lower) are
 //! unpopulated footprints on the base plate; installed standby cores are drawn from their own
 //! photo sprites, so an empty bay shows a tinned footprint, a single installed core shows one
 //! module, and both installed reproduce the approved board pixel-for-pixel. `core_chip_face`
 //! returns the small label patch overlaid on the main board's active QFP so a promoted gpSP or
-//! armGBA relabels the photographed chip without changing any frame, pin or lamp pixel.
+//! arqGBA relabels the photographed chip without changing any frame, pin or lamp pixel.
 
 use slot_store::{Cart, Core, ShellFinish};
 
 use crate::art;
+use crate::assets::UiAsset;
 use crate::cart::CartFace;
 use crate::text;
 
-const STAGE_PNG: &[u8] = include_bytes!("../assets/gbc/stage.png");
-const STAGE_SHELL_MASK_PNG: &[u8] = include_bytes!("../assets/gbc/stage_shell_mask.png");
-const CHIP_LABEL_MGBA_PNG: &[u8] = include_bytes!("../assets/gbc/chip_label_mgba.png");
-const CHIP_LABEL_BLANK_PNG: &[u8] = include_bytes!("../assets/gbc/chip_label_blank.png");
-const EXTENSION_PNG: &[u8] = include_bytes!("../assets/gbc/extension.png");
-const EXT_ARMGBA_PNG: &[u8] = include_bytes!("../assets/gbc/ext_armgba.png");
-const EXT_GPSP_PNG: &[u8] = include_bytes!("../assets/gbc/ext_gpsp.png");
-const EXT_GPSP_BLANK_PNG: &[u8] = include_bytes!("../assets/gbc/ext_gpsp_blank.png");
+const STAGE_SHELL_MASK_PNG: UiAsset = UiAsset::GbcStageShellMask;
+const CHIP_LABEL_MGBA_PNG: UiAsset = UiAsset::GbcChipLabelMgba;
+const CHIP_LABEL_BLANK_PNG: UiAsset = UiAsset::GbcChipLabelBlank;
+const EXTENSION_PNG: UiAsset = UiAsset::GbcExtension;
+const EXT_ARQGBA_PNG: UiAsset = UiAsset::GbcExtArmgba;
+const EXT_GPSP_PNG: UiAsset = UiAsset::GbcExtGpsp;
+const EXT_GPSP_BLANK_PNG: UiAsset = UiAsset::GbcExtGpspBlank;
 
 /// Baked opened-card texture dimensions and its screen rectangle on the baseline 720×480.
 /// Mirrors the approved 720-wide composition: main card 250.8×284 left of the 246px-tall
@@ -118,7 +118,7 @@ pub const CORE_LABEL_Y: f32 = STAGE_Y + STAGE_H * LABEL_TEX_Y / TEX_H;
 /// crops that include their framing olive PCB margin, so drawing them over the clean base
 /// reproduces the tuned photo exactly.
 pub const EXT_BAY_TEX: [(f32, f32, f32, f32); 2] = [
-    (6.0, 108.0, 292.0, 280.0), // upper armGBA bay
+    (6.0, 108.0, 292.0, 280.0), // upper arqGBA bay
     (6.0, 420.0, 284.0, 280.0), // lower gpSP bay
 ];
 /// Visible chip body rectangles (texture pixels) used to centre the standby focus bracket.
@@ -159,10 +159,10 @@ pub const CLOUD_LED_TEX_W: u32 = 192;
 pub const CLOUD_LED_TEX_H: u32 = 104;
 pub const CLOUD_LED_SWEEP_FRAMES: usize = 24;
 
-/// Which physical companion-board bay a standby core occupies: armGBA sits in the upper QFP
+/// Which physical companion-board bay a standby core occupies: arqGBA sits in the upper QFP
 /// like the approved photo, gpSP and the promoted-core fallback use the lower QFP.
 pub fn standby_bay(core: Core) -> usize {
-    if core == Core::Armgba {
+    if core == Core::Arqgba {
         0
     } else {
         1
@@ -172,7 +172,7 @@ pub fn standby_bay(core: Core) -> usize {
 /// Physical bay assignment for the shared single-main model on GB/GBC.
 ///
 /// Same rule as GBA's bright companion board: the fixed modules keep their
-/// preferred bays (armGBA upper, gpSP lower); the outgoing mGBA fallback takes
+/// preferred bays (arqGBA upper, gpSP lower); the outgoing mGBA fallback takes
 /// the bay vacated by the promoted core, so a swap never shuffles an untouched
 /// standby module between bays.
 pub fn standby_bays(active: Core, standby: &[Core]) -> [Option<Core>; 2] {
@@ -225,9 +225,8 @@ pub fn offset() -> (f32, f32) {
     (dx, dy)
 }
 
-fn decode_asset(bytes: &[u8]) -> CartFace {
-    let (rgba, w, h) = art::decode_bytes(bytes).expect("embedded GBC picker asset must decode");
-    CartFace { rgba, w, h }
+fn decode_asset(id: UiAsset) -> CartFace {
+    crate::assets::face_or_placeholder(id)
 }
 
 fn over_pixel(dst: &mut [u8], sr: u8, sg: u8, sb: u8, sa: f32) {
@@ -251,7 +250,7 @@ fn over_pixel(dst: &mut [u8], sr: u8, sg: u8, sb: u8, sa: f32) {
 
 /// Dye the opened shell plastic from the cart's actual `shell_for(cart).colour`, preserving
 /// the photo's illumination curve but leaving every protected PCB pixel untouched.
-fn tint_photographic_shell(face: &mut CartFace, colour: [u8; 3], mask_png: &[u8]) {
+fn tint_photographic_shell(face: &mut CartFace, colour: [u8; 3], mask_png: UiAsset) {
     let mask = decode_asset(mask_png);
     debug_assert_eq!((face.w, face.h), (mask.w, mask.h));
     for (dst, m) in face.rgba.chunks_exact_mut(4).zip(mask.rgba.chunks_exact(4)) {
@@ -325,7 +324,7 @@ pub fn stage_face_for_sync(
     skin_png: Option<&[u8]>,
     fallback_label: Option<&str>,
 ) -> CartFace {
-    let mut face = decode_asset(STAGE_PNG);
+    let mut face = crate::assets::stage_face_or_placeholder(crate::assets::UiAsset::GbcStage);
     if !uses_native_clear_shell(cart) {
         tint_photographic_shell(
             &mut face,
@@ -409,7 +408,7 @@ fn stamp_core_label(face: &mut CartFace, label: &str, max_px: f32, max_w: f32, m
 
 /// Active-core QFP label patch (248×112 stage texels) placed over the main board's left chip.
 /// mGBA is the photographed original (so the default picker matches the reference exactly);
-/// gpSP / armGBA reuse the cleaned dark epoxy patch and stamp their neutral label.
+/// gpSP / arqGBA reuse the cleaned dark epoxy patch and stamp their neutral label.
 pub fn core_chip_face(core: Core) -> CartFace {
     if core == Core::Mgba {
         return decode_asset(CHIP_LABEL_MGBA_PNG);
@@ -425,11 +424,11 @@ pub fn extension_face() -> CartFace {
 }
 
 /// Photo module sprite for one installed standby core on the companion board.
-/// armGBA and gpSP are the untouched approved photo crops; the rare promoted mGBA
+/// arqGBA and gpSP are the untouched approved photo crops; the rare promoted mGBA
 /// fallback (mGBA sitting on the standby board) stamps its label onto the cleaned module.
 pub fn extension_chip_face(core: Core) -> CartFace {
     match core {
-        Core::Armgba => decode_asset(EXT_ARMGBA_PNG),
+        Core::Arqgba => decode_asset(EXT_ARQGBA_PNG),
         Core::Gpsp => decode_asset(EXT_GPSP_PNG),
         _ => {
             let mut face = decode_asset(EXT_GPSP_BLANK_PNG);
@@ -448,7 +447,7 @@ pub fn extension_chip_face(core: Core) -> CartFace {
 /// halo, lights the slate-blue body with a soft cyan travelling band and fades back into the
 /// original lit mint LED as the long-press preview completes.
 pub fn cloud_led_sweep_frames() -> Vec<CartFace> {
-    let stage = decode_asset(STAGE_PNG);
+    let stage = crate::assets::stage_face_or_placeholder(crate::assets::UiAsset::GbcStage);
     let (w, h) = (CLOUD_LED_TEX_W, CLOUD_LED_TEX_H);
     let mut frames = Vec::with_capacity(CLOUD_LED_SWEEP_FRAMES);
     for frame in 0..CLOUD_LED_SWEEP_FRAMES {

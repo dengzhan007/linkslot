@@ -297,7 +297,10 @@ fn a_refusal_survives_the_wire_and_says_why() {
         slot::cable::FollowRefusal::Busy,
     ] {
         let packet = slot::cable::refuse_packet(reason);
-        assert!(slot::cable::is_control(&packet), "a refusal is session traffic");
+        assert!(
+            slot::cable::is_control(&packet),
+            "a refusal is session traffic"
+        );
         assert_eq!(slot::cable::decode_refuse(&packet), Some(reason));
         assert!(!reason.text().is_empty());
     }
@@ -447,4 +450,47 @@ fn a_clock_share_round_trips_including_west_of_utc() {
         assert!(decode(&packet).is_none(), "a clock share parsed as a mask");
     }
     assert_eq!(slot::cable::decode_time_sync(&[0x1b]), None, "truncated");
+}
+#[test]
+fn wire_identity_tables_match_the_frontend_discriminants() {
+    use linkplay::proto::v1::{CORE_IDS, PLATFORM_IDS};
+    use slot_store::{Core, Platform};
+
+    assert_eq!(PLATFORM_IDS.len(), Platform::ALL.len());
+    for (index, platform) in Platform::ALL.iter().enumerate() {
+        assert_eq!(
+            PLATFORM_IDS[index],
+            (platform.index() as u8, platform.dir_name()),
+            "platform wire id drifted at index {index}"
+        );
+        assert_eq!(
+            platform.index(),
+            index,
+            "Platform::index must equal its table position"
+        );
+    }
+    assert_eq!(CORE_IDS.len(), Core::EVERY.len());
+    for (index, core) in Core::EVERY.iter().enumerate() {
+        assert_eq!(
+            CORE_IDS[index],
+            (core.index() as u8, core.as_str()),
+            "core wire id drifted at index {index}"
+        );
+        assert_eq!(
+            core.index(),
+            index,
+            "Core::index must equal its table position"
+        );
+    }
+
+    // The same numbers must be what GameStart/Hello put on the wire.
+    let start = slot::cable::GameStart {
+        platform: Platform::Fc.index() as u8,
+        core: Core::Nes.index() as u8,
+        rom: [0; 32],
+        name: "Contra".to_string(),
+    };
+    let bytes = slot::cable::game_start_packet(&start);
+    assert_eq!(bytes[1], 3, "FC is platform id 3");
+    assert_eq!(bytes[2], 2, "fceumm is core id 2");
 }

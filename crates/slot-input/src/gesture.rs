@@ -35,9 +35,9 @@ pub enum Action {
     VolumeUp,
     VolumeDown,
     QuickMenu,
-    /// The MENU press that opened the menu came back up before it became the
-    /// hold. Only the hold-to-leave prompt listens to this: it is how a hold
-    /// gets cancelled.
+    /// A plain MENU press came back up before it became the hold. The app uses
+    /// this to cancel the exit status and commit the deferred in-game menu on
+    /// release; screens that answer on the press simply ignore it.
     MenuUp,
     GameMenu,
     MuteToggle,
@@ -69,6 +69,11 @@ enum Select {
 #[derive(Default)]
 pub struct Gestures {
     select: Select,
+    /// ONS uses SELECT as the core's mouse modifier: while this is on, SELECT
+    /// and every button pressed with it go straight to the core instead of
+    /// being claimed by the SELECT+button shortcut layer.
+    select_passthrough: bool,
+    select_passthrough_down: bool,
     chord_held: u16,
     menu_down_at: Option<Millis>,
     menu_eject_fired: bool,
@@ -107,6 +112,24 @@ impl Gestures {
         Self::default()
     }
 
+    /// Switch SELECT into passthrough for cores (ONS) that read SELECT as a
+    /// mouse modifier.  Turning it on drops any half-formed SELECT tap/chord
+    /// state so the next press is delivered as a plain `GbaDown(Select)`.
+    pub fn set_select_passthrough(&mut self, on: bool) {
+        if self.select_passthrough == on {
+            return;
+        }
+        if on {
+            self.select = Select::Idle;
+            self.chord_held = 0;
+            self.bright_up_at = None;
+            self.bright_down_at = None;
+            self.bright_up_ramp = None;
+            self.bright_down_ramp = None;
+        }
+        self.select_passthrough = on;
+    }
+
     pub fn ff_latched(&self) -> bool {
         self.ff_latched
     }
@@ -127,6 +150,10 @@ impl Gestures {
 
     pub fn tick(&mut self, now: Millis) -> Vec<Action> {
         let mut out = Vec::new();
+        if !self.select_passthrough && self.select_passthrough_down {
+            self.select_passthrough_down = false;
+            out.push(Action::GbaUp(Btn::Select));
+        }
         if let Select::ReleaseDue(due) = self.select {
             if now >= due {
                 self.select = Select::Idle;
@@ -186,22 +213,31 @@ impl Gestures {
     }
 
     fn down(&mut self, b: Btn, now: Millis) -> Vec<Action> {
-        if let (true, Some((bit, action))) = (self.chording(now), chord(b)) {
-            self.mark_chorded();
-            self.chord_held |= bit;
-            // 亮度键按住不放时按 ramp 节奏继续加减，起点与首次触发在此登记。
-            match action {
-                Action::BrightnessUp => {
-                    self.bright_up_at = Some(now);
-                    self.bright_up_ramp = None;
-                }
-                Action::BrightnessDown => {
-                    self.bright_down_at = Some(now);
-                    self.bright_down_ramp = None;
-                }
-                _ => {}
+        if self.select_passthrough && b == Btn::Select {
+            if self.select_passthrough_down {
+                return Vec::new();
             }
-            return vec![action];
+            self.select_passthrough_down = true;
+            return vec![Action::GbaDown(Btn::Select)];
+        }
+        if !self.select_passthrough {
+            if let (true, Some((bit, action))) = (self.chording(now), chord(b)) {
+                self.mark_chorded();
+                self.chord_held |= bit;
+                // 亮度键按住不放时按 ramp 节奏继续加减，起点与首次触发在此登记。
+                match action {
+                    Action::BrightnessUp => {
+                        self.bright_up_at = Some(now);
+                        self.bright_up_ramp = None;
+                    }
+                    Action::BrightnessDown => {
+                        self.bright_down_at = Some(now);
+                        self.bright_down_ramp = None;
+                    }
+                    _ => {}
+                }
+                return vec![action];
+            }
         }
         match b {
             Btn::Select => self.select_down(now),
@@ -224,6 +260,13 @@ impl Gestures {
     }
 
     fn up(&mut self, b: Btn, now: Millis) -> Vec<Action> {
+        if self.select_passthrough && b == Btn::Select {
+            if !self.select_passthrough_down {
+                return Vec::new();
+            }
+            self.select_passthrough_down = false;
+            return vec![Action::GbaUp(Btn::Select)];
+        }
         if let Some((bit, action)) = chord(b) {
             if self.chord_held & bit != 0 {
                 self.chord_held &= !bit;
@@ -325,14 +368,11 @@ impl Gestures {
         }
         self.menu_down_at = Some(now);
         self.menu_eject_fired = false;
-        // The menu opens on the press, not on the release.
-        //
-        // Release-gated it felt unresponsive twice over: nothing happened while
-        // the button was down, and a press that outlived the old 250 ms tap
-        // window was dropped outright. There is no third thing a MENU press can
-        // mean, so the screen answers at once and the hold is left to the eject
-        // timer (whose progress the app draws, so a long press is a visible and
-        // cancellable exit rather than a silent one).
+        // Emit the menu intent on the press. Shelf and overlay screens still
+        // answer immediately; only a running game defers it until release so
+        // the same press can become a hold-to-exit without flashing a menu.
+        // Every release short of the hold still opens the menu, including the
+        // band beyond the old 250 ms tap window.
         vec![Action::QuickMenu]
     }
 
@@ -340,9 +380,9 @@ impl Gestures {
         if self.menu_down_at.take().is_none() {
             return Vec::new();
         }
-        // The press already opened the menu; releasing it either cancels the
-        // hold that was running (the app's exit prompt) or does nothing at all
-        // when the hold already finished.
+        // Releasing before the hold cancels its exit status and lets the app
+        // commit a deferred in-game menu. Release after a completed hold is
+        // silent because the gesture already ejected.
         match std::mem::take(&mut self.menu_eject_fired) {
             true => Vec::new(),
             false => vec![Action::MenuUp],

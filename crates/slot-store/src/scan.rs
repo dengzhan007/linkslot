@@ -43,6 +43,8 @@ impl Cart {
             // 街机 / NeoGeo 的"ROM"是 ZIP 压缩包，不是卡带：里面没有可打印的
             // 标题头，解压去猜游戏名只会写出乱码。名字一律取文件名。
             Platform::Arcade | Platform::Neogeo => {}
+            // ONS 的标题来自压缩包/目录名，不读文件头。
+            Platform::Ons => {}
         }
     }
 }
@@ -469,6 +471,10 @@ fn collect(root: &Path) -> Result<Vec<Cart>, StoreError> {
     // 平台包的激活门就在这里：`available_platforms` 只在内置六台之外多出
     // 已激活的 Arcade/Neogeo，所以"没装包"连目录都不会被 `read_dir`。
     for platform in crate::platform_packs::available_platforms(root) {
+        if platform == Platform::Ons {
+            carts.extend(scan_ons(root));
+            continue;
+        }
         let dir = root.join("Games").join(platform.dir_name());
         let entries = rom_entries(&dir);
         let labels_dir = root.join("Labels").join(platform.dir_name());
@@ -715,6 +721,90 @@ pub fn is_hidden(p: &Path) -> bool {
     p.file_name()
         .and_then(|n| n.to_str())
         .is_some_and(|n| n.starts_with('.'))
+}
+
+/// Locate the ONS root script inside an installed game directory.  Only the
+/// directory root is checked (nested copies such as `日文原版/nscript.dat` are
+/// deliberately ignored).
+pub fn ons_root_script(dir: &Path) -> Option<PathBuf> {
+    slot_model::ONS_ROOT_SCRIPTS
+        .iter()
+        .map(|name| dir.join(name))
+        .find(|path| path.is_file())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OnsGameState {
+    Installed { dir: PathBuf, script: PathBuf },
+    Pending { zip: PathBuf },
+    Incomplete { dir: PathBuf, zip: Option<PathBuf> },
+}
+
+pub fn ons_game_state(root: &Path, stem: &str) -> OnsGameState {
+    let base = root.join("Games/ONS");
+    let dir = base.join(stem);
+    let zip = base.join(format!("{stem}.zip"));
+    let zip = zip.is_file().then_some(zip);
+    if dir.is_dir() {
+        if let Some(script) = ons_root_script(&dir) {
+            return OnsGameState::Installed { dir, script };
+        }
+        return OnsGameState::Incomplete { dir, zip };
+    }
+    if let Some(zip) = zip {
+        return OnsGameState::Pending { zip };
+    }
+    OnsGameState::Incomplete { dir, zip: None }
+}
+
+/// ONS is directory based: one shelf card per top-level `<stem>/` directory
+/// or `<stem>.zip`.  A same-named valid directory wins over the zip, while a
+/// missing/incomplete directory leaves the zip pending (or the bare directory
+/// marked incomplete).
+fn scan_ons(root: &Path) -> Vec<Cart> {
+    use std::collections::BTreeMap;
+    let base = root.join("Games/ONS");
+    let Ok(entries) = std::fs::read_dir(&base) else {
+        return Vec::new();
+    };
+    let mut found: BTreeMap<String, (Option<PathBuf>, Option<PathBuf>)> = BTreeMap::new();
+    for entry in entries.filter_map(Result::ok) {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_dir() {
+            found.entry(name).or_default().0 = Some(path);
+        } else if kind.is_file() && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
+            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()).map(str::to_string) {
+                found.entry(stem).or_default().1 = Some(path);
+            }
+        }
+    }
+    let labels = listing(&root.join("Labels/ONS"));
+    let mut carts = Vec::new();
+    for (stem, (dir, zip)) in found {
+        let installed = dir.as_deref().and_then(ons_root_script);
+        let rom = installed.or_else(|| zip.clone()).or(dir).unwrap_or_default();
+        if rom.as_os_str().is_empty() {
+            continue;
+        }
+        let label = labels.get(&format!("{}.png", stem.to_lowercase())).map(|name| root.join("Labels/ONS").join(name));
+        carts.push(Cart {
+            platform: Platform::Ons,
+            title: String::new(),
+            stem,
+            rom,
+            label,
+            code: String::new(),
+            shell: None,
+            model: crate::CartModel::default(),
+            front: None,
+        });
+    }
+    carts
 }
 
 #[cfg(test)]

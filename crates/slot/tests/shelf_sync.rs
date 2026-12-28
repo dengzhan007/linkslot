@@ -863,6 +863,9 @@ fn both_bridges_take_the_long_press() {
         (1isize, "gbastation-battery-sync"),
         (2, "savedeck-battery-bridge"),
     ] {
+        // Each bridge is picked fresh from the cloud default; the previous
+        // round wrote a per-game override for Emerald.
+        let _ = std::fs::remove_file(d.path().join(slot_store::sync_mod::SYNC_MOD_FILE));
         let (mut a, fake) = rig(d.path());
         pick_network_card(&mut a, steps);
         start_sync(&mut a);
@@ -2294,6 +2297,8 @@ fn a_manual_mod_can_ship_a_cover_for_its_network_chip() {
     // A `sync-chip.png` in the mod directory skins the chip.
     let cover = d.path().join("linkSlot/mods/gbastation-battery-sync/sync-chip.png");
     std::fs::write(&cover, b"png").expect("sync chip");
+    // The first rig saved a per-game override; start the fresh boot from cloud.
+    let _ = std::fs::remove_file(d.path().join(slot_store::sync_mod::SYNC_MOD_FILE));
     let (mut b, _fake) = rig(d.path());
     pick_network_card(&mut b, 1);
     let found = b.sync_cover_path().expect("no cover");

@@ -27,6 +27,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 EPOCH = int(os.environ.get("SOURCE_DATE_EPOCH", "0") or "0")
 CORE_PREFIX = "System/linkSlot/cores/"
+# 核心 id 与动态库文件名前缀不同的条目（与 crates/slot-model/src/core.rs 同步）。
+CORE_DYLIBS = {"arqgba": "arq_gba"}
 
 
 def zip_time() -> tuple:
@@ -187,8 +189,15 @@ def main(argv: list[str]) -> int:
             expected_prefix = f"{CORE_PREFIX}{pack_id}/"
             if not card_path.startswith(expected_prefix):
                 raise SystemExit(f"核心包路径必须在 {expected_prefix} 下：{card_path}")
-            if not card_path.endswith(f"{pack_id}_libretro.so"):
-                raise SystemExit(f"核心文件名必须是 {pack_id}_libretro.so：{card_path}")
+            # 核心 id 与动态库文件名不一定相同（例如 arqGBA 的 id 是
+            # `arqgba`，库文件是 `arq_gba_libretro.so`）；与 slot-model
+            # 的核心表保持一致。
+            dylib = CORE_DYLIBS.get(pack_id, pack_id)
+            expected_name = f"{dylib}_libretro.so"
+            if card_path != f"{expected_prefix}{expected_name}":
+                raise SystemExit(
+                    f"核心文件必须是 {expected_prefix}{expected_name}：{card_path}"
+                )
         elif kind == "platform":
             check_platform_path(meta, card_path)
             if card_path.startswith(BIOS_PREFIX) and len(data) > MAX_BIOS_BYTES:

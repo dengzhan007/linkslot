@@ -143,6 +143,12 @@ impl Client {
         &self.bin
     }
 
+    /// Root passed to the engine (`--root`); also where local companion-state
+    /// locks live.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     fn fill(&self, command: &mut Command, args: &[OsString]) {
         // The engine reads argv[1] as the command, so its "generic" flags have to
         // follow the subcommand — the same order the frontend builds in
@@ -415,6 +421,28 @@ impl Client {
         }
         Ok(())
     }
+
+    /// `put` after ensuring the target's full parent directory exists.
+    ///
+    /// WebDAV requires every collection on the path to exist before a file can
+    /// be created. Creating only the platform directory is not enough for
+    /// `<platform>/<sha>/achievements.json`: the per-game directory may not
+    /// exist yet (for example a game with local unlocks but no cloud save).
+    /// The mkdir and put travel in one batch, so they share one engine process
+    /// and the mkdir always runs first.
+    pub fn put_with_parents(&self, path: &str, bytes: &[u8]) -> Result<()> {
+        let ops = write_ops(&[(path.to_string(), bytes.to_vec())]);
+        let entries = self.call(&ops)?;
+        for entry in entries {
+            if !entry.ok {
+                return Err(LinkError::new(
+                    ErrorKind::Server,
+                    format!("写入 {path} 失败：{}", entry.message()),
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 pub fn get_op(path: &str) -> Value {
@@ -439,6 +467,26 @@ pub fn stat_op(path: &str) -> Value {
 
 pub fn delete_op(path: &str) -> Value {
     json!({"op": "delete", "path": path})
+}
+
+/// Build a write batch that creates every target's full parent directory
+/// first. Relative paths only (the engine rejects anything else); a top-level
+/// file such as `achievements.json` has no parent operation. Duplicate parent
+/// directories (several files of one platform/game) are created only once.
+pub fn write_ops(puts: &[(String, Vec<u8>)]) -> Vec<Value> {
+    let mut ops = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for (path, _) in puts {
+        if let Some((parent, _)) = path.rsplit_once('/') {
+            if !parent.is_empty() && seen.insert(parent.to_string()) {
+                ops.push(mkdir_op(parent));
+            }
+        }
+    }
+    for (path, bytes) in puts {
+        ops.push(put_op(path, bytes));
+    }
+    ops
 }
 
 pub fn move_op(from: &str, to: &str) -> Value {
@@ -470,6 +518,56 @@ mod tests {
                 STANDARD.encode(b"hi")
             )
         );
+    }
+
+    #[test]
+    fn write_batches_create_each_full_parent_before_any_put() {
+        let puts = vec![
+            ("achievements.json".to_string(), b"global".to_vec()),
+            ("GBA/aaaa/achievements.json".to_string(), b"game-a".to_vec()),
+            ("GBA/bbbb/achievements.json".to_string(), b"game-b".to_vec()),
+            (
+                "GBA/aaaa/achievements.json".to_string(),
+                b"game-a-newer".to_vec(),
+            ),
+        ];
+        let ops = write_ops(&puts);
+        assert_eq!(ops.len(), 6, "2 parent mkdirs + 4 puts: {ops:?}");
+        assert_eq!(
+            ops[..2],
+            [
+                json!({"op": "mkdir", "path": "GBA/aaaa"}),
+                json!({"op": "mkdir", "path": "GBA/bbbb"}),
+            ],
+            "the whole platform/game path must exist, once, before writes"
+        );
+        assert_eq!(ops[2]["op"], "put");
+        assert_eq!(ops[2]["path"], "achievements.json");
+        assert_eq!(ops[3]["path"], "GBA/aaaa/achievements.json");
+        assert_eq!(ops[4]["path"], "GBA/bbbb/achievements.json");
+        assert_eq!(ops[5]["path"], "GBA/aaaa/achievements.json");
+        let first_put = ops.iter().position(|op| op["op"] == "put").unwrap();
+        assert!(
+            ops[..first_put].iter().all(|op| op["op"] == "mkdir"),
+            "no file write may run before its parent mkdir"
+        );
+        assert!(
+            ops[..first_put].iter().all(|op| {
+                op["op"] != "mkdir"
+                    || !op["path"]
+                        .as_str()
+                        .unwrap()
+                        .ends_with("aaaa/achievements.json")
+            }),
+            "a file path must never be created as a directory"
+        );
+    }
+
+    #[test]
+    fn a_root_level_file_needs_no_parent_mkdir() {
+        let ops = write_ops(&[("achievements.json".to_string(), vec![1])]);
+        assert_eq!(ops.len(), 1);
+        assert_eq!(ops[0]["op"], "put");
     }
 
     /// The engine's defaults are neutral since LinkSave 0.0.3; every call must

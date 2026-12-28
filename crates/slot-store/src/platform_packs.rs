@@ -29,7 +29,7 @@ const KIND_PLATFORM: &str = "platform";
 ///
 /// 顺序即 [`active_platforms`] 的输出顺序，与 `Platform::BUILTIN` 之后的追加
 /// 顺序一致。
-pub const HOSTED: [Platform; 2] = [Platform::Arcade, Platform::Neogeo];
+pub const HOSTED: [Platform; 3] = [Platform::Arcade, Platform::Neogeo, Platform::Ons];
 
 /// 一条已安装包记录。
 ///
@@ -189,13 +189,18 @@ fn core_present(root: &Path, core: &str) -> bool {
     {
         return false;
     }
-    let dir = root.join(slot_model::layout::SYSTEM_CORES).join(core);
+    let parsed = crate::Core::parse(core);
+    let dir_name = parsed.map(|parsed| parsed.as_str()).unwrap_or(core);
+    let dylib = parsed.map(|parsed| parsed.spec().dylib).unwrap_or(core);
+    let dir = root
+        .join(slot_model::layout::SYSTEM_CORES)
+        .join(dir_name);
     [
         dir.join(format!(
-            "{core}_libretro.{}",
+            "{dylib}_libretro.{}",
             std::env::consts::DLL_EXTENSION
         )),
-        dir.join(format!("{core}_libretro.so")),
+        dir.join(format!("{dylib}_libretro.so")),
     ]
     .iter()
     .any(|file| {

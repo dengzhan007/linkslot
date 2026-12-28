@@ -110,7 +110,8 @@ impl DpadGuardMode {
 }
 
 /// Playback mode for shelf background music (`<root>/BGM/`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum BgmPlayMode {
     #[default]
     FolderLoop,
@@ -152,6 +153,40 @@ impl BgmPlayMode {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Blending {
+    #[default]
+    Off,
+    Mix,
+    Ghosting,
+}
+
+impl Blending {
+    pub fn name(self) -> &'static str {
+        match self {
+            Blending::Off => "off",
+            Blending::Mix => "mix",
+            Blending::Ghosting => "ghosting",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        [Blending::Off, Blending::Mix, Blending::Ghosting]
+            .into_iter()
+            .find(|m| m.name() == name)
+    }
+
+    pub fn step(self, right: bool) -> Self {
+        let all = [Blending::Off, Blending::Mix, Blending::Ghosting];
+        let at = all.iter().position(|&m| m == self).unwrap_or(0);
+        all[if right {
+            (at + 1) % all.len()
+        } else {
+            (at + all.len() - 1) % all.len()
+        }]
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct SlotState {
     pub show_rom_title: bool,
@@ -181,6 +216,9 @@ pub struct SlotState {
     pub colour_correction: bool,
     pub shader_gba: Shader,
     pub shader_gb: Shader,
+    /// 帧混合：GBA 单独一档，其余共用 GB 一档（与着色器分桶一致）。
+    pub blending_gba: Blending,
+    pub blending_gb: Blending,
     /// Per-platform "load resume.state on insert" switches.
     ///
     /// Presence means "the player set this machine explicitly"; absence means
@@ -228,7 +266,7 @@ pub struct SlotState {
     /// card without the line reads as 0 (cart only), which is what every
     /// previous build did.
     pub transfer_content: u8,
-    /// 系统设置：游戏内长按电源键直接保存并关机（不弹电源菜单）。旧卡无此行读作关。
+    /// 系统设置：游戏内长按电源键直接保存并关机（不弹电源菜单）。默认开启，旧卡无此行读作开；显式保存的关仍保留。
     pub power_hold_off: bool,
     /// 游戏设置：打开 GBA 卡带时是否播放 GBA BIOS 开机动画（默认开）。
     pub gba_bios_intro: bool,
@@ -515,6 +553,8 @@ impl Default for SlotState {
             colour_correction: false,
             shader_gba: Shader::Grid,
             shader_gb: Shader::Simpletex,
+            blending_gba: Blending::Off,
+            blending_gb: Blending::Off,
             resume_load: BTreeMap::new(),
             resume_save: BTreeMap::new(),
             resume_load_default: true,
@@ -538,7 +578,7 @@ impl Default for SlotState {
             folder_mode: false,
             folder_path: None,
             transfer_content: 0,
-            power_hold_off: false,
+            power_hold_off: true,
             gba_bios_intro: true,
             dpad_guard: DpadGuardMode::Off,
             bgm_enabled: false,
@@ -658,6 +698,11 @@ pub fn write_slot_state(root: &Path, s: &SlotState) -> std::io::Result<()> {
         turbo_csv(&s.turbo_platform)
     ));
     text.push_str(&format!("show_recents={}\n", s.show_recents as u8));
+    text.push_str(&format!(
+        "blending_gba={}\nblending_gb={}\n",
+        s.blending_gba.name(),
+        s.blending_gb.name()
+    ));
     text.push_str(&format!("power_hold_off={}\n", s.power_hold_off as u8));
     text.push_str(&format!("gba_bios_intro={}\n", s.gba_bios_intro as u8));
     text.push_str(&format!("dpad_guard={}\n", s.dpad_guard.as_str()));
@@ -739,6 +784,8 @@ fn parse(text: &str) -> Option<SlotState> {
     let mut colour_correction = None;
     let mut shader_gba = None;
     let mut shader_gb = None;
+    let mut blending_gba = None;
+    let mut blending_gb = None;
     let mut resume_load: BTreeMap<MachineId, bool> = BTreeMap::new();
     let mut resume_save: BTreeMap<MachineId, bool> = BTreeMap::new();
     let mut perf_platform: BTreeMap<MachineId, CpuPerformanceMode> = BTreeMap::new();
@@ -843,6 +890,8 @@ fn parse(text: &str) -> Option<SlotState> {
             "ff_sound" => ff_sound = flag(value),
             "colour_correction" => colour_correction = flag(value),
             "shader_gba" => shader_gba = Shader::parse(value).filter(|s| Shader::GBA.contains(s)),
+            "blending_gba" => blending_gba = Blending::parse(value),
+            "blending_gb" => blending_gb = Blending::parse(value),
             "resume_load_default" => resume_load_default = flag(value),
             "resume_save_default" => resume_save_default = flag(value),
             // Older state files wrote one global `turbo_enabled`.  It is folded
@@ -977,6 +1026,8 @@ fn parse(text: &str) -> Option<SlotState> {
         colour_correction: colour_correction.unwrap_or(fallback.colour_correction),
         shader_gba: shader_gba.unwrap_or(fallback.shader_gba),
         shader_gb: shader_gb.unwrap_or(fallback.shader_gb),
+        blending_gba: blending_gba.unwrap_or(fallback.blending_gba),
+        blending_gb: blending_gb.unwrap_or(fallback.blending_gb),
         resume_load: migrate(resume_load),
         resume_save: migrate(resume_save),
         resume_load_default: default_load,
@@ -1000,7 +1051,7 @@ fn parse(text: &str) -> Option<SlotState> {
         folder_mode,
         folder_path,
         transfer_content,
-        power_hold_off: power_hold_off.unwrap_or(false),
+        power_hold_off: power_hold_off.unwrap_or(true),
         gba_bios_intro: gba_bios_intro.unwrap_or(true),
         dpad_guard: dpad_guard.unwrap_or(fallback.dpad_guard),
         bgm_enabled: bgm_enabled.unwrap_or(fallback.bgm_enabled),
@@ -1245,5 +1296,49 @@ mod tests {
             Some(Some("动作/横版".into()))
         );
         assert_eq!(folder_path_value("."), Some(Some(String::new())));
+    }
+
+    #[test]
+    fn power_hold_off_defaults_on_for_new_and_legacy_state() {
+        assert!(
+            SlotState::default().power_hold_off,
+            "a fresh state enables in-game hold power off"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("linkSlot/Config");
+        std::fs::create_dir_all(&config).unwrap();
+        // An old slot.state without the power_hold_off line.
+        std::fs::write(
+            config.join("slot.state"),
+            "cart=\ncart_platform=\nbrightness=5\nvolume=60\nmuted=0\nrewind=1\n",
+        )
+        .unwrap();
+        let read = read_slot_state(dir.path());
+        assert!(
+            read.power_hold_off,
+            "a legacy card without the line uses the new enabled default"
+        );
+    }
+
+    #[test]
+    fn an_explicit_power_hold_off_choice_survives_a_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let off = SlotState {
+            power_hold_off: false,
+            ..SlotState::default()
+        };
+        write_slot_state(dir.path(), &off).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("linkSlot/Config/slot.state")).unwrap();
+        assert!(text.contains("\npower_hold_off=0\n"), "{text}");
+        assert!(
+            !read_slot_state(dir.path()).power_hold_off,
+            "an explicitly saved off choice must not be overridden by the default"
+        );
+        let on = SlotState {
+            power_hold_off: true,
+            ..SlotState::default()
+        };
+        write_slot_state(dir.path(), &on).unwrap();
+        assert!(read_slot_state(dir.path()).power_hold_off);
     }
 }

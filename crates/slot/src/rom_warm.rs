@@ -18,6 +18,269 @@ use std::time::{Duration, Instant};
 const DEBOUNCE: Duration = Duration::from_millis(500);
 const CHUNK_BYTES: usize = 256 * 1024;
 const MAX_ROM_BYTES: u64 = 32 * 1024 * 1024;
+const FAST_ROM_PREFETCH_ENV: &str = "SLOT_FAST_ROM_PREFETCH";
+const FAST_ROM_CHUNK_ENV: &str = "SLOT_FAST_ROM_PREFETCH_CHUNK_KB";
+const FAST_ROM_NICE_ENV: &str = "SLOT_FAST_ROM_PREFETCH_NICE";
+const FAST_ROM_IOPRIO_ENV: &str = "SLOT_FAST_ROM_PREFETCH_IOPRIO";
+
+/// Opt-in Fast-Resume page-cache warm experiment. The default is `Off`.
+///
+/// DE-006 measured that a full-speed warm started right after the cache scan
+/// cut mGBA `core.load` from ~2.0 s to ~0.44 s, but delayed App state reads
+/// by ~1.07 s and made the first game frame ~108 ms slower overall. These
+/// modes and rate/priority knobs let one build test gentler timings without
+/// rebuilding; nothing runs unless `SLOT_FAST_ROM_PREFETCH` selects a mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FastRomPrefetch {
+    Off,
+    AfterScanStream,
+    AfterScanFadvise,
+    BeforeCoreStream,
+    BeforeCoreFadvise,
+    AfterLaunchStream,
+    AfterLaunchFadvise,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FastRomTrigger {
+    AfterScan,
+    BeforeCore,
+    AfterLaunch,
+}
+
+impl FastRomPrefetch {
+    pub fn from_env() -> Self {
+        let value = std::env::var(FAST_ROM_PREFETCH_ENV).unwrap_or_default();
+        parse_fast_rom_mode(&value)
+    }
+
+    pub fn trigger(self) -> Option<FastRomTrigger> {
+        match self {
+            Self::Off => None,
+            Self::AfterScanStream | Self::AfterScanFadvise => Some(FastRomTrigger::AfterScan),
+            Self::BeforeCoreStream | Self::BeforeCoreFadvise => Some(FastRomTrigger::BeforeCore),
+            Self::AfterLaunchStream | Self::AfterLaunchFadvise => {
+                Some(FastRomTrigger::AfterLaunch)
+            }
+        }
+    }
+
+    fn is_fadvise(self) -> bool {
+        matches!(
+            self,
+            Self::AfterScanFadvise | Self::BeforeCoreFadvise | Self::AfterLaunchFadvise
+        )
+    }
+}
+
+fn parse_fast_rom_mode(value: &str) -> FastRomPrefetch {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "after-scan" | "after-scan-stream" => FastRomPrefetch::AfterScanStream,
+        "after-scan-fadvise" => FastRomPrefetch::AfterScanFadvise,
+        "before-core" | "before-core-stream" => FastRomPrefetch::BeforeCoreStream,
+        "before-core-fadvise" => FastRomPrefetch::BeforeCoreFadvise,
+        "after-launch" | "after-launch-stream" => FastRomPrefetch::AfterLaunchStream,
+        "after-launch-fadvise" => FastRomPrefetch::AfterLaunchFadvise,
+        _ => FastRomPrefetch::Off,
+    }
+}
+
+fn env_u64(name: &str, default: u64) -> u64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .unwrap_or(default)
+}
+
+/// Linux `ioprio_set(2)` encoding: class in the top three bits of the word,
+/// data (best-effort level) in the low bits. `None` = leave inherited policy.
+fn parse_ioprio(name: &str) -> Option<i32> {
+    let value = std::env::var(name).ok()?;
+    let value = value.trim().to_ascii_lowercase();
+    match value.as_str() {
+        "idle" => Some(3 << 13),
+        _ => value.strip_prefix("be").and_then(|level| {
+            level
+                .parse::<i32>()
+                .ok()
+                .filter(|level| (0..=7).contains(level))
+                .map(|level| (2 << 13) | level)
+        }),
+    }
+}
+
+/// Called at the selected Fast-Resume boot hook. Returns immediately when the
+/// mode belongs to another hook or the target is not a regular ROM-sized file.
+pub fn trigger_fast_resume_prefetch(mode: FastRomPrefetch, trigger: FastRomTrigger, rom: &Path) {
+    if mode.trigger() != Some(trigger) {
+        return;
+    }
+    let Ok(meta) = std::fs::metadata(rom) else {
+        return;
+    };
+    if !meta.is_file() || !prefetchable_len(meta.len()) {
+        return;
+    }
+    let path = rom.to_path_buf();
+    let expected = meta.len();
+    let chunk_kb = env_u64(FAST_ROM_CHUNK_ENV, 256).clamp(4, 1024);
+    let chunk_bytes = (chunk_kb * 1024) as usize;
+    let nice = env_u64(FAST_ROM_NICE_ENV, 10).min(19) as i32;
+    let ioprio = parse_ioprio(FAST_ROM_IOPRIO_ENV);
+    let fadvise = mode.is_fadvise();
+    let _ = thread::Builder::new()
+        .name("slot-fast-rom-warm".into())
+        .spawn(move || {
+            #[cfg(target_os = "linux")]
+            {
+                unsafe {
+                    libc::setpriority(libc::PRIO_PROCESS, 0, nice);
+                }
+                if let Some(prio) = ioprio {
+                    let rc = unsafe { libc::syscall(libc::SYS_ioprio_set, 1, 0, prio) };
+                    crate::boot_time::note(
+                        "fast rom warm",
+                        format!("ioprio_set({prio}) rc={rc}"),
+                    );
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = (nice, ioprio);
+            crate::boot_time::mark("fast rom warm start");
+            let started = Instant::now();
+            if fadvise {
+                #[cfg(target_os = "linux")]
+                {
+                    use std::os::unix::io::AsRawFd;
+                    match File::open(&path) {
+                        Ok(file) => {
+                            let rc = unsafe {
+                                libc::posix_fadvise(
+                                    file.as_raw_fd(),
+                                    0,
+                                    0,
+                                    libc::POSIX_FADV_WILLNEED,
+                                )
+                            };
+                            crate::boot_time::mark("fast rom warm done");
+                            crate::boot_time::note(
+                                "fast rom warm",
+                                format!(
+                                    "mode={mode:?} op=fadvise rc={rc} elapsed={:.1} ms",
+                                    started.elapsed().as_secs_f64() * 1e3
+                                ),
+                            );
+                        }
+                        Err(error) => {
+                            crate::boot_time::note(
+                                "fast rom warm",
+                                format!("mode={mode:?} op=fadvise open_error={error}"),
+                            );
+                        }
+                    }
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    let _ = (&path, started);
+                    crate::boot_time::note(
+                        "fast rom warm",
+                        format!("mode={mode:?} op=fadvise unsupported"),
+                    );
+                }
+                return;
+            }
+            let mut buf = vec![0u8; chunk_bytes];
+            let (read, complete) = stream_file_into_cache(&path, &mut buf);
+            crate::boot_time::mark("fast rom warm done");
+            crate::boot_time::note(
+                "fast rom warm",
+                format!(
+                    "mode={mode:?} op=stream read {read}/{expected} bytes complete={complete} chunk_kb={chunk_kb} nice={nice} ioprio={ioprio:?} in {:.1} ms",
+                    started.elapsed().as_secs_f64() * 1e3
+                ),
+            );
+        });
+}
+
+/// Build the one-slot sparse Fast-Resume ROM image after gameplay has settled.
+/// Runs on its own low-priority worker, never blocks the game loop, and leaves
+/// only an atomically renamed cache file when complete.
+pub fn spawn_fast_rom_sparse_cache_build(cache: PathBuf, rom: PathBuf) {
+    if !slot_retro::fastrom::cache_enabled() {
+        return;
+    }
+    let _ = thread::Builder::new()
+        .name("slot-fastrom-cache".into())
+        .spawn(move || {
+            #[cfg(target_os = "linux")]
+            unsafe {
+                libc::setpriority(libc::PRIO_PROCESS, 0, 19);
+            }
+            crate::boot_time::mark("fastrom cache build start");
+            let started = Instant::now();
+            match slot_retro::fastrom::build_cache(&cache, &rom) {
+                Ok(slot_retro::fastrom::BuildOutcome::Built(stats)) => {
+                    crate::boot_time::note(
+                        "fastrom cache",
+                        format!(
+                            "built {} stored={} bytes pages={}/{} in {:.1} ms",
+                            rom.display(),
+                            stats.stored_bytes,
+                            stats.nonzero_pages,
+                            stats.total_pages,
+                            started.elapsed().as_secs_f64() * 1e3
+                        ),
+                    );
+                }
+                Ok(slot_retro::fastrom::BuildOutcome::AlreadyCached) => {
+                    crate::boot_time::note(
+                        "fastrom cache",
+                        format!("already cached {}", rom.display()),
+                    );
+                }
+                Ok(slot_retro::fastrom::BuildOutcome::Skipped) => {
+                    crate::boot_time::note(
+                        "fastrom cache",
+                        format!("skipped {}", rom.display()),
+                    );
+                }
+                Err(error) => {
+                    crate::boot_time::note(
+                        "fastrom cache",
+                        format!("failed {}: {error}", rom.display()),
+                    );
+                }
+            }
+            crate::boot_time::mark("fastrom cache build done");
+        });
+}
+
+fn prefetchable_len(len: u64) -> bool {
+    len > 0 && len <= MAX_ROM_BYTES
+}
+
+/// Stream a regular ROM-sized file through `buf` into the OS page cache.
+/// Returns `(bytes_read, reached_eof)`.
+fn stream_file_into_cache(path: &Path, buf: &mut [u8]) -> (u64, bool) {
+    let Ok(mut file) = File::open(path) else {
+        return (0, false);
+    };
+    let Ok(meta) = file.metadata() else {
+        return (0, false);
+    };
+    if !meta.is_file() || !prefetchable_len(meta.len()) {
+        return (0, false);
+    }
+    let expected = meta.len();
+    let mut total = 0u64;
+    loop {
+        match file.read(buf) {
+            Ok(0) => return (total, total == expected),
+            Ok(n) => total += n as u64,
+            Err(_) => return (total, false),
+        }
+    }
+}
 
 #[derive(Default)]
 struct State {
@@ -168,5 +431,39 @@ mod tests {
         warmer.set_focus(Some(&rom));
         warmer.set_focus(None);
         drop(warmer);
+    }
+
+    #[test]
+    fn fast_resume_prefetch_modes_are_explicit_and_default_off() {
+        assert_eq!(parse_fast_rom_mode(""), FastRomPrefetch::Off);
+        assert_eq!(parse_fast_rom_mode("off"), FastRomPrefetch::Off);
+        assert_eq!(parse_fast_rom_mode("0"), FastRomPrefetch::Off);
+        assert_eq!(
+            parse_fast_rom_mode("before-core"),
+            FastRomPrefetch::BeforeCoreStream
+        );
+        assert_eq!(
+            parse_fast_rom_mode("after-launch-fadvise"),
+            FastRomPrefetch::AfterLaunchFadvise
+        );
+        assert_eq!(
+            FastRomPrefetch::AfterScanStream.trigger(),
+            Some(FastRomTrigger::AfterScan)
+        );
+        assert_eq!(FastRomPrefetch::Off.trigger(), None);
+    }
+
+    #[test]
+    fn fast_resume_prefetch_streams_the_complete_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let rom = dir.path().join("resume.gba");
+        let body: Vec<u8> = (0..(CHUNK_BYTES + 123)).map(|i| i as u8).collect();
+        std::fs::write(&rom, &body).unwrap();
+        let mut buf = vec![0u8; CHUNK_BYTES];
+        let (read, complete) = stream_file_into_cache(&rom, &mut buf);
+        assert_eq!(read, body.len() as u64);
+        assert!(complete);
+        assert!(!prefetchable_len(0));
+        assert!(!prefetchable_len(MAX_ROM_BYTES + 1));
     }
 }

@@ -1,0 +1,37 @@
+arqGBA libretro core (formerly armGBA)
+======================================
+
+Pinned upstream release:
+  v2.5
+  17e84e839598033c006921d174bb0e72e33852bc
+  https://github.com/Arqulation/arqGBA/tree/17e84e839598033c006921d174bb0e72e33852bc
+
+The distributed `arq_gba_libretro.so` (aarch64) is the official upstream
+release asset `arq_gba_libretro-2.5-aarch64.zip`:
+  https://github.com/Arqulation/arqGBA/releases/tag/v2.5
+  SHA-256 of the ZIP:
+    6ac0c85840b6cc0acf5dbe0604467f9021ab1c3c25468c02ce029c9cd8638049
+
+`cores/arqgba/build.sh` can also build the same core from the pinned source
+commit (including the `arqulators` submodule at
+9d2f393c3c5476b6fc85a3ce8bcc95d1516c6109) and writes the corresponding source
+tarball `target/cores/arqgba-work/arqGBA-<commit>.tar.gz` (GPL-2.0-or-later
+section 3(a), with the submodule included).
+
+Licensing of the parts (see the upstream `LICENSE` / `LICENSES` and README):
+
+  arqGBA own files                  GPL-2.0-or-later (arqgba-GPL-2.0.txt)
+  mGBA-derived files                MPL-2.0         (arqgba-MPL-2.0.txt)
+  SameBoy color-correction curves   Expat/MIT       (arqgba-SameBoy-Expat.txt)
+  libretro/megaduck/                Expat           (arqgba-megaduck-Expat.txt)
+  libretro-common / 7zip / rcheevos from RetroArch
+                                    MIT / public domain
+                                                    (arqgba-libretro-deps.txt)
+  arqulators submodule              GPL-2.0-or-later plus its own bundled
+                                    notices (arqGB/SameBoy Expat, libretro.h
+                                    MIT, OFL-1.1 fonts and third-party deps)
+
+arqGBA is delivered as an optional LSP extension pack, not in the base image.
+Its libretro core implements `SET_NETPACKET_INTERFACE` (protocol
+`arqGBA link 3`); linkSlot's 2-player link sessions use it through
+`arq_gba_link_mode`, `arq_gba_link_players` and `arq_gba_link_port`.

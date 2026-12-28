@@ -101,7 +101,8 @@ fn walk(
             out.push(FoundPack {
                 path: entry.path(),
                 platform,
-                base: (!base.is_empty()).then(|| base.to_string()),
+                base: (platform.supports_collection_folders() && !base.is_empty())
+                    .then(|| base.to_string()),
             });
         }
     }

@@ -10,7 +10,8 @@ use slot_store::{Core, Platform};
 fn every_variant_resolves_to_a_spec() {
     for c in Core::EVERY {
         let spec = core(c.id()).unwrap_or_else(|| panic!("{c:?} 不在 CORES 里"));
-        assert_eq!(c.as_str(), spec.dylib, "{c:?} 的 dylib 与表不一致");
+        assert_eq!(c.id(), spec.id.0, "{c:?} 的 id 与表不一致");
+        assert_eq!(c.as_str(), spec.id.0, "{c:?} 的规范名与表不一致");
         assert_eq!(c.text(), spec.display, "{c:?} 的显示名与表不一致");
         assert_eq!(c.chip_text(), spec.chip, "{c:?} 的芯片名与表不一致");
     }

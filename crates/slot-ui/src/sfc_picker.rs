@@ -21,15 +21,14 @@
 
 use slot_store::{Cart, Core};
 
-use crate::art;
+use crate::assets::UiAsset;
 use crate::cart::CartFace;
 
-const STAGE_PNG: &[u8] = include_bytes!("../assets/sfc/stage.png");
-const STAGE_SHELL_MASK_PNG: &[u8] = include_bytes!("../assets/sfc/stage_shell_mask.png");
-const EXTENSION_PNG: &[u8] = include_bytes!("../assets/sfc/extension.png");
-const EXTENSION_SNES9X_PNG: &[u8] = include_bytes!("../assets/sfc/extension_snes9x.png");
-const CHIP_SNES9X_PNG: &[u8] = include_bytes!("../assets/sfc/chip_snes9x.png");
-const CHIP_SUPAFAUST_PNG: &[u8] = include_bytes!("../assets/sfc/chip_supafaust.png");
+const STAGE_SHELL_MASK_PNG: UiAsset = UiAsset::SfcStageShellMask;
+const EXTENSION_PNG: UiAsset = UiAsset::SfcExtension;
+const EXTENSION_SNES9X_PNG: UiAsset = UiAsset::SfcExtensionSnes9x;
+const CHIP_SNES9X_PNG: UiAsset = UiAsset::SfcChipSnes9x;
+const CHIP_SUPAFAUST_PNG: UiAsset = UiAsset::SfcChipSupafaust;
 
 /// Baked static SFC scene rectangle on the baseline 720×480 canvas (2× texture).
 pub const STAGE_X: f32 = 112.0;
@@ -105,9 +104,8 @@ pub fn offset() -> (f32, f32) {
     (dx, dy)
 }
 
-fn decode_asset(bytes: &[u8]) -> CartFace {
-    let (rgba, w, h) = art::decode_bytes(bytes).expect("embedded SFC picker asset must decode");
-    CartFace { rgba, w, h }
+fn decode_asset(id: UiAsset) -> CartFace {
+    crate::assets::face_or_placeholder(id)
 }
 
 fn over_pixel(dst: &mut [u8], sr: u8, sg: u8, sb: u8, sa: f32) {
@@ -174,7 +172,7 @@ pub fn stage_face_for_sync(
     skin_png: Option<&[u8]>,
     fallback_label: Option<&str>,
 ) -> CartFace {
-    let mut face = decode_asset(STAGE_PNG);
+    let mut face = crate::assets::stage_face_or_placeholder(crate::assets::UiAsset::SfcStage);
     let mark = link_save_face();
     // Texture-local top-left of the warm SFC capsule wordmark, at 2× logical density.
     // Capsule centre is screen (341,314) → stage-local (458,404).

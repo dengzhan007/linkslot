@@ -6,7 +6,7 @@
 
 use crate::machine::MachineId;
 
-/// 核心 id：与 `System/<id>_libretro.so`、`States/<platform>/<id>/` 一致。
+/// 核心 id：与 `System/linkSlot/cores/<id>/`、`States/<platform>/<id>/` 一致。
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct CoreId(pub &'static str);
 
@@ -28,7 +28,7 @@ pub struct ColourSpec {
 #[derive(Debug)]
 pub struct CoreSpec {
     pub id: CoreId,
-    /// 动态库文件名前缀（`System/<dylib>_libretro.so`）。
+    /// 动态库文件名前缀（`System/linkSlot/cores/<id>/<dylib>_libretro.so`）。
     pub dylib: &'static str,
     /// 显示名（设置页 / PCB 大字号）。
     pub display: &'static str,
@@ -42,7 +42,7 @@ pub struct CoreSpec {
     pub link: bool,
     /// 是否通过 libretro 的 netpacket 接口承载联机。
     ///
-    /// gpSP 的每游戏 netpacket 连接、以及 armGBA 的 Link Mode Separate
+    /// gpSP 的每游戏 netpacket 连接、以及 arqGBA 的 Link Mode Separate
     /// （电缆或无线适配器）都走这个接口；mGBA 的电缆走上面的 `link` 那条，
     /// 不是 netpacket。
     pub netpacket: bool,
@@ -161,23 +161,24 @@ pub const GENESIS: CoreSpec = CoreSpec {
     colour: None,
 };
 
-/// GBA 的第三个核心：armGBA（AArch64 重编译器）。以 LSP 扩展包安装。
+/// GBA 的第三个核心：arqGBA（AArch64 重编译器，arqGBA 的继任项目）。
+/// 以 LSP 扩展包安装；核心库文件名是 `arq_gba_libretro.so`，与核心 id `arqgba` 分开。
 ///
-/// 上游 libretro 核心实现了 `SET_NETPACKET_INTERFACE`（协议 `armGBA link 3`）：
+/// 上游 libretro 核心实现了 `SET_NETPACKET_INTERFACE`（协议 `arqGBA link 3`）：
 /// `Link Mode = separate` 时以 netpacket 承载 Link Cable / Wireless Adapter，
 /// 可以接 linkSlot 的 2 人联机会话。Together（一台设备跑所有主机）不接。
-pub const ARMGBA: CoreSpec = CoreSpec {
-    id: CoreId("armgba"),
-    dylib: "armgba",
-    display: "armGBA",
-    chip: "armGBA",
+pub const ARQGBA: CoreSpec = CoreSpec {
+    id: CoreId("arqgba"),
+    dylib: "arq_gba",
+    display: "arqGBA",
+    chip: "arqGBA",
     machines: &[MachineId("GBA")],
     frameskip: false,
     link: false,
     netpacket: true,
     fixed_options: &[],
     colour: Some(ColourSpec {
-        key: "armgba_color_correction",
+        key: "arq_gba_color_correction",
         on: "enabled",
         off: "disabled",
     }),
@@ -200,9 +201,31 @@ pub const FBNEO: CoreSpec = CoreSpec {
     colour: None,
 };
 
+/// OnscripterYuri：ONS 视觉小说核心，由平台扩展包提供（不随 app 发布）。
+///
+/// 选项在 `retro_init()` 阶段就会被读取，前端打开核心前必须先注入
+/// `fixed_options`（编码可由每游戏配置覆盖）。
+pub const ONSYURI: CoreSpec = CoreSpec {
+    id: CoreId("onsyuri"),
+    dylib: "onsyuri",
+    display: "OnscripterYuri",
+    chip: "ONS",
+    machines: &[MachineId("ONS")],
+    frameskip: false,
+    link: false,
+    netpacket: false,
+    fixed_options: &[
+        ("onsyuri_script_encoding", "GBK"),
+        ("onsyuri_mouse_mode", "Classical"),
+        ("onsyuri_mouse_joybtn", "SELECT"),
+        ("onsyuri_mouse_sensitivity", "1.0"),
+    ],
+    colour: None,
+};
+
 /// 核心表。顺序用于稳定输出（不是落盘契约）。
 pub const CORES: &[CoreSpec] = &[
-    MGBA, GPSP, FCEUMM, NESTOPIA, SNES9X, SUPAFAUST, GENESIS, ARMGBA, FBNEO,
+    MGBA, GPSP, FCEUMM, NESTOPIA, SNES9X, SUPAFAUST, GENESIS, ARQGBA, FBNEO, ONSYURI,
 ];
 
 pub fn core(id: &str) -> Option<&'static CoreSpec> {
@@ -228,7 +251,7 @@ mod tests {
     #[test]
     fn netpacket_is_declared_only_by_the_cores_that_carry_a_link_over_it() {
         assert!(GPSP.netpacket);
-        assert!(ARMGBA.netpacket);
+        assert!(ARQGBA.netpacket);
         assert!(
             !MGBA.netpacket,
             "mGBA's cable is driven by mgba_link, not netpacket"

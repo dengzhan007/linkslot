@@ -475,6 +475,22 @@ pub fn status_sync(root: &Path) -> Result<BtStatus, String> {
     SystemBt::new(root).status()
 }
 
+/// If Bluetooth is off, turn it on once; returns whether this call powered it on.
+///
+/// Used by host mode startup. An already-on adapter is left untouched, and a
+/// failed power-on is returned to the caller without retrying.
+pub fn ensure_on_once(root: &Path) -> Result<bool, String> {
+    let mut bt = SystemBt::new(root);
+    if bt.status()?.on {
+        return Ok(false);
+    }
+    if bt.set_power(true)? {
+        Ok(true)
+    } else {
+        Err("蓝牙脚本没有确认开启成功".to_string())
+    }
+}
+
 pub fn probe_sync(root: &Path) -> Result<BtProbe, String> {
     SystemBt::new(root).probe()
 }
@@ -728,13 +744,22 @@ fn read_stream<P: Read>(pipe: Option<P>) -> String {
 /// Turn BlueZ's terse agent failure into the step the player has to do next.
 /// The raw script log is still kept; this only makes the banner actionable.
 fn friendly_pair_error(error: String) -> String {
-    if error.contains("SMP security requested but not available") {
-        format!(
-            "{error}；本机内核没有可用的 BLE SMP 安全支持，BLE HID 手柄无法完成配对/绑定。这是内核限制，不是手柄问题；请改用 USB/2.4G 接收器或经典蓝牙手柄，或升级内核蓝牙栈"
-        )
-    } else if error.contains("AuthenticationCanceled") || error.contains("AuthenticationFailed") {
-        format!(
+    // The script logs the kernel's SMP warning alongside the BlueZ failure.
+    // AuthenticationCanceled is the actionable root cause: a BLE HID re-pair
+    // fails when the pad is not in pairing mode, and that can leave SMP
+    // un-negotiated. Check it first instead of blaming the kernel outright.
+    let smp_warning = error.contains("SMP security requested but not available");
+    if error.contains("AuthenticationCanceled") || error.contains("AuthenticationFailed") {
+        let mut message = format!(
             "{error}；配对被手柄取消：请让手柄进入配对模式（Xbox 手柄开机后长按顶部配对键约 3 秒，直到 Xbox 灯快速闪烁），并先在手机/电脑上移除它的旧配对"
+        );
+        if smp_warning {
+            message.push_str("；同时检测到 BLE SMP 尚未就绪，若重试仍失败请先关闭再开启蓝牙或重启设备");
+        }
+        message
+    } else if smp_warning {
+        format!(
+            "{error}；BLE SMP 安全协商未完成：请先关闭再开启蓝牙（或重启设备）后重试，并确认手柄已进入配对模式；若仍复现再检查内核蓝牙支持"
         )
     } else if error.contains("Pairing successful") {
         format!(
@@ -810,14 +835,26 @@ mod tests {
     }
 
     #[test]
-    fn a_kernel_without_smp_gets_the_kernel_limitation_hint() {
+    fn a_kernel_without_smp_gets_a_restart_and_pairing_mode_hint() {
         let error = friendly_pair_error(
             "蓝牙脚本失败（退出码 1）：Bluetooth: SMP security requested but not available"
                 .to_string(),
         );
-        assert!(error.contains("内核"), "{error}");
+        assert!(error.contains("关闭再开启蓝牙"), "{error}");
+        assert!(error.contains("配对模式"), "{error}");
         assert!(error.contains("SMP"), "{error}");
-        assert!(error.contains("USB"), "{error}");
+    }
+
+    #[test]
+    fn canceled_pairing_with_an_smp_warning_keeps_the_pairing_mode_hint_first() {
+        let error = friendly_pair_error(
+            "蓝牙脚本失败（退出码 1）：Bluetooth: SMP security requested but not available\nFailed to pair: org.bluez.Error.AuthenticationCanceled"
+                .to_string(),
+        );
+        assert!(error.contains("配对被手柄取消"), "{error}");
+        assert!(error.contains("Xbox"), "{error}");
+        assert!(error.contains("关闭再开启蓝牙"), "{error}");
+        assert!(!error.contains("不是手柄问题"), "{error}");
     }
 
     #[test]
@@ -942,6 +979,46 @@ mod tests {
             assert!(status.on);
             assert_eq!(status.devices.len(), 1);
             assert_eq!(status.devices[0].kind, BtKind::Audio);
+        }
+
+        #[test]
+        fn ensure_on_once_skips_start_when_bluetooth_is_already_on() {
+            let root = tempfile::tempdir().expect("temp dir");
+            let calls = root.path().join("calls.log");
+            let root = fake_root(&format!(
+                "#!/bin/sh\ncase \"$1\" in\nstatus) printf 'state=on\\nadapter=present\\naudio=ready\\n' ;;\nstart) echo start >> '{}' ;;\nesac\n",
+                calls.display()
+            ));
+            assert!(!ensure_on_once(root.path()).expect("ensure on"));
+            assert!(
+                !calls.exists() || fs::read_to_string(&calls).unwrap().is_empty(),
+                "an already-on adapter must not be started again"
+            );
+        }
+
+        #[test]
+        fn ensure_on_once_powers_off_adapter_on_exactly_once() {
+            let root = tempfile::tempdir().expect("temp dir");
+            let calls = root.path().join("calls.log");
+            let root = fake_root(&format!(
+                "#!/bin/sh\ncase \"$1\" in\nstatus) printf 'state=off\\nadapter=present\\naudio=missing\\n' ;;\nstart) echo start >> '{}'; printf 'state=on\\nadapter=present\\naudio=ready\\n' ;;\nesac\n",
+                calls.display()
+            ));
+            assert!(ensure_on_once(root.path()).expect("ensure on"));
+            assert_eq!(fs::read_to_string(&calls).unwrap(), "start\n");
+        }
+
+        #[test]
+        fn ensure_on_once_reports_failure_without_retrying() {
+            let root = tempfile::tempdir().expect("temp dir");
+            let calls = root.path().join("calls.log");
+            let root = fake_root(&format!(
+                "#!/bin/sh\ncase \"$1\" in\nstatus) printf 'state=off\\nadapter=absent\\naudio=missing\\n' ;;\nstart) echo start >> '{}'; echo '蓝牙开启失败' >&2; exit 1 ;;\nesac\n",
+                calls.display()
+            ));
+            let error = ensure_on_once(root.path()).expect_err("start failure");
+            assert!(error.contains("蓝牙开启失败"), "{error}");
+            assert_eq!(fs::read_to_string(&calls).unwrap(), "start\n");
         }
 
         #[test]

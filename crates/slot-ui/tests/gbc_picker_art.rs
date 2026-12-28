@@ -251,8 +251,8 @@ fn gbc_offset_keeps_the_card_and_companion_board_together_on_all_canvases() {
 fn photographic_core_patches_and_selection_chrome_have_expected_dimensions_and_ink() {
     let mgba = gbc_picker::core_chip_face(Core::Mgba);
     let gpsp = gbc_picker::core_chip_face(Core::Gpsp);
-    let armgba = gbc_picker::core_chip_face(Core::Armgba);
-    for (name, face) in [("mGBA", &mgba), ("gpSP", &gpsp), ("armGBA", &armgba)] {
+    let arqgba = gbc_picker::core_chip_face(Core::Arqgba);
+    for (name, face) in [("mGBA", &mgba), ("gpSP", &gpsp), ("arqGBA", &arqgba)] {
         assert_eq!(
             (face.w, face.h),
             (248, 112),
@@ -261,22 +261,22 @@ fn photographic_core_patches_and_selection_chrome_have_expected_dimensions_and_i
         assert_eq!(face.rgba.len(), (248 * 112 * 4) as usize);
     }
     assert_ne!(mgba.rgba, gpsp.rgba, "gpSP must redraw the QFP label");
-    assert_ne!(mgba.rgba, armgba.rgba, "armGBA must redraw the QFP label");
-    assert_ne!(gpsp.rgba, armgba.rgba);
+    assert_ne!(mgba.rgba, arqgba.rgba, "arqGBA must redraw the QFP label");
+    assert_ne!(gpsp.rgba, arqgba.rgba);
     let neutral = CHIP_INK;
     assert!(
         ink_pixels(&gpsp, neutral) > 250,
         "gpSP label must use neutral CHIP_INK"
     );
     assert!(
-        ink_pixels(&armgba, neutral) > 250,
-        "armGBA label must use neutral CHIP_INK"
+        ink_pixels(&arqgba, neutral) > 250,
+        "arqGBA label must use neutral CHIP_INK"
     );
 
     let ext = gbc_picker::extension_face();
     assert_eq!((ext.w, ext.h), (392, 856));
     assert_eq!(ext.rgba.len(), (392 * 856 * 4) as usize);
-    let arm = gbc_picker::extension_chip_face(Core::Armgba);
+    let arm = gbc_picker::extension_chip_face(Core::Arqgba);
     let gp = gbc_picker::extension_chip_face(Core::Gpsp);
     let mgba_standby = gbc_picker::extension_chip_face(Core::Mgba);
     assert_eq!((arm.w, arm.h), (292, 280));

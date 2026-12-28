@@ -5,6 +5,13 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+default = []
+# The device build keeps large, non-first-frame artwork on the card instead of
+# embedding it in the executable.  Desktop/host builds and tests default to the
+# embedded copies so they stay self-contained.
+external-assets = []
+
 [dependencies]
 fontdue = { workspace = true }
 png = { workspace = true }

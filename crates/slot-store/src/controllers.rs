@@ -116,6 +116,18 @@ impl ControllerId {
         self.0 == BUILTIN_ID
     }
 
+    /// Whether this is the saved profile of the Bluetooth device at `addr`
+    /// (BlueZ addresses and evdev `uniq` values can differ in letter case).
+    pub fn matches_bluetooth_addr(&self, addr: &str) -> bool {
+        let addr = addr.trim();
+        let addr = addr.strip_prefix("bt:").unwrap_or(addr);
+        !addr.is_empty()
+            && self
+                .0
+                .strip_prefix("bt:")
+                .is_some_and(|mac| mac.eq_ignore_ascii_case(addr))
+    }
+
     /// Directory name under `controllers/`.  Hex suffix keeps two different
     /// ids that sanitize to the same text apart.
     pub fn slug(&self) -> String {
@@ -423,6 +435,7 @@ impl ControllerRegistry {
         vendor: u16,
         product: u16,
     ) -> &ControllerProfile {
+        let name = name.into();
         if !self.profiles.contains_key(&id) {
             let player = self.next_free_slot();
             let profile = ControllerProfile::external(id.clone(), name, vendor, product, player);
@@ -431,8 +444,10 @@ impl ControllerRegistry {
         } else {
             let mut changed = false;
             if let Some(profile) = self.profiles.get_mut(&id) {
-                let name = name.into();
-                if !name.is_empty() && profile.name != name {
+                // `bt:...` / `usb:...` / `hid:...` are stable internal keys,
+                // not display names. A fallback registration must never erase
+                // the kernel name already saved for this controller.
+                if !name.is_empty() && name != id.as_str() && profile.name != name {
                     profile.name = name;
                     changed = true;
                 }
@@ -521,6 +536,41 @@ impl ControllerRegistry {
         *self = ControllerRegistry::load(&self.root);
     }
 
+    /// Remove the saved controller profile belonging to a Bluetooth address:
+    /// player assignment, button controls, shortcuts and shoulder layout are
+    /// all stored in its profile directory.  The address comparison ignores
+    /// case so BlueZ and evdev `uniq` spellings both match.  Returns whether a
+    /// saved profile was found and removed.
+    pub fn forget_bluetooth(&mut self, addr: &str) -> std::io::Result<bool> {
+        let addr = addr.trim();
+        let addr = addr.strip_prefix("bt:").unwrap_or(addr);
+        if addr.is_empty() {
+            return Ok(false);
+        }
+        let ids: Vec<ControllerId> = self
+            .profiles
+            .keys()
+            .filter(|id| {
+                id.0.strip_prefix("bt:")
+                    .is_some_and(|mac| mac.eq_ignore_ascii_case(addr))
+            })
+            .cloned()
+            .collect();
+        if ids.is_empty() {
+            return Ok(false);
+        }
+        for id in ids {
+            let dir = self.root.join(CONTROLLERS_DIR).join(id.slug());
+            match std::fs::remove_dir_all(&dir) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+            self.profiles.remove(&id);
+        }
+        Ok(true)
+    }
+
     pub fn persist(&self, id: &ControllerId) -> std::io::Result<()> {
         let Some(profile) = self.profiles.get(id) else {
             return Ok(());
@@ -590,6 +640,75 @@ mod tests {
             )
             .player,
             PlayerSlot::P1
+        );
+    }
+
+    #[test]
+    fn an_internal_source_key_never_overwrites_the_display_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let id = ControllerId::external("bt:7c:66:ef:81:46:82");
+        let mut registry = ControllerRegistry::load(root);
+        let profile = registry.ensure_external(
+            id.clone(),
+            "DualSense Wireless Controller",
+            0x054c,
+            0x0ce6,
+        );
+        assert_eq!(profile.name, "DualSense Wireless Controller");
+
+        // A later fallback registration carries only the stable internal key.
+        let profile = registry.ensure_external(id.clone(), id.as_str(), 0x054c, 0x0ce6);
+        assert_eq!(profile.name, "DualSense Wireless Controller");
+
+        // A profile already tainted by the old host bug recovers on the next
+        // real metadata announcement.
+        let tainted_id = ControllerId::external("usb:abc123");
+        let tainted = registry.ensure_external(tainted_id.clone(), "usb:abc123", 0, 0);
+        assert_eq!(tainted.name, "usb:abc123");
+        let healed = registry.ensure_external(
+            tainted_id.clone(),
+            "Xbox Wireless Controller",
+            0x045e,
+            0x0b13,
+        );
+        assert_eq!(healed.name, "Xbox Wireless Controller");
+        let reloaded = ControllerRegistry::load(root);
+        let stored = reloaded.external().find(|p| p.id == tainted_id).unwrap();
+        assert_eq!(stored.name, "Xbox Wireless Controller");
+        let stored = reloaded.external().find(|p| p.id == id).unwrap();
+        assert_eq!(stored.name, "DualSense Wireless Controller");
+    }
+
+    #[test]
+    fn forgetting_a_bluetooth_pad_removes_its_profile_and_assignment() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let pad = ControllerId::external("bt:B1:3B:A9:BE:7B:4A");
+        let usb = ControllerId::external("usb:045e-0b13");
+        let mut registry = ControllerRegistry::load(root);
+        registry.ensure_external(usb.clone(), "USB Pad", 0x045e, 0x0b13);
+        registry.assign(&usb, PlayerSlot::P4).unwrap();
+        registry.ensure_external(pad.clone(), "Xbox Wireless Controller", 0x045e, 0x0b13);
+        registry.assign(&pad, PlayerSlot::P3).unwrap();
+        let pad_dir = root.join(CONTROLLERS_DIR).join(pad.slug());
+        assert!(pad_dir.join(CONTROLS_FILE).is_file());
+
+        // BlueZ may report the address in another letter case than evdev.
+        assert!(registry.forget_bluetooth("b1:3b:a9:be:7b:4a").unwrap());
+        assert!(!pad_dir.exists(), "profile directory was not removed");
+        assert!(registry.get(&pad).is_none());
+        assert!(registry.get(&usb).is_some());
+        assert!(!registry.forget_bluetooth("B1:3B:A9:BE:7B:4A").unwrap());
+
+        // A later re-pair starts from a clean default profile, not the old P3.
+        let reloaded = ControllerRegistry::load(root);
+        assert!(reloaded.get(&pad).is_none());
+        assert_eq!(
+            registry
+                .ensure_external(pad.clone(), "Xbox Wireless Controller", 0x045e, 0x0b13)
+                .player,
+            PlayerSlot::P2
         );
     }
 }

@@ -1,4 +1,4 @@
-use slot_ui::bluetooth::{bt_panel, BtEntry, BtPanelView};
+use slot_ui::bluetooth::{bt_panel, BtEntry, BtPanelView, BtPromptView};
 use slot_ui::Language;
 
 const W: u32 = 720;
@@ -63,6 +63,36 @@ fn the_bluetooth_panel_prints_the_switch_and_device_rows() {
     assert_ne!(
         off.rgba, on.rgba,
         "the switch and the device list did not change the face"
+    );
+}
+
+#[test]
+fn disconnect_confirmation_overlays_the_device_panel_and_moves_selection() {
+    let rows = entries();
+    let base = bt_panel(&view(&rows, 1), Language::ZhCn);
+    let choices = vec!["断开连接".to_string(), "取消".to_string()];
+    let with_prompt = |selected: usize| {
+        bt_panel(
+            &BtPanelView {
+                prompt: Some(BtPromptView {
+                    question: "断开「Test Headset」？",
+                    choices: &choices,
+                    selected,
+                }),
+                ..view(&rows, 1)
+            },
+            Language::ZhCn,
+        )
+    };
+    let cancel_selected = with_prompt(1);
+    let confirm_selected = with_prompt(0);
+    assert_ne!(
+        base.rgba, cancel_selected.rgba,
+        "the confirmation dialog did not cover the panel"
+    );
+    assert_ne!(
+        cancel_selected.rgba, confirm_selected.rgba,
+        "the highlighted choice did not move"
     );
 }
 

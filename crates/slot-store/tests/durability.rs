@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use common::tmp_root;
 use slot_model::MachineId;
 use slot_store::{
-    atomic_write, read_slot_state, write_slot_state, GbPalette, Platform, ResumeKind, Shader,
-    SlotState, FF_SPEEDS, FF_SPEED_DEFAULT,
+    atomic_write, read_slot_state, write_slot_state, Blending, GbPalette, Platform, ResumeKind,
+    Shader, SlotState, FF_SPEEDS, FF_SPEED_DEFAULT,
 };
 use tempfile::tempdir;
 
@@ -833,4 +833,57 @@ fn every_machine_resume_switch_round_trips() {
     let read = read_slot_state(d.path());
     assert_eq!(read.resume_override(Platform::Gba, ResumeKind::Load), None);
     assert!(read.resume(Platform::Gba, ResumeKind::Load));
+}
+
+#[test]
+fn blending_settings_round_trip_in_both_buckets_and_default_off() {
+    assert_eq!(Blending::default(), Blending::Off);
+    assert_eq!(Blending::Off.step(true), Blending::Mix);
+    assert_eq!(Blending::Mix.step(true), Blending::Ghosting);
+    assert_eq!(Blending::Ghosting.step(true), Blending::Off);
+    assert_eq!(Blending::Off.step(false), Blending::Ghosting);
+    assert_eq!(Blending::Ghosting.step(false), Blending::Mix);
+    assert_eq!(Blending::Mix.step(false), Blending::Off);
+    for (b, name) in [
+        (Blending::Off, "off"),
+        (Blending::Mix, "mix"),
+        (Blending::Ghosting, "ghosting"),
+    ] {
+        assert_eq!(b.name(), name);
+        assert_eq!(Blending::parse(name), Some(b));
+    }
+    assert_eq!(Blending::parse("lcd"), None);
+
+    let d = tmp_root();
+    let s = SlotState {
+        blending_gba: Blending::Ghosting,
+        blending_gb: Blending::Mix,
+        ..SlotState::default()
+    };
+    write_slot_state(d.path(), &s).unwrap();
+    let text = std::fs::read_to_string(d.path().join("linkSlot/Config/slot.state")).unwrap();
+    assert!(text.lines().any(|l| l == "blending_gba=ghosting"), "{text:?}");
+    assert!(text.lines().any(|l| l == "blending_gb=mix"), "{text:?}");
+    let read = read_slot_state(d.path());
+    assert_eq!(read.blending_gba, Blending::Ghosting);
+    assert_eq!(read.blending_gb, Blending::Mix);
+
+    // 旧卡没有这两行：默认关闭。
+    let state_file = d.path().join("linkSlot/Config/slot.state");
+    let without: String = text
+        .lines()
+        .filter(|l| !l.starts_with("blending_"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    std::fs::write(&state_file, without).unwrap();
+    let inherited = read_slot_state(d.path());
+    assert_eq!(inherited.blending_gba, Blending::Off);
+    assert_eq!(inherited.blending_gb, Blending::Off);
+
+    // 无法识别的值被忽略，不污染另一桶。
+    let dirty = text.replace("blending_gba=ghosting", "blending_gba=lcd");
+    std::fs::write(&state_file, dirty).unwrap();
+    let sanitized = read_slot_state(d.path());
+    assert_eq!(sanitized.blending_gba, Blending::Off);
+    assert_eq!(sanitized.blending_gb, Blending::Mix);
 }

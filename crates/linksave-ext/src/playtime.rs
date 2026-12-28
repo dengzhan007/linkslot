@@ -266,7 +266,6 @@ pub fn sync(cloud: &Client, target: &Target, rep: &mut Reporter) {
 }
 
 fn try_sync(cloud: &Client, target: &Target, rep: &mut Reporter) -> Result<()> {
-    let local = read_local(target, rep);
     let remote = remote_path(target);
 
     let cloud_copy = match cloud.get(&remote)? {
@@ -286,16 +285,30 @@ fn try_sync(cloud: &Client, target: &Target, rep: &mut Reporter) -> Result<()> {
         },
     };
 
-    if !has_any_playtime(&local, &cloud_copy) {
-        return Ok(());
-    }
+    // The local playtime counter is also written by the game. Read it fresh
+    // under the shared local lock right before merging/writing; the lock is
+    // released before uploading, so a network round never stalls gameplay
+    // flushes. Background post-sync can therefore safely overlap a game.
+    let upload = {
+        let _local = slot_state_lock::LocalStateLock::acquire(cloud.root())
+            .map_err(|error| LinkError::fs(format!("获取本地游戏时长同步锁失败：{error}")))?;
+        let local = read_local(target, rep);
+        if !has_any_playtime(&local, &cloud_copy) {
+            return Ok(());
+        }
+        let merged = merge(&local, &cloud_copy, &target.device_id);
+        if merged.local_changed {
+            write_local(target, &merged.local)?;
+        }
+        if merged.cloud_changed {
+            Some(cloud_bytes(&merged.cloud)?)
+        } else {
+            None
+        }
+    };
 
-    let merged = merge(&local, &cloud_copy, &target.device_id);
-    if merged.local_changed {
-        write_local(target, &merged.local)?;
-    }
-    if merged.cloud_changed {
-        cloud.put(&remote, &cloud_bytes(&merged.cloud)?)?;
+    if let Some(bytes) = upload {
+        cloud.put_with_parents(&remote, &bytes)?;
     }
     Ok(())
 }

@@ -66,6 +66,22 @@ pub fn fit_rect(canvas: Canvas, win_w: u32, win_h: u32) -> (i32, i32, i32, i32) 
     ((win_w as i32 - w) / 2, (win_h as i32 - h) / 2, w, h)
 }
 
+/// Fractional aspect-preserving fit used when linkSlot drives a TV/HDMI
+/// framebuffer directly: unlike the handheld integer scaling path this may
+/// scale 720x480 -> 1080x720 (1.5x) so the picture fills the TV height.
+pub fn fill_rect(canvas: Canvas, panel: (u32, u32), shake: f32) -> (i32, i32, i32, i32) {
+    let scale = (panel.0 as f32 / canvas.w() as f32).min(panel.1 as f32 / canvas.h() as f32);
+    let w = (canvas.w() as f32 * scale).round() as i32;
+    let h = (canvas.h() as f32 * scale).round() as i32;
+    let dx = (shake * scale).round() as i32;
+    (
+        (panel.0 as i32 - w) / 2 + dx,
+        (panel.1 as i32 - h) / 2,
+        w,
+        h,
+    )
+}
+
 /// 面板比画布还小时，按比例缩小（分数倍）居中。
 pub fn blit_rect_fit(canvas: Canvas, panel: (u32, u32), shake: f32) -> (i32, i32, i32, i32) {
     let scale = (panel.0 as f32 / canvas.w() as f32).min(panel.1 as f32 / canvas.h() as f32);
@@ -233,6 +249,23 @@ mod tests {
         assert_eq!(
             blit_rect(Canvas::SQUARE, (1280, 720), 0.0),
             (280, 0, 720, 720)
+        );
+    }
+
+    #[test]
+    fn a_host_tv_window_fills_height_with_fractional_scale() {
+        assert_eq!(
+            fill_rect(Canvas::WIDE, (1280, 720), 0.0),
+            (100, 0, 1080, 720)
+        );
+        assert_eq!(
+            fill_rect(Canvas::WIDE, (1920, 1080), 0.0),
+            (150, 0, 1620, 1080)
+        );
+        // Shake offsets scale with the fractional blit, not canvas pixels.
+        assert_eq!(
+            fill_rect(Canvas::WIDE, (1280, 720), 2.0),
+            (103, 0, 1080, 720)
         );
     }
 }

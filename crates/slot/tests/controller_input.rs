@@ -295,12 +295,45 @@ fn p2_is_a_game_player_and_not_the_system_player() {
     assert!(matches!(session.app().phase(), Phase::Playing { .. }));
     session.feed_source_events([up(PAD_B, Btn::Select)], 72);
 
-    // P1's MENU still opens the system menu.
+    // P1's MENU is buffered while held and still opens the system menu when a
+    // tap is released before the one-second eject hold.
     session.feed_source_events([down(PAD_A, Btn::Menu)], 80);
+    assert!(
+        !session.app().utility_is_game_menu(),
+        "P1's MENU opened the in-game menu before release"
+    );
+    session.feed_source_events([up(PAD_A, Btn::Menu)], 88);
     assert!(
         session.app().utility_is_game_menu(),
         "P1's MENU stopped opening the in-game menu"
     );
+}
+
+#[test]
+fn a_raw_event_without_connected_recovers_the_real_controller_name() {
+    let d = common::tmp_root_with_carts(&["Emerald"]);
+    let root = d.path();
+    let friendly = "DualSense Wireless Controller";
+    let mut registry = ControllerRegistry::load(root);
+    registry.ensure_external(profile(PAD_A), friendly, 0x054c, 0x0ce6);
+    drop(registry);
+
+    let mut session = session_playing(root);
+    let info = SourceInfo::external(source(PAD_A), friendly, 0x054c, 0x0ce6);
+    // This is what host mode delivers after its desktop raw-poll already
+    // consumed the one-shot Connected event: a button edge with no preamble.
+    // DeviceInput's live catalog supplies the metadata for the fallback.
+    session.feed_source_events_resolved([down(PAD_A, Btn::A)], 80, |id| {
+        (id == &info.id).then(|| info.clone())
+    });
+
+    assert!(session.source_known(&source(PAD_A)));
+    let registry = ControllerRegistry::load(root);
+    let saved = registry
+        .external()
+        .find(|controller| controller.id == profile(PAD_A))
+        .expect("the controller was not registered");
+    assert_eq!(saved.name, friendly, "the fallback internal id replaced the name");
 }
 
 #[test]

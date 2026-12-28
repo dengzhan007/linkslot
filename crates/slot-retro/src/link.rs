@@ -2,61 +2,12 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-pub trait LinkChannel: Send {
-    fn send(&mut self, flags: i32, buf: &[u8]);
+/// The frame-channel contract lives in LinkPlay's transport layer; slot-retro
+/// keeps the historical name as a re-export so cores and tests are unchanged.
+pub use linkplay::transport::Channel as LinkChannel;
 
-    fn try_recv(&mut self) -> Option<Vec<u8>>;
-
-    /// Send one frame and report whether the transport had written it when this
-    /// returns.  The default keeps the fire-and-forget behaviour of [`send`];
-    /// real sockets override it so a room can say goodbye *before* the radio
-    /// under it is taken down.  Dropping a wire only shuts its socket down, and
-    /// a frame that is still queued is lost with it.
-    fn send_sync(&mut self, flags: i32, buf: &[u8]) -> bool {
-        self.send(flags, buf);
-        true
-    }
-
-    /// A stable hint for "this is the same device as before" across reconnects.
-    /// `None` when the transport cannot tell (tests, loopback wires).
-    fn peer_tag(&self) -> Option<u32> {
-        None
-    }
-
-    /// Bytes of a save-state hand-over this channel has actually written to its
-    /// socket.  A 1 MB GBA pair state can take far longer than the old fixed arm
-    /// wait; the session keeps the pair paused while this keeps moving, and a
-    /// repeat of the state is only worth sending when it stops.  In-memory test
-    /// wires have no socket and answer 0.
-    fn state_bytes_out(&self) -> u64 {
-        0
-    }
-
-    fn is_closed(&self) -> bool {
-        false
-    }
-
-    fn send_end(&mut self) {}
-
-    fn peer_ended(&self) -> bool {
-        false
-    }
-}
-
-#[derive(Default)]
-pub struct LoopbackLink {
-    queue: VecDeque<Vec<u8>>,
-}
-
-impl LinkChannel for LoopbackLink {
-    fn send(&mut self, _flags: i32, buf: &[u8]) {
-        self.queue.push_back(buf.to_vec());
-    }
-
-    fn try_recv(&mut self) -> Option<Vec<u8>> {
-        self.queue.pop_front()
-    }
-}
+/// In-memory loopback channel; implementation lives in `linkplay::transport`.
+pub use linkplay::transport::loopback::LoopbackLink;
 
 #[derive(Clone, Default)]
 pub struct Link(Arc<LinkState>);
@@ -72,6 +23,18 @@ struct LinkState {
     /// other evidence), so they are cumulative rather than queue lengths.
     in_bytes: AtomicU64,
     out_bytes: AtomicU64,
+    in_packets: AtomicU64,
+    out_packets: AtomicU64,
+}
+
+/// Cumulative netpacket traffic on one [`Link`].
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct LinkStats {
+    pub rx_packets: u64,
+    pub tx_packets: u64,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub active: bool,
 }
 
 fn lock(queue: &Mutex<VecDeque<Vec<u8>>>) -> MutexGuard<'_, VecDeque<Vec<u8>>> {
@@ -83,6 +46,7 @@ impl Link {
         self.0
             .in_bytes
             .fetch_add(packet.len() as u64, Ordering::Relaxed);
+        self.0.in_packets.fetch_add(1, Ordering::Relaxed);
         lock(&self.0.inbound).push_back(packet);
     }
 
@@ -94,6 +58,7 @@ impl Link {
         self.0
             .out_bytes
             .fetch_add(packet.len() as u64, Ordering::Relaxed);
+        self.0.out_packets.fetch_add(1, Ordering::Relaxed);
         lock(&self.0.outbound).push_back(packet);
     }
 
@@ -109,9 +74,22 @@ impl Link {
         )
     }
 
+    /// Packet and byte totals plus whether the core still holds this link open.
+    pub fn stats(&self) -> LinkStats {
+        LinkStats {
+            rx_packets: self.0.in_packets.load(Ordering::Relaxed),
+            tx_packets: self.0.out_packets.load(Ordering::Relaxed),
+            rx_bytes: self.0.in_bytes.load(Ordering::Relaxed),
+            tx_bytes: self.0.out_bytes.load(Ordering::Relaxed),
+            active: self.is_active(),
+        }
+    }
+
     pub fn reset_bytes(&self) {
         self.0.in_bytes.store(0, Ordering::Relaxed);
         self.0.out_bytes.store(0, Ordering::Relaxed);
+        self.0.in_packets.store(0, Ordering::Relaxed);
+        self.0.out_packets.store(0, Ordering::Relaxed);
     }
 
     pub fn is_active(&self) -> bool {
@@ -233,6 +211,16 @@ mod tests {
         link.push_inbound(b"abc".to_vec());
         link.push_outbound(b"de".to_vec());
         assert_eq!(link.bytes(), (3, 2));
+        let stats = link.stats();
+        assert_eq!(
+            (stats.rx_packets, stats.tx_packets),
+            (1, 1),
+            "packet counts must follow the packets pushed"
+        );
+        assert_eq!(
+            (stats.rx_bytes, stats.tx_bytes, stats.active),
+            (3, 2, true)
+        );
 
         let _ = link.take_inbound();
         let _ = link.take_outbound();
@@ -241,8 +229,18 @@ mod tests {
             (3, 2),
             "draining the queues is not the same as the games never talking"
         );
+        assert_eq!(
+            (link.stats().rx_packets, link.stats().tx_packets),
+            (1, 1)
+        );
 
         link.clear();
         assert_eq!(link.bytes(), (0, 0), "a new session starts from zero");
+        let cleared = link.stats();
+        assert_eq!(
+            (cleared.rx_packets, cleared.tx_packets),
+            (0, 0),
+            "packet counters must clear with the byte counters"
+        );
     }
 }

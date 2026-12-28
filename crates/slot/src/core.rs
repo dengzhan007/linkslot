@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use slot_retro::{LibretroCore, MockCore, RetroCore};
+use slot_retro::{LibretroCore, MockCore, OpenOptions, RetroCore};
 use slot_store::{Core, GbPalette, Platform};
 
 use crate::root;
@@ -52,9 +52,25 @@ pub fn apply_card_options(core: &mut LibretroCore, which: Core, root: &Path) {
 pub fn dylib_name(core: Core) -> String {
     format!(
         "{}_libretro.{}",
-        core.as_str(),
+        core.spec().dylib,
         std::env::consts::DLL_EXTENSION
     )
+}
+
+/// Sibling locations next to the running executable.  Cargo puts unit and
+    /// integration test binaries under `target/<profile>/deps/`; that directory
+    /// can also contain real core DLLs left over from earlier builds, which
+    /// must never be picked up as a fallback by a mock test.  A real slot
+    /// binary lives one level above `deps`, so skipping only the `deps`
+    /// directory keeps deployed layouts working.
+fn exe_core_paths(exe: &Path, name: &str) -> Vec<PathBuf> {
+    let Some(dir) = exe.parent() else {
+        return Vec::new();
+    };
+    if dir.file_name() == Some(std::ffi::OsStr::new("deps")) {
+        return Vec::new();
+    }
+    vec![dir.join(name), dir.join("vendor").join(name)]
 }
 
 pub(crate) fn candidates(root: &Path, core: Core) -> Vec<PathBuf> {
@@ -66,12 +82,8 @@ pub(crate) fn candidates(root: &Path, core: Core) -> Vec<PathBuf> {
         .join(crate::root::SYSTEM_CORES)
         .join(core.as_str())
         .join(&name)];
-    if let Some(dir) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(Path::to_path_buf))
-    {
-        paths.push(dir.join(&name));
-        paths.push(dir.join("vendor").join(&name));
+    if let Ok(exe) = std::env::current_exe() {
+        paths.extend(exe_core_paths(&exe, &name));
     }
     paths.push(Path::new("vendor").join(&name));
     paths
@@ -99,9 +111,9 @@ pub struct Opened {
 pub enum LinkSetup {
     /// mGBA's cable: the core needs the player this device drives.
     Mgba { player: u8 },
-    /// armGBA's netpacket link: Link Mode Separate and the port in use.
+    /// arqGBA's netpacket link: Link Mode Separate and the port in use.
     /// (The core reads both at load; changing either restarts the console.)
-    Armgba { wireless: bool },
+    Arqgba { wireless: bool },
     /// Famicom four-player room: fceumm's Four Score adapter on ports 2/3.
     ///
     /// A Famicom 4-player adapter cart uses port 4 instead; that path is a
@@ -186,6 +198,59 @@ pub fn open_core_for_palette(
     })
 }
 
+/// Open an ONS core.  The script-encoding option must exist before
+/// `retro_init()` (the core reads it there), and loading is path-only so a
+/// multi-gigabyte game directory is never read into memory.
+pub fn open_core_ons(
+    root: &Path,
+    core: Core,
+    platform: Platform,
+    serial: &str,
+    stem: &str,
+) -> Opened {
+    let paths = candidates(root, core);
+    let pre_options = ons_initial_options(root, stem);
+    match open_named_pre(
+        root,
+        core,
+        platform,
+        serial,
+        false,
+        None,
+        None,
+        &paths,
+        None,
+        &pre_options,
+        true,
+    ) {
+        Some(core) => Opened { core, named: true },
+        None => {
+            report_missing(core, &paths);
+            Opened {
+                core: Box::new(MockCore::new()),
+                named: false,
+            }
+        }
+    }
+}
+
+pub fn ons_initial_options(root: &Path, stem: &str) -> Vec<(String, String)> {
+    let encoding = crate::ons::encoding_for(root, stem);
+    Core::Onsyuri
+        .spec()
+        .fixed_options
+        .iter()
+        .map(|(key, value)| {
+            let value = if *key == "onsyuri_script_encoding" {
+                encoding.clone()
+            } else {
+                (*value).to_string()
+            };
+            ((*key).to_string(), value)
+        })
+        .collect()
+}
+
 fn open_named(
     root: &Path,
     core: Core,
@@ -197,6 +262,25 @@ fn open_named(
     paths: &[PathBuf],
     system_dir: Option<&Path>,
 ) -> Option<Box<dyn RetroCore>> {
+    open_named_pre(
+        root, core, platform, serial, colour, palette, link, paths, system_dir, &[], false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_named_pre(
+    root: &Path,
+    core: Core,
+    platform: Platform,
+    serial: &str,
+    colour: bool,
+    palette: Option<GbPalette>,
+    link: Option<LinkSetup>,
+    paths: &[PathBuf],
+    system_dir: Option<&Path>,
+    pre_options: &[(String, String)],
+    path_only: bool,
+) -> Option<Box<dyn RetroCore>> {
     let bios = system_dir
         .map(Path::to_path_buf)
         .unwrap_or_else(|| root::bios_dir(root));
@@ -205,27 +289,34 @@ fn open_named(
         if !path.exists() {
             continue;
         }
-        match LibretroCore::open_with(path, &bios, &saves) {
+        let open_options = OpenOptions {
+            system_dir: Some(bios.clone()),
+            save_dir: Some(saves.clone()),
+            initial_options: pre_options.to_vec(),
+            path_only,
+        };
+        match LibretroCore::open_with_options(path, open_options) {
             Ok(mut opened) => {
-                // The canvas the core's frames are cut at: 240x160 for the
-                // handhelds, 256x224 for a Famicom. Told before `load`, because
-                // the first frame is already sized by it.
                 let (frame_w, frame_h) = platform.frame();
                 opened.set_canvas(frame_w, frame_h);
                 opened.set_six_button_pads(six_button_pads(platform));
-                let bios_intro = slot_store::read_slot_state(root).gba_bios_intro;
-                apply_core_options(
-                    &mut opened,
-                    core,
-                    serial,
-                    root::has_real_bios(root) && bios_intro,
-                    colour,
-                    palette,
-                );
-                // 卡上的开关（Web 设置页写）：FC 的「无精灵限制」。
-                apply_card_options(&mut opened, core, root);
-                if let Some(link) = link {
-                    apply_link_options(&mut opened, core, link);
+                // ONScripterYuri already received every option before init;
+                // resetting the fixed encoding here would clobber a per-game
+                // UTF-8/SHIFTJIS override.
+                if core != Core::Onsyuri {
+                    let bios_intro = slot_store::read_slot_state(root).gba_bios_intro;
+                    apply_core_options(
+                        &mut opened,
+                        core,
+                        serial,
+                        root::has_real_bios(root) && bios_intro,
+                        colour,
+                        palette,
+                    );
+                    apply_card_options(&mut opened, core, root);
+                    if let Some(link) = link {
+                        apply_link_options(&mut opened, core, link);
+                    }
                 }
                 eprintln!("slot: core {}", path.display());
                 return Some(Box::new(opened));
@@ -306,14 +397,14 @@ pub fn colour_option(which: Core, on: bool) -> Option<(&'static str, &'static st
         .map(|c| (c.key, if on { c.on } else { c.off }))
 }
 
-/// armGBA 的 netpacket 联机选项：必须在 `load` 前设好。核心的 Link Mode /
+/// arqGBA 的 netpacket 联机选项：必须在 `load` 前设好。核心的 Link Mode /
 /// GBA Link Port 都是“重启生效”，改了会内部重启主机。
-pub fn armgba_link_options(wireless: bool) -> [(&'static str, &'static str); 3] {
+pub fn arqgba_link_options(wireless: bool) -> [(&'static str, &'static str); 3] {
     [
-        ("armgba_link_mode", "separate"),
-        ("armgba_link_players", "2"),
+        ("arq_gba_link_mode", "separate"),
+        ("arq_gba_link_players", "2"),
         (
-            "armgba_link_port",
+            "arq_gba_link_port",
             if wireless { "wireless" } else { "cable" },
         ),
     ]
@@ -330,15 +421,15 @@ pub fn apply_link_options(core: &mut LibretroCore, which: Core, link: LinkSetup)
             core.set_option("mgba_link_player", &player.to_string());
             eprintln!("slot: core: link mode on, player {player}");
         }
-        LinkSetup::Armgba { wireless } => {
-            if which != Core::Armgba {
+        LinkSetup::Arqgba { wireless } => {
+            if which != Core::Arqgba {
                 return;
             }
-            for (key, value) in armgba_link_options(wireless) {
+            for (key, value) in arqgba_link_options(wireless) {
                 core.set_option(key, value);
             }
             eprintln!(
-                "slot: core: armGBA link separate, {} port",
+                "slot: core: arqGBA link separate, {} port",
                 if wireless { "wireless" } else { "cable" }
             );
         }
@@ -402,8 +493,8 @@ pub fn apply_core_options(
                 core.set_option(key, value);
             }
         }
-        Core::Armgba => {
-            // armGBA 默认从 system 目录找 gba_bios.bin（linkslot 的 BIOS 目录
+        Core::Arqgba => {
+            // arqGBA 默认从 system 目录找 gba_bios.bin（linkslot 的 BIOS 目录
             // 正好是它要的位置）；找不到时它回退到内置 BIOS。
             if let Some((key, value)) = colour_option(which, colour) {
                 core.set_option(key, value);
@@ -456,31 +547,31 @@ mod tests {
             Some(("gpsp_color_correction", "disabled"))
         );
         assert_eq!(
-            colour_option(Core::Armgba, true),
-            Some(("armgba_color_correction", "enabled"))
+            colour_option(Core::Arqgba, true),
+            Some(("arq_gba_color_correction", "enabled"))
         );
         assert_eq!(
-            colour_option(Core::Armgba, false),
-            Some(("armgba_color_correction", "disabled"))
+            colour_option(Core::Arqgba, false),
+            Some(("arq_gba_color_correction", "disabled"))
         );
     }
 
     #[test]
-    fn armgba_opens_a_two_player_separate_link_on_the_chosen_port() {
+    fn arqgba_opens_a_two_player_separate_link_on_the_chosen_port() {
         assert_eq!(
-            armgba_link_options(false),
+            arqgba_link_options(false),
             [
-                ("armgba_link_mode", "separate"),
-                ("armgba_link_players", "2"),
-                ("armgba_link_port", "cable"),
+                ("arq_gba_link_mode", "separate"),
+                ("arq_gba_link_players", "2"),
+                ("arq_gba_link_port", "cable"),
             ]
         );
         assert_eq!(
-            armgba_link_options(true),
+            arqgba_link_options(true),
             [
-                ("armgba_link_mode", "separate"),
-                ("armgba_link_players", "2"),
-                ("armgba_link_port", "wireless"),
+                ("arq_gba_link_mode", "separate"),
+                ("arq_gba_link_players", "2"),
+                ("arq_gba_link_port", "wireless"),
             ]
         );
     }
@@ -520,6 +611,23 @@ mod tests {
             root.join(crate::root::SYSTEM_CORES)
                 .join("gpsp")
                 .join(dylib_name(Core::Gpsp)),
+        );
+    }
+
+    #[test]
+    fn cargo_deps_binaries_never_inherit_real_cores_as_fallbacks() {
+        let test_exe = Path::new("/repo/target/debug/deps/link_ui-0123456789abcdef");
+        assert!(
+            exe_core_paths(test_exe, "gpsp_libretro.dll").is_empty(),
+            "a test binary in deps must not see a stale real core as a fallback"
+        );
+        let real_exe = Path::new("/repo/target/release/slot");
+        assert_eq!(
+            exe_core_paths(real_exe, "gpsp_libretro.dll"),
+            vec![
+                PathBuf::from("/repo/target/release/gpsp_libretro.dll"),
+                PathBuf::from("/repo/target/release/vendor/gpsp_libretro.dll"),
+            ]
         );
     }
 

@@ -1,44 +1,40 @@
 //! Runtime art + geometry for the single-main PCB core-swap animation.
 //!
 //! All sprites are derived offline from the existing baked photographic artwork
-//! (see `.planning/export_core_swap_assets.py`) and embedded here as small
-//! transparent PNGs.  Only GBA / GB / GBC / SFC expose swap art; FC and MD keep
-//! their existing immediate behaviour.
+//! (see `.planning/export_core_swap_assets.py`). Device builds keep these
+//! non-first-frame sprites on the card and read them in the background UI-face
+//! worker; desktop/test builds still embed them. Only GBA / GB / GBC / SFC
+//! expose swap art; FC and MD keep their existing immediate behaviour.
 
 use slot_store::{Core, Platform};
 
-use crate::art;
+use crate::assets::{face_or_placeholder, UiAsset};
 use crate::cart::CartFace;
 
-const GBA_MGBA_OFF: &[u8] = include_bytes!("../assets/swap/gba_mgba_off.png");
-const GBA_MGBA_ON: &[u8] = include_bytes!("../assets/swap/gba_mgba_on.png");
-const GBA_GPSP_OFF: &[u8] = include_bytes!("../assets/swap/gba_gpsp_off.png");
-const GBA_GPSP_ON: &[u8] = include_bytes!("../assets/swap/gba_gpsp_on.png");
-const GBA_ARMGBA_OFF: &[u8] = include_bytes!("../assets/swap/gba_armgba_off.png");
-const GBA_ARMGBA_ON: &[u8] = include_bytes!("../assets/swap/gba_armgba_on.png");
+const GBA_MGBA_OFF: UiAsset = UiAsset::SwapGbaMgbaOff;
+const GBA_MGBA_ON: UiAsset = UiAsset::SwapGbaMgbaOn;
+const GBA_GPSP_OFF: UiAsset = UiAsset::SwapGbaGpspOff;
+const GBA_GPSP_ON: UiAsset = UiAsset::SwapGbaGpspOn;
+const GBA_ARQGBA_OFF: UiAsset = UiAsset::SwapGbaArmgbaOff;
+const GBA_ARQGBA_ON: UiAsset = UiAsset::SwapGbaArmgbaOn;
 
-const GBC_MGBA_OFF: &[u8] = include_bytes!("../assets/swap/gbc_mgba_off.png");
-const GBC_MGBA_ON: &[u8] = include_bytes!("../assets/swap/gbc_mgba_on.png");
-const GBC_GPSP_OFF: &[u8] = include_bytes!("../assets/swap/gbc_gpsp_off.png");
-const GBC_GPSP_ON: &[u8] = include_bytes!("../assets/swap/gbc_gpsp_on.png");
-const GBC_ARMGBA_OFF: &[u8] = include_bytes!("../assets/swap/gbc_armgba_off.png");
-const GBC_ARMGBA_ON: &[u8] = include_bytes!("../assets/swap/gbc_armgba_on.png");
+const GBC_MGBA_OFF: UiAsset = UiAsset::SwapGbcMgbaOff;
+const GBC_MGBA_ON: UiAsset = UiAsset::SwapGbcMgbaOn;
+const GBC_GPSP_OFF: UiAsset = UiAsset::SwapGbcGpspOff;
+const GBC_GPSP_ON: UiAsset = UiAsset::SwapGbcGpspOn;
+const GBC_ARQGBA_OFF: UiAsset = UiAsset::SwapGbcArmgbaOff;
+const GBC_ARQGBA_ON: UiAsset = UiAsset::SwapGbcArmgbaOn;
 
-const SFC_SNES9X_OFF: &[u8] = include_bytes!("../assets/swap/sfc_snes9x_off.png");
-const SFC_SNES9X_ON: &[u8] = include_bytes!("../assets/swap/sfc_snes9x_on.png");
-const SFC_SUPAFAUST_OFF: &[u8] = include_bytes!("../assets/swap/sfc_supafaust_off.png");
-const SFC_SUPAFAUST_ON: &[u8] = include_bytes!("../assets/swap/sfc_supafaust_on.png");
+const SFC_SNES9X_OFF: UiAsset = UiAsset::SwapSfcSnes9xOff;
+const SFC_SNES9X_ON: UiAsset = UiAsset::SwapSfcSnes9xOn;
+const SFC_SUPAFAUST_OFF: UiAsset = UiAsset::SwapSfcSupafaustOff;
+const SFC_SUPAFAUST_ON: UiAsset = UiAsset::SwapSfcSupafaustOn;
 
-const SOCKET_PNG: &[u8] = include_bytes!("../assets/swap/socket_qfp.png");
-const SHADOW_PNG: &[u8] = include_bytes!("../assets/swap/shadow.png");
-const GLOW_PNG: &[u8] = include_bytes!("../assets/swap/glow.png");
-const GBA_BARE_EXT_PNG: &[u8] = include_bytes!("../assets/gba/extension_bright_bare.png");
-const SFC_BARE_EXT_PNG: &[u8] = include_bytes!("../assets/sfc/extension_bare.png");
-
-fn decode(bytes: &[u8]) -> CartFace {
-    let (rgba, w, h) = art::decode_bytes(bytes).expect("embedded swap asset must decode");
-    CartFace { rgba, w, h }
-}
+const SOCKET_PNG: UiAsset = UiAsset::SwapSocketQfp;
+const SHADOW_PNG: UiAsset = UiAsset::SwapShadow;
+const GLOW_PNG: UiAsset = UiAsset::SwapGlow;
+const GBA_BARE_EXT_PNG: UiAsset = UiAsset::GbaExtensionBrightBare;
+const SFC_BARE_EXT_PNG: UiAsset = UiAsset::SfcExtensionBare;
 
 /// `(off, on)` transparent QFP sprites for one platform/core, if that platform
 /// participates in the swap animation.
@@ -47,13 +43,13 @@ pub fn swap_chip(platform: Platform, core: Core) -> Option<(CartFace, CartFace)>
         Platform::Gba => match core {
             Core::Mgba => (GBA_MGBA_OFF, GBA_MGBA_ON),
             Core::Gpsp => (GBA_GPSP_OFF, GBA_GPSP_ON),
-            Core::Armgba => (GBA_ARMGBA_OFF, GBA_ARMGBA_ON),
+            Core::Arqgba => (GBA_ARQGBA_OFF, GBA_ARQGBA_ON),
             _ => return None,
         },
         Platform::Gb | Platform::Gbc => match core {
             Core::Mgba => (GBC_MGBA_OFF, GBC_MGBA_ON),
             Core::Gpsp => (GBC_GPSP_OFF, GBC_GPSP_ON),
-            Core::Armgba => (GBC_ARMGBA_OFF, GBC_ARMGBA_ON),
+            Core::Arqgba => (GBC_ARQGBA_OFF, GBC_ARQGBA_ON),
             _ => return None,
         },
         Platform::Sfc => match core {
@@ -63,27 +59,27 @@ pub fn swap_chip(platform: Platform, core: Core) -> Option<(CartFace, CartFace)>
         },
         _ => return None,
     };
-    Some((decode(pair.0), decode(pair.1)))
+    Some((face_or_placeholder(pair.0), face_or_placeholder(pair.1)))
 }
 
 /// Shared empty QFP socket footprint drawn over the baked main chip while it is out.
 pub fn socket_face() -> CartFace {
-    decode(SOCKET_PNG)
+    face_or_placeholder(SOCKET_PNG)
 }
 
 pub fn shadow_face() -> CartFace {
-    decode(SHADOW_PNG)
+    face_or_placeholder(SHADOW_PNG)
 }
 
 pub fn glow_face() -> CartFace {
-    decode(GLOW_PNG)
+    face_or_placeholder(GLOW_PNG)
 }
 
 /// Companion board with every bay empty (GBA bright-emerald / SFC sage plate).
 pub fn bare_extension(platform: Platform) -> Option<CartFace> {
     match platform {
-        Platform::Gba => Some(decode(GBA_BARE_EXT_PNG)),
-        Platform::Sfc => Some(decode(SFC_BARE_EXT_PNG)),
+        Platform::Gba => Some(face_or_placeholder(GBA_BARE_EXT_PNG)),
+        Platform::Sfc => Some(face_or_placeholder(SFC_BARE_EXT_PNG)),
         _ => None,
     }
 }

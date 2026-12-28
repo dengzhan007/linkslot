@@ -108,6 +108,10 @@ show)
 	printf 'Pairable: yes\n'
 	;;
 power)
+	if [ "${2:-}" = off ] && [ "${FAKE_POWER_OFF_CRASH_ONCE:-0}" = 1 ] && [ ! -e "$S/power-off-crashed" ]; then
+		: >"$S/power-off-crashed"
+		kill -SEGV $$ 2>/dev/null || exit 139
+	fi
 	if [ "${2:-}" = on ]; then printf '1\n' >"$S/powered"; else printf '0\n' >"$S/powered"; fi
 	printf 'Changing power %s succeeded\n' "${2:-}"
 	;;
@@ -138,6 +142,11 @@ trust)
 	printf 'trust succeeded\n'
 	;;
 connect)
+	if [ "${FAKE_CONNECT_SILENT_ONCE:-0}" = 1 ] && [ ! -e "$S/connect-silent-once" ]; then
+		: >"$S/connect-silent-once"
+		printf 'Attempting to connect to %s\n' "${2:-}"
+		exit 0
+	fi
 	add "${2:-}" connected
 	printf 'Connection successful\n'
 	;;
@@ -279,6 +288,7 @@ bt() {
 	AGS_BT_BLUEALSA_LOG="$TMP/state/bluealsa.log" \
 	AGS_BT_SCAN_WAIT=1 \
 	AGS_BT_PAIR_WAIT=1 \
+	AGS_BT_CONNECT_TIMEOUT=2 \
 	AGS_HCICONFIG="$TMP/bin/hciconfig" \
 	AGS_KILLALL="$TMP/bin/killall" \
 	AGS_AMIXER="$TMP/bin/amixer" \
@@ -327,6 +337,20 @@ expect_contains "start reports audio ready" "audio=ready" "$out"
 [ -f "$TMP/state/bluealsa.pid" ] && pass "start wrote the bluealsa pid" || fail "start did not start bluealsa"
 [ ! -d "$TMP/state/lock" ] && pass "start released the wireless lock" || fail "start left the lock behind"
 
+# 3b. A bluetoothctl crash during the first SMP power-off must be retried
+# and only marked done once the adapter really went off and back on.
+reset_state
+out=$(FAKE_POWER_OFF_CRASH_ONCE=1 bt start 2>/dev/null || true)
+expect_contains "start recovers when first mgmt power-off crashes" "state=on" "$out"
+[ -f "$TMP/state/bt/power-off-crashed" ] && pass "first mgmt power-off crashed as simulated" || fail "power-off crash was not exercised"
+[ -f "$TMP/state/mgmt-ok" ] && pass "mgmt cycle marker set after verified cycle" || fail "mgmt cycle marker missing after retry"
+[ "$(cat "$TMP/state/bt/powered")" = 1 ] && pass "adapter on after retried mgmt cycle" || fail "adapter left off after retried mgmt cycle"
+if grep -q 'adapter did not power off (attempt 1)' "$TMP/state/bluetooth.log"; then
+	pass "mgmt retry logged the failed first attempt"
+else
+	fail "mgmt retry did not log the failed first attempt"
+fi
+
 # 4. Status sees the running adapter and audio.
 out=$(bt status 2>/dev/null || true)
 expect_contains "status is on" "state=on" "$out"
@@ -347,6 +371,15 @@ out=$(bt connect "$headset" 2>/dev/null || true)
 expect_contains "connect succeeds" "connected=1" "$out"
 out=$(bt status 2>/dev/null || true)
 expect_contains "status shows connected + a2dp" "dev=$headset|Test Headset|audio|1|1|1" "$out"
+
+# 6b. A connect that returns rc=0 without bringing the link up is retried once.
+reset_state
+: >"$TMP/state/hci0"
+bt start >/dev/null 2>&1 || true
+out=$(FAKE_CONNECT_SILENT_ONCE=1 bt connect "$headset" 2>/dev/null || true)
+expect_contains "connect retries after a silent no-op" "connected=1" "$out"
+[ -f "$TMP/state/bt/connect-silent-once" ] && pass "first connect was a silent no-op" || fail "silent connect marker missing"
+grep -q 'connect: .* attempt=2 rc=' "$TMP/state/bluetooth.log" && pass "connect retry attempt was logged" || fail "connect retry attempt was not logged"
 
 # 7. Scan returns kind=audio/pad.
 reset_state

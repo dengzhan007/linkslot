@@ -3,7 +3,7 @@
 //! 选择器是“选项驱动”的：打开时传入当前机种**实际可用**的核心列表
 //! （`slot_store::available_options`），左右键在列表内切换，芯片落位到
 //! 对应插槽。GBA 用它自己的两个插槽；装第三颗核心时多一条板右的备用芯片竖条
-//! （mGBA / gpSP / armGBA）。SFC 复用 Famicom 板上的前两个插槽
+//! （mGBA / gpSP / arqGBA）。SFC 复用 Famicom 板上的前两个插槽
 //! （snes9x + 可选的 supafaust）。单核心机种列表只有 1 项：板面只作信息展示。
 //!
 //! GBA、SFC 与 MD 共用「单主核心 + 独立扩展板待机位」模型（SFC 现有 snes9x /
@@ -200,7 +200,7 @@ impl CorePicker {
         picker
     }
 
-    /// 3 核选择器：`alt` 是上次热插槽里的替代核心（gpSP / armGBA）。
+    /// 3 核选择器：`alt` 是上次热插槽里的替代核心（gpSP / arqGBA）。
     pub fn open_three(seat: Core, options: Vec<Core>, alt: Option<Core>, now: Millis) -> Self {
         let mut picker = CorePicker::open(seat, options, now);
         if picker.three.is_some() {
@@ -219,20 +219,20 @@ impl CorePicker {
             self.three = None;
             return;
         };
-        let Some(armgba) = opts.iter().position(|core| *core == Core::Armgba) else {
+        let Some(arqgba) = opts.iter().position(|core| *core == Core::Arqgba) else {
             self.three = None;
             return;
         };
         let active = self.active;
         let (slot2, tray) = if active != mgba {
-            let other = if active == gpsp { armgba } else { gpsp };
+            let other = if active == gpsp { arqgba } else { gpsp };
             (active, other)
         } else {
             let chosen = alt
                 .and_then(|core| opts.iter().position(|candidate| *candidate == core))
-                .filter(|index| *index == gpsp || *index == armgba)
+                .filter(|index| *index == gpsp || *index == arqgba)
                 .unwrap_or(gpsp);
-            let other = if chosen == gpsp { armgba } else { gpsp };
+            let other = if chosen == gpsp { arqgba } else { gpsp };
             (chosen, other)
         };
         self.three = Some(ThreeLayout {

@@ -190,7 +190,7 @@ pub fn load_unlocks(root: &Path) -> Unlocks {
     }
 }
 
-pub fn save_unlocks(root: &Path, unlocks: &Unlocks) -> std::io::Result<()> {
+fn write_unlocks_file(root: &Path, unlocks: &Unlocks) -> std::io::Result<()> {
     let path = unlocks_path(root);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -198,6 +198,31 @@ pub fn save_unlocks(root: &Path, unlocks: &Unlocks) -> std::io::Result<()> {
     let mut bytes = serde_json::to_vec_pretty(unlocks).map_err(std::io::Error::other)?;
     bytes.push(b'\n');
     slot_store::atomic_write(&path, &bytes)
+}
+
+/// Union another copy into `target`; unlocks are monotonic, so merging can
+/// only add ids and move each unlock time earlier.
+fn union_into(target: &mut Unlocks, other: &Unlocks) {
+    for (id, at) in &other.unlocks {
+        target
+            .unlocks
+            .entry(id.clone())
+            .and_modify(|current| *current = (*current).min(*at))
+            .or_insert(*at);
+    }
+    target.updated_at = target.updated_at.max(other.updated_at);
+}
+
+/// Persist an unlock set without dropping achievements the device learned
+/// from another source in the meantime. Background `post-sync` writes the
+/// same file; the shared local lock makes this read-merge-write atomic with
+/// respect to it.
+pub fn save_unlocks(root: &Path, unlocks: &Unlocks) -> std::io::Result<()> {
+    let _local = slot_state_lock::LocalStateLock::acquire(root)?;
+    let mut merged = unlocks.clone();
+    let on_disk = load_unlocks(root);
+    union_into(&mut merged, &on_disk);
+    write_unlocks_file(root, &merged)
 }
 
 pub fn load_totals(root: &Path) -> Option<Totals> {
@@ -371,6 +396,11 @@ pub fn unlock(
     achievements: &[&'static Achievement],
     now: u64,
 ) -> std::io::Result<Vec<&'static Achievement>> {
+    let _local = slot_state_lock::LocalStateLock::acquire(root)?;
+    // The in-memory set predates a possibly still-running background sync.
+    // Refresh from disk under the lock before adding new unlocks.
+    let on_disk = load_unlocks(root);
+    union_into(unlocks, &on_disk);
     let mut newly = Vec::new();
     for achievement in achievements {
         if unlocks.unlocks.contains_key(achievement.id) {
@@ -384,7 +414,7 @@ pub fn unlock(
     }
     unlocks.schema = SCHEMA;
     unlocks.updated_at = unlocks.updated_at.max(now);
-    save_unlocks(root, unlocks)?;
+    write_unlocks_file(root, unlocks)?;
     Ok(newly)
 }
 
@@ -512,6 +542,60 @@ mod tests {
         assert!(again.is_empty());
         assert_eq!(unlocks.unlocks.get(first.id), Some(&100));
         assert_eq!(load_unlocks(&root), unlocks);
+    }
+
+    #[test]
+    fn unlocking_from_stale_memory_keeps_cloud_merged_progress() {
+        let root = std::env::temp_dir().join(format!(
+            "slot-achievements-merge-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut from_other_device = Unlocks {
+            schema: SCHEMA,
+            ..Unlocks::default()
+        };
+        from_other_device
+            .unlocks
+            .insert("cloud:other-device".to_string(), 50);
+        from_other_device.updated_at = 50;
+        save_unlocks(&root, &from_other_device).unwrap();
+
+        // This in-memory set was loaded before the background sync pulled the
+        // other device's unlock into the local file.
+        let mut stale = Unlocks {
+            schema: SCHEMA,
+            ..Unlocks::default()
+        };
+        let first = &ACHIEVEMENTS[0];
+        let newly = unlock(&root, &mut stale, &[first], 100).unwrap();
+        assert_eq!(newly.len(), 1);
+        assert_eq!(
+            stale.unlocks.get("cloud:other-device"),
+            Some(&50),
+            "the caller refreshes from disk under the local lock"
+        );
+        let on_disk = load_unlocks(&root);
+        assert_eq!(on_disk.unlocks.get("cloud:other-device"), Some(&50));
+        assert_eq!(on_disk.unlocks.get(first.id), Some(&100));
+        assert_eq!(on_disk.updated_at, 100);
+
+        // A direct save from another stale snapshot is also a union, never a
+        // replacement that drops the background writer's ids.
+        let local_only = Unlocks {
+            schema: SCHEMA,
+            unlocks: [("local:newer".to_string(), 200)].into(),
+            updated_at: 200,
+        };
+        save_unlocks(&root, &local_only).unwrap();
+        let on_disk = load_unlocks(&root);
+        assert_eq!(on_disk.unlocks.get("cloud:other-device"), Some(&50));
+        assert_eq!(on_disk.unlocks.get(first.id), Some(&100));
+        assert_eq!(on_disk.unlocks.get("local:newer"), Some(&200));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

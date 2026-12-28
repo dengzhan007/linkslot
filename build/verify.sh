@@ -23,11 +23,15 @@ warn() { printf '  warn %s\n' "$*"; }
 echo "==> 必需文件"
 for f in \
 	"System/linkSlot/bin/linkslot" "System/linkSlot/bin/linksave" "System/linkSlot/bin/linksave_ext" \
+	"System/linkSlot/bin/linkslot-media" "System/linkSlot/bin/linkslot-web" \
 	"System/launch_frontend.sh" "System/linkSlot/shell/launch.sh" "System/linkSlot/shell/linkslot.sh" "System/linkSlot/shell/linkslot-net.sh" \
 	"System/linkSlot/licenses/linkslot-deps.txt" \
 	"README-ZH-CN.md" "linkSlot/version.json" "linkSlot/mods/README.txt"; do
 	[ -e "$DIR/$f" ] && ok "$f" || bad "缺少 $f"
 done
+if [ -f "$DIR/System/linkSlot/bin/linkdock" ]; then
+	warn "产物仍包含旧的独立 linkdock 二进制（主机模式现在集成在 linkslot --host 中）"
+fi
 
 echo "==> 核心（按清单）"
 for core in $(python3 "$ROOT/build/manifest.py" list); do
@@ -66,9 +70,56 @@ check_binary() {
 		fi
 	fi
 }
-for bin in "$DIR/System/linkSlot/bin/linkslot" "$DIR/System/linkSlot/bin/linksave" "$DIR/System/linkSlot/bin/linksave_ext" "$DIR"/System/linkSlot/cores/*/*_libretro.so; do
+for bin in "$DIR/System/linkSlot/bin/linkslot" "$DIR/System/linkSlot/bin/linkslot-web" "$DIR/System/linkSlot/bin/linkslot-media" "$DIR/System/linkSlot/bin/linksave" "$DIR/System/linkSlot/bin/linksave_ext" "$DIR"/System/linkSlot/cores/*/*_libretro.so; do
 	[ -e "$bin" ] && check_binary "$bin"
 done
+
+if [ -f "$DIR/System/linkSlot/bin/linkslot" ] && command -v readelf >/dev/null 2>&1; then
+	# Internal symbols are only needed in target/dist-build/slot.unstripped.
+	if readelf -SW "$DIR/System/linkSlot/bin/linkslot" 2>/dev/null | grep -q '] \.symtab '; then
+		bad "设备 linkslot 未剥离内部符号（.symtab 仍在）"
+	else
+		ok "linkslot 内部符号已剥离"
+	fi
+	for helper in linkslot-web linkslot-media; do
+		if [ -f "$DIR/System/linkSlot/bin/$helper" ]; then
+			if readelf -SW "$DIR/System/linkSlot/bin/$helper" 2>/dev/null | grep -q '] \.symtab '; then
+				bad "$helper 未剥离内部符号（.symtab 仍在）"
+			else
+				ok "$helper 内部符号已剥离"
+			fi
+		fi
+	done
+fi
+
+echo "==> 外置 UI / Web 资源与 host 字体"
+if [ -f "$DIR/System/linkSlot/bin/linkslot" ]; then
+	if python3 "$ROOT/build/assets.py" verify --dir "$DIR" --binary "$DIR/System/linkSlot/bin/linkslot" --binary "$DIR/System/linkSlot/bin/linkslot-web"; then
+		ok "外置资源清单、host 字体哈希与反内嵌校验"
+	else
+		bad "外置资源清单/文件/反内嵌校验失败"
+	fi
+else
+	if python3 "$ROOT/build/assets.py" verify --dir "$DIR"; then
+		ok "外置资源清单与 SHA-256"
+	else
+		bad "外置资源清单/文件不完整"
+	fi
+fi
+
+echo "==> TV host 专属字体"
+HOST_FONT="$DIR/System/linkSlot/assets/fonts/SlotHost-UI.ttf"
+if [ -f "$HOST_FONT" ]; then
+	host_size=$(wc -c < "$HOST_FONT" | tr -d ' ')
+	host_sha=$(sha256sum "$HOST_FONT" | awk '{print $1}')
+	if [ "$host_size" = "2126260" ] && [ "$host_sha" = "17364dd335f23c61b79a92fbf0eb679cae47d1bcacded8f56654f3969d5cef51" ]; then
+		ok "SlotHost-UI.ttf 2,126,260 B / SHA-256 一致"
+	else
+		bad "SlotHost-UI.ttf 大小或 SHA-256 不符（size=$host_size sha=$host_sha）"
+	fi
+else
+	bad "缺少 System/linkSlot/assets/fonts/SlotHost-UI.ttf"
+fi
 
 echo "==> version.json 与版本一致性"
 if [ -f "$DIR/linkSlot/version.json" ]; then
@@ -81,6 +132,14 @@ if [ -f "$DIR/linkSlot/version.json" ]; then
 	fi
 	python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$DIR/linkSlot/version.json" 2>/dev/null &&
 		ok "version.json 可解析" || bad "version.json 损坏"
+	if python3 -c 'import json,sys; files=json.load(open(sys.argv[1])).get("files",{}); sys.exit(0 if files.get(sys.argv[2])=="sha256:"+sys.argv[3] else 1)' \
+		"$DIR/linkSlot/version.json" \
+		"System/linkSlot/assets/fonts/SlotHost-UI.ttf" \
+		"17364dd335f23c61b79a92fbf0eb679cae47d1bcacded8f56654f3969d5cef51"; then
+		ok "version.json 包含 SlotHost-UI.ttf 哈希"
+	else
+		bad "version.json 缺少或错误的 SlotHost-UI.ttf 条目"
+	fi
 else
 	bad "缺少 linkSlot/version.json"
 fi
@@ -109,6 +168,10 @@ if [ "$RELEASE" = 1 ]; then
 		ok "snes9x 对应源码" || bad "缺少 snes9x 对应源码"
 	[ -f "$DIR/System/linkSlot/licenses/rcheevos-MIT.txt" ] &&
 		ok "rcheevos 许可证" || bad "缺少 rcheevos 许可证"
+	[ -f "$DIR/System/linkSlot/licenses/linkdock-GPL-3.0.txt" ] &&
+		ok "linkdock 许可证" || bad "缺少 linkdock 许可证"
+	[ -f "$DIR/System/linkSlot/licenses/linkdock-NOTICE.txt" ] &&
+		ok "linkdock NOTICE" || bad "缺少 linkdock NOTICE"
 fi
 
 if [ "$fail" -gt 0 ]; then

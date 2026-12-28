@@ -24,7 +24,7 @@ Shipped files:
 At runtime crates/slot-ui/src/gb_picker.rs also exposes the GBC project artwork unchanged:
 
   crates/slot-ui/assets/gbc/extension.png     sage-olive independent companion board;
-  crates/slot-ui/assets/gbc/ext_armgba.png   upper armGBA standby module;
+  crates/slot-ui/assets/gbc/ext_armgba.png   upper arqGBA standby module;
   crates/slot-ui/assets/gbc/ext_gpsp.png     lower gpSP standby module;
   crates/slot-ui/assets/gbc/chip_label_*.png mGBA photo label / cleaned alternate-core patch;
   crates/slot-ui/assets/gbc/ext_gpsp_blank.png and selection frame/caret faces.

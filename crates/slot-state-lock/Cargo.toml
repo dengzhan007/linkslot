@@ -1,0 +1,9 @@
+[package]
+name = "slot-state-lock"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Cross-process lock for local save-adjacent state (playtime and achievements)."
+
+[dependencies]

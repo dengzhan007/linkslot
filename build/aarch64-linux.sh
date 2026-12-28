@@ -390,6 +390,9 @@ run "$BUILD/release/slot" --init-root "$OUT"
 run cp "$BUILD/release/slot" "$OUT/System/linkSlot/bin/linkslot"
 run cp "$SYNC_BIN" "$OUT/System/linkSlot/bin/linksave"
 run cp "$BUILD/linkslot/linksave-ext" "$OUT/System/linkSlot/bin/linksave_ext"
+# Host mode is built into linkslot (`linkslot --host`); no separate linkdock
+# binary is shipped anymore.  Remove a stale copy if --out reused an old dir.
+run rm -f "$OUT/System/linkSlot/bin/linkdock"
 run cp -R "$ROOT/card/System/." "$OUT/System/"
 run mkdir -p "$OUT/System/linkSlot/assets/carts"
 # 完整字体只在首帧之后由前端从卡上按需解析，开机只解析内嵌的子集。
@@ -539,6 +542,10 @@ if [ "$DRY" = 0 ]; then
 	verify_arch "$OUT/System/linkSlot/bin/linkslot"
 	verify_arch "$OUT/System/linkSlot/bin/linksave"
 	verify_arch "$OUT/System/linkSlot/bin/linksave_ext"
+	# Host mode lives in linkslot --host; a leftover linkdock binary is stale.
+	if [ -f "$OUT/System/linkSlot/bin/linkdock" ]; then
+		warn "产物仍包含旧的独立 linkdock 二进制（应已由 linkslot --host 取代）"
+	fi
 	# LinkSave 0.0.3 renamed the private data dir and made the local layout
 	# profile-driven; the card passes `--profile linkslot --data-dir linkSlot`
 	# on every sync.  An older engine would reject both flags, so refuse to

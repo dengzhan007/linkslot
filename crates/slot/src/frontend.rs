@@ -7,7 +7,7 @@ use slot_gfx::{Compositor, Draw, ScreenEffect, TexId};
 
 const PAPER: &[u8] = include_bytes!("../assets/paper.png");
 use slot_i18n::Language;
-use slot_input::{InputSource, Millis};
+use slot_input::{InputSource, Millis, SourceEvent, SourceId};
 use slot_power::{Platform, Power};
 use slot_store::{format_stamp, Platform as CartPlatform};
 use slot_ui::{
@@ -162,9 +162,245 @@ struct PrebakedBootFaces {
     wallpaper: Option<Vec<u8>>,
 }
 
+/// Duration of the shelf title / generated-label title fade-in.
+pub const TITLE_FADE: Duration = Duration::from_millis(200);
+/// Incoming title glint sweeps the text during this part of the landing fade,
+/// then fades out over the remaining 40 ms.
+pub const TITLE_GLINT: Duration = Duration::from_millis(160);
+/// Vertical settle distance of the incoming title during a Waiting fade.
+pub const TITLE_RISE_PX: f32 = 3.0;
+
+/// Ease-out cubic for the 200 ms title reveal: 0 -> 0, 100 ms -> 0.875, 200 ms -> 1.
+pub fn title_fade_alpha(elapsed: Duration) -> f32 {
+    let t = (elapsed.as_secs_f32() / TITLE_FADE.as_secs_f32()).clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
+/// Frame of the 1.40 s / 25 fps warm-gold skeleton loop to draw at `elapsed`.
+pub fn skeleton_frame_at(elapsed: Duration) -> u32 {
+    let frame_ms = slot_ui::SHELF_SKELETON_FRAME_MS as u64;
+    ((elapsed.as_millis() as u64 / frame_ms) % slot_ui::SHELF_SKELETON_FRAMES as u64) as u32
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RevealOrigin {
+    Waiting,
+    Fallback,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RevealTarget {
+    Full,
+    Fallback,
+}
+
+/// Pure title reveal state machine, shared by the top shelf title and the
+/// generated cart labels.  Default `Complete` keeps every old caller/test on
+/// the pre-existing immediate-title behaviour; the boot loops explicitly call
+/// `begin_wait()` to show the skeleton until the full face is ready.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum TitleReveal {
+    #[default]
+    Complete,
+    Waiting,
+    Fading {
+        started: Instant,
+        origin: RevealOrigin,
+        target: RevealTarget,
+    },
+    Fallback,
+}
+
+impl TitleReveal {
+    /// Enter the waiting state (boot only).  Repeated calls are no-ops.
+    pub fn begin_wait(&mut self) -> bool {
+        if !matches!(self, TitleReveal::Complete) {
+            return false;
+        }
+        *self = TitleReveal::Waiting;
+        true
+    }
+
+    /// The full face became ready: fade from Waiting or upgrade from Fallback.
+    /// Returns true only when a new fade actually starts.
+    pub fn begin_full(&mut self, now: Instant) -> bool {
+        match *self {
+            TitleReveal::Waiting => {
+                *self = TitleReveal::Fading {
+                    started: now,
+                    origin: RevealOrigin::Waiting,
+                    target: RevealTarget::Full,
+                };
+                true
+            }
+            TitleReveal::Fallback => {
+                *self = TitleReveal::Fading {
+                    started: now,
+                    origin: RevealOrigin::Fallback,
+                    target: RevealTarget::Full,
+                };
+                true
+            }
+            TitleReveal::Fading {
+                target: RevealTarget::Fallback,
+                ..
+            } => {
+                *self = TitleReveal::Fading {
+                    started: now,
+                    origin: RevealOrigin::Fallback,
+                    target: RevealTarget::Full,
+                };
+                true
+            }
+            TitleReveal::Complete | TitleReveal::Fading { .. } => false,
+        }
+    }
+
+    /// The embedded-face fallback starts fading in (once, only from Waiting).
+    pub fn begin_fallback(&mut self, now: Instant) -> bool {
+        if !matches!(self, TitleReveal::Waiting) {
+            return false;
+        }
+        *self = TitleReveal::Fading {
+            started: now,
+            origin: RevealOrigin::Waiting,
+            target: RevealTarget::Fallback,
+        };
+        true
+    }
+
+    /// Promote a finished fade to Complete/Fallback.  Returns the target when
+    /// the state settled on this call.
+    pub fn settle(&mut self, now: Instant) -> Option<RevealTarget> {
+        let TitleReveal::Fading {
+            started, target, ..
+        } = *self
+        else {
+            return None;
+        };
+        if now.saturating_duration_since(started) < TITLE_FADE {
+            return None;
+        }
+        *self = match target {
+            RevealTarget::Full => TitleReveal::Complete,
+            RevealTarget::Fallback => TitleReveal::Fallback,
+        };
+        Some(target)
+    }
+
+    /// Immediately finish an in-flight fade (used on user interaction so the
+    /// transition wins no fights with selection/insert/menu input).
+    pub fn snap(&mut self) -> bool {
+        let TitleReveal::Fading { target, .. } = *self else {
+            return false;
+        };
+        *self = match target {
+            RevealTarget::Full => TitleReveal::Complete,
+            RevealTarget::Fallback => TitleReveal::Fallback,
+        };
+        true
+    }
+
+    /// Incoming title alpha (0 in Waiting).  Outgoing fallback alpha is
+    /// `1 - prev_alpha`; the skeleton is `1 - incoming` while fading from
+    /// Waiting.
+    pub fn alpha_at(&self, now: Instant) -> f32 {
+        match *self {
+            TitleReveal::Complete | TitleReveal::Fallback => 1.0,
+            TitleReveal::Waiting => 0.0,
+            TitleReveal::Fading { started, .. } => {
+                title_fade_alpha(now.saturating_duration_since(started))
+            }
+        }
+    }
+
+    /// Outgoing fallback-title alpha during a Fallback -> Full upgrade fade.
+    pub fn prev_alpha_at(&self, now: Instant) -> f32 {
+        match *self {
+            TitleReveal::Fading {
+                started,
+                origin: RevealOrigin::Fallback,
+                ..
+            } => 1.0 - title_fade_alpha(now.saturating_duration_since(started)),
+            _ => 0.0,
+        }
+    }
+
+    /// Skeleton alpha. Waiting shows it at 1.0; a fade from Waiting makes it
+    /// exit faster than the incoming title (`(1 - alpha)^2`).
+    pub fn skeleton_at(&self, now: Instant) -> f32 {
+        match *self {
+            TitleReveal::Waiting => 1.0,
+            TitleReveal::Fading {
+                started,
+                origin: RevealOrigin::Waiting,
+                ..
+            } => {
+                let remaining = 1.0 - title_fade_alpha(now.saturating_duration_since(started));
+                remaining * remaining
+            }
+            _ => 0.0,
+        }
+    }
+
+    /// Pixels the incoming title is still below its final baseline. It settles
+    /// from +3 px to 0 during a Waiting fade and stays put for upgrades.
+    pub fn title_rise_at(&self, now: Instant) -> f32 {
+        match *self {
+            TitleReveal::Waiting => TITLE_RISE_PX,
+            TitleReveal::Fading {
+                started,
+                origin: RevealOrigin::Waiting,
+                ..
+            } => TITLE_RISE_PX * (1.0 - title_fade_alpha(now.saturating_duration_since(started))),
+            _ => 0.0,
+        }
+    }
+
+    /// Gold landing glint `(phase, strength)` for the incoming Full title.
+    /// Phase moves 0 -> 1 over 160 ms; strength then fades to zero by 200 ms.
+    pub fn title_glint_at(&self, now: Instant) -> Option<(f32, f32)> {
+        let TitleReveal::Fading {
+            started,
+            target: RevealTarget::Full,
+            ..
+        } = *self
+        else {
+            return None;
+        };
+        let elapsed = now.saturating_duration_since(started);
+        let seconds = elapsed.as_secs_f32();
+        let phase = (seconds / TITLE_GLINT.as_secs_f32()).clamp(0.0, 1.0);
+        let strength = if elapsed <= TITLE_GLINT {
+            1.0
+        } else {
+            let tail = (TITLE_FADE - TITLE_GLINT).as_secs_f32();
+            (1.0 - (seconds - TITLE_GLINT.as_secs_f32()) / tail).clamp(0.0, 1.0)
+        };
+        (strength > 0.001).then_some((phase, strength))
+    }
+
+    pub fn is_waiting(&self) -> bool {
+        matches!(self, TitleReveal::Waiting)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CartFaceFade {
+    Idle,
+    Pending,
+    Fading { started: Instant },
+}
+
 pub struct Frontend {
     prebaked_boot: Option<PrebakedBootFaces>,
+    /// Normal boot overlaps the pure-CPU boot-face bake with EGL/compositor
+    /// setup. The result is joined in `upload_boot_faces` before first use.
+    boot_prebake_worker: Option<std::thread::JoinHandle<PrebakedBootFaces>>,
     utility_tex: Option<TexId>,
+    /// 游戏内「着色器 / 帧混合」黑框浮层贴图与上次绘制时的状态。
+    shader_panel_tex: Option<TexId>,
+    shader_panel_shown: Option<(usize, &'static str, &'static str, Language)>,
     notice_tex: Option<TexId>,
     notice_shown: Option<(String, String, Option<u64>, Language)>,
     /// The last HUD toast that was painted; a change logs `slot: toast: …` so a
@@ -177,6 +413,11 @@ pub struct Frontend {
     freeze_signature: u64,
     freeze_frames: u32,
     freeze_logged: bool,
+    /// One-shot first-paint trace. Marks stay in boot_time's in-memory buffer
+    /// until the first UI frame is on screen, so they add no SD writes to the
+    /// startup critical path. Later frames pay only one boolean check.
+    boot_paint_traced: bool,
+    boot_paint_tracing: bool,
     /// Hash of the last game frame handed to the compositor, so a host trace
     /// can tell "the core never gave us a new picture" from "the compositor
     /// kept drawing an old one".
@@ -193,15 +434,35 @@ pub struct Frontend {
         Option<slot_ui::room_panel::RoomPanelView>,
         Option<slot_ui::link_status::LinkStatusView>,
     )>,
+    /// Whether the current in-game menu opening has queued its overlay draw.
+    /// Reset whenever the utility layer is hidden or rebuilt.
+    game_menu_presented: bool,
+    /// Detail from the first game-menu draw queued this opening; device_app
+    /// logs it as `render-menu-presented` only after `surface.swap()` succeeds.
+    pending_menu_present: Option<String>,
     guide_tex: Option<TexId>,
     /// Title, block index, first visible line and scroll range of the face.
     guide_shown: Option<(String, usize, usize, usize)>,
-    /// The hold-to-leave card, built once: only the bar over it moves.
-    hold_tex: Option<TexId>,
+    /// The top-stack exit status plate, cached per language; only its slim
+    /// accent fill is painted per frame.
+    exit_status_tex: Option<TexId>,
+    exit_status_lang: Option<slot_i18n::Language>,
     nav_title: Option<TexId>,
     nav_title_shown: String,
     shelf_title_tex: Option<TexId>,
     shelf_title_shown: Option<(String, bool)>,
+    /// Outgoing fallback-font title retained only during a Fallback -> Full fade.
+    shelf_title_prev_tex: Option<TexId>,
+    shelf_title_prev_shown: Option<(String, bool)>,
+    /// Cached skeleton face per layout: index 0 = normal 58 px, 1 = compact 24 px.
+    shelf_skeleton_tex: [Option<TexId>; 2],
+    /// Animation frame currently resident in each cached skeleton texture.
+    shelf_skeleton_frame: [Option<u32>; 2],
+    /// First time the waiting skeleton was actually drawn (the 1.40 s loop
+    /// starts when the user first sees it, not when the process booted).
+    skeleton_started: Option<Instant>,
+    title_reveal: TitleReveal,
+    cart_face_fade: CartFaceFade,
     quick_special_open: bool,
     quick_special_key: Option<(slot_i18n::Language, usize, String)>,
     quick_title_tex: Option<TexId>,
@@ -232,6 +493,10 @@ pub struct Frontend {
     rebuild: Option<Rebuild>,
     stale_check: Option<std::sync::mpsc::Receiver<Vec<slot_store::Cart>>>,
     ui_faces: Option<std::sync::mpsc::Receiver<(u64, UiFaces)>>,
+    /// Finished worker result waiting for a frame that is safe to stall on GPU
+    /// uploads.  A live MENU press/open menu always renders first.
+    ui_faces_ready: Option<(Language, UiFaces)>,
+    ui_faces_deferred_logged: bool,
     /// The menu/link/collection art is rasterised off the boot path; the main
     /// thread only uploads it once the worker is done.
     deferred: Option<std::sync::mpsc::Receiver<DeferredFaces>>,
@@ -257,6 +522,12 @@ pub struct Frontend {
     front_deck_lang: Option<Language>,
     core_network_tex: Option<TexId>,
     core_network_shown: Option<String>,
+    /// CPU-baked first network/sync chip faces. Building these synchronously
+    /// cost ~264 ms inside the first shelf paint on the H700, although the
+    /// resting shelf never draws them. The worker bakes them off the first
+    /// frame; the main thread only uploads them once ready.
+    network_chip_preload: Option<(String, std::sync::mpsc::Receiver<NetworkChipFaces>)>,
+    network_chip_preload_tried: bool,
     core_gba_sync_tex: Option<TexId>,
     core_fc_sync_tex: Option<TexId>,
     core_md_sync_tex: Option<TexId>,
@@ -340,6 +611,8 @@ pub struct Frontend {
     /// Full-screen system-upgrade confirmation/progress modal.
     upgrade_tex: Option<TexId>,
     upgrade_shown: Option<(slot_ui::mod_choice::ModChoiceView, Language)>,
+    ons_install_tex: Option<TexId>,
+    ons_install_shown: Option<slot_ui::ons_install::OnsInstallView>,
     intro_video: Option<IntroVideoJob>,
     /// Every GL texture owned by the current intro card.  Deleted together
     /// when the card closes, so opening videos repeatedly cannot grow the
@@ -499,13 +772,24 @@ impl Frontend {
         let lang = session.app().language();
         Frontend {
             prebaked_boot: None,
+            boot_prebake_worker: None,
             utility_tex: None, toast_logged: None,
+            shader_panel_tex: None, shader_panel_shown: None,
             freeze_signature: 0, freeze_frames: 0, freeze_logged: false, source_hash: 0, utility_shown: None,
+            boot_paint_traced: false, boot_paint_tracing: false,
+            game_menu_presented: false, pending_menu_present: None,
             notice_tex: None, notice_shown: None,
             guide_tex: None, guide_shown: None,
-            hold_tex: None,
+            exit_status_tex: None,
+            exit_status_lang: None,
             nav_title: None, nav_title_shown: String::new(),
             shelf_title_tex: None, shelf_title_shown: None,
+            shelf_title_prev_tex: None, shelf_title_prev_shown: None,
+            shelf_skeleton_tex: [None; 2],
+            shelf_skeleton_frame: [None; 2],
+            skeleton_started: None,
+            title_reveal: TitleReveal::default(),
+            cart_face_fade: CartFaceFade::Idle,
             quick_special_open: false, quick_special_key: None,
             quick_title_tex: None, quick_title_key: None,
             quick_mods_texs: [None; 2], quick_version_texs: [None; 2],
@@ -525,6 +809,8 @@ impl Frontend {
             rebuild: None,
             stale_check,
             ui_faces: None,
+            ui_faces_ready: None,
+            ui_faces_deferred_logged: false,
             deferred: None,
             faces_lang: FacesLang::default(),
             rebuild_faces: RebuildFaces::default(),
@@ -547,6 +833,8 @@ impl Frontend {
             front_deck_lang: None,
             core_network_tex: None,
             core_network_shown: None,
+            network_chip_preload: None,
+            network_chip_preload_tried: false,
             core_gba_sync_tex: None,
             core_fc_sync_tex: None,
             core_md_sync_tex: None,
@@ -621,6 +909,8 @@ impl Frontend {
             mod_choice_shown: None,
             upgrade_tex: None,
             upgrade_shown: None,
+            ons_install_tex: None,
+            ons_install_shown: None,
             intro_video: None,
             intro_texs: Vec::new(),
             arcade_video: None,
@@ -1118,26 +1408,263 @@ impl Frontend {
         }
     }
 
+    fn reset_utility_presentation(
+        &mut self,
+        reason: &str,
+        texture_dropped: bool,
+        texture_retained: bool,
+        gl_name_before: Option<u32>,
+        gl_name_after: Option<u32>,
+    ) {
+        self.utility_shown = None;
+        let presented = self.game_menu_presented;
+        self.game_menu_presented = false;
+        self.pending_menu_present = None;
+        if presented {
+            crate::menu_diag::log(
+                "render-menu-clear",
+                format!(
+                    "reason={reason} texture_dropped={texture_dropped} texture_retained={texture_retained} gl_name_before={} gl_name_after={} presented_before=true",
+                    gl_name_text(gl_name_before),
+                    gl_name_text(gl_name_after),
+                ),
+            );
+        }
+    }
+
+    /// Hide the utility layer while keeping its GL texture allocated.  Only the
+    /// presentation key is invalidated, so the next opening must recompose and
+    /// upload, but it updates the existing texture instead of creating one.
+    fn hide_utility_overlay(&mut self, compositor: &Compositor, reason: &str) {
+        let name = self
+            .utility_tex
+            .and_then(|id| compositor.texture_name(id));
+        let retained = self.utility_tex.is_some();
+        self.reset_utility_presentation(reason, false, retained, name, name);
+    }
+
+    /// Font replacement invalidates pixel content: release the retained GL
+    /// texture once so the next menu rebuilds it with the new glyph atlas.
+    fn drop_utility_overlay(&mut self, compositor: &mut Compositor, reason: &str) {
+        let before = self
+            .utility_tex
+            .and_then(|id| compositor.texture_name(id));
+        let dropped = if let Some(tex) = self.utility_tex.take() {
+            compositor.delete_texture(tex);
+            true
+        } else {
+            false
+        };
+        self.reset_utility_presentation(reason, dropped, false, before, None);
+    }
+
+    /// Upload the freshly rasterised utility overlay.  A live retained texture
+    /// always takes the update path.  The very first allocation is primed with
+    /// an immediate second upload of the same RGBA: on H700 the first upload of
+    /// a new utility texture was observed on screen only after a later update.
+    /// The diagnostics bracket each GL call and fingerprint the exact pixels.
+    fn upload_utility_overlay(&mut self, compositor: &mut Compositor, face: &slot_ui::UndoFace) {
+        // Only the in-game menu is the subject of the GL trace; notices and
+        // other utility panels retain the low-overhead update path.
+        let digest = self
+            .session
+            .app()
+            .utility_is_game_menu()
+            .then(|| face_digest(&face.rgba));
+        let (w, h) = (face.w, face.h);
+        match self.utility_tex {
+            Some(id) => {
+                let Some(digest) = digest else {
+                    compositor.update_texture(id, w, h, &face.rgba);
+                    return;
+                };
+                let before = compositor.texture_name(id);
+                let _ = compositor.take_gl_errors();
+                compositor.update_texture(id, w, h, &face.rgba);
+                let errors = compositor.take_gl_errors();
+                let after = compositor.texture_name(id);
+                log_utility_upload("update", w, h, digest, before, after, &errors);
+            }
+            None => {
+                let Some(digest) = digest else {
+                    let id = compositor.create_texture(w, h, &face.rgba);
+                    self.utility_tex = Some(id);
+                    compositor.update_texture(id, w, h, &face.rgba);
+                    return;
+                };
+                let _ = compositor.take_gl_errors();
+                let id = compositor.create_texture(w, h, &face.rgba);
+                self.utility_tex = Some(id);
+                let errors = compositor.take_gl_errors();
+                let after_create = compositor.texture_name(id);
+                log_utility_upload("create", w, h, digest, None, after_create, &errors);
+
+                let _ = compositor.take_gl_errors();
+                compositor.update_texture(id, w, h, &face.rgba);
+                let errors = compositor.take_gl_errors();
+                let after_prime = compositor.texture_name(id);
+                log_utility_upload(
+                    "prime-update",
+                    w,
+                    h,
+                    digest,
+                    after_create,
+                    after_prime,
+                    &errors,
+                );
+            }
+        }
+    }
+
+    /// Detail for the device loop to log after the frame carrying a newly
+    /// opened in-game menu has actually been submitted to `surface.swap()`.
+    pub fn take_pending_menu_present(&mut self) -> Option<String> {
+        self.pending_menu_present.take()
+    }
+
+    /// Current title reveal state (for tests/diagnostics).
+    pub fn title_reveal(&self) -> TitleReveal {
+        self.title_reveal
+    }
+
+    /// Normal boot: hide the dynamic title and generated cart-label titles
+    /// until the card's full face is ready (or the fallback timeout fires).
+    /// Explicit rather than automatic so old callers/tests stay `Complete`.
+    pub fn begin_title_wait(&mut self) {
+        if self.title_reveal.begin_wait() {
+            self.skeleton_started = None;
+            self.session
+                .app_mut()
+                .begin_cart_label_rebuild(slot_ui::LabelTitleMode::Hidden, false);
+            crate::boot_time::mark("title wait");
+        }
+    }
+
+    /// The full-face worker failed or timed out: fade the embedded subset
+    /// title/labels in immediately instead of keeping the skeleton forever.
+    pub fn begin_title_fallback(&mut self, now: Instant) -> bool {
+        if !self.title_reveal.begin_fallback(now) {
+            return false;
+        }
+        if !matches!(self.cart_face_fade, CartFaceFade::Idle) {
+            self.finish_cart_face_fade();
+        }
+        self.session
+            .app_mut()
+            .begin_cart_label_rebuild(slot_ui::LabelTitleMode::Full, true);
+        self.cart_face_fade = CartFaceFade::Pending;
+        crate::boot_time::mark("title fallback");
+        true
+    }
+
+    /// Enter the pending cart-face crossfade after a mode/font rebuild round.
+    fn begin_cart_face_fade(&mut self, mode: slot_ui::LabelTitleMode) {
+        if !matches!(self.cart_face_fade, CartFaceFade::Idle) {
+            self.finish_cart_face_fade();
+        }
+        self.session
+            .app_mut()
+            .begin_cart_label_rebuild(mode, true);
+        self.cart_face_fade = CartFaceFade::Pending;
+    }
+
+    /// Finish the cart-face overlap now: promote the incoming face to base and
+    /// return the old placeholder/fallback textures to the cart-face pool.
+    fn finish_cart_face_fade(&mut self) {
+        let old = self.session.app_mut().finish_cart_overlay_transition();
+        if !old.is_empty() {
+            self.cart_faces.recycle(old);
+        }
+        self.session.app_mut().set_cart_overlay_alpha(1.0);
+        self.cart_face_fade = CartFaceFade::Idle;
+    }
+
+    /// Advance the generated-label crossfade.  The global 200 ms clock starts
+    /// only once every on-screen held face has its incoming overlay ready, so
+    /// all visible labels begin and finish together; missing faces keep their
+    /// placeholder until then.
+    fn step_cart_face_fade(&mut self, now: Instant) {
+        match self.cart_face_fade {
+            CartFaceFade::Idle => {}
+            CartFaceFade::Pending => {
+                if self.cart_faces.overlay_transition_ready(self.session.app()) {
+                    if self.session.app().has_cart_face_overlays() {
+                        self.cart_face_fade = CartFaceFade::Fading { started: now };
+                        self.session.app_mut().set_cart_overlay_alpha(0.0);
+                        crate::boot_time::mark("cart title fade start");
+                    } else {
+                        self.session.app_mut().end_cart_overlay_staging();
+                        self.cart_face_fade = CartFaceFade::Idle;
+                    }
+                }
+            }
+            CartFaceFade::Fading { started } => {
+                let alpha = title_fade_alpha(now.saturating_duration_since(started));
+                self.session.app_mut().set_cart_overlay_alpha(alpha);
+                if alpha >= 1.0 {
+                    self.finish_cart_face_fade();
+                    crate::boot_time::mark("cart title fade end");
+                }
+            }
+        }
+    }
+
+    /// User input during a reveal fade completes the transition immediately:
+    /// operations take priority and no stale overlay may survive a selection,
+    /// page turn, cart insert or menu open.
+    fn interrupt_reveal(&mut self) {
+        if self.title_reveal.snap() {
+            crate::boot_time::mark("title fade interrupted");
+        }
+        if !matches!(self.cart_face_fade, CartFaceFade::Idle) {
+            self.finish_cart_face_fade();
+            crate::boot_time::mark("cart title fade interrupted");
+        }
+    }
+
     /// The card's full face finished loading after boot: drop the cached text
-    /// textures so they are rasterised again with it, and retire the cart
-    /// faces (a game name may use glyphs the boot subset did not have).
+    /// textures so they are rasterised again with it, and coordinate the title
+    /// and generated cart-label reveal.  Default `Complete` state keeps the old
+    /// immediate rebuild/invalidation path.
     pub fn on_font_changed(&mut self, compositor: &mut Compositor) {
         fn drop_tex(compositor: &mut Compositor, tex: &mut Option<TexId>) {
             if let Some(tex) = tex.take() {
                 compositor.delete_texture(tex);
             }
         }
-        drop_tex(compositor, &mut self.utility_tex);
-        self.utility_shown = None;
+        let now = Instant::now();
+        // A fallback fade still in flight is superseded by the real full face:
+        // snap to Fallback so the subset title becomes the outgoing layer.
+        if matches!(
+            self.title_reveal,
+            TitleReveal::Fading {
+                target: RevealTarget::Fallback,
+                ..
+            }
+        ) {
+            self.title_reveal.snap();
+        }
+        let from_fallback = matches!(self.title_reveal, TitleReveal::Fallback);
+        if !matches!(self.cart_face_fade, CartFaceFade::Idle) {
+            self.finish_cart_face_fade();
+        }
+        self.drop_utility_overlay(compositor, "font-changed");
         drop_tex(compositor, &mut self.notice_tex);
         self.notice_shown = None;
         drop_tex(compositor, &mut self.guide_tex);
         self.guide_shown = None;
-        drop_tex(compositor, &mut self.hold_tex);
+        drop_tex(compositor, &mut self.exit_status_tex);
+        self.exit_status_lang = None;
         drop_tex(compositor, &mut self.nav_title);
         self.nav_title_shown.clear();
-        drop_tex(compositor, &mut self.shelf_title_tex);
-        self.shelf_title_shown = None;
+        if from_fallback {
+            drop_tex(compositor, &mut self.shelf_title_prev_tex);
+            self.shelf_title_prev_tex = self.shelf_title_tex.take();
+            self.shelf_title_prev_shown = self.shelf_title_shown.take();
+        } else {
+            drop_tex(compositor, &mut self.shelf_title_tex);
+            self.shelf_title_shown = None;
+        }
         for tex in &mut self.quick_mods_texs {
             drop_tex(compositor, tex);
         }
@@ -1185,7 +1712,24 @@ impl Frontend {
             compositor.delete_texture(id);
         }
         self.arcade_shown = None;
-        self.session.app_mut().invalidate_cart_faces();
+        if matches!(
+            self.title_reveal,
+            TitleReveal::Waiting | TitleReveal::Fallback
+        ) && self.title_reveal.begin_full(now)
+        {
+            self.begin_cart_face_fade(slot_ui::LabelTitleMode::Full);
+            crate::boot_time::mark(if from_fallback {
+                "title fade start (upgrade)"
+            } else {
+                "title fade start"
+            });
+        } else if matches!(
+            self.title_reveal,
+            TitleReveal::Complete | TitleReveal::Fading { .. }
+        ) {
+            // Default (pre-reveal) callers keep the immediate invalidation path.
+            self.session.app_mut().invalidate_cart_faces();
+        }
         crate::boot_time::mark("font switched");
     }
 
@@ -1254,10 +1798,38 @@ impl Frontend {
     /// Requires `slot_ui::set_canvas(...)` to have been called for the target
     /// panel; if the actual surface canvas differs later, `upload_boot_faces`
     /// discards the cache and bakes live.
-    pub fn prebake_boot_faces(&mut self) {
-        crate::boot_time::mark("boot faces prebake start");
+    /// Capture the small amount of App state needed for the boot-face bake.
+    /// The expensive rasterisation below is pure CPU and safe to move to a
+    /// worker; only this snapshot touches the main-thread App.
+    fn boot_prebake_parts(
+        &mut self,
+    ) -> (
+        slot_ui::Canvas,
+        Language,
+        Vec<(slot_store::Platform, slot_store::CartModel)>,
+        Option<PathBuf>,
+    ) {
         let canvas = slot_ui::canvas();
         let lang = self.session.app().language();
+        self.session.app_mut().reload_wallpaper_effects();
+        let pairs = self.platform_shadow_pairs();
+        let app = self.session.app();
+        let seed = app.wall_secs().unsigned_abs();
+        let root = app.root().map(Path::to_path_buf);
+        let picked = root
+            .as_deref()
+            .and_then(|root| crate::theme_pack::active(root).and_then(|pack| pack.wallpaper()))
+            .or_else(|| root.as_deref().and_then(|root| wallpaper::pick(root, seed)));
+        (canvas, lang, pairs, picked)
+    }
+
+    fn build_prebaked_boot_faces(
+        canvas: slot_ui::Canvas,
+        lang: Language,
+        platform_pairs: Vec<(slot_store::Platform, slot_store::CartModel)>,
+        picked: Option<&Path>,
+    ) -> PrebakedBootFaces {
+        slot_ui::set_canvas(canvas);
         let paper = Self::decode_paper();
         let ink = slot_ui::switch_style::ink();
         let icons = Icon::ALL
@@ -1269,8 +1841,7 @@ impl Frontend {
         let cart_shadow = cart_shadow();
         let gb_notched = gb_cart_shadow(GbShell::Notched);
         let gb_rounded = gb_cart_shadow(GbShell::Rounded);
-        let platform_shadows = self
-            .platform_shadow_pairs()
+        let platform_shadows = platform_pairs
             .into_iter()
             .map(|(platform, model)| (platform, model, cart_shadow_for(platform, model)))
             .collect();
@@ -1280,22 +1851,13 @@ impl Frontend {
         let bt = slot_ui::bt_face(slot_ui::BT_PX, ink);
         let backdrop = slot_ui::shelf_backdrop_face();
         let vignette = slot_ui::wallpaper_vignette_face();
-        self.session.app_mut().reload_wallpaper_effects();
-        let app = self.session.app();
-        let seed = app.wall_secs().unsigned_abs();
-        let root = app.root().map(Path::to_path_buf);
-        let picked = root
-            .as_deref()
-            .and_then(|root| crate::theme_pack::active(root).and_then(|pack| pack.wallpaper()))
-            .or_else(|| root.as_deref().and_then(|root| wallpaper::pick(root, seed)));
         // No theme-pack / `Wallpapers/` image: the built-in cabinet scene is
         // baked here too, otherwise the pre-baked boot path would boot to the
         // flat ground and never reach `upload_wallpaper`'s fallback.
         let wallpaper = picked
-            .as_deref()
             .and_then(wallpaper_face)
             .or_else(|| Some(slot_ui::cabinet_wallpaper_face().rgba));
-        self.prebaked_boot = Some(PrebakedBootFaces {
+        PrebakedBootFaces {
             canvas,
             lang,
             paper,
@@ -1313,13 +1875,75 @@ impl Frontend {
             backdrop,
             vignette,
             wallpaper,
-        });
+        }
+    }
+
+    /// Synchronous bake kept as the spawn-failure fallback.
+    pub fn prebake_boot_faces(&mut self) {
+        crate::boot_time::mark("boot faces prebake start");
+        let (canvas, lang, pairs, picked) = self.boot_prebake_parts();
+        self.prebaked_boot = Some(Self::build_prebaked_boot_faces(
+            canvas,
+            lang,
+            pairs,
+            picked.as_deref(),
+        ));
         crate::boot_time::mark("boot faces prebake done");
+    }
+
+    /// Normal-boot variant: CPU-rasterise the boot textures on a worker while
+    /// the main thread continues EGL `dlopen`/surface/compositor setup. The
+    /// existing ~201 ms synchronous bake delayed first paint because every
+    /// texture was ready long before the GL upload could begin. Joining in
+    /// `upload_boot_faces` keeps texture contents and drawing order identical.
+    pub fn spawn_boot_face_prebake(&mut self) {
+        crate::boot_time::mark("boot faces prebake start");
+        let (canvas, lang, pairs, picked) = self.boot_prebake_parts();
+        let spawned = std::thread::Builder::new()
+            .name("slot-boot-faces".into())
+            .spawn(move || {
+                let faces = Self::build_prebaked_boot_faces(
+                    canvas,
+                    lang,
+                    pairs,
+                    picked.as_deref(),
+                );
+                crate::boot_time::mark("boot faces prebake done");
+                faces
+            });
+        match spawned {
+            Ok(handle) => self.boot_prebake_worker = Some(handle),
+            Err(error) => {
+                eprintln!("slot: boot faces prebake worker: {error}");
+                self.prebake_boot_faces();
+            }
+        }
     }
 
     pub fn upload_boot_faces(&mut self, compositor: &mut Compositor) {
         crate::boot_time::mark("boot faces start");
         let lang = self.session.app().language();
+        // The menu/link/collection face bake only needs the language and
+        // canvas; it does not consume any prebaked boot texture. Start it
+        // before the join below so it uses the ~80-100 ms the main thread
+        // would otherwise spend asleep waiting for `slot-boot-faces`.
+        // nice 5 keeps the default-priority boot-face worker ahead of it.
+        let generation = self.faces_lang.begin(lang);
+        let early_ui_faces = self.spawn_ui_faces(lang, generation);
+        if early_ui_faces.is_some() {
+            crate::boot_time::mark("ui face build started");
+        }
+        if let Some(handle) = self.boot_prebake_worker.take() {
+            crate::boot_time::mark("boot faces prebake join start");
+            match handle.join() {
+                Ok(faces) => self.prebaked_boot = Some(faces),
+                Err(_) => {
+                    eprintln!("slot: boot faces prebake worker panicked; baking inline");
+                    self.prebake_boot_faces();
+                }
+            }
+            crate::boot_time::mark("boot faces prebake join done");
+        }
         let mut pre = self
             .prebaked_boot
             .take()
@@ -1337,17 +1961,16 @@ impl Frontend {
             self.cart_faces.sync(self.session.app_mut(), compositor);
         }
         crate::boot_time::mark("cart faces");
-        let generation = self.faces_lang.begin(lang);
-        match self.spawn_ui_faces(lang, generation) {
+        match early_ui_faces {
             Some(rx) => self.ui_faces = Some(rx),
             None => {
                 // No worker thread: build here so the menu still gets labels.
                 let faces = build_ui_faces(lang, slot_ui::canvas());
                 self.faces_lang.baked_now(lang);
                 self.place_ui_faces(compositor, faces);
+                crate::boot_time::mark("ui face build started");
             }
         }
-        crate::boot_time::mark("ui face build started");
         if let Some(p) = pre.as_mut() {
             use slot_store::Platform;
             let icons = p
@@ -1617,8 +2240,10 @@ impl Frontend {
                     // A stale result is dropped: a newer build is already on its
                     // way and would paint over it a frame later anyway.
                     if self.faces_lang.finish(generation) {
-                        self.place_ui_faces(compositor, faces);
-                        crate::boot_time::mark("ui faces");
+                        if let Some(lang) = self.faces_lang.baked() {
+                            self.ui_faces_ready = Some((lang, faces));
+                            self.ui_faces_deferred_logged = false;
+                        }
                     }
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
@@ -1636,13 +2261,51 @@ impl Frontend {
         // the menu textures were rasterised in the old language and must be
         // rebuilt before the next frame is drawn.
         let lang = self.session.app().language();
+        // A language change makes a waiting result obsolete. Drop it before
+        // scheduling the replacement below.
+        if self
+            .ui_faces_ready
+            .as_ref()
+            .is_some_and(|(ready_lang, _)| *ready_lang != lang)
+        {
+            self.ui_faces_ready = None;
+        }
+        // GPU texture creation for the whole menu/link face set is expensive
+        // (seconds on H700). Never start that batch between a MENU press and
+        // its visible menu frame: keep the result ready and let the overlay
+        // render first. It is applied on a non-priority frame (normally the
+        // next HUD/overlay or once the game returns to the shelf).
+        let menu_priority = self.session.app().menu_press_needs_priority_frame();
+        if let Some((_, faces)) = self.ui_faces_ready.take() {
+            if menu_priority {
+                if !self.ui_faces_deferred_logged {
+                    self.ui_faces_deferred_logged = true;
+                    crate::menu_diag::log(
+                        "ui-faces-deferred",
+                        format!("reason=menu-priority phase={:?}", self.session.app().phase()),
+                    );
+                }
+                self.ui_faces_ready = Some((lang, faces));
+            } else {
+                self.ui_faces_deferred_logged = false;
+                self.place_ui_faces(compositor, faces);
+                crate::boot_time::mark("ui faces");
+            }
+        }
         if let Some(generation) = self.faces_lang.want(lang) {
             match self.spawn_ui_faces(lang, generation) {
                 Some(rx) => self.ui_faces = Some(rx),
                 None => {
                     let faces = build_ui_faces(lang, slot_ui::canvas());
                     self.faces_lang.baked_now(lang);
-                    self.place_ui_faces(compositor, faces);
+                    self.ui_faces_ready = Some((lang, faces));
+                    self.ui_faces_deferred_logged = false;
+                    if !self.session.app().menu_press_needs_priority_frame() {
+                        if let Some((_, faces)) = self.ui_faces_ready.take() {
+                            self.place_ui_faces(compositor, faces);
+                            crate::boot_time::mark("ui faces");
+                        }
+                    }
                 }
             }
         }
@@ -1667,10 +2330,12 @@ impl Frontend {
             .name("slot-ui-faces".into())
             .spawn(move || {
                 // 菜单贴图不参与首帧；把 CPU 让给启动关键路径（字体解析、
-                // 首屏贴图、GL 上传）。只降本线程，失败也无所谓。
+                // 首屏贴图、GL 上传），但仍保留足够优先级让菜单在首帧后
+                // 尽快就绪。nice 5 而非 10：并行预烘焙让主线程更早空闲后，
+                // nice 10 的菜单 worker 完工从约 5.1s 波动到 5.3–6.6s。
                 #[cfg(target_os = "linux")]
                 unsafe {
-                    libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+                    libc::setpriority(libc::PRIO_PROCESS, 0, 5);
                 }
                 let _ = tx.send((generation, build_ui_faces(lang, canvas)));
             });
@@ -1944,6 +2609,7 @@ impl Frontend {
         let link_confirm = up(faces.link_confirm);
         let library_rescan = up(faces.library_rescan);
         let cart_delete = up(faces.cart_delete);
+        let hostmode_confirm = up(faces.hostmode_confirm);
         let link_legend = faces
             .link_legend
             .into_iter()
@@ -2007,6 +2673,7 @@ impl Frontend {
         app.set_link_dialog_faces(link_confirm);
         app.set_library_rescan_face(library_rescan);
         app.set_cart_delete_face(cart_delete);
+        app.set_hostmode_confirm_face(hostmode_confirm);
         app.set_link_legend_faces(link_legend);
         app.set_link_step_faces(steps);
         app.set_link_fail_faces(fails);
@@ -2242,10 +2909,15 @@ impl Frontend {
     ///
     /// 和 intro 卡一样，纹理按帧上传但不按帧创建：只有"选中块 / 筛选 / 计数"
     /// 三者之一变了才动 GL。
-    /// 街机载入中：进度条上方那一行字（`正在载入 DINO`）。和机台小牌一样自带
-    /// 缓存，因为街机相位的纹理在载入时已经释放。
+    /// 街机 / ONS 载入中：进度条上方那一行字（`正在载入 DINO`、`正在载入 魔女的花园`）。
+    /// 和机台小牌一样自带缓存，因为街机相位的纹理在载入时已经释放。
     fn sync_arcade_loading(&mut self, compositor: &mut Compositor) {
-        let Some(label) = self.session.app().arcade_loading_label() else {
+        let Some(label) = self
+            .session
+            .app()
+            .arcade_loading_label()
+            .or_else(|| self.session.app().ons_loading_label())
+        else {
             if self.arcade_loading_shown.take().is_some() {
                 if let Some(tex) = self.arcade_loading_tex.take() {
                     compositor.delete_texture(tex);
@@ -2260,7 +2932,17 @@ impl Frontend {
         let ink = slot_ui::switch_style::ink();
         // The face hugs the text so the app can centre it over the bar; a fixed
         // 300 px face would leave the line hanging off to the left.
-        let width = chip_width(&label).min(560);
+        let width = slot_ui::text::label_font()
+            .map(|font| {
+                let ink = slot_ui::text::line_width(
+                    font,
+                    &label,
+                    13.0,
+                    slot_ui::text::tracking(13.0),
+                );
+                (ink.ceil() as u32 + 10).clamp(40, 440)
+            })
+            .unwrap_or_else(|| chip_width(&label).min(560));
         if let Some(face) = arcade_text_face(&label, width, 18, 13.0, ink) {
             let id = compositor.create_texture(face.w, face.h, &face.rgba);
             if let Some(old) = self.arcade_loading_tex.replace(id) {
@@ -3188,6 +3870,15 @@ impl Frontend {
             self.release_intro(compositor);
             return;
         };
+        let rebuild = intro.rebuild;
+        if rebuild {
+            self.release_intro(compositor);
+            self.session.app_mut().clear_game_intro_faces();
+        }
+        let Some(intro) = self.session.app().game_intro() else {
+            self.release_intro(compositor);
+            return;
+        };
         let scroll = intro.scroll;
         if let Some(faces) = intro.faces.as_ref() {
             if faces.body_scroll != scroll {
@@ -3246,14 +3937,26 @@ impl Frontend {
         } else {
             slot_ui::hint_face("B", slot_i18n::t(lang, "device.app.common.back"))
         };
-        let hint_delete = slot_ui::hint_face(
-            "X",
-            slot_i18n::t(lang, "device.app.intro.delete_cart"),
-        );
-        let hint_achievements = slot_ui::hint_face(
-            "Y",
-            slot_i18n::t(lang, "device.app.intro.achievements"),
-        );
+        let (hint_delete, hint_achievements) = if platform == slot_store::Platform::Ons {
+            (
+                slot_ui::hint_face(
+                    "X",
+                    slot_i18n::t(lang, "device.app.intro.delete_cart"),
+                ),
+                slot_ui::hint_face("Y", "切换脚本编码"),
+            )
+        } else {
+            (
+                slot_ui::hint_face(
+                    "X",
+                    slot_i18n::t(lang, "device.app.intro.delete_cart"),
+                ),
+                slot_ui::hint_face(
+                    "Y",
+                    slot_i18n::t(lang, "device.app.intro.achievements"),
+                ),
+            )
+        };
         // A previous intro should already have released these; drain anything
         // left so reopening cannot silently accumulate GL textures. This must
         // happen before the new stats faces are uploaded: otherwise the new
@@ -3481,7 +4184,7 @@ impl Frontend {
                 .session
                 .app()
                 .quick_menu()
-                .is_some_and(|r| slot_ui::QuickRow::SHELF_BGM.contains(&r));
+                .is_some_and(|r| slot_ui::QuickRow::SHELF_SOUND.contains(&r));
             let label = self
                 .session
                 .app()
@@ -3524,7 +4227,7 @@ impl Frontend {
             }
             if matches!(
                 self.session.app().phase(),
-                crate::app::Phase::QuickMenu { row } if row.page() == &slot_ui::QuickRow::SHELF
+                crate::app::Phase::QuickMenu { row } if row.page() == &slot_ui::QuickRow::SHELF_SOUND
             ) {
                 let sfx_label = self.session.app().switch_sfx_display_label();
                 if self.switch_sfx_value_shown.as_deref() != Some(sfx_label.as_str()) {
@@ -3687,17 +4390,69 @@ impl Frontend {
     }
 
     pub fn render(&mut self, compositor: &mut Compositor, window: (u32, u32)) {
+        let trace_first_paint = !self.boot_paint_traced;
+        if trace_first_paint {
+            self.boot_paint_traced = true;
+            self.boot_paint_tracing = true;
+            crate::boot_time::mark("paint enter");
+        }
         compositor.fit(window);
+        if trace_first_paint {
+            crate::boot_time::mark("paint fit done");
+        }
         self.compose(compositor);
+        if trace_first_paint {
+            crate::boot_time::mark("paint compose returned");
+        }
         compositor.end_frame(window);
+        if trace_first_paint {
+            crate::boot_time::mark("paint end-frame done");
+        }
         // 截图读的是刚 blit 到默认帧缓冲的那一帧；必须在 present/swap 之前。
         self.session.capture_shot(compositor, window);
+        if trace_first_paint {
+            crate::boot_time::mark("paint capture done");
+            self.boot_paint_tracing = false;
+        }
     }
 
     pub fn compose(&mut self, compositor: &mut Compositor) {
+        let trace_paint = self.boot_paint_tracing;
+        let reveal_now = Instant::now();
+        if let Some(target) = self.title_reveal.settle(reveal_now) {
+            if matches!(target, RevealTarget::Full) {
+                if let Some(tex) = self.shelf_title_prev_tex.take() {
+                    compositor.delete_texture(tex);
+                }
+                self.shelf_title_prev_shown = None;
+            }
+            crate::boot_time::mark("title fade end");
+        }
+        if !matches!(
+            self.title_reveal,
+            TitleReveal::Fading {
+                origin: RevealOrigin::Fallback,
+                ..
+            }
+        ) {
+            if let Some(tex) = self.shelf_title_prev_tex.take() {
+                compositor.delete_texture(tex);
+            }
+            self.shelf_title_prev_shown = None;
+        }
         // One language for every panel this call re-rasterises, so a switch
         // mid-frame cannot mix the two.
         let lang = self.session.app().language();
+        // Fast-Resume shows the game first; the shelf's cart faces, network
+        // chips, platform shadows and link artwork are not visible underneath
+        // the opaque in-game menu. Building them on the first gameplay frame
+        // put ~0.75 s of shelf-only CPU/GPU work on the boot critical path.
+        // Keep the game picture and HUD syncs untouched, and let the shelf
+        // path below build these assets once the game is actually being left.
+        let in_game_frame = matches!(
+            self.session.app().phase(),
+            Phase::Playing { .. } | Phase::Inserting { .. }
+        );
         self.sync_front_deck(compositor);
         self.sync_quick_specials(compositor);
         self.sync_quick_title(compositor);
@@ -3729,6 +4484,12 @@ impl Frontend {
             // 「反射」现在由独立的 GlowPass 实现，基础画面保持干净的原图。
             slot_store::Shader::Reflective => ScreenEffect::None,
         });
+        compositor.set_frame_blend(match self.session.app().blending() {
+            slot_store::Blending::Off => slot_gfx::FrameBlend::Off,
+            slot_store::Blending::Mix => slot_gfx::FrameBlend::Mix,
+            slot_store::Blending::Ghosting => slot_gfx::FrameBlend::Ghosting,
+        });
+        compositor.set_frame_lcd(self.session.app().blending_lcd());
         compositor.set_shake(self.session.app().screen_shake());
         compositor.set_screen_power(self.session.app().screen_power());
         compositor.set_frame_lift(self.session.app().frame_lift());
@@ -3736,8 +4497,17 @@ impl Frontend {
         compositor.set_game_source_rect(self.session.app().source_rect());
         compositor.set_game_target_rect(self.session.app().arcade_game_rect());
         compositor.begin_frame();
+        if trace_paint {
+            crate::boot_time::mark("paint config done");
+        }
         if self.draw_rebuild(compositor) {
+            if trace_paint {
+                crate::boot_time::mark("paint rebuild screen done");
+            }
             return;
+        }
+        if trace_paint {
+            crate::boot_time::mark("paint rebuild check done");
         }
         if let Some(frame) = self.session.frame() {
             let (w, h) = (frame.width(), frame.height());
@@ -3767,13 +4537,34 @@ impl Frontend {
             }
             crate::latency::taken();
         }
-        self.cart_faces.sync(self.session.app_mut(), compositor);
-        if self.session.app_mut().take_platform_shadows_dirty() {
+        if trace_paint {
+            crate::boot_time::mark("paint game upload done");
+        }
+        if !in_game_frame {
+            self.cart_faces.sync(self.session.app_mut(), compositor);
+            self.step_cart_face_fade(Instant::now());
+        }
+        if trace_paint {
+            crate::boot_time::mark("paint cart faces sync done");
+        }
+        if !in_game_frame && self.session.app_mut().take_platform_shadows_dirty() {
             self.ensure_platform_shadows(compositor);
         }
+        if trace_paint {
+            crate::boot_time::mark("paint shadows sync done");
+        }
         sync_clock(self.session.app_mut(), compositor, &mut self.clocks);
+        if trace_paint {
+            crate::boot_time::mark("paint clock sync done");
+        }
         sync_about(self.session.app_mut(), compositor, &mut self.about);
+        if trace_paint {
+            crate::boot_time::mark("paint about sync done");
+        }
         sync_quick_clock(self.session.app_mut(), compositor, &mut self.quick_clock);
+        if trace_paint {
+            crate::boot_time::mark("paint quick clock sync done");
+        }
         sync_core_picker(
             self.session.app_mut(),
             compositor,
@@ -3785,15 +4576,15 @@ impl Frontend {
             &mut self.core_picker_title_tex,
             &mut self.core_picker_title_lang,
         );
-        sync_network_chip(
-            self.session.app_mut(),
-            compositor,
-            &mut self.core_network_tex,
-            &mut self.core_network_shown,
-            &mut self.core_gba_sync_tex,
-            &mut self.core_fc_sync_tex,
-            &mut self.core_md_sync_tex,
-        );
+        if trace_paint {
+            crate::boot_time::mark("paint core picker sync done");
+        }
+        if !in_game_frame {
+            self.sync_network_chip(compositor);
+        }
+        if trace_paint {
+            crate::boot_time::mark("paint network chip sync done");
+        }
         sync_sync_picker_face(
             self.session.app_mut(),
             compositor,
@@ -3803,7 +4594,17 @@ impl Frontend {
             &mut self.sync_picker_slot,
             &mut self.sync_picker_shown,
         );
-        if !self.link_art_done {
+        if trace_paint {
+            crate::boot_time::mark("paint sync picker done");
+        }
+        if trace_paint {
+            crate::boot_time::mark("paint small sync done");
+        }
+        // The resting shelf never draws the link transport artwork. Uploading
+        // its sprite textures on the first paint cost ~37 ms on the H700
+        // before the first shelf frame could swap. Do it on the first frame
+        // after that swap (or as soon as the game phase returns to the shelf).
+        if !in_game_frame && !trace_paint && !self.link_art_done {
             if let Some(art) = self.link_art.take() {
                 let mut up = |f: &slot_ui::CartFace| Sprite {
                     tex: compositor.create_texture(f.w, f.h, &f.rgba),
@@ -3860,6 +4661,9 @@ impl Frontend {
                 self.link_art_done = true;
             }
         }
+        if trace_paint {
+            crate::boot_time::mark("paint link art done");
+        }
         sync_switcher(
             self.session.app_mut(),
             compositor,
@@ -3870,19 +4674,51 @@ impl Frontend {
             },
             &mut self.switcher,
         );
-        sync_shelf_sync(self.session.app_mut(), compositor, &mut self.sync_texts);
+        if trace_paint {
+            crate::boot_time::mark("paint switcher sync done");
+        }
+        // Auto-cloud card, sync hints and overlay copy are only drawn while a
+        // shelf sync overlay owns the screen. Building them unconditionally on
+        // the first paint cost another ~51 ms before the first shelf UI even
+        // though the resting shelf never reads them. Build lazily on the
+        // first paint where a sync state is actually active (and on any later
+        // language change while active).
+        if !in_game_frame && self.session.app().shelf_sync_active() {
+            sync_shelf_sync(self.session.app_mut(), compositor, &mut self.sync_texts);
+        }
+        if trace_paint {
+            crate::boot_time::mark("paint shelf sync done");
+        }
         self.sync_masks(compositor);
+        if trace_paint {
+            crate::boot_time::mark("paint masks sync done");
+        }
         self.sync_game_intro(compositor);
+        if trace_paint {
+            crate::boot_time::mark("paint game intro sync done");
+        }
         self.sync_arcade(compositor);
         self.sync_arcade_video(compositor);
         self.sync_arcade_play(compositor);
         self.sync_arcade_loading(compositor);
+        if trace_paint {
+            crate::boot_time::mark("paint arcade sync done");
+        }
         self.sync_service(compositor);
         self.sync_transfer(compositor);
+        if trace_paint {
+            crate::boot_time::mark("paint overlays sync done");
+        }
         self.draws.clear();
         self.session.app().draw(&mut self.draws);
+        if trace_paint {
+            crate::boot_time::mark("paint app draw done");
+        }
         if self.session.app().power_menu().is_some() || self.session.app().shutting_down() {
             compositor.draw_list(&self.draws);
+            if trace_paint {
+                crate::boot_time::mark("paint draw-list done");
+            }
             return;
         }
         // The whole top notification stack (alarm, notice, toast, control bar)
@@ -3937,37 +4773,114 @@ impl Frontend {
                 // playtime; the centred title carries only the game name.
                 let compact = self.session.app().shelf_title_compact();
                 let title_key = (title, compact);
-                if self.shelf_title_shown.as_ref() != Some(&title_key)
-                    || self.shelf_title_tex.is_none()
-                {
-                    let face = if compact {
-                        slot_ui::shelf_game_title_compact(&title_key.0)
-                    } else {
-                        slot_ui::shelf_game_title_face(&title_key.0, "")
-                    };
-                    upload(compositor, &mut self.shelf_title_tex, face);
-                    self.shelf_title_shown = Some(title_key);
-                }
-                if let Some(tex) = self.shelf_title_tex {
-                    let (y, h) = if compact {
-                        (36.0, slot_ui::SHELF_TITLE_COMPACT_H as f32)
-                    } else {
-                        (64.0, slot_ui::SHELF_TITLE_H as f32)
-                    };
-                    // The notification stack owns the top of the screen; let
-                    // the game title return when the rows clear.
-                    if !top_up && !sync_sheet_up {
-                        // 带子跟着画布收窄（640×480 是 584），再整体居中；
-                        // 以前固定画在 x=28，640 上整个标题偏到屏幕右侧。
-                        let w = slot_ui::shelf_title_w() as f32;
-                        self.draws.push(Draw::Tex {
-                            x: ((slot_ui::out_w() as f32 - w) / 2.0).round(),
-                            y,
-                            w,
-                            h,
-                            tex,
-                            alpha: 1.0,
-                        });
+                let now = Instant::now();
+                let reveal = self.title_reveal;
+                let incoming_alpha = reveal.alpha_at(now);
+                let skeleton_alpha = reveal.skeleton_at(now);
+                let prev_alpha = reveal.prev_alpha_at(now);
+                let title_rise = reveal.title_rise_at(now);
+                let glint = reveal.title_glint_at(now);
+                let show_title = !reveal.is_waiting();
+                let (y, h) = if compact {
+                    (36.0, slot_ui::SHELF_TITLE_COMPACT_H as f32)
+                } else {
+                    (64.0, slot_ui::SHELF_TITLE_H as f32)
+                };
+                // 带子跟着画布收窄（640×480 是 584），再整体居中；
+                // 以前固定画在 x=28，640 上整个标题偏到屏幕右侧。
+                let w = slot_ui::shelf_title_w() as f32;
+                let x = ((slot_ui::out_w() as f32 - w) / 2.0).round();
+                // The notification stack owns the top of the screen; let
+                // the game title (and its skeleton) return when the rows clear.
+                if !top_up && !sync_sheet_up {
+                    if skeleton_alpha > 0.001 {
+                        let idx = usize::from(compact);
+                        let frame = if reveal.is_waiting() {
+                            // Start the 1.40 s loop when the user first sees the
+                            // skeleton, not when the process happened to boot.
+                            let started = *self.skeleton_started.get_or_insert(now);
+                            skeleton_frame_at(now.saturating_duration_since(started))
+                        } else {
+                            // Ready stops the sweep: hold the quiet warm-sand
+                            // frame while the accelerated exit fades it out.
+                            slot_ui::SHELF_SKELETON_PAUSE_FRAME
+                        };
+                        if self.shelf_skeleton_tex[idx].is_none() {
+                            let face = slot_ui::shelf_title_skeleton_frame(compact, frame);
+                            let tex = compositor.create_texture(face.w, face.h, &face.rgba);
+                            self.shelf_skeleton_tex[idx] = Some(tex);
+                            self.shelf_skeleton_frame[idx] = Some(frame);
+                        } else if self.shelf_skeleton_frame[idx] != Some(frame) {
+                            if let Some(tex) = self.shelf_skeleton_tex[idx] {
+                                let face = slot_ui::shelf_title_skeleton_frame(compact, frame);
+                                compositor.update_texture(tex, face.w, face.h, &face.rgba);
+                                self.shelf_skeleton_frame[idx] = Some(frame);
+                            }
+                        }
+                        if let Some(tex) = self.shelf_skeleton_tex[idx] {
+                            self.draws.push(Draw::Tex {
+                                x,
+                                y,
+                                w,
+                                h,
+                                tex,
+                                alpha: skeleton_alpha,
+                            });
+                        }
+                    }
+                    // Outgoing subset title during a Fallback -> Full upgrade.
+                    if prev_alpha > 0.001 {
+                        if let Some(tex) = self.shelf_title_prev_tex {
+                            self.draws.push(Draw::Tex {
+                                x,
+                                y,
+                                w,
+                                h,
+                                tex,
+                                alpha: prev_alpha,
+                            });
+                        }
+                    }
+                    // Never bake/draw the narrow-subset title while Waiting; it
+                    // is built lazily when the fade starts or the fallback runs.
+                    if show_title && incoming_alpha > 0.001 {
+                        if let Some((phase, strength)) = glint {
+                            // Warm-white glyphs with a gold highlight sweeping
+                            // across the title during the first 160 ms. The
+                            // cached texture changes every frame, so forget the
+                            // steady key and rebuild the normal face once it ends.
+                            let face = if compact {
+                                slot_ui::shelf_game_title_compact_glint(
+                                    &title_key.0,
+                                    phase,
+                                    strength,
+                                )
+                            } else {
+                                slot_ui::shelf_game_title_glint(&title_key.0, phase, strength)
+                            };
+                            upload(compositor, &mut self.shelf_title_tex, face);
+                            self.shelf_title_shown = None;
+                        } else if self.shelf_title_shown.as_ref() != Some(&title_key)
+                            || self.shelf_title_tex.is_none()
+                        {
+                            let face = if compact {
+                                slot_ui::shelf_game_title_compact(&title_key.0)
+                            } else {
+                                slot_ui::shelf_game_title_face(&title_key.0, "")
+                            };
+                            upload(compositor, &mut self.shelf_title_tex, face);
+                            self.shelf_title_shown = Some(title_key);
+                        }
+                        if let Some(tex) = self.shelf_title_tex {
+                            self.draws.push(Draw::Tex {
+                                x,
+                                y: y + title_rise,
+                                w,
+                                h,
+                                tex,
+                                alpha: incoming_alpha,
+                            });
+                        }
                     }
                 }
             }
@@ -4209,7 +5122,24 @@ impl Frontend {
                         lang,
                     )
                 };
-                upload(compositor, &mut self.utility_tex, face);
+                self.upload_utility_overlay(compositor, &face);
+                let texture_ready = self
+                    .utility_tex
+                    .and_then(|id| compositor.texture_name(id))
+                    .is_some_and(|name| name != 0);
+                if self.session.app().utility_is_game_menu() {
+                    crate::menu_diag::log(
+                        "render-menu",
+                        format!(
+                            "composed game menu title={:?} cursor={} page_rows={} texture_ready={} phase={:?}",
+                            content.0,
+                            content.2,
+                            self.session.app().utility_rows_per_page(),
+                            texture_ready,
+                            self.session.app().phase(),
+                        ),
+                    );
+                }
                 self.utility_shown = Some(key);
             }
             if self.session.app().transfer_menu_open() {
@@ -4224,45 +5154,70 @@ impl Frontend {
                     tex,
                     alpha: 1.0,
                 });
+                if self.session.app().utility_is_game_menu() && !self.game_menu_presented {
+                    self.game_menu_presented = true;
+                    self.pending_menu_present = Some(format!(
+                        "overlay=game-menu queue=utility alpha=1 cursor={} page_rows={} texture_ready={} phase={:?}",
+                        content.2,
+                        self.session.app().utility_rows_per_page(),
+                        self.utility_tex
+                            .and_then(|id| compositor.texture_name(id))
+                            .is_some_and(|name| name != 0),
+                        self.session.app().phase(),
+                    ));
+                }
             }
             if self.session.app().utility_is_game_menu() {
                 let corner = self.session.app().status_bar();
                 corner.draw_corner(&mut self.draws);
             }
+        } else {
+            self.hide_utility_overlay(compositor, "utility-hidden");
         }
         self.draw_guide(compositor);
-        // The exit prompt sits over the menu it was opened from. Only the bar
-        // is per-frame: the card behind it is one texture for the whole session.
-        if let Some(progress) = self.session.app().hold_exit() {
-            if self.hold_tex.is_none() {
-                upload(
-                    compositor,
-                    &mut self.hold_tex,
-                    slot_ui::navigation::hold_card(lang),
-                );
-            }
-            if let Some(tex) = self.hold_tex {
-                self.draws.push(Draw::Tex {
-                    x: 0.0,
-                    y: 0.0,
-                    w: slot_ui::out_w() as f32,
-                    h: slot_ui::out_h() as f32,
-                    tex,
-                    alpha: 1.0,
-                });
-                let [bx, by, bw, bh] = slot_ui::navigation::HOLD_BAR;
-                let filled = bw * progress.clamp(0.0, 1.0);
-                if filled > 0.0 {
-                    self.draws.push(Draw::Rect {
-                        x: bx,
-                        y: by,
-                        w: filled,
-                        h: bh,
-                        colour: slot_ui::navigation::hold_fill(),
+        if trace_paint {
+            crate::boot_time::mark("paint guide done");
+        }
+        // The long-MENU status lives in the top notification stack, directly
+        // over the game; the chip never opens a menu underneath. Only the
+        // slim fill is per-frame, while its plate and track are cached.
+        if let Some(status) = self.session.app().exit_status_view() {
+            if let Some(top) = self.session.app().exit_status_top() {
+                if self.exit_status_lang != Some(lang) || self.exit_status_tex.is_none() {
+                    upload(
+                        compositor,
+                        &mut self.exit_status_tex,
+                        slot_ui::exit_status_face(lang),
+                    );
+                    self.exit_status_lang = Some(lang);
+                }
+                if let Some(tex) = self.exit_status_tex {
+                    let (x, _, w, h) = slot_ui::exit_status_rect();
+                    self.draws.push(Draw::Tex {
+                        x,
+                        y: top,
+                        w,
+                        h,
+                        tex,
+                        alpha: status.alpha,
                     });
+                    let [bx, by, bw, bh] = slot_ui::EXIT_STATUS_BAR;
+                    let filled = bw * status.progress.clamp(0.0, 1.0);
+                    if filled > 0.0 {
+                        let mut colour = slot_ui::exit_status_fill();
+                        colour[3] *= status.alpha;
+                        self.draws.push(Draw::Rect {
+                            x: x + bx,
+                            y: top + by,
+                            w: filled,
+                            h: bh,
+                            colour,
+                        });
+                    }
                 }
             }
         }
+        self.draw_shader_panel(compositor);
         self.draw_notice(compositor);
         self.draw_sync_small();
         self.draw_toast();
@@ -4273,7 +5228,42 @@ impl Frontend {
         self.draw_conflict_page(compositor);
         self.draw_mod_choice(compositor);
         self.draw_upgrade(compositor);
+        self.draw_ons_install(compositor);
+        if trace_paint {
+            crate::boot_time::mark("paint overlays built");
+        }
         compositor.draw_list(&self.draws);
+        if trace_paint {
+            crate::boot_time::mark("paint draw-list done");
+        }
+    }
+
+    fn draw_ons_install(&mut self, compositor: &mut Compositor) {
+        let Some(view) = self.session.app().ons_install_view() else {
+            self.ons_install_shown = None;
+            return;
+        };
+        if self.ons_install_shown.as_ref() != Some(&view) {
+            let face = slot_ui::ons_install::face(&view, self.session.app().language());
+            match self.ons_install_tex {
+                Some(id) => compositor.update_texture(id, face.w, face.h, &face.rgba),
+                None => {
+                    self.ons_install_tex =
+                        Some(compositor.create_texture(face.w, face.h, &face.rgba));
+                }
+            }
+            self.ons_install_shown = Some(view);
+        }
+        if let Some(tex) = self.ons_install_tex {
+            self.draws.push(Draw::Tex {
+                x: 0.0,
+                y: 0.0,
+                w: slot_ui::out_w() as f32,
+                h: slot_ui::out_h() as f32,
+                tex,
+                alpha: 1.0,
+            });
+        }
     }
 
     /// Render (or re-use) the three-page conflict texture and blit it
@@ -4291,7 +5281,33 @@ impl Frontend {
     })
 }
 
-fn draw_notice(&mut self, compositor: &mut Compositor) {
+    /// 游戏内「着色器 / 帧混合」半透明黑框：叠在最新游戏帧上，状态不变时复用贴图。
+    fn draw_shader_panel(&mut self, compositor: &mut Compositor) {
+        let lang = self.session.app().language();
+        let Some((selected, shader, blending)) = self.session.app().shader_panel_view(lang)
+        else {
+            self.shader_panel_shown = None;
+            return;
+        };
+        let key = (selected, shader, blending, lang);
+        if self.shader_panel_shown != Some(key) {
+            let face = slot_ui::shader_panel_face(selected, shader, blending, lang);
+            upload(compositor, &mut self.shader_panel_tex, face);
+            self.shader_panel_shown = Some(key);
+        }
+        if let Some(tex) = self.shader_panel_tex {
+            self.draws.push(Draw::Tex {
+                x: 0.0,
+                y: 0.0,
+                w: slot_ui::out_w() as f32,
+                h: slot_ui::out_h() as f32,
+                tex,
+                alpha: 1.0,
+            });
+        }
+    }
+
+    fn draw_notice(&mut self, compositor: &mut Compositor) {
         let Some((title, detail, shown)) = self.session.app().notice_view() else {
             self.notice_shown = None;
             return;
@@ -4597,6 +5613,53 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                     row.addr, row.name, row.kind, row.paired, row.connected
                 ));
             }
+            let disconnect_prompt = ui.disconnect_prompt.as_ref().map(|prompt| {
+                let question = slot_i18n::t_args(
+                    lang,
+                    "device.quick.bluetooth.disconnect_confirm_title",
+                    &[("name", prompt.name.as_str())],
+                );
+                let choices = vec![
+                    slot_i18n::t(
+                        lang,
+                        "device.quick.bluetooth.disconnect_confirm_yes",
+                    )
+                    .to_string(),
+                    slot_i18n::t(
+                        lang,
+                        "device.quick.bluetooth.disconnect_confirm_cancel",
+                    )
+                    .to_string(),
+                ];
+                (question, choices, prompt.selected)
+            });
+            let forget_prompt = ui.forget_prompt.as_ref().map(|prompt| {
+                let question = slot_i18n::t_args(
+                    lang,
+                    "device.quick.bluetooth.forget_confirm_title",
+                    &[("name", prompt.name.as_str())],
+                );
+                let yes = if prompt.clears_controller {
+                    slot_i18n::t(lang, "device.quick.bluetooth.forget_confirm_clear_yes")
+                } else {
+                    slot_i18n::t(lang, "device.quick.bluetooth.forget_confirm_yes")
+                };
+                let choices = vec![
+                    yes.to_string(),
+                    slot_i18n::t(
+                        lang,
+                        "device.quick.bluetooth.disconnect_confirm_cancel",
+                    )
+                    .to_string(),
+                ];
+                (question, choices, prompt.selected)
+            });
+            if let Some((question, choices, selected)) = &disconnect_prompt {
+                key.push_str(&format!("|disconnect:{selected}:{question}:{choices:?}"));
+            }
+            if let Some((question, choices, selected)) = &forget_prompt {
+                key.push_str(&format!("|forget:{selected}:{question}:{choices:?}"));
+            }
             let entries: Vec<slot_ui::bluetooth::BtEntry> = ui
                 .rows
                 .iter()
@@ -4630,6 +5693,14 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                 selected: ui.selected,
                 busy: ui.busy.as_deref(),
                 scanning: ui.scanning,
+                prompt: forget_prompt
+                    .as_ref()
+                    .or(disconnect_prompt.as_ref())
+                    .map(|(question, choices, selected)| slot_ui::bluetooth::BtPromptView {
+                        question: question.as_str(),
+                        choices: choices.as_slice(),
+                        selected: *selected,
+                    }),
             };
             (key, slot_ui::bluetooth::bt_panel(&view, lang))
         });
@@ -5023,6 +6094,7 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
     /// Called once before the process leaves the main loop.
     pub fn shutdown(&mut self) {
         self.session.app_mut().flush_playtime_now();
+        self.session.app_mut().flush_state();
         self.session.app_mut().stop_web();
     }
 
@@ -5200,7 +6272,22 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                         lang,
                     )
                 };
-                upload(compositor, &mut self.utility_tex, face);
+                self.upload_utility_overlay(compositor, &face);
+                let texture_ready = self
+                    .utility_tex
+                    .and_then(|id| compositor.texture_name(id))
+                    .is_some_and(|name| name != 0);
+                if self.session.app().utility_is_game_menu() {
+                    crate::menu_diag::log(
+                        "render-menu-rebuild",
+                        format!(
+                            "composed game menu during label rebuild title={:?} cursor={} texture_ready={}",
+                            content.0,
+                            content.2,
+                            texture_ready,
+                        ),
+                    );
+                }
                 self.utility_shown = Some(key);
             }
             if self.session.app().transfer_menu_open() {
@@ -5215,11 +6302,25 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
                     tex,
                     alpha: 1.0,
                 });
+                if self.session.app().utility_is_game_menu() && !self.game_menu_presented {
+                    self.game_menu_presented = true;
+                    self.pending_menu_present = Some(format!(
+                        "overlay=game-menu queue=utility-rebuild alpha=1 cursor={} page_rows={} texture_ready={} phase={:?}",
+                        content.2,
+                        self.session.app().utility_rows_per_page(),
+                        self.utility_tex
+                            .and_then(|id| compositor.texture_name(id))
+                            .is_some_and(|name| name != 0),
+                        self.session.app().phase(),
+                    ));
+                }
             }
             if self.session.app().utility_is_game_menu() {
                 let corner = self.session.app().status_bar();
                 corner.draw_corner(&mut self.draws);
             }
+        } else {
+            self.hide_utility_overlay(compositor, "utility-hidden");
         }
         compositor.draw_list(&self.draws);
         true
@@ -5229,12 +6330,86 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
         let now = self.now();
         let events = input.poll_events(now);
         if self.rebuild.is_some() {
+            let dropped: Vec<String> = events
+                .iter()
+                .filter_map(|event| match event {
+                    SourceEvent::Event(sourced)
+                        if crate::menu_diag::is_menu_raw(sourced.event) =>
+                    {
+                        Some(format!("{:?}/{:?}", sourced.source, sourced.event))
+                    }
+                    _ => None,
+                })
+                .collect();
+            if !dropped.is_empty() {
+                crate::menu_diag::log(
+                    "frontend-drop-events",
+                    format!(
+                        "label rebuild active: dropped {} MENU event(s) {:?} of {} polled",
+                        dropped.len(),
+                        dropped,
+                        events.len()
+                    ),
+                );
+            }
             return;
         }
-        self.session.feed_source_events(events, now);
+        let events = self.resolved_input_events(input, events);
+        if events
+            .iter()
+            .any(|event| matches!(event, SourceEvent::Event(_)))
+        {
+            self.interrupt_reveal();
+        }
+        self.session.feed_source_events_resolved(events, now, |source| {
+            input.source_info(source)
+        });
         let dt = self.last.elapsed().as_secs_f32().min(0.05);
         self.last = Instant::now();
         self.session.update(dt);
+    }
+
+    /// Restore connection metadata that a previous raw consumer consumed.
+    ///
+    /// A source-aware backend such as `DeviceInput` keeps its live catalog.
+    /// Announce every catalogued source this session has not seen yet, then
+    /// let the resolver in `feed_source_events_resolved` handle any raw edge
+    /// whose one-shot `Connected` was already drained (host desktop → game).
+    fn resolved_input_events(
+        &self,
+        input: &dyn InputSource,
+        events: Vec<SourceEvent>,
+    ) -> Vec<SourceEvent> {
+        let connected: HashSet<SourceId> = events
+            .iter()
+            .filter_map(|event| match event {
+                SourceEvent::Connected(info) => Some(info.id.clone()),
+                _ => None,
+            })
+            .collect();
+        let mut resolved = Vec::new();
+        for info in input.known_sources() {
+            if !self.session.source_known(&info.id) && !connected.contains(&info.id) {
+                resolved.push(SourceEvent::Connected(info));
+            }
+        }
+        resolved.extend(events);
+        resolved
+    }
+
+    /// Register the input backend's already-connected sources before opening a
+    /// page that reads controller names, without waiting for a button press.
+    /// Host mode uses this before opening the Controllers page so a profile
+    /// tainted by the old fallback-id bug is repaired before it is reloaded.
+    pub fn discover_known_sources(&mut self, input: &dyn InputSource) {
+        let events = self.resolved_input_events(input, Vec::new());
+        if events.is_empty() {
+            return;
+        }
+        let now = self.now();
+        self.session.feed_source_events_resolved(events, now, |source| {
+            input.source_info(source)
+        });
     }
 
     /// The host room just started; the Windows host uses this edge to force a
@@ -5279,7 +6454,16 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
 
     pub fn advance_at(&mut self, input: &mut dyn InputSource, now: Millis, dt: f32) {
         let events = input.poll_events(now);
-        self.session.feed_source_events(events, now);
+        let events = self.resolved_input_events(input, events);
+        if events
+            .iter()
+            .any(|event| matches!(event, SourceEvent::Event(_)))
+        {
+            self.interrupt_reveal();
+        }
+        self.session.feed_source_events_resolved(events, now, |source| {
+            input.source_info(source)
+        });
         self.session.update(dt.clamp(0.0, 0.05));
     }
 
@@ -5311,9 +6495,62 @@ fn draw_notice(&mut self, compositor: &mut Compositor) {
         self.session.app_mut().poweroff();
     }
 
+    pub fn hostmode_requested(&self) -> bool {
+        self.session.app().hostmode_requested()
+    }
+
+    pub fn take_hostmode_request(&mut self) -> bool {
+        self.session.app_mut().take_hostmode_request()
+    }
+
+    pub fn refuse_hostmode(&mut self, code: &str) {
+        self.session.app_mut().refuse_hostmode(code);
+    }
+
+    pub fn prepare_hostmode_handoff(&mut self) {
+        self.session.app_mut().prepare_hostmode_handoff();
+    }
+
+    /// Apply a host-mode action (launch/options) to the already booted app.
+    pub fn apply_host_action(&mut self, action: crate::linkdock::HostAction) -> bool {
+        self.session.app_mut().apply_host_action(action)
+    }
+
+    /// Cancel a host-mode launch still in `Inserting`, skipping the handheld
+    /// eject animation and returning directly to shelf/cabinet state.
+    pub fn cancel_host_launch(&mut self) -> bool {
+        self.session.app_mut().cancel_host_launch()
+    }
+
+    /// Play the cartridge-switch tick through linkSlot's own audio sink (the
+    /// HDMI route set by the host-mode process).  Used by the TV desktop once
+    /// the Frontend has booted.
+    pub fn play_host_cart_sfx(&mut self) {
+        self.session.play_cart_switch_sfx(None);
+    }
+
     /// 热生效 CPU 性能档位。
     pub fn set_cpu_performance(&mut self, mode: slot_store::CpuPerformanceMode) {
         self.session.app_mut().set_cpu_performance(mode);
+    }
+
+    /// Open one of linkSlot's existing full-screen settings pages from the host
+    /// M menu.
+    pub fn open_host_settings(&mut self, page: slot_host::ui::SettingsPage) {
+        match page {
+            slot_host::ui::SettingsPage::Bluetooth => {
+                self.session.app_mut().open_host_bluetooth_page()
+            }
+            slot_host::ui::SettingsPage::Controllers => {
+                self.session.app_mut().open_host_controllers_page()
+            }
+        }
+    }
+
+    /// True while the Bluetooth, Controllers, or controller-mapping settings
+    /// stack is open.
+    pub fn host_settings_open(&self) -> bool {
+        self.session.app().host_settings_open()
     }
 }
 
@@ -5588,6 +6825,7 @@ fn intro_back_face(
         // 还没有版式，先用机种短名占位。
         Platform::Arcade => "ARCADE",
         Platform::Neogeo => "NEOGEO",
+        Platform::Ons => "ONS",
     };
     let scale = |factor: f32| {
         [
@@ -5980,6 +7218,7 @@ struct UiFaces {
     link_confirm: UndoFace,
     library_rescan: UndoFace,
     cart_delete: UndoFace,
+    hostmode_confirm: UndoFace,
     link_legend: Vec<UndoFace>,
     link_steps: Vec<UndoFace>,
     link_fails: Vec<UndoFace>,
@@ -6253,6 +7492,7 @@ impl UiFaces {
             link_confirm: slot_ui::link_dialog::end_link(lang),
             library_rescan: slot_ui::link_dialog::library_rescan(lang),
             cart_delete: slot_ui::link_dialog::cart_delete(lang),
+            hostmode_confirm: slot_ui::link_dialog::hostmode(lang),
             link_legend: vec![
                 hint_face("B", slot_i18n::t(lang, "device.app.core.cancel")),
                 hint_face("SELECT", slot_i18n::t(lang, "device.app.link.mode")),
@@ -6608,70 +7848,81 @@ fn core_face_key(
     )
 }
 
-fn sync_network_chip(
-    app: &mut App,
-    compositor: &mut Compositor,
-    tex: &mut Option<TexId>,
-    shown: &mut Option<String>,
-    gba_tex: &mut Option<TexId>,
-    fc_tex: &mut Option<TexId>,
-    md_tex: &mut Option<TexId>,
-) {
-    let label = app.network_label();
-    let cover = app.sync_cover_path();
-    let qfp_skin = app.sync_pcb_skin_path();
-    let qfp_revision = sync_pcb_skin_revision(qfp_skin.as_deref());
-    let qfp_fallback = app.sync_pcb_fallback_label();
-    let key = format!(
-        "{}|{}|{}|{}",
-        label,
-        cover
-            .as_ref()
-            .map(|path| path.to_string_lossy().into_owned())
-            .unwrap_or_default(),
-        qfp_revision.as_deref().unwrap_or("builtin"),
-        qfp_fallback.as_deref().unwrap_or("")
-    );
-    if shown.as_deref() == Some(key.as_str()) {
-        return;
+/// Inputs for the shared network/sync chip textures. The resting shelf does
+/// not draw these: they are only shown when a core picker, sync card or sync
+/// overlay is on screen. Captured on the main thread because `App` is not
+/// `Send`; all CPU rasterisation then runs on the preload worker.
+#[derive(Clone)]
+struct NetworkChipSpec {
+    key: String,
+    label: String,
+    cover: Option<PathBuf>,
+    qfp_skin: Option<PathBuf>,
+    qfp_fallback: Option<String>,
+}
+
+impl NetworkChipSpec {
+    fn capture(app: &App) -> Self {
+        let label = app.network_label();
+        let cover = app.sync_cover_path();
+        let qfp_skin = app.sync_pcb_skin_path();
+        let qfp_revision = sync_pcb_skin_revision(qfp_skin.as_deref());
+        let qfp_fallback = app.sync_pcb_fallback_label();
+        let key = format!(
+            "{}|{}|{}|{}",
+            label,
+            cover
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            qfp_revision.as_deref().unwrap_or("builtin"),
+            qfp_fallback.as_deref().unwrap_or("")
+        );
+        Self {
+            key,
+            label,
+            cover,
+            qfp_skin,
+            qfp_fallback,
+        }
     }
-    let face = slot_ui::network_chip_face_scaled_cover(
-        Some(&label),
+}
+
+/// Pure CPU output of the preload worker. `TexId`s are assigned only on the
+/// main thread, after a `try_recv` in `sync_network_chip`.
+struct NetworkChipFaces {
+    network: slot_ui::CartFace,
+    network_off: slot_ui::CartFace,
+    gba: slot_ui::CartFace,
+    md: slot_ui::CartFace,
+    fc: slot_ui::CartFace,
+}
+
+fn build_network_chip_faces(spec: &NetworkChipSpec) -> NetworkChipFaces {
+    let network = slot_ui::network_chip_face_scaled_cover(
+        Some(&spec.label),
         1,
         true,
-        cover.as_deref(),
+        spec.cover.as_deref(),
     );
-    let id = compositor.create_texture(face.w, face.h, &face.rgba);
-    app.set_network_face(id);
-    let off = slot_ui::network_chip_face_scaled_cover(
-        Some(&label),
+    let network_off = slot_ui::network_chip_face_scaled_cover(
+        Some(&spec.label),
         1,
         false,
-        cover.as_deref(),
+        spec.cover.as_deref(),
     );
-    app.set_network_face_off(compositor.create_texture(off.w, off.h, &off.rgba));
-    // The bright-emerald GBA board bakes its fixed cloud-save QFP and lit magenta indicator into
-    // the stage. Keep the shared overlay slot transparent so no legacy navy chip covers it.
+    // The bright-emerald GBA board bakes its fixed cloud-save QFP and lit
+    // magenta indicator into the stage. Keep the overlay transparent so no
+    // legacy navy chip covers it.
     let gba = slot_ui::CartFace {
         rgba: vec![0; (59 * 41 * 4) as usize],
         w: 59,
         h: 41,
     };
-    let gba_id = match *gba_tex {
-        Some(id) => {
-            compositor.update_texture(id, gba.w, gba.h, &gba.rgba);
-            id
-        }
-        None => {
-            let id = compositor.create_texture(gba.w, gba.h, &gba.rgba);
-            *gba_tex = Some(id);
-            id
-        }
-    };
-    app.set_gba_sync_face(gba_id);
-    // MD reuses the photographed GBA cloud-save QFP cut-out; when the selected mod ships a
-    // QFP replacement, composite it onto that cut-out, or stamp the plugin name when it has none.
-    let skin_bytes = qfp_skin.as_deref().and_then(|path| match std::fs::read(path) {
+    // MD reuses the photographed GBA cloud-save QFP cut-out; when the selected
+    // mod ships a QFP replacement, composite it onto that cut-out, or stamp
+    // the plugin name when it has none.
+    let skin_bytes = spec.qfp_skin.as_deref().and_then(|path| match std::fs::read(path) {
         Ok(bytes) => Some(bytes),
         Err(error) => {
             eprintln!(
@@ -6683,36 +7934,130 @@ fn sync_network_chip(
     });
     let md = slot_ui::md_picker::cloud_sync_face_with_fallback(
         skin_bytes.as_deref(),
-        qfp_fallback.as_deref(),
+        spec.qfp_fallback.as_deref(),
     );
-    let md_id = match *md_tex {
-        Some(id) => {
-            compositor.update_texture(id, md.w, md.h, &md.rgba);
-            id
+    // FC upper fixed cloud-sync DIP: dynamic neutral label over the baked
+    // package and green link lamp.
+    let fc = slot_ui::fc_picker::sync_label_face(&spec.label);
+    NetworkChipFaces {
+        network,
+        network_off,
+        gba,
+        md,
+        fc,
+    }
+}
+
+impl Frontend {
+    /// Synchronise the network/sync chip textures.
+    ///
+    /// First paint starts a low-priority CPU worker and returns immediately:
+    /// building all five variants synchronously took ~264 ms on the H700 and
+    /// none of them is drawn by the resting shelf. The next frames poll the
+    /// worker and only upload the finished RGBA when it matches the current
+    /// key. Later key changes (WiFi state, mod artwork, language) keep the old
+    /// synchronous path so an interactive state change is reflected at once.
+    fn sync_network_chip(&mut self, compositor: &mut Compositor) {
+        let spec = NetworkChipSpec::capture(self.session.app());
+        if self.core_network_shown.as_deref() == Some(spec.key.as_str()) {
+            return;
         }
-        None => {
-            let id = compositor.create_texture(md.w, md.h, &md.rgba);
-            *md_tex = Some(id);
-            id
+        if let Some((pending_key, rx)) = self.network_chip_preload.take() {
+            match rx.try_recv() {
+                Ok(faces) => {
+                    if pending_key == spec.key {
+                        self.apply_network_chip_faces(compositor, faces, spec.key);
+                        crate::boot_time::mark("network chip preload applied");
+                        return;
+                    }
+                    // The state changed while the worker was baking. Fall
+                    // through to the synchronous path for the current key.
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.network_chip_preload = Some((pending_key, rx));
+                    return;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+            }
         }
-    };
-    app.set_md_sync_face(md_id);
-    // FC upper fixed cloud-sync DIP: dynamic neutral label over the baked package and green link lamp.
-    let fc = slot_ui::fc_picker::sync_label_face(&label);
-    let fc_id = match *fc_tex {
-        Some(id) => {
-            compositor.update_texture(id, fc.w, fc.h, &fc.rgba);
-            id
+        if !self.network_chip_preload_tried {
+            self.network_chip_preload_tried = true;
+            let worker_spec = spec.clone();
+            let canvas = slot_ui::canvas();
+            let key = spec.key.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let spawned = std::thread::Builder::new()
+                .name("slot-sync-faces".into())
+                .spawn(move || {
+                    #[cfg(target_os = "linux")]
+                    unsafe {
+                        libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+                    }
+                    slot_ui::set_canvas(canvas);
+                    let faces = build_network_chip_faces(&worker_spec);
+                    let _ = tx.send(faces);
+                });
+            match spawned {
+                Ok(_) => {
+                    self.network_chip_preload = Some((key, rx));
+                    crate::boot_time::mark("network chip preload spawned");
+                    return;
+                }
+                Err(error) => {
+                    eprintln!("slot: sync faces thread: {error}");
+                }
+            }
         }
-        None => {
-            let id = compositor.create_texture(fc.w, fc.h, &fc.rgba);
-            *fc_tex = Some(id);
-            id
-        }
-    };
-    app.set_fc_sync_face(fc_id);
-    *tex = Some(id);
-    *shown = Some(key);
+        let faces = build_network_chip_faces(&spec);
+        self.apply_network_chip_faces(compositor, faces, spec.key);
+    }
+
+    fn apply_network_chip_faces(
+        &mut self,
+        compositor: &mut Compositor,
+        faces: NetworkChipFaces,
+        key: String,
+    ) {
+        let id = upload_rgba(
+            compositor,
+            &mut self.core_network_tex,
+            faces.network.w,
+            faces.network.h,
+            &faces.network.rgba,
+        );
+        self.session.app_mut().set_network_face(id);
+        let off = compositor.create_texture(
+            faces.network_off.w,
+            faces.network_off.h,
+            &faces.network_off.rgba,
+        );
+        self.session.app_mut().set_network_face_off(off);
+        let gba_id = upload_rgba(
+            compositor,
+            &mut self.core_gba_sync_tex,
+            faces.gba.w,
+            faces.gba.h,
+            &faces.gba.rgba,
+        );
+        self.session.app_mut().set_gba_sync_face(gba_id);
+        let md_id = upload_rgba(
+            compositor,
+            &mut self.core_md_sync_tex,
+            faces.md.w,
+            faces.md.h,
+            &faces.md.rgba,
+        );
+        self.session.app_mut().set_md_sync_face(md_id);
+        let fc_id = upload_rgba(
+            compositor,
+            &mut self.core_fc_sync_tex,
+            faces.fc.w,
+            faces.fc.h,
+            &faces.fc.rgba,
+        );
+        self.session.app_mut().set_fc_sync_face(fc_id);
+        self.core_network_shown = Some(key);
+    }
 }
 
 fn sync_sync_picker_face(
@@ -7035,6 +8380,88 @@ fn folder_draw(
     })
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct FaceDigest {
+    bytes: usize,
+    fnv1a64: u64,
+    alpha_nonzero_pixels: usize,
+    alpha_opaque_pixels: usize,
+}
+
+/// Fingerprint the exact RGBA handed to GL, plus coverage counts that make an
+/// accidentally transparent menu face obvious in a device log.
+fn face_digest(rgba: &[u8]) -> FaceDigest {
+    let mut fnv1a64 = 0xcbf29ce484222325u64;
+    for &byte in rgba {
+        fnv1a64 ^= u64::from(byte);
+        fnv1a64 = fnv1a64.wrapping_mul(0x100000001b3);
+    }
+    let mut alpha_nonzero_pixels = 0;
+    let mut alpha_opaque_pixels = 0;
+    for pixel in rgba.chunks_exact(4) {
+        if pixel[3] != 0 {
+            alpha_nonzero_pixels += 1;
+        }
+        if pixel[3] == 255 {
+            alpha_opaque_pixels += 1;
+        }
+    }
+    FaceDigest {
+        bytes: rgba.len(),
+        fnv1a64,
+        alpha_nonzero_pixels,
+        alpha_opaque_pixels,
+    }
+}
+
+fn gl_name_text(name: Option<u32>) -> String {
+    match name {
+        Some(name) => format!("0x{name:x}"),
+        None => "none".to_string(),
+    }
+}
+
+fn upload_errors_text(errors: &[u32]) -> String {
+    if errors.is_empty() {
+        "none".to_string()
+    } else {
+        errors
+            .iter()
+            .map(|error| format!("0x{error:x}"))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+}
+
+fn log_utility_upload(
+    op: &str,
+    w: u32,
+    h: u32,
+    digest: FaceDigest,
+    before: Option<u32>,
+    after: Option<u32>,
+    errors: &[u32],
+) {
+    let expected_bytes = (w as usize)
+        .saturating_mul(h as usize)
+        .saturating_mul(4);
+    let drawable_after = after.is_some_and(|name| name != 0);
+    let upload_ok = digest.bytes == expected_bytes && errors.is_empty() && drawable_after;
+    crate::menu_diag::log(
+        "render-menu-upload",
+        format!(
+            "op={op} upload_ok={upload_ok} gl_name_before={} gl_name_after={} texture_ready={drawable_after} w={w} h={h} rgba_bytes={} expected_bytes={expected_bytes} rgba_fnv1a64={:016x} alpha_nonzero_pixels={} alpha_opaque_pixels={} gl_errors={}",
+            gl_name_text(before),
+            gl_name_text(after),
+            digest.bytes,
+            digest.fnv1a64,
+            digest.alpha_nonzero_pixels,
+            digest.alpha_opaque_pixels,
+            upload_errors_text(errors),
+        ),
+    );
+}
+
 fn upload(compositor: &mut Compositor, slot: &mut Option<TexId>, face: slot_ui::UndoFace) -> TexId {
     upload_rgba(compositor, slot, face.w, face.h, &face.rgba)
 }
@@ -7284,6 +8711,221 @@ mod faces_lang_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_chip_faces_bake_off_the_main_thread() {
+        let spec = NetworkChipSpec {
+            key: "test|builtin".into(),
+            label: "sync".into(),
+            cover: None,
+            qfp_skin: None,
+            qfp_fallback: None,
+        };
+        // The first shelf paint only hands this spec to a worker. Moving the
+        // complete CPU bake to another thread must not depend on main-thread
+        // state or GL and must still produce every picker variant.
+        let faces = std::thread::spawn(move || build_network_chip_faces(&spec))
+            .join()
+            .expect("network chip bake worker");
+        for face in [&faces.network, &faces.network_off, &faces.md, &faces.fc] {
+            assert!(face.w > 0 && face.h > 0);
+            assert_eq!(face.rgba.len(), (face.w * face.h * 4) as usize);
+        }
+        assert_eq!((faces.gba.w, faces.gba.h), (59, 41));
+        assert!(faces.gba.rgba.iter().all(|byte| *byte == 0));
+        assert_eq!(faces.gba.rgba.len(), (59 * 41 * 4) as usize);
+    }
+
+    #[test]
+    fn title_fade_alpha_is_an_ease_out_cubic_clamped_to_one() {
+        assert_eq!(title_fade_alpha(Duration::ZERO), 0.0);
+        let half = title_fade_alpha(Duration::from_millis(100));
+        assert!((half - 0.875).abs() < 1e-6, "100 ms alpha was {half}");
+        assert!((title_fade_alpha(TITLE_FADE) - 1.0).abs() < 1e-6);
+        assert_eq!(title_fade_alpha(Duration::from_millis(250)), 1.0);
+        assert_eq!(title_fade_alpha(Duration::from_secs(10)), 1.0);
+        let mut last = 0.0;
+        for ms in 0..=240 {
+            let alpha = title_fade_alpha(Duration::from_millis(ms));
+            assert!(alpha >= last, "fade must be monotonic");
+            assert!((0.0..=1.0).contains(&alpha));
+            last = alpha;
+        }
+    }
+
+    #[test]
+    fn skeleton_frame_clock_runs_a_1400ms_loop_at_25fps() {
+        assert_eq!(skeleton_frame_at(Duration::ZERO), 0);
+        assert_eq!(skeleton_frame_at(Duration::from_millis(39)), 0);
+        assert_eq!(skeleton_frame_at(Duration::from_millis(40)), 1);
+        assert_eq!(skeleton_frame_at(Duration::from_millis(1_360)), 34);
+        assert_eq!(skeleton_frame_at(Duration::from_millis(1_399)), 34);
+        assert_eq!(skeleton_frame_at(Duration::from_millis(1_400)), 0);
+        assert_eq!(skeleton_frame_at(Duration::from_millis(1_440)), 1);
+        assert_eq!(skeleton_frame_at(Duration::from_millis(2_800)), 0);
+    }
+
+    #[test]
+    fn default_reveal_is_complete_and_does_not_show_a_skeleton() {
+        let now = Instant::now();
+        let reveal = TitleReveal::default();
+        assert_eq!(reveal, TitleReveal::Complete);
+        assert_eq!(reveal.alpha_at(now), 1.0);
+        assert_eq!(reveal.skeleton_at(now), 0.0);
+        assert_eq!(reveal.prev_alpha_at(now), 0.0);
+        assert_eq!(reveal.title_rise_at(now), 0.0);
+        assert_eq!(reveal.title_glint_at(now), None);
+    }
+
+    #[test]
+    fn waiting_only_shows_the_skeleton_until_full_fades_in_and_completes() {
+        let t0 = Instant::now();
+        let mut reveal = TitleReveal::default();
+        assert!(reveal.begin_wait());
+        assert!(!reveal.begin_wait(), "starting the wait twice is a no-op");
+        assert!(reveal.is_waiting());
+        assert_eq!(reveal.alpha_at(t0), 0.0);
+        assert_eq!(reveal.skeleton_at(t0), 1.0);
+        assert_eq!(reveal.title_rise_at(t0), 3.0);
+        assert_eq!(reveal.title_glint_at(t0), None);
+
+        assert!(reveal.begin_full(t0));
+        assert!(!reveal.begin_full(t0), "a duplicate Ready must not restart the fade");
+        assert!((reveal.alpha_at(t0) - 0.0).abs() < 1e-6);
+        assert_eq!(reveal.skeleton_at(t0), 1.0);
+        assert_eq!(reveal.title_rise_at(t0), 3.0);
+        assert_eq!(reveal.title_glint_at(t0), Some((0.0, 1.0)));
+        assert!(reveal.settle(t0 + Duration::from_millis(199)).is_none());
+
+        let mid = t0 + Duration::from_millis(100);
+        assert!((reveal.alpha_at(mid) - 0.875).abs() < 1e-6);
+        assert!((reveal.skeleton_at(mid) - 0.015625).abs() < 1e-6);
+        assert!((reveal.title_rise_at(mid) - 0.375).abs() < 1e-6);
+        let (phase, strength) = reveal.title_glint_at(mid).expect("glint during fade");
+        assert!((phase - 0.625).abs() < 1e-5);
+        assert_eq!(strength, 1.0);
+        let tail = t0 + Duration::from_millis(180);
+        let (phase, strength) = reveal.title_glint_at(tail).expect("glint fading out");
+        assert_eq!(phase, 1.0);
+        assert!((strength - 0.5).abs() < 1e-5);
+        assert_eq!(reveal.title_glint_at(t0 + TITLE_GLINT).map(|v| v.1), Some(1.0));
+        assert_eq!(reveal.title_glint_at(t0 + TITLE_FADE), None);
+        assert_eq!(
+            reveal.settle(t0 + TITLE_FADE),
+            Some(RevealTarget::Full)
+        );
+        assert_eq!(reveal, TitleReveal::Complete);
+        assert_eq!(reveal.alpha_at(t0 + TITLE_FADE), 1.0);
+        assert_eq!(reveal.skeleton_at(t0 + TITLE_FADE), 0.0);
+        assert_eq!(reveal.title_rise_at(t0 + TITLE_FADE), 0.0);
+        assert_eq!(reveal.title_glint_at(t0 + TITLE_FADE), None);
+        assert!(reveal.settle(t0 + TITLE_FADE) == None);
+    }
+
+    #[test]
+    fn failure_fades_to_fallback_and_late_full_upgrades_once() {
+        let t0 = Instant::now();
+        let mut reveal = TitleReveal::default();
+        reveal.begin_wait();
+        assert!(reveal.begin_fallback(t0));
+        assert!(
+            !reveal.begin_fallback(t0),
+            "repeated failure/timeout polls must not restart the fallback"
+        );
+        let mid = t0 + Duration::from_millis(100);
+        assert!((reveal.alpha_at(mid) - 0.875).abs() < 1e-6);
+        assert!((reveal.skeleton_at(mid) - 0.015625).abs() < 1e-6);
+        assert!((reveal.title_rise_at(mid) - 0.375).abs() < 1e-6);
+        assert_eq!(reveal.title_glint_at(mid), None, "fallback is not a gold landing");
+        assert_eq!(
+            reveal.settle(t0 + TITLE_FADE),
+            Some(RevealTarget::Fallback)
+        );
+        assert_eq!(reveal, TitleReveal::Fallback);
+        assert_eq!(reveal.alpha_at(t0 + TITLE_FADE), 1.0);
+        assert_eq!(reveal.skeleton_at(t0 + TITLE_FADE), 0.0);
+        assert_eq!(reveal.title_rise_at(t0 + TITLE_FADE), 0.0);
+
+        let t1 = t0 + Duration::from_secs(5);
+        assert!(reveal.begin_full(t1));
+        assert!(!reveal.begin_full(t1), "late Ready must only fade once");
+        assert_eq!(reveal.title_rise_at(t1), 0.0, "upgrade crossfades in place");
+        assert_eq!(reveal.title_glint_at(t1), Some((0.0, 1.0)));
+        let mid = t1 + Duration::from_millis(100);
+        assert!((reveal.alpha_at(mid) - 0.875).abs() < 1e-6);
+        assert!((reveal.prev_alpha_at(mid) - 0.125).abs() < 1e-6);
+        assert_eq!(reveal.skeleton_at(mid), 0.0);
+        assert_eq!(reveal.title_rise_at(mid), 0.0);
+        assert!(reveal.title_glint_at(mid).is_some());
+        assert_eq!(reveal.settle(t1 + TITLE_FADE), Some(RevealTarget::Full));
+        assert_eq!(reveal, TitleReveal::Complete);
+        assert!(!reveal.begin_full(t1 + TITLE_FADE));
+    }
+
+    #[test]
+    fn user_interruption_snaps_a_fade_to_its_target() {
+        let t0 = Instant::now();
+        let mut reveal = TitleReveal::default();
+        reveal.begin_wait();
+        reveal.begin_full(t0);
+        assert!(reveal.snap());
+        assert_eq!(reveal, TitleReveal::Complete);
+        assert!(!reveal.snap());
+        assert_eq!(reveal.title_glint_at(t0 + Duration::from_millis(50)), None);
+        assert_eq!(reveal.title_rise_at(t0 + Duration::from_millis(50)), 0.0);
+
+        let mut reveal = TitleReveal::default();
+        reveal.begin_wait();
+        reveal.begin_fallback(t0);
+        assert!(reveal.snap());
+        assert_eq!(reveal, TitleReveal::Fallback);
+    }
+
+    #[test]
+    fn late_full_during_a_fallback_fade_restarts_as_an_upgrade_fade() {
+        let t0 = Instant::now();
+        let mut reveal = TitleReveal::default();
+        reveal.begin_wait();
+        reveal.begin_fallback(t0);
+        let t1 = t0 + Duration::from_millis(50);
+        assert!(reveal.begin_full(t1));
+        assert_eq!(
+            reveal,
+            TitleReveal::Fading {
+                started: t1,
+                origin: RevealOrigin::Fallback,
+                target: RevealTarget::Full,
+            }
+        );
+        assert_eq!(reveal.skeleton_at(t1), 0.0);
+        assert!((reveal.prev_alpha_at(t1) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn menu_upload_digest_counts_visible_pixels_and_detects_pixel_changes() {
+        // Two opaque, one translucent, one fully transparent pixel.
+        let rgba = [
+            10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 128, 0, 0, 0, 0,
+        ];
+        let digest = face_digest(&rgba);
+        assert_eq!(digest.bytes, 16);
+        assert_eq!(digest.alpha_nonzero_pixels, 3);
+        assert_eq!(digest.alpha_opaque_pixels, 2);
+
+        let mut changed = rgba;
+        changed[4] ^= 1;
+        assert_ne!(
+            face_digest(&changed).fnv1a64,
+            digest.fnv1a64,
+            "a changed menu pixel must produce a different diagnostic fingerprint"
+        );
+        assert_eq!(
+            face_digest(&changed).alpha_opaque_pixels,
+            2,
+            "RGB changes must not change alpha coverage"
+        );
+        assert_eq!(face_digest(&[0; 16]).alpha_nonzero_pixels, 0);
+    }
 
     #[test]
     fn core_face_keys_include_the_front_path() {

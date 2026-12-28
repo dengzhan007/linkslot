@@ -27,6 +27,22 @@ const RELEASE_AFTER: Duration = Duration::from_secs(15);
 
 const DEVICES: [&str; 4] = ["plug:default", "default", "plughw:0,0", "hw:0,0"];
 
+/// The H700's HDMI sound card, tried first while the picture is on a TV.
+const HDMI_DEVICES: [&str; 2] = ["plughw:CARD=ahubhdmi,DEV=0", "plughw:ahubhdmi"];
+
+/// Set when linkSlot is launched for a host-mode game on HDMI; the process
+/// then tries the HDMI card before falling back to the normal device chain.
+pub const HDMI_ENV: &str = "SLOT_AUDIO_HDMI";
+
+fn fallback_devices(hdmi: bool) -> Vec<&'static str> {
+    let mut names = Vec::with_capacity(DEVICES.len() + HDMI_DEVICES.len());
+    if hdmi {
+        names.extend_from_slice(&HDMI_DEVICES);
+    }
+    names.extend_from_slice(&DEVICES);
+    names
+}
+
 type PcmOpen = unsafe extern "C" fn(*mut *mut c_void, *const c_char, c_int, c_int) -> c_int;
 type PcmSetParams =
     unsafe extern "C" fn(*mut c_void, c_int, c_int, c_uint, c_uint, c_int, c_uint) -> c_int;
@@ -101,7 +117,8 @@ impl Alsa {
             unsafe { free() };
         }
         let mut last = AudioError::NoDevice;
-        for name in DEVICES {
+        let hdmi = std::env::var_os(HDMI_ENV).is_some();
+        for name in fallback_devices(hdmi) {
             let Ok(cname) = CString::new(name) else {
                 continue;
             };
@@ -314,5 +331,20 @@ impl Playback {
 impl Drop for Playback {
     fn drop(&mut self) {
         self.release();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_mode_prefers_hdmi_before_the_default_devices() {
+        let normal = fallback_devices(false);
+        assert_eq!(normal, DEVICES);
+
+        let host = fallback_devices(true);
+        assert_eq!(&host[..HDMI_DEVICES.len()], &HDMI_DEVICES);
+        assert_eq!(&host[HDMI_DEVICES.len()..], &DEVICES);
     }
 }

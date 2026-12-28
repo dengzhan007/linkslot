@@ -1578,59 +1578,116 @@ fn a_cart_gpsp_cannot_link_is_refused_on_gpsp_and_carried_by_mgbas_cable() {
     assert_eq!(refused(Core::Gpsp, false), Some(Toast::NoLink));
     assert_eq!(refused(Core::Mgba, true), None);
     assert_eq!(
-        refused(Core::Armgba, false),
+        refused(Core::Arqgba, false),
         Some(Toast::NoLink),
-        "armGBA must use gpSP's carried whitelist"
+        "arqGBA must use gpSP's carried whitelist"
     );
 }
 
 #[test]
-fn armgba_refuses_mario_kart_until_it_is_in_the_carried_list() {
+fn arqgba_refuses_mario_kart_until_it_is_in_the_carried_list() {
     let d = common::tmp_root_with_carts(&["Mario Kart", "Zzz"]);
     common::write_retail_header(&d, "Mario Kart", "MARIO KART", "AMKE");
-    let mut app = seated_on(&d, Core::Armgba);
+    let mut app = seated_on(&d, Core::Arqgba);
     app.apply(Action::GameMenu);
     assert!(
         !app.game_menu_open(),
-        "armGBA offered a link for Mario Kart"
+        "arqGBA offered a link for Mario Kart"
     );
     assert_eq!(app.toast(), Some(Toast::NoLink));
     assert!(!app.game_can_link());
 }
 
 #[test]
-fn a_wireless_adapter_cart_on_mgba_still_says_to_switch_to_gpsp() {
+fn a_wireless_adapter_cart_on_mgba_offers_a_confirmed_gpsp_switch() {
     let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
     common::write_retail_header(&d, "Emerald", "POKEMON EMER", "BPEE");
     let mut app = seated_on(&d, Core::Mgba);
     app.apply(Action::GameMenu);
     assert!(
         !app.game_menu_open(),
-        "mGBA offered a cable to a cart that talks to the Wireless Adapter"
+        "the first SELECT+M must not silently restart the game"
     );
     assert_eq!(
         app.toast(),
-        Some(Toast::NeedsGpsp),
-        "a cart gpSP can carry was told there is no link support for it"
+        Some(Toast::NeedsGpspConfirm),
+        "the user was not told how to confirm the gpSP switch"
+    );
+    app.apply(Action::GameMenu);
+    assert_eq!(
+        app.toast(),
+        Some(Toast::SwitchingGpsp),
+        "the confirmed switch did not start"
+    );
+    assert_eq!(
+        slot_store::core_for(d.path(), "Emerald"),
+        Core::Gpsp,
+        "the cart's selected core was not saved as gpSP"
+    );
+    assert!(
+        app.take_restart_pending(),
+        "the app did not ask the session to restart the cart on gpSP"
+    );
+    // The session drops the old mGBA core and reopens the cart with gpSP;
+    // once it reports ready, the link menu reopens instead of leaving a dead end.
+    app.set_core(Core::Gpsp);
+    app.on_core_restarted();
+    assert_eq!(
+        app.game_menu(),
+        Some(GameMenu::Pick(LinkRow::Host)),
+        "the link menu did not reopen after switching to gpSP"
+    );
+    assert!(
+        app.game_can_link(),
+        "gpSP still did not announce the wireless cart as linkable"
     );
 }
 
 #[test]
-fn armgba_reloads_into_its_netpacket_link_before_pairing() {
+fn a_wireless_adapter_cart_on_mgba_without_gpsp_says_to_install_it() {
+    let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
+    common::write_retail_header(&d, "Emerald", "POKEMON EMER", "BPEE");
+    let gpsp = d
+        .path()
+        .join(slot::root::SYSTEM_CORES)
+        .join("gpsp")
+        .join(format!(
+            "gpsp_libretro.{}",
+            std::env::consts::DLL_EXTENSION
+        ));
+    std::fs::remove_file(&gpsp).expect("remove fake gpSP core");
+    assert!(!Core::Gpsp.is_available(d.path()));
+    let mut app = seated_on(&d, Core::Mgba);
+    app.apply(Action::GameMenu);
+    assert!(!app.game_menu_open());
+    assert_eq!(
+        app.toast(),
+        Some(Toast::GpspMissing),
+        "a missing gpSP pack was not explained"
+    );
+    app.apply(Action::GameMenu);
+    assert!(
+        !app.take_restart_pending(),
+        "without gpSP installed the cart must not be restarted"
+    );
+}
+
+#[test]
+fn arqgba_reloads_into_its_netpacket_link_before_pairing() {
     let _link = common::link_port_lock();
-    let (mut app, _d) = playing_on(Core::Armgba);
+    let (mut app, _d) = playing_on(Core::Arqgba);
     app.apply(Action::GameMenu);
     assert_eq!(app.game_menu(), Some(GameMenu::Pick(LinkRow::Host)));
     app.apply(Action::GbaDown(Btn::A));
     assert_eq!(
         app.take_link_reload(),
         Some(("Emerald".to_string(), "cable")),
-        "armGBA started the link without reloading with its Link Mode/port options"
+        "arqGBA started the link without reloading with its Link Mode/port options"
     );
     assert_eq!(
-        app.armgba_link(),
+        app.arqgba_link(),
         Some(LinkKind::Cable),
-        "the reload did not carry the armGBA link port"
+        "the reload did not carry the arqGBA link port"
     );
     assert!(
         matches!(app.game_menu(), Some(GameMenu::Working { .. })),
@@ -1640,19 +1697,19 @@ fn armgba_reloads_into_its_netpacket_link_before_pairing() {
 }
 
 #[test]
-fn armgba_offers_its_netpacket_link() {
+fn arqgba_offers_its_netpacket_link() {
     let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
     common::write_retail_header(&d, "Emerald", "POKEMON EMER", "BPEE");
-    let mut app = seated_on(&d, Core::Armgba);
+    let mut app = seated_on(&d, Core::Arqgba);
     app.apply(Action::GameMenu);
     assert!(
         app.game_menu_open(),
-        "armGBA refused a link its netpacket interface can carry"
+        "arqGBA refused a link its netpacket interface can carry"
     );
     assert_eq!(
         app.toast(),
         None,
-        "armGBA opened the link screen but also raised a refusal"
+        "arqGBA opened the link screen but also raised a refusal"
     );
     assert!(
         matches!(app.phase(), Phase::Playing { .. }),
@@ -1661,14 +1718,14 @@ fn armgba_offers_its_netpacket_link() {
     );
     assert!(
         app.game_can_link(),
-        "the armGBA game is not announced as linkable"
+        "the arqGBA game is not announced as linkable"
     );
 }
 
 #[test]
-fn armgba_does_not_reload_when_the_port_is_already_loaded() {
+fn arqgba_does_not_reload_when_the_port_is_already_loaded() {
     let _link = common::link_port_lock();
-    let (mut app, _d) = playing_on(Core::Armgba);
+    let (mut app, _d) = playing_on(Core::Arqgba);
     app.set_link_loaded("cable");
     app.apply(Action::GameMenu);
     assert_eq!(app.game_menu(), Some(GameMenu::Pick(LinkRow::Host)));
@@ -1676,7 +1733,7 @@ fn armgba_does_not_reload_when_the_port_is_already_loaded() {
     assert_eq!(
         app.take_link_reload(),
         None,
-        "armGBA reloaded a core already open on the same netpacket port"
+        "arqGBA reloaded a core already open on the same netpacket port"
     );
     assert!(reaches_waiting(&mut app), "the link did not start");
     app.apply(Action::GbaDown(Btn::B));
@@ -1902,6 +1959,7 @@ fn a_session_is_not_declared_silent_just_because_the_device_booted_first() {
 fn a_tap_on_restart_in_the_game_opens_the_same_cart_again() {
     let (mut s, _d, mut now) = session_playing_on_gpsp();
     s.app_mut().apply(Action::QuickMenu);
+    s.app_mut().apply(Action::MenuUp);
     for _ in 0..4 {
         s.app_mut().apply(Action::GbaDown(Btn::Down));
     }
@@ -1939,6 +1997,7 @@ fn a_tap_on_restart_in_the_game_opens_the_same_cart_again() {
 fn restarting_in_place_reopens_the_same_cart_without_the_shelf() {
     let (mut s, _d, mut now) = session_playing_on_gpsp();
     s.app_mut().apply(Action::QuickMenu);
+    s.app_mut().apply(Action::MenuUp);
     for _ in 0..4 {
         s.app_mut().apply(Action::GbaDown(Btn::Down));
     }

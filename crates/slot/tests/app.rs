@@ -954,9 +954,10 @@ fn both_b_and_menu_take_the_about_screen_back_to_the_quick_menu() {
 }
 
 #[test]
-fn holding_a_on_about_enables_debug_logging() {
+fn holding_a_on_about_no_longer_enables_debug_logging() {
     let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
     let (mut s, _motor) = common::session_with_platform(d.path());
+    slot::linkcfg::write_log_level(d.path(), slot::linkcfg::LogLevel::Info).expect("set info");
     let a = s.app_mut();
     a.apply(slot_input::Action::QuickMenu);
     for _ in 0..slot_ui::QuickRow::SystemSettings.position() {
@@ -976,37 +977,11 @@ fn holding_a_on_about_enables_debug_logging() {
 
     assert_eq!(
         slot::linkcfg::read_log_level(d.path()),
-        slot::linkcfg::LogLevel::Debug,
-        "holding A on About did not enable debug logs"
-    );
-    assert_eq!(a.toast(), Some(slot_ui::Toast::LogDebug));
-}
-
-#[test]
-fn releasing_a_on_about_before_the_hold_keeps_the_log_level() {
-    let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
-    let (mut s, _motor) = common::session_with_platform(d.path());
-    slot::linkcfg::write_log_level(d.path(), slot::linkcfg::LogLevel::Info).expect("set info");
-    let a = s.app_mut();
-    a.apply(slot_input::Action::QuickMenu);
-    for _ in 0..slot_ui::QuickRow::SystemSettings.position() {
-        a.apply(slot_input::Action::GbaDown(slot_input::Btn::Down));
-    }
-    a.apply(slot_input::Action::GbaDown(slot_input::Btn::A));
-    for _ in 0..slot_ui::QuickRow::About.position() {
-        a.apply(slot_input::Action::GbaDown(slot_input::Btn::Down));
-    }
-    a.apply(slot_input::Action::GbaDown(slot_input::Btn::A));
-    a.apply(slot_input::Action::GbaUp(slot_input::Btn::A));
-    for _ in 0..70 {
-        a.update(1.0 / 60.0);
-    }
-    assert_eq!(
-        slot::linkcfg::read_log_level(d.path()),
         slot::linkcfg::LogLevel::Info,
-        "a short press on About turned the logs on"
+        "holding A on About still changed the log level"
     );
-    assert_eq!(a.toast(), None, "a short press on About showed a banner");
+    assert_eq!(a.about_page(), slot_ui::AboutPage::Thanks);
+    assert_eq!(a.toast(), None, "holding A on About showed a debug banner");
 }
 
 #[test]
@@ -1212,22 +1187,22 @@ fn gb_uses_the_single_main_model_with_gba_family_standbys_and_persists_swap() {
 }
 
 #[test]
-fn gb_shared_companion_board_lists_gpsp_and_optional_armgba_and_focus_wraps() {
+fn gb_shared_companion_board_lists_gpsp_and_optional_arqgba_and_focus_wraps() {
     use slot::core_picker::GbaFocus;
     let d = common::tmp_root_with_gb_carts(&["Tetris", "Zzz"]);
-    install_armgba(d.path());
+    install_arqgba(d.path());
     let (_d, mut app) = booted_on_shelf(d);
     fake_picker_faces(&mut app);
     app.apply(Action::GbaDown(Btn::Start));
     assert_eq!(app.core_picker(), Some(Core::Mgba));
-    assert_eq!(app.core_picker_standby(), vec![Core::Gpsp, Core::Armgba]);
+    assert_eq!(app.core_picker_standby(), vec![Core::Gpsp, Core::Arqgba]);
     assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Main));
 
     app.apply(Action::GbaDown(Btn::Right));
     assert_eq!(app.core_picker(), Some(Core::Gpsp));
     assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(0)));
     app.apply(Action::GbaDown(Btn::Right));
-    assert_eq!(app.core_picker(), Some(Core::Armgba));
+    assert_eq!(app.core_picker(), Some(Core::Arqgba));
     assert_eq!(app.core_picker_active(), Some(Core::Mgba));
     assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(1)));
     app.apply(Action::GbaDown(Btn::Right));
@@ -1240,7 +1215,7 @@ fn gb_shared_companion_board_lists_gpsp_and_optional_armgba_and_focus_wraps() {
     app.apply(Action::GbaDown(Btn::Left));
     assert_eq!(
         app.core_picker(),
-        Some(Core::Armgba),
+        Some(Core::Arqgba),
         "left wraps to the bottom standby"
     );
 }
@@ -1250,7 +1225,7 @@ fn gb_picker_draws_photographic_labels_and_restored_companion_modules_with_share
     use slot::core_picker::GbaFocus;
     use slot_ui::gb_picker as gp;
     let d = common::tmp_root_with_gb_carts(&["Tetris", "Zzz"]);
-    install_armgba(d.path());
+    install_arqgba(d.path());
     let (_d, mut app) = booted_on_shelf(d);
     let f = fake_picker_faces(&mut app);
     let swap = fake_swap_faces(&mut app);
@@ -1296,14 +1271,14 @@ fn gb_picker_draws_photographic_labels_and_restored_companion_modules_with_share
             gp::CORE_LABEL_H
         ]
     ));
-    // armGBA prefers the upper bay, gpSP the lower; both are installed in this fixture.
-    let (_, arm) = tex_at(&out, modules[Core::Armgba.index()]).expect("upper armGBA module drawn");
+    // arqGBA prefers the upper bay, gpSP the lower; both are installed in this fixture.
+    let (_, arm) = tex_at(&out, modules[Core::Arqgba.index()]).expect("upper arqGBA module drawn");
     let (ax, ay, aw, ah) = gp::extension_bay_rect(0);
     assert!(near(arm, [ax.round(), ay.round(), aw, ah]));
     let (_, gpsp) = tex_at(&out, modules[Core::Gpsp.index()]).expect("lower gpSP module drawn");
     let (gx, gy, gw, gh) = gp::extension_bay_rect(1);
     assert!(near(gpsp, [gx.round(), gy.round(), gw, gh]));
-    assert!((alpha_of(&out, modules[Core::Armgba.index()]).unwrap() - gp::STANDBY_REST_ALPHA).abs() < 1e-4);
+    assert!((alpha_of(&out, modules[Core::Arqgba.index()]).unwrap() - gp::STANDBY_REST_ALPHA).abs() < 1e-4);
     assert!((alpha_of(&out, modules[Core::Gpsp.index()]).unwrap() - gp::STANDBY_REST_ALPHA).abs() < 1e-4);
     assert!(tex_at(&out, modules[Core::Mgba.index()]).is_none(), "mGBA lives on the GB motherboard, not the tray");
 
@@ -1348,11 +1323,11 @@ fn gb_picker_draws_photographic_labels_and_restored_companion_modules_with_share
     assert!(tex_at(&out, f.chips[0]).is_some(), "focusing gpSP does not promote or relabel it yet");
 
     // A starts the 900 ms dual-chip exchange: the baked main label is hidden under the empty
-    // socket, armGBA stays untouched on the upper bay, and both swapping sprites fly.
+    // socket, arqGBA stays untouched on the upper bay, and both swapping sprites fly.
     app.apply(Action::GbaDown(Btn::A));
     app.update(0.03);
     assert_eq!(app.core_picker_active(), Some(Core::Gpsp));
-    assert_eq!(app.core_picker_standby(), vec![Core::Mgba, Core::Armgba]);
+    assert_eq!(app.core_picker_standby(), vec![Core::Mgba, Core::Arqgba]);
     let out = frame(&app);
     assert!(
         tex_at(&out, f.chips[Core::Gpsp.index()]).is_none(),
@@ -1360,8 +1335,8 @@ fn gb_picker_draws_photographic_labels_and_restored_companion_modules_with_share
     );
     assert!(tex_at(&out, swap.socket).is_some(), "empty main QFP socket covers the baked chip");
     assert!(
-        tex_at(&out, modules[Core::Armgba.index()]).is_some(),
-        "untouched armGBA remains on the upper bay"
+        tex_at(&out, modules[Core::Arqgba.index()]).is_some(),
+        "untouched arqGBA remains on the upper bay"
     );
     assert!(
         tex_at(&out, modules[Core::Mgba.index()]).is_none(),
@@ -1444,18 +1419,18 @@ fn gb_single_mgba_still_shows_the_empty_expansion_board() {
 #[test]
 fn gbc_shared_companion_board_lists_installed_gba_family_standbys_and_persists_swap() {
     use slot::core_picker::GbaFocus;
-    // Standard fixture: mGBA + gpSP installed; armGBA is the optional third chip.
+    // Standard fixture: mGBA + gpSP installed; arqGBA is the optional third chip.
     let d = common::tmp_root_with_gb_carts(&["Tetris", "Zzz"]);
     let gb = d.path().join("Games/GB");
     let gbc = d.path().join("Games/GBC");
     let _ = std::fs::remove_dir(&gbc);
     std::fs::rename(&gb, &gbc).expect("move fixture cartridges into Games/GBC");
-    install_armgba(d.path());
+    install_arqgba(d.path());
     let (_d, mut app) = booted_on_shelf(d);
     fake_picker_faces(&mut app);
     app.apply(Action::GbaDown(Btn::Start));
     assert_eq!(app.core_picker_active(), Some(Core::Mgba));
-    assert_eq!(app.core_picker_standby(), vec![Core::Gpsp, Core::Armgba]);
+    assert_eq!(app.core_picker_standby(), vec![Core::Gpsp, Core::Arqgba]);
     assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Main));
 
     app.apply(Action::GbaDown(Btn::Right));
@@ -1467,14 +1442,14 @@ fn gbc_shared_companion_board_lists_installed_gba_family_standbys_and_persists_s
         "arrows do not live-switch"
     );
     app.apply(Action::GbaDown(Btn::Right));
-    assert_eq!(app.core_picker(), Some(Core::Armgba));
+    assert_eq!(app.core_picker(), Some(Core::Arqgba));
     assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(1)));
     app.apply(Action::GbaDown(Btn::Left));
     assert_eq!(app.core_picker(), Some(Core::Gpsp));
 
     app.apply(Action::GbaDown(Btn::A));
     assert_eq!(app.core_picker_active(), Some(Core::Gpsp));
-    assert_eq!(app.core_picker_standby(), vec![Core::Mgba, Core::Armgba]);
+    assert_eq!(app.core_picker_standby(), vec![Core::Mgba, Core::Arqgba]);
     app.update(0.6);
     assert!(app.core_picker().is_some(), "GBC swap is still playing at 0.6 s");
     app.update(0.7);
@@ -1487,7 +1462,7 @@ fn gbc_shared_companion_board_lists_installed_gba_family_standbys_and_persists_s
         Some(Core::Gpsp),
         "GBC reopens on the persisted chip"
     );
-    assert_eq!(app.core_picker_standby(), vec![Core::Mgba, Core::Armgba]);
+    assert_eq!(app.core_picker_standby(), vec![Core::Mgba, Core::Arqgba]);
 }
 
 #[test]
@@ -1503,7 +1478,7 @@ fn gbc_picker_draws_photographic_extension_and_runtime_selected_cores() {
     let standby_gpsp = TexId::from_raw(954);
     let standby_mgba = TexId::from_raw(955);
     let mut standby = vec![TexId::from_raw(0); Core::EVERY.len()];
-    standby[Core::Armgba.index()] = standby_arm;
+    standby[Core::Arqgba.index()] = standby_arm;
     standby[Core::Gpsp.index()] = standby_gpsp;
     standby[Core::Mgba.index()] = standby_mgba;
     app.set_gbc_art_faces(ext, standby.clone(), bracket, caret);
@@ -1538,14 +1513,14 @@ fn gbc_picker_draws_photographic_extension_and_runtime_selected_cores() {
             gp::CORE_LABEL_H
         ]
     ));
-    // Standard fixture installs gpSP: it occupies the lower physical QFP bay. armGBA is absent
+    // Standard fixture installs gpSP: it occupies the lower physical QFP bay. arqGBA is absent
     // and the clean photographic base already contains its unpopulated upper footprint.
     let (bx, by, bw, bh) = gp::extension_bay_rect(1);
     let (_, gp_chip) = tex_at(&out, standby_gpsp).expect("standby gpSP photo sprite drawn");
     assert!(near(gp_chip, [bx.round(), by.round(), bw, bh]));
     assert!(
         tex_at(&out, standby_arm).is_none(),
-        "absent armGBA must not be painted"
+        "absent arqGBA must not be painted"
     );
     // Approved white rounded bracket frame and downward caret around the active main chip.
     let (_, ring) = tex_at(&out, bracket).expect("white rounded frame drawn");
@@ -2413,16 +2388,17 @@ fn gbc_long_press_photo_and_led_overlay_follow_standard_and_square_canvas_offset
     }
 }
 
-fn install_armgba(root: &Path) {
-    install_core(root, "armgba");
+fn install_arqgba(root: &Path) {
+    install_core(root, "arqgba");
 }
 
 fn install_core(root: &Path, name: &str) {
+    let dylib = if name == "arqgba" { "arq_gba" } else { name };
     let core_dir = root.join(slot::root::SYSTEM_CORES).join(name);
     std::fs::create_dir_all(&core_dir).unwrap();
     std::fs::write(
         core_dir.join(format!(
-            "{name}_libretro.{}",
+            "{dylib}_libretro.{}",
             std::env::consts::DLL_EXTENSION
         )),
         b"",
@@ -2433,13 +2409,13 @@ fn install_core(root: &Path, name: &str) {
 #[test]
 fn a_third_gba_core_is_selectable_and_written() {
     let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
-    install_armgba(d.path());
+    install_arqgba(d.path());
 
     let mut app = App::boot(d.path());
     fake_picker_faces(&mut app);
     app.apply(Action::GbaDown(Btn::Start));
     assert_eq!(app.core_picker(), Some(Core::Mgba));
-    assert_eq!(app.core_picker_standby(), vec![Core::Gpsp, Core::Armgba]);
+    assert_eq!(app.core_picker_standby(), vec![Core::Gpsp, Core::Arqgba]);
     assert_eq!(app.core_picker_active(), Some(Core::Mgba));
     assert_eq!(
         app.core_picker_gba_focus(),
@@ -2454,7 +2430,7 @@ fn a_third_gba_core_is_selectable_and_written() {
         Some(slot::core_picker::GbaFocus::Standby(0))
     );
     app.apply(Action::GbaDown(Btn::Right));
-    assert_eq!(app.core_picker(), Some(Core::Armgba));
+    assert_eq!(app.core_picker(), Some(Core::Arqgba));
     assert_eq!(app.core_picker_active(), Some(Core::Mgba));
     assert_eq!(
         app.core_picker_gba_focus(),
@@ -2464,13 +2440,13 @@ fn a_third_gba_core_is_selectable_and_written() {
     app.apply(Action::GbaDown(Btn::A));
     assert_eq!(
         slot_store::core_for(d.path(), "Emerald"),
-        Core::Armgba,
-        "confirming armGBA did not make it the cart's core"
+        Core::Arqgba,
+        "confirming arqGBA did not make it the cart's core"
     );
     assert_eq!(
         app.core_picker_active(),
-        Some(Core::Armgba),
-        "armGBA did not move into the single running-core seat U1"
+        Some(Core::Arqgba),
+        "arqGBA did not move into the single running-core seat U1"
     );
     assert_eq!(
         app.core_picker_standby(),
@@ -2482,15 +2458,15 @@ fn a_third_gba_core_is_selectable_and_written() {
     app.update(0.6);
     assert_eq!(app.core_picker(), None);
     app.apply(Action::GbaDown(Btn::Start));
-    assert_eq!(app.core_picker(), Some(Core::Armgba));
-    assert_eq!(app.core_picker_active(), Some(Core::Armgba));
+    assert_eq!(app.core_picker(), Some(Core::Arqgba));
+    assert_eq!(app.core_picker_active(), Some(Core::Arqgba));
     assert_eq!(app.core_picker_standby(), vec![Core::Mgba, Core::Gpsp]);
 }
 
 #[test]
 fn the_three_core_picker_draws_through_the_swap() {
     let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
-    install_armgba(d.path());
+    install_arqgba(d.path());
     let mut app = App::boot(d.path());
     fake_picker_faces(&mut app);
     app.apply(Action::GbaDown(Btn::Start));
@@ -2549,7 +2525,7 @@ fn gba_bright_picker_swaps_labels_and_keeps_every_standby_bay_focusable() {
     use slot::core_picker::GbaFocus;
     use slot_ui::gba_picker as gp;
     let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
-    install_armgba(d.path());
+    install_arqgba(d.path());
     let mut app = App::boot(d.path());
     let f = fake_bright_picker_faces(&mut app);
     let swap = fake_swap_faces(&mut app);
@@ -2572,7 +2548,7 @@ fn gba_bright_picker_swaps_labels_and_keeps_every_standby_bay_focusable() {
     app.update(0.5);
     assert_eq!(app.core_picker_active(), Some(Core::Mgba));
     let out = frame(&app);
-    assert!(tex_at(&out, f.variants[0]).is_some(), "default: armGBA upper + gpSP lower");
+    assert!(tex_at(&out, f.variants[0]).is_some(), "default: arqGBA upper + gpSP lower");
     assert!(tex_at(&out, f.base).is_none(), "live state selects a dedicated variant texture");
     let expected_main = [
         gp::BRIGHT_U1_CENTER_X + dx - gp::WHITE_FRAME_MAIN_W / 2.0,
@@ -2591,7 +2567,7 @@ fn gba_bright_picker_swaps_labels_and_keeps_every_standby_bay_focusable() {
     assert!(tex_at(&out, f.legacy_caret).is_none(), "old teal-filled caret must not be drawn");
     assert!(turned_at(&out, f.legacy_caret).is_none());
 
-    // Focus order is the picker's stable installed order: gpSP (lower), armGBA (upper), U1.
+    // Focus order is the picker's stable installed order: gpSP (lower), arqGBA (upper), U1.
     app.apply(Action::GbaDown(Btn::Right));
     assert_eq!(app.core_picker(), Some(Core::Gpsp));
     assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(0)));
@@ -2606,19 +2582,19 @@ fn gba_bright_picker_swaps_labels_and_keeps_every_standby_bay_focusable() {
     assert!(tex_at(&out, f.legacy_ring).is_none() && tex_at(&out, f.legacy_glow).is_none());
     assert!(tex_at(&out, f.legacy_caret).is_none() && turned_at(&out, f.legacy_caret).is_none());
     app.apply(Action::GbaDown(Btn::Right));
-    assert_eq!(app.core_picker(), Some(Core::Armgba));
+    assert_eq!(app.core_picker(), Some(Core::Arqgba));
     assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(1)));
     assert!(
         near(ring(&frame(&app)), expected_standby_ring(0)),
-        "armGBA white bracket must sit on the physically upper bay"
+        "arqGBA white bracket must sit on the physically upper bay"
     );
 
-    // A confirms armGBA into U1. The outgoing mGBA takes the upper bay armGBA vacated;
-    // the second standby keeps its lower gpSP module instead of duplicating armGBA.
+    // A confirms arqGBA into U1. The outgoing mGBA takes the upper bay arqGBA vacated;
+    // the second standby keeps its lower gpSP module instead of duplicating arqGBA.
     app.apply(Action::GbaDown(Btn::A));
-    assert_eq!(app.core_picker_active(), Some(Core::Armgba));
+    assert_eq!(app.core_picker_active(), Some(Core::Arqgba));
     assert_eq!(app.core_picker_standby(), vec![Core::Mgba, Core::Gpsp]);
-    assert_eq!(slot_store::core_for(d.path(), "Emerald"), Core::Armgba);
+    assert_eq!(slot_store::core_for(d.path(), "Emerald"), Core::Arqgba);
     let out = frame(&app);
     assert!(
         tex_at(&out, swap.bare_gba).is_some(),
@@ -2626,8 +2602,8 @@ fn gba_bright_picker_swaps_labels_and_keeps_every_standby_bay_focusable() {
     );
     assert!(tex_at(&out, f.variants[0]).is_none() && tex_at(&out, f.variants[2]).is_none());
     assert!(tex_at(&out, swap.socket).is_some(), "empty socket covers baked U1");
-    let (_, arm_on) = swap.pair(Platform::Gba, Core::Armgba);
-    let (arm_off, _) = swap.pair(Platform::Gba, Core::Armgba);
+    let (_, arm_on) = swap.pair(Platform::Gba, Core::Arqgba);
+    let (arm_off, _) = swap.pair(Platform::Gba, Core::Arqgba);
     let (m_out_off, m_out_on) = swap.pair(Platform::Gba, Core::Mgba);
     let (_, gpsp_on) = swap.pair(Platform::Gba, Core::Gpsp);
     assert!(
@@ -2635,12 +2611,12 @@ fn gba_bright_picker_swaps_labels_and_keeps_every_standby_bay_focusable() {
         "untouched gpSP stays on the lower bay as a static sprite"
     );
     assert!(turned_at(&out, m_out_off).is_some(), "outgoing mGBA is a flying sprite");
-    assert!(turned_at(&out, arm_on).is_some(), "incoming armGBA starts lit while the LED fades out");
+    assert!(turned_at(&out, arm_on).is_some(), "incoming arqGBA starts lit while the LED fades out");
 
-    // Crossing: incoming armGBA (upper arc, foreground) above outgoing mGBA (lower arc, background).
+    // Crossing: incoming arqGBA (upper arc, foreground) above outgoing mGBA (lower arc, background).
     app.update(0.42);
     let out = frame(&app);
-    let (_, in_rect, in_turn) = turned_at(&out, arm_off).expect("incoming armGBA off-LED sprite");
+    let (_, in_rect, in_turn) = turned_at(&out, arm_off).expect("incoming arqGBA off-LED sprite");
     let (_, out_rect, out_turn) = turned_at(&out, m_out_off).expect("outgoing mGBA off-LED sprite");
     let in_cy = in_rect[1] + in_rect[3] / 2.0;
     let out_cy = out_rect[1] + out_rect[3] / 2.0;
@@ -2669,17 +2645,17 @@ fn gba_bright_picker_swaps_labels_and_keeps_every_standby_bay_focusable() {
     // Reopen: the panel is the dynamic mGBA/gpSP board, and both bays are reachable.
     app.apply(Action::GbaDown(Btn::Start));
     app.update(0.5);
-    assert_eq!(app.core_picker_active(), Some(Core::Armgba));
+    assert_eq!(app.core_picker_active(), Some(Core::Arqgba));
     let out = frame(&app);
     assert!(tex_at(&out, f.variants[2]).is_some());
     assert!(near(ring(&out), expected_main), "reopened picker frames the new main core");
     app.apply(Action::GbaDown(Btn::Right));
     assert_eq!(app.core_picker(), Some(Core::Mgba));
-    assert_eq!(app.core_picker_active(), Some(Core::Armgba), "arrows never live-switch");
+    assert_eq!(app.core_picker_active(), Some(Core::Arqgba), "arrows never live-switch");
     assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(0)));
     assert!(
         near(ring(&frame(&app)), expected_standby_ring(0)),
-        "mGBA standby must be focusable in the upper bay that armGBA vacated"
+        "mGBA standby must be focusable in the upper bay that arqGBA vacated"
     );
     app.apply(Action::GbaDown(Btn::Right));
     assert_eq!(app.core_picker(), Some(Core::Gpsp));
@@ -2697,7 +2673,7 @@ fn gba_bright_picker_swaps_labels_and_keeps_every_standby_bay_focusable() {
 fn gba_bright_picker_shows_only_installed_two_core_standby_after_gpsp_is_active() {
     use slot::core_picker::GbaFocus;
     use slot_ui::gba_picker as gp;
-    // Standard two-core fixture: mGBA + gpSP, no optional armGBA pack installed.
+    // Standard two-core fixture: mGBA + gpSP, no optional arqGBA pack installed.
     let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
     slot_store::write_selected_core(d.path(), "Emerald", Core::Gpsp).unwrap();
     let mut app = App::boot(d.path());
@@ -2711,7 +2687,7 @@ fn gba_bright_picker_shows_only_installed_two_core_standby_after_gpsp_is_active(
         tex_at(&out, f.variants[6]).is_some(),
         "gpSP active with only mGBA installed: lower mGBA module, upper bay empty"
     );
-    assert!(tex_at(&out, f.variants[0]).is_none(), "uninstalled armGBA must not be displayed");
+    assert!(tex_at(&out, f.variants[0]).is_none(), "uninstalled arqGBA must not be displayed");
     app.apply(Action::GbaDown(Btn::Right));
     assert_eq!(app.core_picker(), Some(Core::Mgba));
     assert_eq!(app.core_picker_gba_focus(), Some(GbaFocus::Standby(0)));
@@ -2928,7 +2904,7 @@ fn md_picker_uses_gbc_style_white_brackets_and_caret_on_active_qfp() {
 #[test]
 fn the_selected_module_is_lifted_and_marked_while_u1_keeps_running() {
     let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
-    install_armgba(d.path());
+    install_arqgba(d.path());
     let mut app = App::boot(d.path());
     let f = fake_picker_faces(&mut app);
     let highlight = TexId::from_raw(940);
@@ -3018,13 +2994,13 @@ fn the_selected_module_is_lifted_and_marked_while_u1_keeps_running() {
 #[test]
 fn removing_the_extension_pack_closes_the_core_picker() {
     let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
-    install_armgba(d.path());
+    install_arqgba(d.path());
     let mut app = App::boot(d.path());
     fake_picker_faces(&mut app);
     app.apply(Action::GbaDown(Btn::Start));
     assert!(app.core_picker().is_some());
 
-    std::fs::remove_dir_all(d.path().join(slot::root::SYSTEM_CORES).join("armgba")).unwrap();
+    std::fs::remove_dir_all(d.path().join(slot::root::SYSTEM_CORES).join("arqgba")).unwrap();
     app.update(0.1);
 
     assert_eq!(app.core_picker(), None, "the stale picker stayed open");
@@ -3040,14 +3016,14 @@ fn removing_the_extension_pack_closes_the_core_picker() {
 #[test]
 fn confirming_a_removed_core_does_not_write_it() {
     let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
-    install_armgba(d.path());
+    install_arqgba(d.path());
     let mut app = App::boot(d.path());
     fake_picker_faces(&mut app);
     app.apply(Action::GbaDown(Btn::Start));
     app.apply(Action::GbaDown(Btn::Right));
     app.apply(Action::GbaDown(Btn::Right));
 
-    std::fs::remove_dir_all(d.path().join(slot::root::SYSTEM_CORES).join("armgba")).unwrap();
+    std::fs::remove_dir_all(d.path().join(slot::root::SYSTEM_CORES).join("arqgba")).unwrap();
     app.apply(Action::GbaDown(Btn::A));
 
     assert_eq!(
@@ -3877,7 +3853,7 @@ fn a_gba_with_only_mgba_hides_the_sidecar_and_empty_bays() {
 #[test]
 fn arrow_focus_wrap_never_shakes_or_moves_the_running_chip() {
     let d = common::tmp_root_with_carts(&["Emerald", "Metroid Fusion", "Zzz"]);
-    install_armgba(d.path());
+    install_arqgba(d.path());
     let mut app = App::boot(d.path());
     let f = fake_picker_faces(&mut app);
     app.apply(Action::GbaDown(Btn::Start));
@@ -3888,7 +3864,7 @@ fn arrow_focus_wrap_never_shakes_or_moves_the_running_chip() {
     assert_eq!(app.core_picker_active(), Some(Core::Mgba));
     assert_eq!(
         app.core_picker(),
-        Some(Core::Armgba),
+        Some(Core::Arqgba),
         "left from U1 wraps to the last standby slot"
     );
     assert_eq!(app.core_picker_chip().unwrap().shake, 0.0);
@@ -4143,6 +4119,64 @@ fn start_in_a_running_game_reaches_the_pad_and_says_nothing() {
     assert_eq!(s.app().toast(), None, "START raised a toast in game");
     s.feed([RawEvent::Up(Btn::Start)], 120);
     assert_eq!(pad(&s) & ButtonMask::START, 0, "START stayed held");
+}
+
+#[test]
+fn the_shader_panel_takes_the_pad_but_lets_the_game_keep_running() {
+    let d = common::tmp_root_with_md_carts(&["Sonic", "Zzz"]);
+    let mut s = session_playing(d.path());
+
+    // 浮层打开前 START 正常进核心。
+    s.feed([RawEvent::Down(Btn::Start)], 100);
+    assert_ne!(pad(&s) & ButtonMask::START, 0);
+    s.feed([RawEvent::Up(Btn::Start)], 120);
+
+    // 默认快捷键 SELECT+A 现在只打开浮层，且不能把 A 漏进游戏。
+    s.feed([RawEvent::Down(Btn::Select)], 140);
+    s.feed([RawEvent::Down(Btn::A)], 160);
+    assert!(s.app().shader_panel_open(), "SELECT+A did not open the panel");
+    assert_eq!(pad(&s), 0, "opening the panel leaked a button into the core");
+    s.feed([RawEvent::Up(Btn::A), RawEvent::Up(Btn::Select)], 180);
+
+    // 游戏核心继续跑：浮层打开期间帧计数仍在前进。
+    let before = s.emu().expect("no core").published_count();
+    for _ in 0..40 {
+        s.update(1.0 / 60.0);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        s.emu().expect("no core").published_count() > before,
+        "the core stopped while the shader panel was open"
+    );
+    assert!(
+        matches!(s.app().phase(), Phase::Playing { .. }),
+        "the panel must not turn into a blocking menu"
+    );
+
+    // 面板里的方向键/A 也只归面板：Down 选到第二行，Right 把帧混合切到 Mix。
+    s.feed([RawEvent::Down(Btn::Down)], 200);
+    s.feed([RawEvent::Up(Btn::Down)], 220);
+    assert_eq!(s.app().shader_panel_selected(), Some(1));
+    s.feed([RawEvent::Down(Btn::Right)], 240);
+    s.feed([RawEvent::Up(Btn::Right)], 260);
+    assert_eq!(pad(&s), 0, "panel navigation leaked into the core");
+    assert_eq!(
+        slot_store::read_slot_state(d.path()).blending_gb,
+        slot_store::Blending::Mix
+    );
+
+    // A 关掉浮层后，后续按键照常回到游戏。
+    s.feed([RawEvent::Down(Btn::A)], 280);
+    s.feed([RawEvent::Up(Btn::A)], 300);
+    assert!(!s.app().shader_panel_open());
+    assert_eq!(pad(&s), 0, "the closing A press must not stay stuck");
+    s.feed([RawEvent::Down(Btn::Start)], 320);
+    assert_ne!(
+        pad(&s) & ButtonMask::START,
+        0,
+        "the game did not get its pad back after closing the panel"
+    );
+    s.feed([RawEvent::Up(Btn::Start)], 340);
 }
 
 #[test]
@@ -4735,71 +4769,79 @@ fn a_letter_jump_names_the_shelf_plate() {
 }
 
 #[test]
-fn the_shader_shortcut_steps_the_seated_carts_shader_both_ways_and_names_it() {
+fn the_shader_shortcut_opens_the_two_row_panel_and_edits_shader_and_blending() {
     let d = common::tmp_root_with_carts(&["Emerald", "Fusion"]);
     let (mut s, _motor) = common::session_with_platform(d.path());
     s.app_mut().apply(slot_input::Action::Insert);
-    use slot_store::Shader;
-    for (action, want, said) in [
-        (
-            slot_input::Action::ShaderNext,
-            Shader::Dot,
-            slot_ui::Toast::ShaderDot,
-        ),
-        (
-            slot_input::Action::ShaderNext,
-            Shader::Halftone,
-            slot_ui::Toast::ShaderHalftone,
-        ),
-        (
-            slot_input::Action::ShaderNext,
-            Shader::FourPass,
-            slot_ui::Toast::ShaderFourPass,
-        ),
-        (
-            slot_input::Action::ShaderNext,
-            Shader::Reflective,
-            slot_ui::Toast::ShaderReflective,
-        ),
-        (
-            slot_input::Action::ShaderPrev,
-            Shader::FourPass,
-            slot_ui::Toast::ShaderFourPass,
-        ),
-        (
-            slot_input::Action::ShaderPrev,
-            Shader::Halftone,
-            slot_ui::Toast::ShaderHalftone,
-        ),
-        (
-            slot_input::Action::ShaderPrev,
-            Shader::Dot,
-            slot_ui::Toast::ShaderDot,
-        ),
-        (
-            slot_input::Action::ShaderPrev,
-            Shader::Grid,
-            slot_ui::Toast::ShaderGrid,
-        ),
-        (
-            slot_input::Action::ShaderPrev,
-            Shader::Lcd3x,
-            slot_ui::Toast::ShaderLcd3x,
-        ),
-    ] {
-        s.app_mut().apply(action);
-        assert_eq!(
-            slot_store::read_slot_state(d.path()).shader_gba,
-            want,
-            "{action:?}"
-        );
-        assert_eq!(s.app().toast(), Some(said), "{action:?}");
-    }
+    use slot_store::{Blending, Shader};
+
+    // 旧快捷键不再直接轮换着色器，而是打开黑框浮层，停在第一行。
+    s.app_mut().apply(slot_input::Action::ShaderNext);
+    assert_eq!(s.app().screen_shader(), Shader::Grid, "opening must not cycle");
+    assert_eq!(s.app().shader_panel_selected(), Some(0));
+    assert_eq!(s.app().toast(), None, "the panel is its own feedback");
+    assert_eq!(
+        s.app().shader_panel_view(slot_ui::Language::ZhCn),
+        Some((0, "网格", "关闭"))
+    );
+
+    // 第一行：左右改着色器，立刻落盘；GB 桶不受 GBA 影响。
+    s.app_mut().apply(Action::GbaDown(Btn::Right));
+    assert_eq!(slot_store::read_slot_state(d.path()).shader_gba, Shader::Dot);
+    assert_eq!(
+        s.app().shader_panel_view(slot_ui::Language::ZhCn),
+        Some((0, "点阵", "关闭"))
+    );
+    s.app_mut().apply(Action::GbaDown(Btn::Left));
+    assert_eq!(slot_store::read_slot_state(d.path()).shader_gba, Shader::Grid);
     assert_eq!(
         slot_store::read_slot_state(d.path()).shader_gb,
         Shader::Simpletex,
         "a GBA cart moved the GB shader"
     );
+
+    // 第二行：左右改帧混合，着色器不能被顺带改掉。
+    s.app_mut().apply(Action::GbaDown(Btn::Down));
+    assert_eq!(s.app().shader_panel_selected(), Some(1));
+    s.app_mut().apply(Action::GbaDown(Btn::Right));
+    assert_eq!(
+        slot_store::read_slot_state(d.path()).blending_gba,
+        Blending::Mix
+    );
+    s.app_mut().apply(Action::GbaDown(Btn::Right));
+    let state = slot_store::read_slot_state(d.path());
+    assert_eq!(state.blending_gba, Blending::Ghosting);
+    assert_eq!(state.blending_gb, Blending::Off);
+    assert_eq!(state.shader_gba, Shader::Grid);
+    assert_eq!(
+        s.app().shader_panel_view(slot_ui::Language::ZhCn),
+        Some((1, "网格", "液晶拖影"))
+    );
+    assert_eq!(
+        s.app().blending_lcd(),
+        slot_gfx::Lcd::Gba,
+        "GBA uses the GBA response curve"
+    );
+
+    // A 只负责关面板；选项保留。
+    s.app_mut().apply(Action::GbaDown(Btn::A));
+    assert!(!s.app().shader_panel_open());
+    assert_eq!(
+        s.app().shader_panel_view(slot_ui::Language::ZhCn),
+        None,
+        "closed panel has no view"
+    );
+
+    // 备用快捷键同样打开面板；面板开着时再按快捷键直接切着色器。
+    s.app_mut().apply(slot_input::Action::ShaderPrev);
+    assert_eq!(s.app().shader_panel_selected(), Some(0));
+    s.app_mut().apply(slot_input::Action::ShaderPrev);
+    assert_eq!(
+        slot_store::read_slot_state(d.path()).shader_gba,
+        Shader::Lcd3x
+    );
+    s.app_mut().apply(Action::GbaDown(Btn::B));
+    assert!(!s.app().shader_panel_open());
 }
 
 #[test]
@@ -5164,13 +5206,13 @@ fn sfc_single_main_exchange_flies_both_qfps_and_locks_before_closing() {
 }
 
 #[test]
-fn gbc_promoting_armgba_returns_outgoing_mgba_to_the_upper_bay_and_keeps_gpsp_lower() {
+fn gbc_promoting_arqgba_returns_outgoing_mgba_to_the_upper_bay_and_keeps_gpsp_lower() {
     let d = common::tmp_root_with_gb_carts(&["Tetris", "Zzz"]);
     let gb = d.path().join("Games/GB");
     let gbc = d.path().join("Games/GBC");
     let _ = std::fs::remove_dir(&gbc);
     std::fs::rename(&gb, &gbc).expect("move fixture cartridges into Games/GBC");
-    install_armgba(d.path());
+    install_arqgba(d.path());
     let (_d, mut app) = booted_on_shelf(d);
     fake_picker_faces(&mut app);
     let swap = fake_swap_faces(&mut app);
@@ -5181,7 +5223,7 @@ fn gbc_promoting_armgba_returns_outgoing_mgba_to_the_upper_bay_and_keeps_gpsp_lo
     let standby_gpsp = TexId::from_raw(954);
     let standby_mgba = TexId::from_raw(955);
     let mut standby = vec![TexId::from_raw(0); Core::EVERY.len()];
-    standby[Core::Armgba.index()] = standby_arm;
+    standby[Core::Arqgba.index()] = standby_arm;
     standby[Core::Gpsp.index()] = standby_gpsp;
     standby[Core::Mgba.index()] = standby_mgba;
     app.set_gbc_art_faces(ext, standby, bracket, caret);
@@ -5189,13 +5231,13 @@ fn gbc_promoting_armgba_returns_outgoing_mgba_to_the_upper_bay_and_keeps_gpsp_lo
     app.apply(Action::GbaDown(Btn::Start));
     app.update(0.5);
     app.apply(Action::GbaDown(Btn::Right)); // gpSP, standby index 0 (lower bay)
-    app.apply(Action::GbaDown(Btn::Right)); // armGBA, standby index 1 (upper bay)
-    assert_eq!(app.core_picker(), Some(Core::Armgba));
+    app.apply(Action::GbaDown(Btn::Right)); // arqGBA, standby index 1 (upper bay)
+    assert_eq!(app.core_picker(), Some(Core::Arqgba));
     app.apply(Action::GbaDown(Btn::A));
-    assert_eq!(app.core_picker_active(), Some(Core::Armgba));
+    assert_eq!(app.core_picker_active(), Some(Core::Arqgba));
     assert_eq!(app.core_picker_standby(), vec![Core::Mgba, Core::Gpsp]);
 
-    // Lands ~820 ms after the press: outgoing mGBA fills the upper bay armGBA vacated;
+    // Lands ~820 ms after the press: outgoing mGBA fills the upper bay arqGBA vacated;
     // untouched gpSP stays on its lower-bay idle texture instead of being shuffled up.
     app.update(0.82);
     let out = frame(&app);
@@ -5206,6 +5248,6 @@ fn gbc_promoting_armgba_returns_outgoing_mgba_to_the_upper_bay_and_keeps_gpsp_lo
     let (bx, by, bw, bh) = slot_ui::gbc_picker::extension_bay_rect(1);
     let (_, gpsp_rect) = tex_at(&out, standby_gpsp).expect("untouched gpSP stays drawn");
     assert!(near(gpsp_rect, [bx.round(), by.round(), bw, bh]), "gpSP must keep the lower bay: {gpsp_rect:?}");
-    assert!(turned_at(&out, swap.pair(Platform::Gbc, Core::Armgba).1).is_some());
+    assert!(turned_at(&out, swap.pair(Platform::Gbc, Core::Arqgba).1).is_some());
     assert!(tex_at(&out, swap.socket).is_some());
 }

@@ -11,9 +11,9 @@ use slot_power::{Battery, Charge, LedState, LidPolicy, Power, RepairResult};
 use slot_retro::{LinkChannel, NETPACKET_RELIABLE};
 use slot_store::{
     format_stamp, read_slot_state, scan_cached, scan_fast_resume, write_slot_state, Binding,
-    CarouselAction, CarouselKeys, Cart, CartModel, ControllerId, ControllerRegistry, Controls,
-    Core, Device, FolderCatalog, GbPalette, GameButton, Modifier, Platform, PlayerSlot, Recent,
-    ResumeKind, Shader, Shortcut, ShortcutKeys, SlotState, StateEntry, StateRing, Theme,
+    Blending, CarouselAction, CarouselKeys, Cart, CartModel, ControllerId, ControllerRegistry,
+    Controls, Core, Device, FolderCatalog, GbPalette, GameButton, Modifier, Platform, PlayerSlot,
+    Recent, ResumeKind, Shader, Shortcut, ShortcutKeys, SlotState, StateEntry, StateRing, Theme,
     ThemePreset, BLUE_LIGHT_MAX, BRIGHTNESS_MAX, FF_SPEEDS, RING_MAX, VOLUME_MAX,
 };
 pub use slot_ui::service_panel::{
@@ -25,14 +25,13 @@ use slot_ui::{
     board_from_for, board_zoom, draw_backdrop_parallax, draw_empty_slot_with, draw_shelf_legend,
     draw_about, draw_slot_name, ease, grown, lid_at, lid_from_for, lift_of, on_board_for,
     shelf_cart_at, ClockPicker,
-    Draw, FfState, GbShell, Hud, HudKind, Icon, LinkBadge, Millis, Placed, Polaroids, PowerChoice,
-    QuickMenu, QuickMenuFaces, QuickRow, QuickValue, Refusal, Shelf, SlotChrome, StatusBar, TexId,
+    Draw, FfState, GbShell, Hud, HudKind, Icon, LinkBadge, Millis, Placed, Polaroids,
+    PowerChoice, QuickMenu, QuickMenuFaces, QuickRow, QuickValue, Refusal, Shelf, SlotChrome, StatusBar, TexId,
     Toast, BOARD_W, BOARD_X, CART_W, CHIP_H, CHIP_U, CHIP_V, CHIP_W, HINT_EDGE, HINT_H, HOP_LIFT,
     SHADOW_H, SHADOW_W, SOCKET_H, SOCKET_U, SOCKET_V, SOCKET_W, TURN_PAD,
 };
 
 use crate::audio::Sfx;
-
 /// Cartridge scan started while the GL context is still being created.
 static PREFETCH_SCAN: OnceLock<Mutex<Option<(PathBuf, std::thread::JoinHandle<Vec<Cart>>)>>> =
     OnceLock::new();
@@ -49,6 +48,7 @@ use crate::link_start::{
     RoomStarter,
 };
 use crate::linkcfg;
+use crate::linkdock::{HostAction, HostActionKind, HostModeProbe};
 use crate::picture_aspect::ConsoleAspect;
 use crate::rom_id::{self, Digest};
 use crate::persist::{self, Snapshot};
@@ -156,7 +156,7 @@ pub fn machine_picture_rect(
     aspect: ConsoleAspect,
 ) -> (f32, f32, f32, f32) {
     // 街机 / NeoGeo 的画面就是柜子屏幕上那块 4:3 的 CRT，不吃 `frame()` 的补边。
-    if matches!(platform, Platform::Arcade | Platform::Neogeo) {
+    if matches!(platform, Platform::Arcade | Platform::Neogeo | Platform::Ons) {
         let r = arcade_game_rect_for(canvas.w() as f32, canvas.h() as f32);
         let top = canvas.h() as f32 - (r[1] + r[3]);
         return (r[0], top, r[2], r[3]);
@@ -165,7 +165,7 @@ pub fn machine_picture_rect(
     let legacy = canvas.is_legacy_wide();
     let stretch = mode == VideoMode::Stretch;
     let fit = match platform {
-        Platform::Arcade | Platform::Neogeo => true,
+        Platform::Arcade | Platform::Neogeo | Platform::Ons => true,
         Platform::Fc | Platform::Sfc | Platform::Md => stretch,
         // GBA 在 Wide 上维持整数倍；GB/GBC 的「全屏」在任何画幅都按画面
         // 铺满高度（Wide 上同样 533×480，不再把补边当画面拉成全屏）。
@@ -197,7 +197,7 @@ pub fn machine_picture_rect(
 /// [`App::picture_fit`] 的纯函数版本，便于按画幅组合测试。
 fn picture_fit_for(legacy: bool, platform: Platform, mode: VideoMode) -> bool {
     match platform {
-        Platform::Arcade | Platform::Neogeo => true,
+        Platform::Arcade | Platform::Neogeo | Platform::Ons => true,
         Platform::Fc | Platform::Sfc | Platform::Md => mode == VideoMode::Stretch,
         // GBA 在 Wide 上维持 v1.1.34 的整数倍；GB/GBC 的「全屏」是保持 10:9
         // 铺满高度——34XX（720×480）上不再把 160×144 拉成 3:2 全屏。
@@ -208,7 +208,12 @@ fn picture_fit_for(legacy: bool, platform: Platform, mode: VideoMode) -> bool {
 
 /// [`App::picture_from_picture`] 的纯函数版本。
 fn picture_from_picture_for(platform: Platform, mode: VideoMode) -> bool {
-    mode == VideoMode::Stretch && matches!(platform, Platform::Gb | Platform::Gbc)
+    // ONS's core reports its real picture size (e.g. 793x446 / 960x640) inside
+    // a padded 1024x768 frame; always size the target from the cropped picture
+    // so widescreen and 3:2 visual novels keep their aspect instead of being
+    // stretched into the 4:3 canvas.
+    platform == Platform::Ons
+        || (mode == VideoMode::Stretch && matches!(platform, Platform::Gb | Platform::Gbc))
 }
 
 fn picture_aspect_for(
@@ -225,7 +230,7 @@ fn picture_aspect_for(
         Platform::Fc | Platform::Sfc | Platform::Md => aspect.aspect(),
         // 这几个的画面本来就是方块像素、或者画布就是画面：不套 4:3。
         // 穷举写出来，多一个机种时编译器会问"它要不要跟 CRT 那一套"。
-        Platform::Gba | Platform::Gb | Platform::Gbc | Platform::Arcade | Platform::Neogeo => None,
+        Platform::Gba | Platform::Gb | Platform::Gbc | Platform::Arcade | Platform::Neogeo | Platform::Ons => None,
     }
 }
 
@@ -239,6 +244,8 @@ const CLOCK_SYNC_RETRY_MS: Millis = 10 * 60 * 1000;
 const CLOCK_FLOOR: i64 = 1_577_836_800;
 /// Re-sync a healthy clock this often.
 const CLOCK_SYNC_REFRESH_MS: Millis = 6 * 60 * 60 * 1000;
+/// How often the handheld notices a changed Web clock setting while running.
+const CLOCK_SETTINGS_POLL_MS: Millis = 1_000;
 /// Used when the player never picked a timezone and IP geolocation is
 /// unavailable.  The target device is a China-market handheld.
 const DEFAULT_UTC_OFFSET_MIN: i16 = 480;
@@ -325,14 +332,25 @@ const TRANSFER_HEADER_GAP: f32 = 8.0;
 const TOP_STACK_GAP: f32 = 8.0;
 
 /// Vertical slots of the top notification stack, top to bottom: the storage
-/// alarm, the notice/achievement card, the toast, then the volume/brightness/
-/// rewind bar.  Every row is optional; the stack closes the gaps.
+/// alarm, the notice/achievement card, the in-game exit status, the toast,
+/// then the volume/brightness/rewind bar. Every row is optional; the stack
+/// closes the gaps.
 #[derive(Clone, Copy, Debug, Default)]
 struct TopStack {
     alarm: Option<f32>,
     notice: Option<f32>,
+    exit_status: Option<f32>,
     toast: Option<f32>,
     bar: Option<f32>,
+}
+
+/// The in-game hold-to-exit status drawn in the top notification stack.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExitStatusView {
+    /// Linear fill of the slim track: zero at the grace boundary, one at exit.
+    pub progress: f32,
+    /// Short fade-in so a tap never flashes the notification.
+    pub alpha: f32,
 }
 
 const EJECT_HOLD_S: f32 = 0.35;
@@ -362,6 +380,9 @@ pub const UNDO_GRACE_MS: Millis = 30_000;
 pub const LINK_LOST_MS: Millis = 2000;
 
 const PLAY_HOLD_MS: Millis = 500;
+/// Two SELECT+M presses within this window confirm switching a wireless GBA
+/// cart from mGBA to gpSP (which restarts the game from its battery save).
+const GPSP_CONFIRM_MS: Millis = 5_000;
 /// Long-pressing SELECT on the shelf enters or leaves folder browsing.
 const FOLDER_HOLD_MS: Millis = 1_000;
 /// The progress bar stays hidden for this long so a tap cannot flash it.
@@ -454,6 +475,7 @@ pub(crate) fn intro_back_label_box(platform: Platform) -> (f32, f32, f32, f32) {
         Platform::Md => (100.0, 120.0, 160.0, 72.0),
         // 街机 / NeoGeo 的卡面借 MD 的几何，背面标签框跟着走。
         Platform::Arcade | Platform::Neogeo => (100.0, 120.0, 160.0, 72.0),
+        Platform::Ons => (100.0, 150.0, 160.0, 92.0),
     }
 }
 
@@ -553,18 +575,15 @@ const ARCADE_PLAQUE_MS: Millis = 2_600;
 /// The delete-cart confirmation opens on Cancel; Up/Down moves to Delete.
 const DELETE_CONFIRM_CANCEL: usize = 1;
 
-/// How long A must be held on the About page before debug logging is enabled.
-const ABOUT_DEBUG_HOLD_MS: Millis = 1_000;
-
-/// How long a MENU press has to last before the "keep holding to leave" prompt
-/// appears.
+/// How long an in-game MENU press has to last before the exit status appears.
 ///
-/// This is what keeps a plain tap of MENU clean: the menu opens at once, and
-/// nothing about leaving is mentioned until the button has been down long
-/// enough to not be a tap. The rest of the hold (`MENU_HOLD_MS` in
-/// `slot-input`) is what the bar fills over, so the prompt only ever shows a
-/// bar that is about to complete rather than one that starts at zero.
+/// A tap confirms the in-game menu when MENU comes back up and must stay
+/// visually silent. Once the press is clearly a hold, the status bar fills
+/// over the remaining time to `MENU_HOLD_MS` (one second in `slot-input`).
 const HOLD_PROMPT_MS: Millis = 300;
+/// Fade-in of the exit status after the grace boundary; the fill still follows
+/// the real hold duration underneath it.
+const EXIT_STATUS_FADE_MS: u64 = 100;
 
 /// Utility panel kinds for the shortcut mapping popups: capturing a key, and
 /// the "this will set the shortcut to 无" question.
@@ -700,6 +719,31 @@ pub enum LinkDataState {
     Waiting,
     /// The two games are talking.
     Flowing,
+}
+
+/// The two places a pair link pauses while one side waits for the other.
+/// Kept separately from a one-shot toast so completion can tell a first
+/// connection from a recovered one, and so every exit path can dismiss the
+/// waiting row.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum LinkWaitStage {
+    Handshake { resumed: bool },
+    Syncing { resumed: bool, restarted: bool },
+}
+
+impl LinkWaitStage {
+    fn resumed(self) -> bool {
+        match self {
+            Self::Handshake { resumed } | Self::Syncing { resumed, .. } => resumed,
+        }
+    }
+
+    fn restarted(self) -> bool {
+        match self {
+            Self::Syncing { restarted, .. } => restarted,
+            Self::Handshake { .. } => false,
+        }
+    }
 }
 
 /// One cross-version question.  Only one can be open at a time, and every kind
@@ -1443,9 +1487,22 @@ fn cloud_sync_choice(lang: Language) -> SyncModChoice {
 
 /// The game-intro overlay opened by holding X on the shelf. Description and
 /// cover are read lazily; the frontend rasterises the text faces.
+/// State of the ONS zip install modal.  A task is present while extraction
+/// runs; `error` keeps the modal open with a retry/back path after failures.
+struct OnsInstallUi {
+    stem: String,
+    task: Option<crate::ons::InstallTask>,
+    start_after: bool,
+    error: Option<String>,
+    cancelling: bool,
+    cancel_hold: Option<Millis>,
+    started: Millis,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GameIntro {
     pub platform: Platform,
+    pub stem: String,
     /// The cartridge's plastic colour, so the back matches the front face.
     pub shell: [u8; 3],
     pub title: String,
@@ -1471,6 +1528,9 @@ pub struct GameIntro {
     /// The back of the cartridge: paper label with title and a short summary.
     pub back: Option<(TexId, u32, u32)>,
     pub faces: Option<GameIntroFaces>,
+    /// Set when the text baked into `faces` changed (e.g. ONS script encoding)
+    /// so the frontend releases its textures and rebuilds the card once.
+    pub rebuild: bool,
     /// First visible description line.
     pub scroll: usize,
     /// Last useful scroll offset, filled in by the frontend after wrapping.
@@ -2178,6 +2238,27 @@ pub struct BtRow {
     pub scanned: bool,
 }
 
+/// Disconnect confirmation for an already-connected Bluetooth device.
+/// `selected`: 0 = confirm disconnect, 1 = cancel (safe default).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BtDisconnectPrompt {
+    pub addr: String,
+    pub name: String,
+    pub selected: usize,
+}
+
+/// Forget confirmation for a paired Bluetooth device.
+/// `selected`: 0 = confirm forget, 1 = cancel (safe default).
+/// `clears_controller` marks a gamepad, whose saved player slot and button
+/// configuration will be removed together with the pairing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BtForgetPrompt {
+    pub addr: String,
+    pub name: String,
+    pub selected: usize,
+    pub clears_controller: bool,
+}
+
 /// The full-screen Bluetooth menu, shown as an overlay while the quick menu
 /// stays underneath (so `held()` keeps the game paused).
 pub struct BtUi {
@@ -2199,6 +2280,10 @@ pub struct BtUi {
     /// Set after a successful pair so the poll handler can connect in the same
     /// gesture.
     pub pending_connect: Option<String>,
+    /// Pending confirmation before disconnecting a connected device.
+    pub disconnect_prompt: Option<BtDisconnectPrompt>,
+    /// Pending confirmation before forgetting a paired device.
+    pub forget_prompt: Option<BtForgetPrompt>,
     /// The address currently routed to BlueALSA, if any.
     pub audio_active: Option<String>,
     /// Address waiting for the route job to finish.
@@ -2433,8 +2518,13 @@ pub struct App {
     /// 这局结束（重新插卡 / 换游戏时在 `Inserting → Playing` 里清掉）。
     cheats_used: bool,
     phase: Phase,
+    /// 游戏内「着色器 / 帧混合」黑框浮层当前选中的行；`None` 表示关闭。
+    shader_panel: Option<usize>,
     pub wifi_ui: Option<WifiUi>,
     pub bt_ui: Option<BtUi>,
+    /// Address of the Bluetooth device whose Forget job is in flight; on
+    /// success its saved controller profile (if it was a pad) is removed too.
+    bt_forget_pending: Option<String>,
     pub controllers_ui: Option<ControllersUi>,
     /// The settings UI's own copy of the saved controller profiles.  Loaded
     /// lazily from the card; the session keeps its own registry so the two
@@ -2462,6 +2552,7 @@ pub struct App {
     audio_control: Option<crate::audio::AudioControl>,
     pub sync_ui: Option<SyncUi>,
     upgrade_ui: Option<UpgradeUi>,
+    ons_install: Option<OnsInstallUi>,
     sync_refresh_at: Millis,
     pub mods_ui: Option<ModsUi>,
     pub keyboard: Option<KeyboardState>,
@@ -2506,6 +2597,13 @@ pub struct App {
     folder_anim: Option<FolderAnim>,
     invalidated_faces: Vec<TexId>,
     face_generation: u64,
+    /// Desired title mode for generated cart labels and the round counter the
+    /// cart-face workers use to notice a mode/font rebuild.
+    cart_label_mode: slot_ui::LabelTitleMode,
+    cart_label_revision: u64,
+    /// While true, rebuilt generated faces are staged as overlays over the
+    /// held base face instead of replacing it immediately.
+    cart_overlay_staging: bool,
     /// The backing plates behind the shelf's side cartridges, uploaded once at
     /// boot.  A shelf rebuilt by `restock` or `reload_shelves` starts without
     /// them, so the ids live here and are re-applied to every new shelf.
@@ -2526,8 +2624,6 @@ pub struct App {
     controls_platform: Option<Platform>,
     shortcut_reload: bool,
     play_held: Option<Millis>,
-    /// A on the About page; held for [`ABOUT_DEBUG_HOLD_MS`] to enable debug logs.
-    about_hold: Option<Millis>,
     about_page: slot_ui::AboutPage,
     refusal: Option<Refusal>,
     refused_from: Option<f32>,
@@ -2539,6 +2635,11 @@ pub struct App {
     power_icons: Vec<[(TexId, u32, u32); 2]>,
     power_title: Option<(TexId, u32, u32)>,
     power_panel: Option<(TexId, u32, u32)>,
+    hostmode_probe: Option<HostModeProbe>,
+    hostmode_probe_rx: Option<Receiver<HostModeProbe>>,
+    hostmode_confirm: bool,
+    hostmode_confirm_face: Option<(TexId, u32, u32)>,
+    hostmode_requested: bool,
     core_picker: Option<CorePicker>,
     core_board_face: Option<TexId>,
     core_lid_face: Option<TexId>,
@@ -2706,12 +2807,24 @@ pub struct App {
     /// arrives; without this the preview draws only the slot's placeholder.
     transfer_blank_face: Option<(TexId, u32, u32)>,
     restarting: bool,
-    /// When the MENU press behind the open exit prompt went down, if one is
-    /// running. Set on the press, cleared when it comes back up or when the
-    /// hold completes, so the prompt's bar is a view of one press only.
+    /// When the in-game MENU press behind the exit status went down. Set on the
+    /// press, cleared on release or once the hold commits to ejecting.
     hold_exit: Option<Millis>,
+    /// The in-game menu is waiting for its MENU press to come back up. The tap
+    /// opens the menu only on release; a full hold ejects without ever opening
+    /// it.
+    pending_game_menu: bool,
+    /// The hold completed and the notification stays at full progress through
+    /// the eject transition, so "退出游戏中" accompanies the actual exit too.
+    exit_hold_committed: bool,
     /// A restart was asked for in place: the session drops the old core once.
     restart_pending: bool,
+    /// First SELECT+M on an mGBA wireless cart arms this offer; a second press
+    /// inside [`GPSP_CONFIRM_MS`] switches the cart to gpSP and restarts it.
+    gpsp_offer: Option<(String, Millis)>,
+    /// After a gpSP switch restarts the core, reopen the link menu once the
+    /// fresh core is ready.
+    reopen_link_after_switch: bool,
     /// The replacement core must not restore the resume state written by the
     /// restart itself.  Unlike `restart_pending`, this stays set until the
     /// fresh core reports ready.
@@ -2732,6 +2845,9 @@ pub struct App {
     link_answer: Option<LinkAnswer>,
     /// What the status page can say about netpacket game data.
     link_data: LinkDataState,
+    /// A pair handshake or first save-state transfer is in progress, with the
+    /// waiting row currently shown to the player.
+    link_wait: Option<LinkWaitStage>,
     /// The attached pair was admitted as a cross-version one.
     link_cross: bool,
     /// The current pair is in the local allow list (badge on the status page).
@@ -2907,9 +3023,14 @@ pub struct App {
     charge_at: Millis,
     wifi_connected: bool,
     clock_sync_job: Option<Receiver<Result<crate::network_time::ClockSync, String>>>,
+    auto_sync_time: bool,
     timezone_explicit: bool,
     force_network_time: bool,
+    /// 维护与更新 → 开发者模式. Persisted separately from `SlotState` so the
+    /// Web server can read it at boot; toggling it updates the live server.
+    developer_mode: bool,
     clock_sync_retry_at: Millis,
+    clock_settings_at: Millis,
     wifi_at: Millis,
     wifi_face: Option<(TexId, u32, u32)>,
     /// Bluetooth rune for the header.  Unlike Wi-Fi it is only drawn while
@@ -3145,7 +3266,10 @@ type FaceKey = (Platform, PathBuf);
 /// Take every uploaded cover off a shelf, keyed by the cart they belong to, so
 /// a new filtered shelf can keep the covers it still needs and return the rest
 /// to the texture pool instead of leaking them.
-fn drain_faces(shelf: &mut Shelf) -> Vec<(FaceKey, TexId)> {
+fn drain_faces(shelf: &mut Shelf, dropped: &mut Vec<TexId>) -> Vec<(FaceKey, TexId)> {
+    // Promote any transition overlay so the kept face is the newest one; the
+    // replaced placeholders go back to the texture pool.
+    dropped.extend(shelf.finish_overlays());
     let mut faces = Vec::new();
     for index in 0..shelf.carts.len() {
         let key = (shelf.carts[index].platform, shelf.carts[index].rom.clone());
@@ -3213,6 +3337,7 @@ impl Rack {
                 // 兜底用途。
                 Platform::Arcade => slot_i18n::t(lang, "device.app.arcade.title"),
                 Platform::Neogeo => slot_i18n::t(lang, "device.app.arcade.neogeo"),
+                Platform::Ons => slot_i18n::t(lang, "device.app.platform.ons"),
             },
         }
     }
@@ -3242,6 +3367,7 @@ impl Rack {
             Rack::Of(Platform::Fc) => slot_ui::CollectionKind::Fc,
             Rack::Of(Platform::Sfc) => slot_ui::CollectionKind::Sfc,
             Rack::Of(Platform::Md) => slot_ui::CollectionKind::Md,
+            Rack::Of(Platform::Ons) => slot_ui::CollectionKind::Ons,
         }
     }
 
@@ -3293,7 +3419,13 @@ pub(crate) fn shelves_of(
     ];
     rows.extend(Platform::BUILTIN.iter().map(|p| (Rack::Of(*p), Vec::new())));
     // 柜子追加在**末尾**，顺序与 `hosted` 一致（Arcade 在前、NeoGeo 在后）。
-    rows.extend(hosted.iter().map(|p| (Rack::Cabinet(*p), Vec::new())));
+    rows.extend(hosted.iter().map(|p| {
+        if *p == Platform::Ons {
+            (Rack::Of(*p), Vec::new())
+        } else {
+            (Rack::Cabinet(*p), Vec::new())
+        }
+    }));
     let original: Vec<Cart> = carts.clone();
     for cart in carts {
         if let Some((_, row)) = rows
@@ -3673,8 +3805,10 @@ impl App {
             cheat_rows: Vec::new(), cheat_key: String::new(), cheat_pending: None,
             cheats_used: false,
             phase: Phase::Shelf,
+            shader_panel: None,
             wifi_ui: None,
             bt_ui: None,
+            bt_forget_pending: None,
             controllers_ui: None,
             controllers: None,
             controllers_reload: false,
@@ -3686,6 +3820,7 @@ impl App {
             audio_control: None,
             sync_ui: None,
             upgrade_ui: None,
+            ons_install: None,
             sync_refresh_at: 0,
             mods_ui: None,
             keyboard: None,
@@ -3722,6 +3857,9 @@ impl App {
             folder_anim: None,
             invalidated_faces: Vec::new(),
             face_generation: 0,
+            cart_label_mode: slot_ui::LabelTitleMode::Full,
+            cart_label_revision: 0,
+            cart_overlay_staging: false,
             cart_shadow_face: None,
             gb_shadow_face: None,
             gbc_shadow_face: None,
@@ -3734,7 +3872,6 @@ impl App {
             controls_platform: None,
             shortcut_reload: false,
             play_held: None,
-            about_hold: None,
             about_page: slot_ui::AboutPage::Main,
             refusal: None,
             refused_from: None,
@@ -3746,6 +3883,11 @@ impl App {
             power_icons: Vec::new(),
             power_title: None,
             power_panel: None,
+            hostmode_probe: None,
+            hostmode_probe_rx: None,
+            hostmode_confirm: false,
+            hostmode_confirm_face: None,
+            hostmode_requested: false,
             core_picker: None,
             core_board_face: None,
             core_lid_face: None,
@@ -3866,7 +4008,11 @@ impl App {
             transfer_blank_face: None,
             restarting: false,
             hold_exit: None,
+            pending_game_menu: false,
+            exit_hold_committed: false,
             restart_pending: false,
+            gpsp_offer: None,
+            reopen_link_after_switch: false,
             restart_clean: false,
             insert_after_eject: None,
             follow_ask: None,
@@ -3874,6 +4020,7 @@ impl App {
             link_ask: None,
             link_answer: None,
             link_data: LinkDataState::Unknown,
+            link_wait: None,
             link_cross: false,
             link_verified: false,
             shortcut_capture: None,
@@ -3994,9 +4141,12 @@ impl App {
             charge_at: CHARGE_POLL_MS,
             wifi_connected: false,
             clock_sync_job: None,
+            auto_sync_time: true,
             timezone_explicit: false,
             force_network_time: false,
+            developer_mode: false,
             clock_sync_retry_at: 0,
+            clock_settings_at: 0,
             wifi_at: 0,
             wifi_face: None,
             bt_face: None,
@@ -4096,7 +4246,21 @@ impl App {
             .spawn(move || {
                 crate::boot_time::mark("scan thread start");
                 let _ = started_tx.send(());
-                scan_fast_resume(&root, &stem, platform).unwrap_or_default()
+                let carts = scan_fast_resume(&root, &stem, platform).unwrap_or_default();
+                let prefetch = crate::rom_warm::FastRomPrefetch::from_env();
+                if prefetch.trigger() == Some(crate::rom_warm::FastRomTrigger::AfterScan) {
+                    if let Some(cart) = carts
+                        .iter()
+                        .find(|cart| cart.stem == stem && cart.platform == platform)
+                    {
+                        crate::rom_warm::trigger_fast_resume_prefetch(
+                            prefetch,
+                            crate::rom_warm::FastRomTrigger::AfterScan,
+                            &cart.rom,
+                        );
+                    }
+                }
+                carts
             });
         if let Ok(handle) = spawned {
             *slot = Some((key, handle));
@@ -4218,6 +4382,7 @@ impl App {
             );
         }
         crate::boot_time::mark("root and theme");
+        crate::ons::cleanup_interrupted(root);
         crate::boot_time::mark("scan start");
         let mut carts = Self::take_prefetched_scan(root)
             .unwrap_or_else(|| scan_cached(root).unwrap_or_default());
@@ -4243,9 +4408,11 @@ impl App {
         let library: Vec<Cart> = app.carts().cloned().collect();
         app.folder_catalog = FolderCatalog::build(root, &library);
         let clock_settings = linkcfg::read_clock_settings(root);
+        app.auto_sync_time = clock_settings.auto_sync_time;
         app.timezone_explicit = clock_settings.timezone_explicit;
         app.force_network_time = clock_settings.force_network_time;
         app.link_band = linkcfg::read_link_band(root);
+        app.developer_mode = linkcfg::read_developer_mode(root);
         app.five_ghz_supported = linkcfg::five_ghz_supported();
         if !app.five_ghz_supported && app.link_band == linkcfg::LinkBand::FiveGhz {
             app.link_band = linkcfg::LinkBand::TwoPointFourGhz;
@@ -4296,6 +4463,15 @@ impl App {
         crate::boot_time::mark("shelf started");
         app.refresh_masks();
         crate::boot_time::mark("masks");
+        if let Some(action) = crate::linkdock::take_action() {
+            if app.apply_host_action(action) {
+                eprintln!("slot: linkdock action applied");
+            } else {
+                let title = slot_i18n::t(app.language, "device.app.hostmode.title").to_string();
+                let detail = slot_i18n::t(app.language, "device.app.hostmode.action_missing").to_string();
+                app.say_notice(title, detail);
+            }
+        }
         app
     }
 
@@ -4732,6 +4908,7 @@ impl App {
         let Some(mut view) = self.folder_view.take() else {
             return Vec::new();
         };
+        let mut stale = view.shelf.finish_overlays();
         let mut faces = Vec::new();
         for index in 0..view.shelf.carts.len() {
             let key = (
@@ -4742,6 +4919,7 @@ impl App {
                 faces.push((key, tex));
             }
         }
+        self.invalidated_faces.append(&mut stale);
         faces
     }
 
@@ -4801,8 +4979,10 @@ impl App {
         for &(platform, model, face) in source.platform_shadows() {
             shelf.set_platform_shadow(platform, model, face);
         }
+        let mut stale_faces = Vec::new();
         let faces = match self.folder_view.take() {
             Some(mut view) => {
+                stale_faces.extend(view.shelf.finish_overlays());
                 let mut faces = Vec::new();
                 for index in 0..view.shelf.carts.len() {
                     let key = (
@@ -4815,9 +4995,9 @@ impl App {
                 }
                 faces
             }
-            None => drain_faces(&mut self.shelves[rack_at].1),
+            None => drain_faces(&mut self.shelves[rack_at].1, &mut stale_faces),
         };
-        let mut free = Vec::new();
+        let mut free = stale_faces;
         for (key, tex) in faces {
             match shelf
                 .carts
@@ -4912,6 +5092,8 @@ impl App {
 
     fn restore_folder_mode(&mut self) {
         if let Some(mut view) = self.folder_view.take() {
+            let stale = view.shelf.finish_overlays();
+            self.invalidated_faces.extend(stale);
             self.invalidated_faces.extend(view.shelf.take_faces());
         }
         self.folder_mode = false;
@@ -5212,8 +5394,11 @@ impl App {
         }
     }
 
-    /// 进入柜子对应的主界面（A 键）。
-    fn enter_arcade(&mut self, platform: Platform) {
+    /// 把机台状态重置为一台全新的柜子（不读取目录、不重算板列表）。
+    ///
+    /// 掌机进柜（[`Self::enter_arcade`]）与主机启动（[`Self::enter_arcade_for_host`]）
+    /// 共用：上一局留下的快照、筛选弹窗、投币状态都不该带进来。
+    fn reset_arcade_screen(&mut self, platform: Platform) {
         let mut screen = crate::arcade::ArcadeScreen::new(platform);
         // FREE PLAY 存在 `Config/arcade.ini`；读不到就用默认（开）。
         if let Some(root) = self.root.clone() {
@@ -5229,8 +5414,42 @@ impl App {
         self.arcade_coins = 0;
         self.arcade_coin_down = false;
         self.phase = Phase::Arcade { screen };
+    }
+
+    fn enter_arcade(&mut self, platform: Platform) {
+        self.reset_arcade_screen(platform);
         self.reload_arcade_catalog(platform);
         self.refresh_arcade_boards();
+    }
+
+    /// 主机桌面直接启动街机/NeoGeo 时的进柜快路径。
+    ///
+    /// 主机启动只看「全部」机板、不需要筛选条，因此绝不能在启动请求里同步
+    /// 解析整张 DAT（那是几十毫秒起步的磁盘读 + JSON 解析，H700 上会拖成
+    /// 肉眼可见的卡顿，启动卡和进度条要等它做完才出得来）。已为同一平台
+    /// 进过柜且目录还在时直接复用它；否则只按库里的平台机板建列表，把
+    /// DAT 留给掌机界面按需加载。
+    fn enter_arcade_for_host(&mut self, platform: Platform) {
+        let reuse_catalog = matches!(
+            &self.phase,
+            Phase::Arcade { screen } if screen.platform == platform
+        ) && self
+            .arcade_catalog
+            .as_ref()
+            .is_some_and(|catalog| catalog.platform() == platform);
+        self.reset_arcade_screen(platform);
+        if reuse_catalog {
+            self.refresh_arcade_boards();
+        } else {
+            self.arcade_catalog = None;
+            self.arcade_systems.clear();
+            self.arcade_boards = self
+                .library
+                .iter()
+                .filter(|cart| cart.platform == platform)
+                .cloned()
+                .collect();
+        }
     }
 
     /// L1/R1：和书架一致——切到相邻机种，也就是先退出柜子、再按书架规则换架。
@@ -5700,8 +5919,13 @@ impl App {
         }
     }
 
-    /// START：开始游戏。**5a 不启动核心**，只留一条日志并留在 attract。
     fn arcade_start(&mut self) {
+        self.arcade_start_clean(false);
+    }
+
+    /// START：开始游戏。`force_clean` 为真时跳过机台自己的自动读档（主机
+    /// 启动方式选「从头开始」时走这里，对应掌机长按 A）。
+    fn arcade_start_clean(&mut self, force_clean: bool) {
         let Phase::Arcade { screen } = &self.phase else {
             return;
         };
@@ -5750,9 +5974,10 @@ impl App {
         self.state.cart = None;
         self.state.cart_platform = None;
         // 服务门里的「自动加载存档」：关着就是冷启动（默认关）。
-        let clean = !self
-            .arcade_resume(ResumeKind::Load)
-            .unwrap_or_else(|| self.state.resume(self.platform, ResumeKind::Load));
+        let clean = force_clean
+            || !self
+                .arcade_resume(ResumeKind::Load)
+                .unwrap_or_else(|| self.state.resume(self.platform, ResumeKind::Load));
         self.arcade_launch_zoom = None;
         self.phase = Phase::Inserting {
             cart: stem,
@@ -6567,6 +6792,33 @@ impl App {
         ))
     }
 
+    /// ONS 插卡载入时进度条上方那行文案（复用 `Loading` 文字纹理缓存）。
+    pub fn ons_loading_label(&self) -> Option<String> {
+        let Phase::Inserting {
+            cart,
+            resumed: false,
+            ..
+        } = &self.phase
+        else {
+            return None;
+        };
+        let (entry, _) = self.shelf().find(cart)?;
+        if entry.platform != Platform::Ons {
+            return None;
+        }
+        let title = entry.title.trim();
+        let shown = if title.is_empty() {
+            cart.as_str()
+        } else {
+            title
+        };
+        Some(format!(
+            "{}  {}",
+            slot_i18n::t(self.language, "device.app.insert.loading"),
+            shown
+        ))
+    }
+
     /// 从机台开的游戏还在跑吗？（决定要不要画街机小牌）
     pub fn arcade_playing(&self) -> bool {
         matches!(self.phase, Phase::Playing { .. }) && self.arcade_return.is_some()
@@ -7339,6 +7591,28 @@ impl App {
         }
     }
 
+    /// Host-mode desktop M menu entry: open the existing linkSlot controller page.
+    pub(crate) fn open_host_controllers_page(&mut self) {
+        self.open_controllers();
+    }
+
+    /// Host-mode desktop M menu entry: open the existing linkSlot Bluetooth page.
+    pub(crate) fn open_host_bluetooth_page(&mut self) {
+        self.open_bluetooth();
+    }
+
+    /// Whether the host-mode settings loop still has a page to show.
+    ///
+    /// Entering a controller's mapping stack parks the controller overlay in
+    /// `controllers_return` while the shared mapping pages take over.  Checking
+    /// only `controllers_ui` there would make the host loop think 手柄 closed
+    /// and bounce straight back to the M menu on the first A press.
+    pub(crate) fn host_settings_open(&self) -> bool {
+        self.bt_ui.is_some()
+            || self.controllers_ui.is_some()
+            || self.controllers_return.is_some()
+    }
+
     /// 设置 → 手柄: open the controller list as an overlay over the
     /// current quick-menu page.
     fn open_controllers(&mut self) {
@@ -7741,7 +8015,11 @@ impl App {
         self.state.utc_offset_min = offset_min;
         self.state.clock_set = true;
         self.persist();
-        self.hud.toast(Toast::ClockSynced, self.now());
+        // During a link hand-over the waiting row owns the top slot; the
+        // clock is still applied, and the ready toast follows when it ends.
+        if self.link_wait.is_none() {
+            self.hud.toast(Toast::ClockSynced, self.now());
+        }
     }
 
     fn utc_secs(&self) -> i64 {
@@ -7760,6 +8038,35 @@ impl App {
             Phase::QuickMenu { row } => Some(row),
             _ => None,
         }
+    }
+
+    /// A row that exists in the table but is not shown on this machine right
+    /// now: 竖屏方向 only matters once an arcade pack is installed.
+    fn quick_hidden_row(&self) -> Option<QuickRow> {
+        if self.hosted.contains(&Platform::Arcade) {
+            None
+        } else {
+            Some(QuickRow::TateFlip)
+        }
+    }
+
+    /// Step `row` up or down inside its page, skipping rows hidden on this
+    /// machine.  Returns `row` unchanged when nothing else is visible.
+    fn quick_step(&self, row: QuickRow, down: bool) -> QuickRow {
+        let hidden = self.quick_hidden_row();
+        let page = row.page();
+        let len = page.len();
+        let Some(mut at) = page.iter().position(|r| *r == row) else {
+            return row;
+        };
+        for _ in 0..len {
+            at = if down { (at + 1) % len } else { (at + len - 1) % len };
+            let next = page[at];
+            if Some(next) != hidden {
+                return next;
+            }
+        }
+        row
     }
 
     /// The 机种 chip on the mapping page: which platform's map is on screen.
@@ -7819,6 +8126,7 @@ impl App {
             QuickRow::ControlReset => None,
             QuickRow::PowerHoldOff => Some(QuickValue::flag(self.state.power_hold_off)),
             QuickRow::GbaBiosIntro => Some(QuickValue::flag(self.state.gba_bios_intro)),
+            QuickRow::DeveloperMode => Some(QuickValue::flag(self.developer_mode)),
             QuickRow::DpadGuard => Some(Self::dpad_guard_quick_value(self.state.dpad_guard)),
             QuickRow::ShelfBgm
             | QuickRow::ShelfSwitchSfx
@@ -7920,7 +8228,13 @@ impl App {
             | QuickRow::LoadGb
             | QuickRow::SaveGb
             | QuickRow::LoadGbc
-            | QuickRow::SaveGbc => row.resume().map(|(platform, kind)| {
+            | QuickRow::SaveGbc
+            | QuickRow::LoadFc
+            | QuickRow::SaveFc
+            | QuickRow::LoadSfc
+            | QuickRow::SaveSfc
+            | QuickRow::LoadMd
+            | QuickRow::SaveMd => row.resume().map(|(platform, kind)| {
                 match self.state.resume_override(platform, kind) {
                     Some(on) => QuickValue::flag(on),
                     None => QuickValue::Follow,
@@ -7974,7 +8288,20 @@ impl App {
             | QuickRow::ShelfLook | QuickRow::DisplayPanel | QuickRow::DisplayEffects
             | QuickRow::Masks
             | QuickRow::ImportPacks
-            | QuickRow::LibraryRescan => None,
+            | QuickRow::LibraryRescan
+            | QuickRow::ControlMap
+            | QuickRow::ShelfSound
+            | QuickRow::SavePlatforms
+            | QuickRow::SavePlatformGba
+            | QuickRow::SavePlatformGb
+            | QuickRow::SavePlatformGbc
+            | QuickRow::SavePlatformFc
+            | QuickRow::SavePlatformSfc
+            | QuickRow::SavePlatformMd
+            | QuickRow::LinkTransfer
+            | QuickRow::PowerManage
+            | QuickRow::Maintenance
+            | QuickRow::HostMode => None,
         }
     }
 
@@ -8344,6 +8671,7 @@ impl App {
             // 只有装了街机平台包才可能有可选项，没装时扫描结果为空。
             Platform::Arcade => Some("ARCADE"),
             Platform::Neogeo => Some("NEOGEO"),
+            Platform::Ons => None,
         }
     }
 
@@ -8361,6 +8689,7 @@ impl App {
             Platform::Md => Some((&self.md_masks, self.md_mask_index)),
             Platform::Arcade => Some((&self.arcade_masks, self.arcade_mask_index)),
             Platform::Neogeo => Some((&self.neogeo_masks, self.neogeo_mask_index)),
+            Platform::Ons => None,
         }
     }
 
@@ -8442,6 +8771,7 @@ impl App {
                 self.neogeo_mask_index = next;
                 self.state.neogeo_mask = name;
             }
+            Platform::Ons => {}
         }
     }
 
@@ -8672,6 +9002,7 @@ impl App {
             // 街机与 NeoGeo 复用平台包里的显示名，避免再造一套 `platform.*` 键。
             Platform::Arcade => slot_i18n::t(self.language, "device.app.arcade.title"),
             Platform::Neogeo => slot_i18n::t(self.language, "device.app.arcade.neogeo"),
+            Platform::Ons => slot_i18n::t(self.language, "device.app.platform.ons"),
         };
         if self.shelf_playtime_compact.is_empty() {
             platform.to_string()
@@ -8788,6 +9119,14 @@ impl App {
     }
 
     pub fn set_faces(&mut self, faces: Vec<TexId>) {
+        let mut stale = Vec::new();
+        for (_, shelf) in &mut self.shelves {
+            stale.extend(shelf.take_all_overlays());
+        }
+        if let Some(view) = &mut self.folder_view {
+            stale.extend(view.shelf.take_all_overlays());
+        }
+        self.invalidated_faces.extend(stale);
         let mut faces = faces.into_iter();
         for (_, shelf) in &mut self.shelves {
             let n = shelf.carts.len();
@@ -8807,6 +9146,17 @@ impl App {
     }
 
     pub fn face_wants(&self) -> Vec<FaceWant> {
+        self.face_wants_all()
+            .into_iter()
+            .filter(|w| self.face_tex(w.shelf, w.index).is_none())
+            .collect()
+    }
+
+    /// Every cart near the cursor/neighbour shelves, held or not, in the same
+    /// priority order as [`face_wants`].  The cart-face worker uses this to
+    /// rebuild held faces after a font/label-mode round without touching the
+    /// rest of the library.
+    pub fn face_wants_all(&self) -> Vec<FaceWant> {
         let here = self.shelf();
         let screen = here.on_screen();
         let shelf_key = if self.folder_mode {
@@ -8826,7 +9176,6 @@ impl App {
         );
         wants
             .into_iter()
-            .filter(|(at, i)| self.face_tex(*at, *i).is_none())
             .map(|(shelf, index)| FaceWant {
                 shelf,
                 index,
@@ -8839,6 +9188,90 @@ impl App {
         self.face_generation
     }
 
+    pub(crate) fn face_tex_at(&self, shelf: usize, index: usize) -> Option<TexId> {
+        self.face_tex(shelf, index)
+    }
+
+    pub(crate) fn face_overlay_at(&self, shelf: usize, index: usize) -> Option<TexId> {
+        if shelf == FOLDER_VIEW_SHELF {
+            return self.folder_view.as_ref()?.shelf.face_overlay(index);
+        }
+        self.shelves.get(shelf)?.1.face_overlay(index)
+    }
+
+    pub fn cart_label_mode(&self) -> slot_ui::LabelTitleMode {
+        self.cart_label_mode
+    }
+
+    pub fn cart_label_revision(&self) -> u64 {
+        self.cart_label_revision
+    }
+
+    pub fn cart_face_overlay_staging(&self) -> bool {
+        self.cart_overlay_staging
+    }
+
+    /// Start a cart-label rebuild round in `mode`, keeping the faces currently
+    /// on screen as the outgoing layer when `stage_overlays` is true.
+    pub fn begin_cart_label_rebuild(
+        &mut self,
+        mode: slot_ui::LabelTitleMode,
+        stage_overlays: bool,
+    ) {
+        self.cart_label_mode = mode;
+        self.cart_label_revision = self.cart_label_revision.wrapping_add(1);
+        self.cart_overlay_staging = stage_overlays;
+        self.set_cart_overlay_alpha(if stage_overlays { 0.0 } else { 1.0 });
+    }
+
+    pub fn end_cart_overlay_staging(&mut self) {
+        self.cart_overlay_staging = false;
+        self.set_cart_overlay_alpha(1.0);
+    }
+
+    pub fn set_cart_overlay_alpha(&mut self, alpha: f32) {
+        for (_, shelf) in &mut self.shelves {
+            shelf.set_overlay_alpha(alpha);
+        }
+        if let Some(view) = &mut self.folder_view {
+            view.shelf.set_overlay_alpha(alpha);
+        }
+    }
+
+    pub fn has_cart_face_overlays(&self) -> bool {
+        self.shelves.iter().any(|(_, shelf)| shelf.has_overlays())
+            || self
+                .folder_view
+                .as_ref()
+                .is_some_and(|view| view.shelf.has_overlays())
+    }
+
+    pub fn set_cart_face_overlay(
+        &mut self,
+        shelf: usize,
+        index: usize,
+        tex: TexId,
+    ) -> Option<TexId> {
+        if shelf == FOLDER_VIEW_SHELF {
+            return self.folder_view.as_mut()?.shelf.set_face_overlay(index, tex);
+        }
+        self.shelves.get_mut(shelf)?.1.set_face_overlay(index, tex)
+    }
+
+    /// Promote every staged overlay to the base face, clear the staging flag,
+    /// and return the replaced base textures for recycling.
+    pub fn finish_cart_overlay_transition(&mut self) -> Vec<TexId> {
+        let mut old = Vec::new();
+        for (_, shelf) in &mut self.shelves {
+            old.extend(shelf.finish_overlays());
+        }
+        if let Some(view) = &mut self.folder_view {
+            old.extend(view.shelf.finish_overlays());
+        }
+        self.cart_overlay_staging = false;
+        old
+    }
+
     pub(crate) fn take_invalidated_faces(&mut self) -> Vec<TexId> {
         std::mem::take(&mut self.invalidated_faces)
     }
@@ -8848,9 +9281,11 @@ impl App {
         let mut faces = Vec::new();
         for (_, shelf) in &mut self.shelves {
             faces.extend(shelf.take_faces());
+            faces.extend(shelf.take_all_overlays());
         }
         if let Some(view) = &mut self.folder_view {
             faces.extend(view.shelf.take_faces());
+            faces.extend(view.shelf.take_all_overlays());
         }
         self.invalidated_faces.extend(faces);
         // Keep the current PCB/lid face alive while the frontend rebuilds the
@@ -9043,10 +9478,24 @@ impl App {
     }
 
     pub fn set_cart_face(&mut self, shelf: usize, index: usize, tex: TexId) -> Option<TexId> {
-        if shelf == FOLDER_VIEW_SHELF {
-            return self.folder_view.as_mut()?.shelf.set_face(index, tex);
+        let (old, stray) = if shelf == FOLDER_VIEW_SHELF {
+            let Some(view) = self.folder_view.as_mut() else {
+                return None;
+            };
+            (
+                view.shelf.set_face(index, tex),
+                view.shelf.take_face_overlay(index),
+            )
+        } else {
+            let Some((_, shelf)) = self.shelves.get_mut(shelf) else {
+                return None;
+            };
+            (shelf.set_face(index, tex), shelf.take_face_overlay(index))
+        };
+        if let Some(stray) = stray {
+            self.invalidated_faces.push(stray);
         }
-        self.shelves.get_mut(shelf)?.1.set_face(index, tex)
+        old
     }
 
     pub fn shed_faces(&mut self) -> Vec<TexId> {
@@ -9065,7 +9514,9 @@ impl App {
             };
             for i in 0..shelf.carts.len() {
                 if !keep.contains(&i) {
-                    shed.extend(shelf.take_face(i));
+                    let (base, overlay) = shelf.take_face_with_overlay(i);
+                    shed.extend(base);
+                    shed.extend(overlay);
                 }
             }
         }
@@ -9073,7 +9524,9 @@ impl App {
             let keep = view.shelf.around(FACE_KEEP);
             for i in 0..view.shelf.carts.len() {
                 if !keep.contains(&i) {
-                    shed.extend(view.shelf.take_face(i));
+                    let (base, overlay) = view.shelf.take_face_with_overlay(i);
+                    shed.extend(base);
+                    shed.extend(overlay);
                 }
             }
         }
@@ -9119,7 +9572,7 @@ impl App {
     /// the switch on would swallow them (the reported "ABC 映射消失").
     pub fn button_layout_for(&self, platform: Platform) -> slot_store::ButtonLayout {
         let layout = self.state.button_layout;
-        let has_xy = matches!(platform, Platform::Sfc | Platform::Md | Platform::Arcade | Platform::Neogeo);
+        let has_xy = matches!(platform, Platform::Sfc | Platform::Md | Platform::Arcade | Platform::Neogeo | Platform::Ons);
         if !has_xy {
             return layout;
         }
@@ -9143,7 +9596,7 @@ impl App {
             }
             return [0.0, 0.0, 1.0, 1.0];
         }
-        if matches!(self.platform, Platform::Arcade | Platform::Neogeo) {
+        if matches!(self.platform, Platform::Arcade | Platform::Neogeo | Platform::Ons) {
             return self.arcade_source_rect();
         }
         video_mode::source_rect(self.platform, self.video_mode)
@@ -9223,6 +9676,9 @@ impl App {
     ///
     /// - GB / GBC：核心帧是 240×160，画面只有中间的 160×144；全屏（Stretch）
     ///   按画面尺寸铺满高度，左右留黑边（Wide 上同样如此，不再拉成 3:2）；
+    /// - ONS：核心帧是 1024×768 的补边画布，真实画面由 `core_picture` 上报
+    ///   （常见 640×480、800×600、793×446、960×640），必须按裁剪后的比例
+    ///   等比适配，否则宽屏/3:2 游戏会被拉成 4:3；
     /// - 竖屏街机：转过的纹理里有 wrapper 补的边，同理按裁出来的真实画面算，
     ///   否则补边会被当成画面的一部分，整块缩小（1941 在 1:1 屏上只占 44% 宽）。
     pub fn picture_from_picture(&self) -> bool {
@@ -9274,6 +9730,9 @@ impl App {
     }
 
     pub fn takes_from_the_game(&self, action: Action) -> bool {
+        if self.shader_panel_open() {
+            return true;
+        }
         match action {
             Action::GbaDown(btn) | Action::GbaUp(btn) => self.taken_buttons().contains(&btn),
             _ => false,
@@ -9412,6 +9871,7 @@ impl App {
 
     pub fn begin_link(&mut self, client_id: u16) {
         crate::link_log::debug(format!("link active client_id={client_id}"));
+        self.clear_link_waiting();
         // The Web manager may have changed the policy or the list while the
         // device sat on the shelf; a fresh link always reads the file first.
         self.reload_link_trust();
@@ -9491,6 +9951,7 @@ impl App {
     /// A game ended on this side but the link stays open for the next one.
     pub fn link_game_ended(&mut self) {
         if self.link.is_some() {
+            self.clear_link_waiting();
             self.set_link_game(None);
             self.link_paired_now(false);
             crate::link_log::debug("link: game ended, the session stays");
@@ -10152,7 +10613,7 @@ impl App {
         // looking at another platform (or the shelf) when the invite arrives.
         let platform = self.cart_platform(stem).ok_or(FollowRefusal::MissingRom)?;
         // The host's game runs on the host's core on every machine, not only
-        // on the Advance: mGBA/gpSP/armGBA carry the GBA link, and the
+        // on the Advance: mGBA/gpSP/arqGBA carry the GBA link, and the
         // Famicom's fceumm/Nestopia (like the SFC and MD cores) write
         // core-specific save states.  Adopt exactly the peer's core for this
         // cart before the core opens.
@@ -10213,6 +10674,9 @@ impl App {
     /// Whether the cart in the slot can use a link at all on the core it is
     /// running on. Session bookkeeping asks this before announcing a game.
     pub fn game_can_link(&self) -> bool {
+        if self.platform == Platform::Ons {
+            return false;
+        }
         if self.single_machine_link() || self.arcade_link() {
             return true;
         }
@@ -10228,11 +10692,11 @@ impl App {
             Core::Gpsp => self
                 .auto_link(stem)
                 .is_some_and(|(cart, _)| crate::link_kind::link_carried(&cart.code, &cart.title)),
-            // armGBA's netpacket link starts with gpSP's carried whitelist:
+            // arqGBA's netpacket link starts with gpSP's carried whitelist:
             // an unproven cart runs solo instead of announcing a game the
             // host would wait for forever.
-            Core::Armgba => self.auto_link(stem).is_some_and(|(cart, _)| {
-                crate::link_kind::armgba_link_carried(&cart.code, &cart.title)
+            Core::Arqgba => self.auto_link(stem).is_some_and(|(cart, _)| {
+                crate::link_kind::arqgba_link_carried(&cart.code, &cart.title)
             }),
             _ => false,
         }
@@ -10321,6 +10785,81 @@ impl App {
         }
     }
 
+    fn dismiss_link_wait_toast(&mut self) {
+        for toast in [
+            Toast::LinkHandshakeHost,
+            Toast::LinkHandshakeJoin,
+            Toast::LinkSyncing,
+        ] {
+            self.hud.dismiss_toast(toast);
+        }
+    }
+
+    fn show_link_wait(&mut self, stage: LinkWaitStage) {
+        self.link_wait = Some(stage);
+        let toast = match stage {
+            LinkWaitStage::Handshake { .. } if self.link_client_id() == Some(0) => {
+                Toast::LinkHandshakeHost
+            }
+            LinkWaitStage::Handshake { .. } => Toast::LinkHandshakeJoin,
+            LinkWaitStage::Syncing { .. } => Toast::LinkSyncing,
+        };
+        self.hud.toast(toast, self.now());
+    }
+
+    /// A transport just came up; both roles now wait for the session-level
+    /// handshake before the cable can open.
+    fn link_wait_handshake(&mut self, resumed: bool) {
+        self.dismiss_link_wait_toast();
+        self.show_link_wait(LinkWaitStage::Handshake { resumed });
+    }
+
+    /// The transport handshake is valid.  Drop its waiting row, but remember
+    /// whether this peer is returning so the final success can say "restored".
+    pub(crate) fn link_handshake_settled(&mut self) {
+        if matches!(self.link_wait, Some(LinkWaitStage::Handshake { .. })) {
+            self.dismiss_link_wait_toast();
+        }
+    }
+
+    /// The cable is open and the first state hand-over is running.  The game
+    /// stays paused until both sides are armed, so keep a persistent row up
+    /// for the whole transfer instead of a brief "joined" echo.
+    pub(crate) fn link_wait_syncing(&mut self, restarted: bool) {
+        let resumed = self.link_wait.is_some_and(LinkWaitStage::resumed);
+        self.dismiss_link_wait_toast();
+        self.show_link_wait(LinkWaitStage::Syncing { resumed, restarted });
+    }
+
+    /// The pair is armed (or a netpacket link is attached): the wait is over.
+    pub(crate) fn link_wait_ready(&mut self) {
+        let wait = self.link_wait.take();
+        let resumed = wait.is_some_and(LinkWaitStage::resumed);
+        let restarted = wait.is_some_and(LinkWaitStage::restarted);
+        self.dismiss_link_wait_toast();
+        if resumed {
+            self.say_notice(
+                slot_i18n::t(self.language, "device.app.link.resumed_title"),
+                slot_i18n::t(self.language, "device.app.link.resumed_detail"),
+            );
+        } else if restarted {
+            // Keep telling the joiner why its picture jumps back to the start;
+            // it is also the success confirmation for this hand-over.
+            self.hud.toast(Toast::HostRestarted, self.now());
+        } else if self.link_client_id() == Some(0) {
+            self.hud.toast(Toast::LinkJoined, self.now());
+        } else {
+            self.hud.toast(Toast::LinkReady, self.now());
+        }
+    }
+
+    /// The wait ended without a usable link (failure, disconnect or leaving
+    /// the game): never leave its sticky row behind.
+    pub(crate) fn clear_link_waiting(&mut self) {
+        self.link_wait = None;
+        self.dismiss_link_wait_toast();
+    }
+
     /// The peer took up this game: only the host needs telling, because the
     /// joiner just answered its own question.
     pub fn link_joined(&mut self) {
@@ -10338,7 +10877,7 @@ impl App {
     }
 
     pub fn link_waiting_peer(&mut self) {
-        if self.link_client_id() == Some(0) {
+        if self.link_client_id() == Some(0) && self.link_wait.is_none() {
             self.hud.toast(Toast::LinkWaiting, self.now());
         }
     }
@@ -10349,6 +10888,7 @@ impl App {
     /// 1 MB GBA pair that timed out showed exactly that).
     pub fn link_sync_failed(&mut self) {
         let lang = self.language;
+        self.clear_link_waiting();
         self.say_notice(
             slot_i18n::t(lang, "device.app.link.sync_failed_title"),
             slot_i18n::t(lang, "device.app.link.sync_failed_detail"),
@@ -10359,7 +10899,7 @@ impl App {
     }
 
     pub fn may_rewind(&self) -> bool {
-        self.state.rewind && !self.link_paired()
+        self.state.rewind && self.core.uses_libretro_state() && !self.link_paired()
     }
 
     pub fn button_layout(&self) -> slot_store::ButtonLayout { self.state.button_layout }
@@ -10376,7 +10916,10 @@ impl App {
     }
 
     pub fn records_rewind(&self) -> bool {
-        self.state.rewind
+        // rewind records a core snapshot every couple of frames; ONS's
+        // serialize is unimplemented (size 0), so recording would call it
+        // uselessly and log a failure on every step.
+        self.state.rewind && self.core.uses_libretro_state()
     }
 
     /// The canvas this machine's core hands over: the Advance/Game Boy's
@@ -10512,7 +11055,7 @@ impl App {
         // Arcade / NeoGeo canvases are the game picture; `platform.picture()`
         // is the PCB sticker size for the cabinet art, so using it here would
         // shrink the CRT effect to a patch in the middle of the frame.
-        if matches!(self.platform, Platform::Arcade | Platform::Neogeo) {
+        if matches!(self.platform, Platform::Arcade | Platform::Neogeo | Platform::Ons) {
             return [0.0, 0.0, 1.0, 1.0];
         }
         let (fw, fh) = self.frame_size();
@@ -10523,7 +11066,7 @@ impl App {
     }
 
     pub fn may_load_state(&self) -> bool {
-        !self.link_paired()
+        self.core.uses_libretro_state() && !self.link_paired()
     }
 
     pub fn may_fast_forward(&self) -> bool {
@@ -10554,6 +11097,7 @@ impl App {
 
     pub fn end_link(&mut self) {
         crate::link_log::debug("end link requested");
+        self.clear_link_waiting();
         // A question belongs to the session that opened it; the next link
         // starts from a clean slate (and never answers with a stale peer).
         self.close_link_ask();
@@ -10601,6 +11145,7 @@ impl App {
         if !std::mem::take(&mut self.radio_down_pending) {
             return;
         }
+        self.clear_link_waiting();
         self.link_closed_at = None;
         if let Some(mut starting) = self.starting.take() {
             crate::link_log::debug("end link: releasing the room listener");
@@ -10617,6 +11162,7 @@ impl App {
 
     pub fn peer_lost(&mut self) {
         let lang = self.language;
+        self.clear_link_waiting();
         let first = self
             .link
             .as_ref()
@@ -10701,12 +11247,18 @@ impl App {
     }
 
     pub fn link_reconnected(&mut self) {
-        let lang = self.language;
-        if let Some(session) = &mut self.link {
-            session.lost_at = None;
-        }
+        let resumed = self
+            .link
+            .as_mut()
+            .is_some_and(|session| session.lost_at.take().is_some());
         self.link_popup = None;
-        self.say_notice(slot_i18n::t(lang, "device.app.link.resumed_title"), slot_i18n::t(lang, "device.app.link.resumed_detail"));
+        // A host that was waiting after a drop still carries the "peer left"
+        // notice.  The fresh transport is only the start of the handshake, so
+        // replace it with the waiting row and confirm restoration once armed.
+        if self.notice_kind() == Some(NoticeKind::Info) {
+            self.notice = None;
+        }
+        self.link_wait_handshake(resumed);
         self.sync_link_badge();
     }
 
@@ -10715,6 +11267,7 @@ impl App {
     /// update instead of silently falling back to a pair cable.
     pub fn link_incompatible(&mut self, old_protocol: bool) {
         let lang = self.language;
+        self.clear_link_waiting();
         if old_protocol {
             self.say_notice(
                 slot_i18n::t(lang, "device.app.link.protocol_old_title"),
@@ -10732,6 +11285,7 @@ impl App {
     /// A room host rejects one seat without tearing down the other seats.
     pub fn room_incompatible(&mut self, seat: u8, old_protocol: bool) {
         let lang = self.language;
+        self.clear_link_waiting();
         if old_protocol {
             self.say_notice(
                 slot_i18n::t(lang, "device.app.link.protocol_old_title"),
@@ -10894,6 +11448,7 @@ impl App {
                 Platform::Md => "md",
                 Platform::Arcade => "arcade",
                 Platform::Neogeo => "neogeo",
+                Platform::Ons => "ons",
             },
         }
     }
@@ -10973,7 +11528,47 @@ impl App {
             // TODO(phase 5): 街机的扫描线要按柜子的 CRT 单独一套预设；本阶段
             // 让它跟其它 2x 非 Advance 画面共用 Game Boy 那一桶。
             Platform::Arcade | Platform::Neogeo => self.state.shader_gb,
+            Platform::Ons => self.state.shader_gb,
         }
+    }
+
+    /// 当前机种的帧混合档位（与着色器一样按 GBA / GB 两桶存）。
+    pub fn blending(&self) -> Blending {
+        match self.platform {
+            Platform::Gba => self.state.blending_gba,
+            _ => self.state.blending_gb,
+        }
+    }
+
+    /// 帧混合按哪块液晶的响应曲线走：GB = DMG，GBC = GBC，其余（含 GBA）
+    /// 用 GBA 的快速液晶参数。
+    pub fn blending_lcd(&self) -> slot_gfx::Lcd {
+        match self.platform {
+            Platform::Gb => slot_gfx::Lcd::Dmg,
+            Platform::Gbc => slot_gfx::Lcd::Gbc,
+            _ => slot_gfx::Lcd::Gba,
+        }
+    }
+
+    /// 游戏内黑框浮层是否打开（仅插卡/运行阶段有效）。
+    pub fn shader_panel_open(&self) -> bool {
+        self.shader_panel.is_some()
+            && matches!(self.phase, Phase::Inserting { .. } | Phase::Playing { .. })
+    }
+
+    /// 浮层当前选中的行：0 = 着色器，1 = 帧混合。
+    pub fn shader_panel_selected(&self) -> Option<usize> {
+        self.shader_panel_open().then(|| self.shader_panel.unwrap_or(0).min(1))
+    }
+
+    /// 浮层要显示的两项当前值（已本地化）：(选中行, 着色器, 帧混合)。
+    pub fn shader_panel_view(&self, lang: Language) -> Option<(usize, &'static str, &'static str)> {
+        let selected = self.shader_panel_selected()?;
+        Some((
+            selected,
+            shader_value(self.screen_shader()).text(lang),
+            blending_text(self.blending(), lang),
+        ))
     }
 
     pub fn dpad_guard(&self) -> slot_store::DpadGuardMode {
@@ -11247,8 +11842,25 @@ impl App {
     /// Drop only the seven-row in-game menu, leaving link/dialog state alone.
     /// Used when a MENU+key custom shortcut takes over the MENU press.
     pub fn dismiss_in_game_menu(&mut self) {
+        let had_menu_state = self.pending_game_menu
+            || self.hold_exit.is_some()
+            || matches!(self.utility, Some((0, 0)));
+        if had_menu_state {
+            crate::menu_diag::log(
+                "app-dismiss-before",
+                format!("custom shortcut took over MENU press {}", self.menu_diag_state()),
+            );
+        }
+        self.pending_game_menu = false;
+        self.hold_exit = None;
         if matches!(self.utility, Some((0, 0))) {
             self.utility = None;
+        }
+        if had_menu_state {
+            crate::menu_diag::log(
+                "app-dismiss-after",
+                format!("custom shortcut took over MENU press {}", self.menu_diag_state()),
+            );
         }
     }
 
@@ -12561,10 +13173,10 @@ impl App {
         }
     }
 
-    /// The armGBA link this core open is for: a reload in flight names the
+    /// The arqGBA link this core open is for: a reload in flight names the
     /// port; otherwise a live session keeps the hardware it opened with.
-    pub fn armgba_link(&self) -> Option<LinkKind> {
-        if self.core != Core::Armgba {
+    pub fn arqgba_link(&self) -> Option<LinkKind> {
+        if self.core != Core::Arqgba {
             return None;
         }
         if let Some(reload) = &self.reload {
@@ -12594,6 +13206,13 @@ impl App {
 
     /// 快捷菜单「GB 色板」这一行在当前卡上是不是不可用（画成灰色、按了给提示）。
     fn quick_unavailable_row(&self) -> Option<QuickRow> {
+        let hostmode_page = matches!(
+            self.phase,
+            Phase::QuickMenu { row } if QuickRow::SYSTEM_SETTINGS.contains(&row)
+        );
+        if hostmode_page && !self.hostmode_menu_ready() {
+            return Some(QuickRow::HostMode);
+        }
         // 只在"卡正在跑"的时候置灰；书架上这一行仍然可以用来预先设定。
         (self.game_visible() && !self.gb_palette_possible()).then_some(QuickRow::GbPalettes)
     }
@@ -12749,34 +13368,137 @@ impl App {
         self.platform
     }
 
-    /// Track the MENU press behind the "keep holding to leave" prompt.
+    /// Compact App-side state for the MENU diagnostic chain. Only called when
+    /// a MENU-related action arrives or that state is about to be discarded.
+    fn menu_diag_state(&self) -> String {
+        let hold_age = self
+            .hold_exit
+            .map(|since| self.now().saturating_sub(since));
+        format!(
+            "phase={} utility={:?} utility_is_game_menu={} game_menu_open={} shader_panel={:?} power_menu={:?} upgrade={} link_popup={} guide_open={} shutting_down={} unobstructed={} pending_menu={} hold_exit_age_ms={:?} exit_hold={}",
+            self.phase_name(),
+            self.utility,
+            self.utility_is_game_menu(),
+            self.game_menu_open(),
+            self.shader_panel,
+            self.power_menu,
+            self.upgrade_ui.is_some(),
+            self.link_popup.is_some(),
+            self.guide_open(),
+            self.shutting_down(),
+            self.is_gameplay_unobstructed(),
+            self.pending_game_menu,
+            hold_age,
+            self.exit_hold_committed,
+        )
+    }
+
+    /// A live MENU press or open in-game menu must get its frame rendered
+    /// before the frontend blocks on optional background UI texture uploads.
+    pub fn menu_press_needs_priority_frame(&self) -> bool {
+        matches!(self.phase, Phase::Playing { .. })
+            && (self.pending_game_menu
+                || self.hold_exit.is_some()
+                || matches!(self.utility, Some((0, _))))
+    }
+
+    /// Track the in-game MENU press through its three outcomes.
     ///
-    /// Armed only in game.  Even a card holding a single cart can leave now:
-    /// the shelf is a valid destination with one cartridge on it, so there is
-    /// no reason to refuse the exit.  The SELECT+MENU chord never arms this
-    /// either — that press was spent on the link screen before it could become
-    /// a hold.
+    /// Outside a running game `QuickMenu` keeps its immediate meaning. Inside
+    /// one, a press arms the status bar and is buffered by the `Playing` branch;
+    /// releasing before the gesture's one-second `Eject` commits the buffered
+    /// menu, while a completed hold clears it and exits without opening any
+    /// menu page. The SELECT+MENU chord emits `GameMenu`, never these actions.
     fn track_hold_exit(&mut self, action: Action) {
+        let diag = crate::menu_diag::is_menu_action(action)
+            || (self.pending_game_menu
+                && matches!(
+                    action,
+                    Action::LidClose | Action::PowerPress | Action::PowerHold
+                ));
+        if diag {
+            crate::menu_diag::log(
+                "app-track-before",
+                format!(
+                    "action={action:?} {}",
+                    self.menu_diag_state()
+                ),
+            );
+        }
+        // The MENU chain only sees MENU edges. While a deferred/open game menu
+        // is live, also record other pad edges so a silent close (notably B)
+        // and cursor movement can be reconstructed from the same log.
+        let menu_live = self.pending_game_menu
+            || self.hold_exit.is_some()
+            || matches!(self.utility, Some((0, _)));
+        if !diag && menu_live {
+            crate::menu_diag::log(
+                "app-input-open",
+                format!("action={action:?} {}", self.menu_diag_state()),
+            );
+        }
         match action {
             Action::QuickMenu
                 if matches!(self.phase, Phase::Playing { .. })
                     && !self.game_menu_open() =>
             {
                 self.hold_exit = Some(self.now());
+                self.exit_hold_committed = false;
             }
-            Action::MenuUp | Action::Eject => self.hold_exit = None,
+            Action::MenuUp => {
+                self.hold_exit = None;
+                let pending = std::mem::take(&mut self.pending_game_menu);
+                if pending
+                    && matches!(self.phase, Phase::Playing { .. })
+                    && self.utility.is_none()
+                    && self.power_menu.is_none()
+                    && self.upgrade_ui.is_none()
+                    && !self.shutting_down()
+                {
+                    // The deferred tap reaches the exact menu the old
+                    // press-to-open path showed.
+                    self.utility = Some((0, 0));
+                }
+            }
+            Action::Eject => {
+                self.pending_game_menu = false;
+                if self.hold_exit.take().is_some() {
+                    self.exit_hold_committed = true;
+                }
+            }
+            // Power actions and closing the lid take over before the in-game
+            // release can arrive; never leave a buffered menu behind them.
+            Action::LidClose | Action::PowerPress | Action::PowerHold => {
+                self.pending_game_menu = false;
+                self.hold_exit = None;
+                self.exit_hold_committed = false;
+            }
             _ => {}
+        }
+        if diag {
+            crate::menu_diag::log(
+                "app-track-after",
+                format!(
+                    "action={action:?} {}",
+                    self.menu_diag_state()
+                ),
+            );
         }
     }
 
-    /// How far into a held MENU the exit prompt is, once it is worth showing.
+    /// The in-game exit status for the top notification stack.
     ///
-    /// `None` before the grace window — a plain tap must never flash the
-    /// prompt — and outside the game or under a modal. The number is 0..=1
-    /// across the hold that is left after the grace, i.e. the time the player
-    /// still has to keep holding. The bar is drawn from this; the exit itself
-    /// stays the gesture layer's `Eject` at one second.
-    pub fn hold_exit(&self) -> Option<f32> {
+    /// Silent for the first 300 ms and outside a normal running game. After
+    /// that it fades in over 100 ms and the fill tracks the real remaining hold
+    /// time linearly. A completed hold keeps the full bar through the eject
+    /// transition and drops it when the game has actually left the screen.
+    pub fn exit_status_view(&self) -> Option<ExitStatusView> {
+        if self.exit_hold_committed {
+            return matches!(self.phase, Phase::Ejecting { .. }).then_some(ExitStatusView {
+                progress: 1.0,
+                alpha: 1.0,
+            });
+        }
         if !matches!(self.phase, Phase::Playing { .. })
             || self.power_menu.is_some()
             || self.upgrade_ui.is_some()
@@ -12792,7 +13514,15 @@ impl App {
         if held < HOLD_PROMPT_MS || span == 0 {
             return None;
         }
-        Some(((held - HOLD_PROMPT_MS) as f32 / span as f32).min(1.0))
+        Some(ExitStatusView {
+            progress: ((held - HOLD_PROMPT_MS) as f32 / span as f32).clamp(0.0, 1.0),
+            alpha: ((held - HOLD_PROMPT_MS) as f32 / EXIT_STATUS_FADE_MS as f32).clamp(0.0, 1.0),
+        })
+    }
+
+    /// Bar fill only, retained for the existing hold-exit state tests.
+    pub fn hold_exit(&self) -> Option<f32> {
+        self.exit_status_view().map(|view| view.progress)
     }
 
     pub fn link_reload_done(&mut self) {
@@ -12869,6 +13599,14 @@ impl App {
     }
 
     fn game_menu_rows(&self) -> Vec<GameMenuRow> {
+        if self.platform == Platform::Ons {
+            return vec![
+                GameMenuRow::Guide,
+                GameMenuRow::Shortcuts,
+                GameMenuRow::CpuPerf,
+                GameMenuRow::Exit,
+            ];
+        }
         GameMenuRow::ALL.to_vec()
     }
 
@@ -13437,6 +14175,18 @@ impl App {
             action,
             Action::GbaDown(Btn::B) | Action::QuickMenu | Action::Polaroids
         ) {
+            if kind == 0 && matches!(self.utility, Some((0, _))) {
+                let reason = match action {
+                    Action::GbaDown(Btn::B) => "B",
+                    Action::QuickMenu => "MENU-again",
+                    Action::Polaroids => "Polaroids",
+                    _ => "other",
+                };
+                crate::menu_diag::log(
+                    "app-close-menu",
+                    format!("reason={reason} action={action:?} {}", self.menu_diag_state()),
+                );
+            }
             // Leaving the join question with B is a "no", not a dismissal:
             // the session is waiting for an answer either way.
             match kind {
@@ -13730,8 +14480,8 @@ impl App {
                 kinds.push(LinkAdminRow::Status);
                 rows.push(slot_i18n::t(lang, "device.app.link.gpsp_hint").to_string());
                 kinds.push(LinkAdminRow::Status);
-                if self.core == Core::Armgba {
-                    rows.push(slot_i18n::t(lang, "device.app.link.armgba_build").to_string());
+                if self.core == Core::Arqgba {
+                    rows.push(slot_i18n::t(lang, "device.app.link.arqgba_build").to_string());
                     kinds.push(LinkAdminRow::Status);
                 }
             }
@@ -14183,7 +14933,7 @@ impl App {
         let Some(root) = &self.root else {
             return;
         };
-        let intro = crate::boot_intro::read_config(root);
+        let intro = crate::boot_intro::effective_config(root);
         if intro.mode == crate::boot_intro::BootIntroMode::GbaBios && intro.fast_resume_only {
             self.flush_state();
             crate::bootlogo::refresh(root);
@@ -14246,8 +14996,21 @@ impl App {
                 _ => return self.power_menu_input(action),
             }
         }
+        if self.hostmode_confirm {
+            match action {
+                Action::LidClose => {
+                    self.hostmode_confirm = false;
+                    return self.doze();
+                }
+                Action::LidOpen => return self.wake(),
+                _ => return self.hostmode_confirm_input(action),
+            }
+        }
         if self.upgrade_ui.is_some() {
             return self.upgrade_input(action);
+        }
+        if self.ons_install.is_some() {
+            return self.ons_install_input(action);
         }
         if self.game_intro.is_some() {
             // The intro overlay otherwise swallows the system keys because its
@@ -14311,13 +15074,35 @@ impl App {
             let intro = self.game_intro.as_mut().expect("intro checked");
             let closing = intro.closing.is_some();
             match action {
+                Action::GbaDown(Btn::A) if !closing && intro.platform == Platform::Ons => {
+                    let stem = intro.stem.clone();
+                    self.game_intro = None;
+                    self.ons_activate(&stem, true);
+                }
                 Action::GbaDown(Btn::Down) if !closing => {
                     intro.scroll = (intro.scroll + 1).min(intro.max_scroll);
                 }
                 Action::GbaDown(Btn::Up) if !closing => {
                     intro.scroll = intro.scroll.saturating_sub(1);
                 }
-                Action::GbaDown(Btn::Y) if !closing => {
+                Action::GbaDown(Btn::Y) if !closing && intro.platform == Platform::Ons => {
+                    if let Some(root) = self.root.clone() {
+                        let current = crate::ons::encoding_for(&root, &intro.stem);
+                        let next = crate::ons::next_encoding(&current, true);
+                        if let Err(error) = crate::ons::set_encoding(&root, &intro.stem, next) {
+                            eprintln!("slot: ons encoding: {error}");
+                        } else {
+                            intro.description = format!(
+                                "ONS 视觉小说 · 已安装\n脚本编码：{next}（详情页按 Y 切换）\n存档保存在游戏目录内，首次启动需初始化字体与资源，请耐心等待。\n按 A 开始游戏；按 X 删除卡带；按 B 返回书架。"
+                            );
+                            intro.stats = format!("脚本编码：{next}");
+                            intro.scroll = 0;
+                            intro.max_scroll = 0;
+                            intro.rebuild = true;
+                        }
+                    }
+                }
+                Action::GbaDown(Btn::Y) if !closing && intro.platform != Platform::Ons => {
                     // Y is the easier key to reach; achievements are the
                     // frequent read-only action.
                     self.open_game_achievements();
@@ -14325,7 +15110,8 @@ impl App {
                 Action::GbaDown(Btn::X) if !closing => {
                     // X keeps the destructive action off the main button, and
                     // the confirmation opens on Cancel so a double-press cannot
-                    // delete the cart.
+                    // delete the cart.  ONS also deletes its extracted
+                    // Games/ONS/<name>/ here (the original zip is kept).
                     self.utility = Some((10, DELETE_CONFIRM_CANCEL));
                 }
                 Action::GbaDown(Btn::B) | Action::QuickMenu => {
@@ -14492,6 +15278,10 @@ impl App {
         if self.utility.is_some() {
             return self.utility_input(action);
         }
+        if self.shader_panel_open() && !Self::shader_panel_passes(action) {
+            self.shader_panel_input(action);
+            return;
+        }
         if self.adjust(action) {
             return;
         }
@@ -14551,10 +15341,10 @@ impl App {
                 Action::GbaDown(Btn::A) => self.play_held = Some(now),
                 Action::GbaUp(Btn::A) => {
                     if self.play_held.take().is_some() {
-                        self.insert(false);
+                        self.activate_current();
                     }
                 }
-                Action::Insert => self.insert(false),
+                Action::Insert => self.activate_current(),
                 Action::FfStart if !self.link_active() => self.toggle_favorite(),
 
                 Action::GbaDown(Btn::Y) => self.start_sync_hold(),
@@ -14598,7 +15388,19 @@ impl App {
                 }
                 Action::Eject => self.eject(),
                 Action::QuickMenu => {
-                    self.utility=Some((0,0));
+                    // Buffer the menu until MENU comes back up. A completed
+                    // hold turns into Eject in the gesture layer and never
+                    // reaches this arm with a release, so no menu page flashes
+                    // on the way out. `track_hold_exit` commits the tap (or
+                    // clears it on Eject) before phase dispatch.
+                    let was_pending = self.pending_game_menu;
+                    self.pending_game_menu = true;
+                    if !was_pending {
+                        crate::menu_diag::log(
+                            "app-buffer",
+                            format!("armed deferred menu {}", self.menu_diag_state()),
+                        );
+                    }
                 }
                 Action::GameMenu => self.game_menu_shortcut(),
                 Action::Polaroids => self.open_polaroids(),
@@ -14624,12 +15426,14 @@ impl App {
     }
 
     fn open_quick_menu(&mut self) {
+        self.shader_panel = None;
         self.phase = Phase::QuickMenu {
             row: QuickRow::MAIN[0],
         };
     }
 
-    /// About owns B/M (back), a short A (thanks list) and a long A (debug).
+    /// About owns B/M (back) and A (thanks list). The old hold-A debug-log
+    /// shortcut was removed; debug logs now belong to developer mode only.
     fn about_input(&mut self, action: Action) {
         if self.about_page == slot_ui::AboutPage::Thanks {
             if matches!(action, Action::GbaDown(Btn::B) | Action::QuickMenu) {
@@ -14638,20 +15442,8 @@ impl App {
             return;
         }
         match action {
-            Action::GbaDown(Btn::A) => self.about_hold = Some(self.now()),
-            Action::GbaUp(Btn::A) => {
-                let Some(since) = self.about_hold.take() else {
-                    return;
-                };
-                let now = self.now();
-                if now.saturating_sub(since) >= ABOUT_DEBUG_HOLD_MS {
-                    self.enable_debug_logs(now);
-                } else {
-                    self.about_page = slot_ui::AboutPage::Thanks;
-                }
-            }
+            Action::GbaDown(Btn::A) => self.about_page = slot_ui::AboutPage::Thanks,
             Action::GbaDown(Btn::B) | Action::QuickMenu => {
-                self.about_hold = None;
                 self.about_page = slot_ui::AboutPage::Main;
                 self.phase = Phase::QuickMenu {
                     row: QuickRow::About,
@@ -14661,23 +15453,7 @@ impl App {
         }
     }
 
-    /// Called every frame while A may be held on the About page.
-    fn poll_about_hold(&mut self) {
-        let Some(since) = self.about_hold else {
-            return;
-        };
-        if !matches!(self.phase, Phase::About) || self.about_page != slot_ui::AboutPage::Main {
-            self.about_hold = None;
-            return;
-        }
-        let now = self.now();
-        if now.saturating_sub(since) < ABOUT_DEBUG_HOLD_MS {
-            return;
-        }
-        self.about_hold = None;
-        self.enable_debug_logs(now);
-    }
-
+    /// Developer mode's off→on transition calls this once to switch logs to Debug.
     fn enable_debug_logs(&mut self, now: Millis) {
         let Some(root) = self.root.as_deref() else {
             self.hud.toast(Toast::LogDebugFailed, now);
@@ -14686,7 +15462,7 @@ impl App {
         match linkcfg::write_log_level(root, linkcfg::LogLevel::Debug) {
             Ok(()) => self.hud.toast(Toast::LogDebug, now),
             Err(error) => {
-                eprintln!("slot: about: could not set debug log level: {error}");
+                eprintln!("slot: developer mode: could not set debug log level: {error}");
                 self.hud.toast(Toast::LogDebugFailed, now);
             }
         }
@@ -14827,8 +15603,8 @@ impl App {
 
     fn quick_menu_input(&mut self, row: QuickRow, action: Action) {
         let row = match action {
-            Action::GbaDown(Btn::Up) => row.up(),
-            Action::GbaDown(Btn::Down) => row.down(),
+            Action::GbaDown(Btn::Up) => self.quick_step(row, false),
+            Action::GbaDown(Btn::Down) => self.quick_step(row, true),
             Action::GbaDown(Btn::Left) => return self.change_setting(row, false),
             Action::GbaDown(Btn::Right) => return self.change_setting(row, true),
             Action::GbaDown(Btn::A) => return self.open_quick_row(row),
@@ -16312,6 +17088,9 @@ impl App {
         if row == QuickRow::Masks {
             self.refresh_masks();
         }
+        if row == QuickRow::SystemSettings {
+            self.start_hostmode_probe();
+        }
         if let Some(shortcut) = Self::shortcut_row(row) {
             return self.begin_shortcut_capture(shortcut, row);
         }
@@ -16329,6 +17108,10 @@ impl App {
         }
         match row {
             QuickRow::Controllers => self.open_controllers(),
+            // 内置手柄按键映射：A 直接进入内置手柄的机种选择页。
+            QuickRow::ControlMap => {
+                self.begin_controller_mapping(ControllerId::builtin(), ControlOrigin::Settings)
+            }
             // Handled above: they open the mapping page for their platform.
             QuickRow::ControlPlatformDefault
             | QuickRow::ControlPlatformGba
@@ -16339,7 +17122,7 @@ impl App {
             | QuickRow::ControlPlatformMd
             | QuickRow::ControlPlatformArcade
             | QuickRow::ControlPlatformNeogeo => {}
-            QuickRow::PowerHoldOff => {}
+            QuickRow::PowerHoldOff | QuickRow::DeveloperMode => {}
             QuickRow::GbaBiosIntro
             | QuickRow::DpadGuard
             | QuickRow::BgmEnabled
@@ -16374,7 +17157,6 @@ impl App {
             }
             QuickRow::About => {
                 self.phase = Phase::About;
-                self.about_hold = None;
                 self.about_page = slot_ui::AboutPage::Main;
             }
             QuickRow::SystemUpgrade => self.open_system_upgrade(),
@@ -16408,6 +17190,7 @@ impl App {
             | QuickRow::ArcadeMask
             | QuickRow::NeogeoMask => {}
             QuickRow::SplitLink => self.open_link_admin(),
+            QuickRow::HostMode => self.open_hostmode_confirm(),
             QuickRow::ShortcutReset => self.reset_shortcuts(),
             QuickRow::Screen
             | QuickRow::Shelf
@@ -16423,7 +17206,18 @@ impl App {
             | QuickRow::ButtonSettings
             | QuickRow::Turbo
             | QuickRow::SystemSettings
-            | QuickRow::SaveSettings => {
+            | QuickRow::SaveSettings
+            | QuickRow::ShelfSound
+            | QuickRow::SavePlatforms
+            | QuickRow::SavePlatformGba
+            | QuickRow::SavePlatformGb
+            | QuickRow::SavePlatformGbc
+            | QuickRow::SavePlatformFc
+            | QuickRow::SavePlatformSfc
+            | QuickRow::SavePlatformMd
+            | QuickRow::LinkTransfer
+            | QuickRow::PowerManage
+            | QuickRow::Maintenance => {
                 if let Some(row) = row.child() {
                     self.phase = Phase::QuickMenu { row };
                 }
@@ -16483,7 +17277,13 @@ impl App {
             | QuickRow::LoadGb
             | QuickRow::SaveGb
             | QuickRow::LoadGbc
-            | QuickRow::SaveGbc => {}
+            | QuickRow::SaveGbc
+            | QuickRow::LoadFc
+            | QuickRow::SaveFc
+            | QuickRow::LoadSfc
+            | QuickRow::SaveSfc
+            | QuickRow::LoadMd
+            | QuickRow::SaveMd => {}
             QuickRow::ThemeDefault | QuickRow::ThemeWeb | QuickRow::ThemeWarm => {
                 if let Some(preset) = Self::theme_choice(row) {
                     self.apply_theme(preset);
@@ -16581,6 +17381,8 @@ impl App {
                 action_job: None,
                 scan_job: None,
                 pending_connect: None,
+                disconnect_prompt: None,
+                forget_prompt: None,
                 audio_active: None,
                 route_pending: None,
                 route_job: None,
@@ -16606,6 +17408,8 @@ impl App {
             action_job: None,
             scan_job: None,
             pending_connect: None,
+            disconnect_prompt: None,
+            forget_prompt: None,
             audio_active: if route_present {
                 Some(String::new())
             } else {
@@ -16630,6 +17434,37 @@ impl App {
         if ui.action_job.is_some() || ui.scan_job.is_some() {
             if matches!(action, Action::GbaDown(Btn::B) | Action::QuickMenu) {
                 self.bt_ui = None;
+            }
+            return;
+        }
+        // While a confirmation dialog is open it owns Up/Down/A/B so the
+        // underlying list cannot move and B only cancels the dialog.
+        if ui.disconnect_prompt.is_some() || ui.forget_prompt.is_some() {
+            let forget_open = ui.forget_prompt.is_some();
+            match action {
+                Action::GbaDown(Btn::Up) | Action::GbaDown(Btn::Down) => {
+                    if let Some(ui) = self.bt_ui.as_mut() {
+                        if let Some(prompt) = ui.forget_prompt.as_mut() {
+                            prompt.selected = (prompt.selected + 1) % 2;
+                        } else if let Some(prompt) = ui.disconnect_prompt.as_mut() {
+                            prompt.selected = (prompt.selected + 1) % 2;
+                        }
+                    }
+                }
+                Action::GbaDown(Btn::A) => {
+                    if forget_open {
+                        self.bt_forget_confirm();
+                    } else {
+                        self.bt_disconnect_confirm();
+                    }
+                }
+                Action::GbaDown(Btn::B) | Action::QuickMenu => {
+                    if let Some(ui) = self.bt_ui.as_mut() {
+                        ui.disconnect_prompt = None;
+                        ui.forget_prompt = None;
+                    }
+                }
+                _ => {}
             }
             return;
         }
@@ -16694,17 +17529,27 @@ impl App {
             }
             return;
         }
+        if let Some(ui) = &mut self.bt_ui {
+            ui.error = None;
+            ui.route_failed_for = None;
+        }
+        if row.connected {
+            // Never drop a live link on a single A press: ask first, with the
+            // cursor starting on "取消" so another A cannot confirm by accident.
+            if let Some(ui) = &mut self.bt_ui {
+                ui.disconnect_prompt = Some(BtDisconnectPrompt {
+                    addr: row.addr,
+                    name: row.name,
+                    selected: 1,
+                });
+            }
+            return;
+        }
         let Some(root) = self.root.clone() else {
             return;
         };
         if let Some(ui) = &mut self.bt_ui {
-            ui.error = None;
-            ui.route_failed_for = None;
-            if row.connected {
-                ui.busy =
-                    Some(slot_i18n::t(lang, "device.quick.bluetooth.disconnecting").into());
-                ui.action_job = Some(bt_job::spawn_disconnect(root, row.addr));
-            } else if row.paired {
+            if row.paired {
                 ui.busy = Some(slot_i18n::t(lang, "device.quick.bluetooth.connecting").into());
                 ui.action_job = Some(bt_job::spawn_connect(root, row.addr));
             } else {
@@ -16712,6 +17557,54 @@ impl App {
                 ui.pending_connect = Some(row.addr.clone());
                 ui.action_job = Some(bt_job::spawn_pair(root, row.addr));
             }
+        }
+    }
+
+    /// A on the disconnect confirmation: confirm (0) launches exactly one
+    /// disconnect job, cancel (1) just closes the dialog.
+    fn bt_disconnect_confirm(&mut self) {
+        let lang = self.language;
+        let Some(ui) = self.bt_ui.as_ref() else {
+            return;
+        };
+        let Some(prompt) = ui.disconnect_prompt.as_ref() else {
+            return;
+        };
+        let selected = prompt.selected;
+        let addr = prompt.addr.clone();
+        if selected != 0 {
+            if let Some(ui) = &mut self.bt_ui {
+                ui.disconnect_prompt = None;
+            }
+            return;
+        }
+        // The device may have gone away (or been disconnected elsewhere)
+        // while the dialog was open; never run disconnect on a stale row.
+        let still_connected = ui
+            .rows
+            .iter()
+            .any(|row| row.addr == addr && row.connected);
+        if !still_connected {
+            let root = self.root.clone();
+            if let Some(ui) = &mut self.bt_ui {
+                ui.disconnect_prompt = None;
+                if ui.on {
+                    if let Some(root) = root {
+                        ui.status_job = Some(bt_job::spawn_status(root));
+                    }
+                }
+            }
+            return;
+        }
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        if let Some(ui) = &mut self.bt_ui {
+            ui.disconnect_prompt = None;
+            ui.error = None;
+            ui.route_failed_for = None;
+            ui.busy = Some(slot_i18n::t(lang, "device.quick.bluetooth.disconnecting").into());
+            ui.action_job = Some(bt_job::spawn_disconnect(root, addr));
         }
     }
 
@@ -16765,10 +17658,9 @@ impl App {
     }
 
     fn bt_forget(&mut self) {
-        let lang = self.language;
-        let Some(root) = self.root.clone() else {
+        if self.root.is_none() {
             return;
-        };
+        }
         let Some(ui) = self.bt_ui.as_ref() else {
             return;
         };
@@ -16781,12 +17673,97 @@ impl App {
         if !row.paired {
             return;
         }
+        // X never forgets a paired device on a single press: ask first with
+        // "取消" highlighted, and make clear that a gamepad's saved settings
+        // are removed as well.
         if let Some(ui) = &mut self.bt_ui {
             ui.error = None;
             ui.route_failed_for = None;
-            ui.busy = Some(slot_i18n::t(lang, "device.quick.bluetooth.forgetting").into());
-            ui.action_job = Some(bt_job::spawn_forget(root, row.addr));
+            ui.disconnect_prompt = None;
+            ui.forget_prompt = Some(BtForgetPrompt {
+                addr: row.addr,
+                name: row.name,
+                selected: 1,
+                clears_controller: row.kind == BtKind::Pad,
+            });
         }
+    }
+
+    /// A on the forget confirmation: confirm (0) launches exactly one forget
+    /// job (whose success also clears the saved controller profile), cancel
+    /// (1) only closes the dialog.
+    fn bt_forget_confirm(&mut self) {
+        let lang = self.language;
+        let Some(ui) = self.bt_ui.as_ref() else {
+            return;
+        };
+        let Some(prompt) = ui.forget_prompt.as_ref() else {
+            return;
+        };
+        let selected = prompt.selected;
+        let addr = prompt.addr.clone();
+        if selected != 0 {
+            if let Some(ui) = &mut self.bt_ui {
+                ui.forget_prompt = None;
+            }
+            return;
+        }
+        // The device may have been forgotten elsewhere while the dialog was
+        // open; never run forget on a stale row.
+        let still_paired = ui
+            .rows
+            .iter()
+            .any(|row| row.addr == addr && row.paired);
+        if !still_paired {
+            let root = self.root.clone();
+            if let Some(ui) = &mut self.bt_ui {
+                ui.forget_prompt = None;
+                if ui.on {
+                    if let Some(root) = root {
+                        ui.status_job = Some(bt_job::spawn_status(root));
+                    }
+                }
+            }
+            return;
+        }
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        if let Some(ui) = &mut self.bt_ui {
+            ui.forget_prompt = None;
+            ui.error = None;
+            ui.route_failed_for = None;
+            ui.busy = Some(slot_i18n::t(lang, "device.quick.bluetooth.forgetting").into());
+            ui.action_job = Some(bt_job::spawn_forget(root, addr.clone()));
+        }
+        self.bt_forget_pending = Some(addr);
+    }
+
+    /// Forgetting a Bluetooth pad must also drop the per-controller settings
+    /// stored for its MAC (player slot, button controls, shortcuts, shoulder
+    /// layout), so a later re-pair starts from a clean default profile.
+    fn clear_forgotten_bluetooth_controller(&mut self, addr: &str) -> bool {
+        let Some(root) = self.root.clone() else {
+            return false;
+        };
+        let mut registry = self
+            .controllers
+            .take()
+            .unwrap_or_else(|| ControllerRegistry::load(&root));
+        let removed = match registry.forget_bluetooth(addr) {
+            Ok(removed) => removed,
+            Err(error) => {
+                eprintln!("slot: controller profile cleanup ({addr}): {error}");
+                false
+            }
+        };
+        self.controllers = Some(registry);
+        self.connected_controllers
+            .retain(|id| !id.matches_bluetooth_addr(addr));
+        if removed {
+            self.controllers_reload = true;
+        }
+        removed
     }
 
     fn bt_row_from(device: &BtDevice, scanned: bool) -> BtRow {
@@ -16832,6 +17809,24 @@ impl App {
             .retain(|row| row.scanned || present(&row.addr));
         Self::bt_sort_rows(&mut ui.rows);
         Self::bt_restore_selection(ui, selected_addr);
+        if let Some(prompt) = &ui.disconnect_prompt {
+            let still_connected = ui
+                .rows
+                .iter()
+                .any(|row| row.addr == prompt.addr && row.connected);
+            if !still_connected {
+                ui.disconnect_prompt = None;
+            }
+        }
+        if let Some(prompt) = &ui.forget_prompt {
+            let still_paired = ui
+                .rows
+                .iter()
+                .any(|row| row.addr == prompt.addr && row.paired);
+            if !still_paired {
+                ui.forget_prompt = None;
+            }
+        }
     }
 
     fn bt_merge_scan(ui: &mut BtUi, devices: &[BtDevice]) {
@@ -16894,6 +17889,8 @@ impl App {
         let Some(root) = self.root.clone() else {
             return;
         };
+        let mut forgot_ok = false;
+        let mut forgot_err = false;
         let Some(ui) = self.bt_ui.as_mut() else {
             return;
         };
@@ -16948,6 +17945,8 @@ impl App {
                         ui.rows.clear();
                         ui.selected = 0;
                         ui.offset = 0;
+                        ui.disconnect_prompt = None;
+                        ui.forget_prompt = None;
                         ui.status = slot_i18n::t(lang, "device.quick.bluetooth.off").into();
                     }
                 }
@@ -16982,6 +17981,8 @@ impl App {
                         ui.rows.clear();
                         ui.selected = 0;
                         ui.offset = 0;
+                        ui.disconnect_prompt = None;
+                        ui.forget_prompt = None;
                         ui.audio_ready = false;
                         ui.audio_active = None;
                         ui.route_pending = None;
@@ -17001,14 +18002,22 @@ impl App {
                         ui.status_job = Some(bt_job::spawn_status(root.clone()));
                     }
                 }
-                BtMsg::Connect(Ok(())) | BtMsg::Disconnect(Ok(())) | BtMsg::Forget(Ok(())) => {
+                BtMsg::Connect(Ok(())) | BtMsg::Disconnect(Ok(())) => {
+                    ui.status_job = Some(bt_job::spawn_status(root.clone()));
+                }
+                BtMsg::Forget(Ok(())) => {
+                    forgot_ok = true;
                     ui.status_job = Some(bt_job::spawn_status(root.clone()));
                 }
                 BtMsg::Power(Err(message))
                 | BtMsg::Pair(Err(message))
                 | BtMsg::Connect(Err(message))
-                | BtMsg::Disconnect(Err(message))
-                | BtMsg::Forget(Err(message)) => {
+                | BtMsg::Disconnect(Err(message)) => {
+                    ui.pending_connect = None;
+                    ui.error = Some(message);
+                }
+                BtMsg::Forget(Err(message)) => {
+                    forgot_err = true;
                     ui.pending_connect = None;
                     ui.error = Some(message);
                 }
@@ -17073,6 +18082,14 @@ impl App {
         }
         let on = ui.on;
         let audio_active = ui.audio_active.as_deref().is_some_and(|addr| !addr.is_empty());
+        if forgot_err {
+            self.bt_forget_pending = None;
+        }
+        if forgot_ok {
+            if let Some(addr) = self.bt_forget_pending.take() {
+                self.clear_forgotten_bluetooth_controller(&addr);
+            }
+        }
         self.bt_on = on;
         self.bt_audio_active = audio_active;
         self.hud.set_headphones(self.headphones || audio_active);
@@ -18427,6 +19444,7 @@ impl App {
             Ok(server) => {
                 let url = server.url().to_string();
                 server.set_writable(self.web_writable());
+                server.set_developer_mode(self.developer_mode);
                 self.web = Some(server);
                 self.web_popup = Some(WebPopup::Started { url });
             }
@@ -18434,18 +19452,15 @@ impl App {
         }
     }
 
-    /// Apply a `POST /api/clock` request with the live `Power`/state so the Web
+    /// Apply a decoded Web clock change with the live `Power`/state so the Web
     /// page does not race the app's own `slot.state` writer.
-    fn poll_web_clock(&mut self) {
-        let Some((utc, offset)) = self.web.as_ref().and_then(|web| web.take_clock_request()) else {
-            return;
-        };
+    fn apply_web_clock(&mut self, utc: i64, offset: i16) -> bool {
         // 2020-01-01 .. 2100-01-01, the same sanity range as the API.
         if !(1_577_836_800..=4_102_444_800).contains(&utc) {
-            return;
+            return false;
         }
         if !(slot_store::UTC_OFFSET_MIN..=slot_store::UTC_OFFSET_MAX).contains(&offset) {
-            return;
+            return false;
         }
         if let Some(power) = &mut self.power {
             power.set_clock(utc);
@@ -18460,6 +19475,186 @@ impl App {
         }
         self.persist();
         self.hud.toast(Toast::ClockSynced, self.now());
+        true
+    }
+
+    /// Apply a `POST /api/clock` request with the live `Power`/state.
+    fn poll_web_clock(&mut self) {
+        let Some((utc, offset)) = self.web.as_ref().and_then(|web| web.take_clock_request()) else {
+            return;
+        };
+        self.apply_web_clock(utc, offset);
+    }
+
+    /// Apply a Web background-music settings request to the live SlotState.
+    /// The next sync tick updates the BGM worker and persists the new values.
+    fn apply_web_bgm_request(&mut self, request: crate::web::BgmRequest) {
+        if request.apply(&mut self.state) {
+            self.persist();
+        }
+    }
+
+    fn poll_web_bgm(&mut self) {
+        if let Some(request) = self.web.as_ref().and_then(|web| web.take_bgm_request()) {
+            self.apply_web_bgm_request(request);
+        }
+    }
+
+    fn render_web_cart_png(
+        &self,
+        cart: &slot_store::Cart,
+        template: bool,
+    ) -> Result<Vec<u8>, String> {
+        let face = if template {
+            let (label_w, label_h) = slot_ui::label_size(cart);
+            let label = vec![0u8; (label_w * label_h * 4) as usize];
+            slot_ui::cart_face_with(cart, Some(label))
+        } else {
+            slot_ui::cart_face(cart)
+        };
+        let mut out = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut out, face.w, face.h);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder
+                .write_header()
+                .map_err(|e| format!("生成前盖图片失败：{e}"))?;
+            writer
+                .write_image_data(&face.rgba)
+                .map_err(|e| format!("生成前盖图片失败：{e}"))?;
+        }
+        Ok(out)
+    }
+
+    /// Process helper IPC requests/events for one frame (non-blocking).  The
+    /// in-process backend returns no events, so this is a no-op there.
+    fn poll_web_ipc(&mut self) {
+        let events = match self.web.as_mut() {
+            Some(web) => web.drain_host_events(),
+            None => return,
+        };
+        for event in events {
+            match event {
+                slot_web_client::HostEvent::Request { id, request } => {
+                    let outcome: Result<Option<serde_json::Value>, String> = match request {
+                        slot_web_proto::StateRequest::ClockSet { utc, offset_min } => {
+                            if self.apply_web_clock(utc, offset_min) {
+                                Ok(None)
+                            } else {
+                                Err("设备时间或时区超出允许范围".to_string())
+                            }
+                        }
+                        slot_web_proto::StateRequest::BgmSettings { request } => {
+                            self.apply_web_bgm_request(request);
+                            Ok(None)
+                        }
+                        slot_web_proto::StateRequest::WallpaperEffects { parallax, vignette } => {
+                            self.wallpaper_parallax = parallax;
+                            self.wallpaper_vignette = vignette;
+                            if let Some(web) = self.web.as_ref() {
+                                web.set_wallpaper_effects(crate::web::settings::WallpaperEffects {
+                                    parallax,
+                                    vignette,
+                                });
+                            }
+                            Ok(None)
+                        }
+                        slot_web_proto::StateRequest::LedChanged => {
+                            if let Some(web) = self.web.as_ref() {
+                                web.bump_led_generation();
+                            }
+                            Ok(None)
+                        }
+                        slot_web_proto::StateRequest::LedPreview { request } => {
+                            match serde_json::from_value::<crate::led::PreviewRequest>(request) {
+                                Ok(request) => {
+                                    if let Some(web) = self.web.as_ref() {
+                                        web.queue_led_preview(request);
+                                    }
+                                    Ok(None)
+                                }
+                                Err(error) => Err(format!("预览参数无效：{error}")),
+                            }
+                        }
+                        slot_web_proto::StateRequest::SfxChanged { .. } => Ok(None),
+                        slot_web_proto::StateRequest::RenderCart { cart, template } => {
+                            self.render_web_cart_png(&cart, template).map(|png| {
+                                use base64::Engine as _;
+                                Some(serde_json::json!({
+                                    "png_base64": base64::engine::general_purpose::STANDARD.encode(png),
+                                }))
+                            })
+                        }
+                    };
+                    if let Some(web) = self.web.as_ref() {
+                        let reply = match outcome {
+                            Ok(data) => slot_web_proto::Reply {
+                                ok: true,
+                                error: None,
+                                code: None,
+                                data,
+                            },
+                            Err(error) => slot_web_proto::Reply {
+                                ok: false,
+                                error: Some(error),
+                                code: None,
+                                data: None,
+                            },
+                        };
+                        let _ = web.respond_reply(id, reply);
+                    }
+                }
+                slot_web_client::HostEvent::JobAcquire { id, job_id, kind: _ } => {
+                    let granted = self.web_writable()
+                        && !self.shutting_down()
+                        && !self.web.as_ref().is_some_and(|web| web.busy());
+                    if granted {
+                        if let Some(web) = self.web.as_ref() {
+                            web.mark_busy(job_id);
+                        }
+                    }
+                    if let Some(web) = self.web.as_ref() {
+                        let error = if granted {
+                            None
+                        } else {
+                            Some("设备当前不可写或正在执行其他操作".to_string())
+                        };
+                        let _ = web.respond_job(id, granted, error);
+                    }
+                }
+                slot_web_client::HostEvent::Fatal { message } => {
+                    self.handle_web_disconnected(Some(message));
+                    break;
+                }
+                slot_web_client::HostEvent::Disconnected => {
+                    self.handle_web_disconnected(None);
+                    break;
+                }
+            }
+        }
+    }
+
+    fn handle_web_disconnected(&mut self, detail: Option<String>) {
+        let library_changed = self
+            .web
+            .as_ref()
+            .is_some_and(|web| web.take_library_changed());
+        self.web_starting = None;
+        self.web_cancel = false;
+        if let Some(mut web) = self.web.take() {
+            web.stop();
+        }
+        self.wifi_activity_finished();
+        self.invalidate_shelf_playtime();
+        if library_changed {
+            self.refresh_library_after_web();
+        }
+        let message = match detail {
+            Some(detail) => format!("Web 服务错误：{detail}"),
+            None => "Web 服务已意外退出，请重新打开".to_string(),
+        };
+        self.web_popup = Some(WebPopup::Failed { message });
     }
 
     fn web_popup_input(&mut self, action: Action) {
@@ -18482,8 +19677,10 @@ impl App {
     }
 
     pub(crate) fn stop_web(&mut self) {
-        // Do not lose a clock request queued in the last frame before closing.
+        // Do not lose a clock/BGM/effects request received in the last frame.
+        self.poll_web_ipc();
         self.poll_web_clock();
+        self.poll_web_bgm();
         self.poll_web_wallpaper_effects();
         let library_changed = self
             .web
@@ -18655,9 +19852,35 @@ impl App {
         }
     }
 
+    /// Refresh the Web-owned clock switches. Turning automatic sync back on
+    /// clears the old backoff so an online device calibrates immediately;
+    /// turning it off stops new jobs and makes any in-flight result a no-op.
+    fn reload_clock_settings(&mut self) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let settings = linkcfg::read_clock_settings(&root);
+        let was_auto = self.auto_sync_time;
+        self.auto_sync_time = settings.auto_sync_time;
+        self.timezone_explicit = settings.timezone_explicit;
+        self.force_network_time = settings.force_network_time;
+        if !was_auto && self.auto_sync_time {
+            self.clock_sync_retry_at = 0;
+        }
+    }
+
     fn begin_clock_sync(&mut self) {
+        if !self.auto_sync_time {
+            return;
+        }
         let now = self.now();
         if self.clock_sync_job.is_some() || now < self.clock_sync_retry_at {
+            return;
+        }
+        // Re-read only when a lookup is actually due: a Web save may have
+        // turned the switch off since the last one-second refresh.
+        self.reload_clock_settings();
+        if !self.auto_sync_time {
             return;
         }
         // Avoid spawning a second lookup while this one is in flight.
@@ -18667,7 +19890,14 @@ impl App {
 
     fn poll_clock_sync(&mut self) {
         let lang = self.language;
-        if self.clock_sync_job.is_none() && self.wifi_connected {
+        let now = self.now();
+        if (self.wifi_connected || self.clock_sync_job.is_some())
+            && now >= self.clock_settings_at
+        {
+            self.clock_settings_at = now.saturating_add(CLOCK_SETTINGS_POLL_MS);
+            self.reload_clock_settings();
+        }
+        if self.clock_sync_job.is_none() && self.wifi_connected && self.auto_sync_time {
             self.begin_clock_sync();
         }
         let Some(receiver) = &self.clock_sync_job else {
@@ -18681,10 +19911,13 @@ impl App {
         self.clock_sync_job = None;
         match result {
             Ok(clock) => {
-                if let Some(root) = self.root.as_deref() {
-                    let settings = linkcfg::read_clock_settings(root);
-                    self.timezone_explicit = settings.timezone_explicit;
-                    self.force_network_time = settings.force_network_time;
+                self.reload_clock_settings();
+                if !self.auto_sync_time {
+                    // The player turned automatic sync off while this lookup
+                    // was in flight. Do not touch clock or timezone, and make
+                    // a later re-enable eligible to start immediately.
+                    self.clock_sync_retry_at = 0;
+                    return;
                 }
                 if let Some(power) = &mut self.power {
                     power.set_clock(clock.utc);
@@ -18705,7 +19938,12 @@ impl App {
             }
             Err(error) => {
                 eprintln!("slot: network time sync: {error}");
-                self.clock_sync_retry_at = self.now().saturating_add(CLOCK_SYNC_RETRY_MS);
+                self.reload_clock_settings();
+                self.clock_sync_retry_at = if self.auto_sync_time {
+                    self.now().saturating_add(CLOCK_SYNC_RETRY_MS)
+                } else {
+                    0
+                };
             }
         }
     }
@@ -18875,6 +20113,35 @@ impl App {
         }
     }
 
+    pub fn developer_mode(&self) -> bool {
+        self.developer_mode
+    }
+
+    /// Toggle developer mode from 维护与更新. The setting is persisted first;
+    /// every off→on transition then writes the Debug log level exactly once.
+    /// Turning the mode off restores Web protections but leaves the log level
+    /// alone (it remains user-configurable from About/Web).
+    fn toggle_developer_mode(&mut self) {
+        let next = !self.developer_mode;
+        let Some(root) = self.root.as_deref() else {
+            self.refuse();
+            return;
+        };
+        if let Err(error) = linkcfg::write_developer_mode(root, next) {
+            eprintln!("slot: developer mode: could not save setting: {error}");
+            self.refuse();
+            return;
+        }
+        self.developer_mode = next;
+        if let Some(web) = self.web.as_ref() {
+            web.set_developer_mode(next);
+        }
+        if next {
+            let now = self.now();
+            self.enable_debug_logs(now);
+        }
+    }
+
     fn theme_choice(row: QuickRow) -> Option<ThemePreset> {
         match row {
             QuickRow::ThemeDefault => Some(ThemePreset::Warm),
@@ -18907,6 +20174,10 @@ impl App {
 
     fn change_setting(&mut self, row: QuickRow, right: bool) {
         if row == QuickRow::Theme {
+            return;
+        }
+        if row == QuickRow::DeveloperMode {
+            self.toggle_developer_mode();
             return;
         }
         if let Some(preset) = Self::theme_choice(row) {
@@ -19101,6 +20372,12 @@ impl App {
             QuickRow::SaveGb => s.toggle_resume(Platform::Gb, ResumeKind::Save),
             QuickRow::LoadGbc => s.toggle_resume(Platform::Gbc, ResumeKind::Load),
             QuickRow::SaveGbc => s.toggle_resume(Platform::Gbc, ResumeKind::Save),
+            QuickRow::LoadFc => s.toggle_resume(Platform::Fc, ResumeKind::Load),
+            QuickRow::SaveFc => s.toggle_resume(Platform::Fc, ResumeKind::Save),
+            QuickRow::LoadSfc => s.toggle_resume(Platform::Sfc, ResumeKind::Load),
+            QuickRow::SaveSfc => s.toggle_resume(Platform::Sfc, ResumeKind::Save),
+            QuickRow::LoadMd => s.toggle_resume(Platform::Md, ResumeKind::Load),
+            QuickRow::SaveMd => s.toggle_resume(Platform::Md, ResumeKind::Save),
             QuickRow::Recents => {
                 s.show_recents = !s.show_recents;
                 self.restock_recents();
@@ -19198,8 +20475,24 @@ impl App {
             | QuickRow::ThemeWarm
             // Handled above: it writes `linkSlot/Config/language.txt`, not `slot.state`.
             | QuickRow::Language
+            // 维护与更新 → 开发者模式, handled above via `toggle_developer_mode`.
+            | QuickRow::DeveloperMode
             // 手柄 opens its own overlay; left/right has nothing to change.
-            | QuickRow::Controllers => return,
+            | QuickRow::Controllers
+            // Sub-page / group headers: A opens them, left/right does nothing.
+            | QuickRow::ControlMap
+            | QuickRow::ShelfSound
+            | QuickRow::SavePlatforms
+            | QuickRow::SavePlatformGba
+            | QuickRow::SavePlatformGb
+            | QuickRow::SavePlatformGbc
+            | QuickRow::SavePlatformFc
+            | QuickRow::SavePlatformSfc
+            | QuickRow::SavePlatformMd
+            | QuickRow::LinkTransfer
+            | QuickRow::PowerManage
+            | QuickRow::Maintenance
+            | QuickRow::HostMode => return,
         }
         self.persist();
     }
@@ -19208,34 +20501,120 @@ impl App {
         self.apply(action);
     }
 
-    fn step_shader(&mut self, right: bool) {
+    fn shader_choices(&self) -> &'static [Shader] {
+        match self.platform {
+            Platform::Gba => &Shader::GBA[..],
+            // FC / GB / GBC / SFC / MD / 街机 / NeoGeo / ONS 共用 GB 预设桶。
+            _ => &Shader::GB[..],
+        }
+    }
+
+    fn shader_mut(&mut self) -> &mut Shader {
+        match self.platform {
+            Platform::Gba => &mut self.state.shader_gba,
+            _ => &mut self.state.shader_gb,
+        }
+    }
+
+    fn blending_mut(&mut self) -> &mut Blending {
+        match self.platform {
+            Platform::Gba => &mut self.state.blending_gba,
+            _ => &mut self.state.blending_gb,
+        }
+    }
+
+    /// 原「循环切换着色器」快捷键的新行为：在游戏画面上打开两行黑框浮层。
+    fn open_shader_panel(&mut self) {
         if !matches!(self.phase, Phase::Inserting { .. } | Phase::Playing { .. }) {
             return;
         }
-        let (shader, choices) = match self.platform {
-            Platform::Gba => (&mut self.state.shader_gba, &Shader::GBA[..]),
-            // FC rides the Game Boy bucket — see `screen_shader` for why.
-            Platform::Gb | Platform::Gbc | Platform::Fc | Platform::Sfc | Platform::Md => {
-                (&mut self.state.shader_gb, &Shader::GB[..])
+        self.shader_panel = Some(0);
+    }
+
+    fn close_shader_panel(&mut self) {
+        let had_menu_state = self.pending_game_menu
+            || self.hold_exit.is_some()
+            || self.exit_hold_committed;
+        if had_menu_state {
+            crate::menu_diag::log(
+                "app-overlay-close-before",
+                format!("shader panel closed while MENU state live {}", self.menu_diag_state()),
+            );
+        }
+        self.shader_panel = None;
+        // 浮层开着时 MENU 可能已被 track_hold_exit 记成短按/长按，关面板时一起清掉，
+        // 免得下一次 KeyUp 又弹出整屏工具菜单或退出游戏。
+        self.hold_exit = None;
+        self.pending_game_menu = false;
+        self.exit_hold_committed = false;
+        if had_menu_state {
+            crate::menu_diag::log(
+                "app-overlay-close-after",
+                format!("shader panel closed while MENU state live {}", self.menu_diag_state()),
+            );
+        }
+    }
+
+    fn adjust_shader_row(&mut self, row: usize, right: bool) {
+        let changed = if row == 0 {
+            let choices = self.shader_choices();
+            let next = self.shader_mut().step(choices, right);
+            let slot = self.shader_mut();
+            if *slot == next {
+                false
+            } else {
+                *slot = next;
+                true
             }
-            // 同上：街机 / NeoGeo 暂时共用 Game Boy 的预设桶。
-            Platform::Arcade | Platform::Neogeo => {
-                (&mut self.state.shader_gb, &Shader::GB[..])
+        } else {
+            let next = self.blending().step(right);
+            if self.blending() == next {
+                false
+            } else {
+                *self.blending_mut() = next;
+                true
             }
         };
-        *shader = shader.step(choices, right);
-        let said = match *shader {
-            Shader::Off => Toast::ShaderOff,
-            Shader::Lcd3x => Toast::ShaderLcd3x,
-            Shader::Grid => Toast::ShaderGrid,
-            Shader::Dot => Toast::ShaderDot,
-            Shader::Halftone => Toast::ShaderHalftone,
-            Shader::Simpletex => Toast::ShaderSimpletex,
-            Shader::FourPass => Toast::ShaderFourPass,
-            Shader::Reflective => Toast::ShaderReflective,
+        if changed {
+            self.persist();
+        }
+    }
+
+    fn shader_panel_input(&mut self, action: Action) {
+        let Some(selected) = self.shader_panel_selected() else {
+            return;
         };
-        self.persist();
-        self.hud.toast(said, self.now());
+        match action {
+            Action::GbaDown(Btn::Up) => self.shader_panel = Some(selected.saturating_sub(1)),
+            Action::GbaDown(Btn::Down) => self.shader_panel = Some((selected + 1).min(1)),
+            Action::GbaDown(Btn::Left) => self.adjust_shader_row(selected, false),
+            Action::GbaDown(Btn::Right) => self.adjust_shader_row(selected, true),
+            Action::GbaDown(Btn::A) | Action::GbaDown(Btn::B)
+            | Action::QuickMenu | Action::Eject => self.close_shader_panel(),
+            // 浮层开着时再按快捷键，直接切当前项，不用先关再开。
+            Action::ShaderNext => self.adjust_shader_row(selected, true),
+            Action::ShaderPrev => self.adjust_shader_row(selected, false),
+            _ => {}
+        }
+    }
+
+    /// 浮层打开时这些系统动作仍然放行（音量/亮度/合盖/电源），其余输入全归浮层。
+    fn shader_panel_passes(action: Action) -> bool {
+        matches!(
+            action,
+            Action::VolumeUp
+                | Action::VolumeDown
+                | Action::MuteToggle
+                | Action::BrightnessUp
+                | Action::BrightnessDown
+                | Action::BlueLightUp
+                | Action::BlueLightDown
+                | Action::LidClose
+                | Action::LidOpen
+                | Action::PowerPress
+                | Action::PowerHold
+                | Action::PowerTap
+        )
     }
 
     fn adjust(&mut self, action: Action) -> bool {
@@ -19244,7 +20623,7 @@ impl App {
             return true;
         }
         if let Action::ShaderNext | Action::ShaderPrev = action {
-            self.step_shader(action == Action::ShaderNext);
+            self.open_shader_panel();
             return true;
         }
         if let Action::PaletteNext | Action::PalettePrev = action {
@@ -19437,6 +20816,8 @@ impl App {
     }
 
     pub fn update(&mut self, dt: f32) {
+        self.poll_ons_install();
+        self.poll_hostmode_probe();
         // 街机主界面的动画（插板 / attract 闪烁 / token）只在这里推进。
         if let Phase::Arcade { screen } = &mut self.phase {
             screen.tick(dt);
@@ -19944,12 +21325,31 @@ impl App {
     }
 
     fn timers(&mut self) {
+        // Neither a buffered tap nor the completed-hold status may outlive the
+        // game screen. `Ejecting` is the one non-playing phase that still owns
+        // the full status bar until the shelf or cabinet returns.
+        if !matches!(
+            self.phase,
+            Phase::Playing { .. } | Phase::Ejecting { .. }
+        ) {
+            if self.pending_game_menu
+                || self.hold_exit.is_some()
+                || self.exit_hold_committed
+            {
+                crate::menu_diag::log(
+                    "app-timers-clear",
+                    format!("phase left playing/ejecting with MENU state live {}", self.menu_diag_state()),
+                );
+            }
+            self.pending_game_menu = false;
+            self.hold_exit = None;
+            self.exit_hold_committed = false;
+        }
         self.poll_follow_ask();
         self.poll_link_ask();
         self.play_hold();
         self.guide_tick();
         self.poll_transfer_header_anim();
-        self.poll_about_hold();
         self.poll_wifi();
         self.poll_bt();
         self.poll_clock_sync();
@@ -19962,7 +21362,9 @@ impl App {
         self.poll_import_packs();
         self.poll_web_start();
         if self.web.is_some() {
+            self.poll_web_ipc();
             self.poll_web_clock();
+            self.poll_web_bgm();
             self.poll_web_wallpaper_effects();
         }
         self.poll_led_controller();
@@ -20000,12 +21402,10 @@ impl App {
             );
         }
         self.hud.set_alarm(failing, self.now());
-        if self.now() >= self.battery_at {
+        let battery_due = self.now() >= self.battery_at;
+        if battery_due {
             self.battery_at = self.now() + BATTERY_POLL_MS;
-            self.battery = self.power.as_ref().and_then(|p| p.battery());
-            if let Some(b) = self.battery {
-                self.on_battery(b);
-            }
+            self.sample_battery();
         }
         if self.now() >= self.headphones_at {
             self.headphones_at = self.now() + HEADPHONES_POLL_MS;
@@ -20020,8 +21420,19 @@ impl App {
         }
         if self.now() >= self.charge_at {
             self.charge_at = self.now() + CHARGE_POLL_MS;
-            if let (Some(power), Some(b)) = (self.power.as_ref(), self.battery.as_mut()) {
-                b.charge = power.charge();
+            let known = self.battery.map(|b| b.charge);
+            let fresh = self.power.as_ref().map_or(Charge::Unknown, |p| p.charge());
+            // A single unknown or failed status read must not blank a known state.
+            if fresh != Charge::Unknown {
+                if let Some(b) = self.battery.as_mut() {
+                    b.charge = fresh;
+                }
+            }
+            // Plugging or unplugging can move the gauge at once. Read the
+            // percent with the transition instead of pairing the new charger
+            // state with a value cached up to BATTERY_POLL_MS earlier.
+            if self.battery.map(|b| b.charge) != known && !battery_due && self.battery.is_some() {
+                self.sample_battery();
             }
             let state = self.led_state();
             self.set_led(state);
@@ -20211,10 +21622,19 @@ impl App {
         };
         let before = crate::playtime::read(&dir);
         let now = self.utc_secs().max(0) as u64;
-        if let Err(error) = crate::playtime::record_start(&dir, now) {
-            eprintln!("slot: playtime: {error}");
+        if let Some(root) = self.root.as_deref() {
+            if let Err(error) = crate::playtime::record_start(root, &dir, now) {
+                eprintln!("slot: playtime: {error}");
+            }
         }
         let after = crate::playtime::read(&dir);
+        // ONS has no achievements (pack README: no save states, save RAM,
+        // netplay, cheats or achievements).  Keep recording playtime, but do
+        // not unlock the built-in "first launch / playtime" achievements or
+        // count ONS carts in the shelf totals.
+        if self.state.cart_platform == Some(Platform::Ons) {
+            return;
+        }
         self.unlock_common_achievements(&after);
         self.achievement_init();
         if self.ach_ready {
@@ -20375,8 +21795,10 @@ impl App {
     /// These use the same per-game unlock file as RA achievements, so cloud
     /// union sync and rename/SHA identity keep working unchanged.
     fn unlock_common_achievements(&mut self, playtime: &crate::playtime::Playtime) {
-        // 金手指开过的这一局不算数。
-        if self.achievements_locked() {
+        // 金手指开过的这一局不算数；ONS 没有成就，也不算。
+        if self.achievements_locked()
+            || self.state.cart_platform == Some(Platform::Ons)
+        {
             return;
         }
         let Some(root) = self.root.clone() else {
@@ -20441,7 +21863,7 @@ impl App {
         let mut carts = 0u64;
         let mut platforms = 0u8;
         for (rack, shelf) in &self.shelves {
-            if rack.platform().is_some() {
+            if rack.platform().is_some_and(|platform| platform != Platform::Ons) {
                 let count = shelf.carts.len() as u64;
                 if count > 0 {
                     platforms = platforms.saturating_add(1);
@@ -20544,10 +21966,12 @@ impl App {
         let mut written_dir = None;
         if secs > 0 {
             if let Some(dir) = self.playtime_dir.clone() {
-                if let Err(error) = crate::playtime::add(&dir, secs) {
-                    eprintln!("slot: playtime: {error}");
-                } else {
-                    written_dir = Some(dir);
+                if let Some(root) = self.root.as_deref() {
+                    if let Err(error) = crate::playtime::add(root, &dir, secs) {
+                        eprintln!("slot: playtime: {error}");
+                    } else {
+                        written_dir = Some(dir);
+                    }
                 }
             }
         }
@@ -20768,6 +22192,7 @@ impl App {
                     chord_values: self.quick_chord_values.clone(),
                     platform_chip: self.quick_platform_chip(),
                     unavailable: self.quick_unavailable_row(),
+                    hidden_row: self.quick_hidden_row(),
                     faces: self.quick_menu_faces.as_ref(),
                 }
                 .draw(out);
@@ -21039,6 +22464,15 @@ impl App {
                     self.shelf()
                         .draw_row(Some(cart), 0.0, self.seat(), 1.0, out);
                     self.chrome(cart, self.seat(), out);
+                    // ONS 插卡后核心初始化可能明显慢于 0.73 s 的插卡动画：
+                    // 在卡片下方补一条载入进度，别让用户对着静止画面等。
+                    if self
+                        .shelf()
+                        .find(cart)
+                        .is_some_and(|(entry, _)| entry.platform == Platform::Ons)
+                    {
+                        self.draw_ons_insert_loading(out, *t, *core_ready);
+                    }
                 }
             }
             Phase::Ejecting { cart, .. } => {
@@ -21136,6 +22570,25 @@ impl App {
         }
         if self.cart_delete_confirm {
             self.draw_cart_delete_confirm(out);
+        }
+        if self.hostmode_confirm {
+            self.draw_hostmode_confirm(out);
+        }
+    }
+
+    fn draw_hostmode_confirm(&self, out: &mut Vec<Draw>) {
+        if !self.hostmode_confirm {
+            return;
+        }
+        if let Some((tex, _, _)) = self.hostmode_confirm_face {
+            out.push(Draw::Tex {
+                x: 0.0,
+                y: 0.0,
+                w: slot_ui::out_w() as f32,
+                h: slot_ui::out_h() as f32,
+                tex,
+                alpha: 1.0,
+            });
         }
     }
 
@@ -21691,6 +23144,10 @@ impl App {
         self.cart_delete_face = Some(face);
     }
 
+    pub fn set_hostmode_confirm_face(&mut self, face: (TexId, u32, u32)) {
+        self.hostmode_confirm_face = Some(face);
+    }
+
     pub fn link_popup_open(&self) -> bool {
         self.link_popup.is_some()
     }
@@ -22237,7 +23694,8 @@ impl App {
         if !intro.armed {
             return;
         }
-        let hints = [faces.hint, faces.hint_delete, faces.hint_achievements];
+        let hints: Vec<(TexId, u32, u32)> =
+            vec![faces.hint, faces.hint_delete, faces.hint_achievements];
         let total_w: f32 = hints.iter().map(|(_, w, _)| *w as f32 + 14.0).sum();
         let mut hint_x = plate_x + (INTRO_PLATE_W - total_w) / 2.0;
         for (tex, w, h) in hints {
@@ -23111,7 +24569,7 @@ impl App {
         let lock = self.swap_lock_at(picker, now);
         let swap_bay = exchange.map(|ex| self.swap_destination_bay(Platform::Gba, picker, ex));
         let swap_geom = Self::swap_geometry_at(Platform::Gba, dx, dy);
-        // Bright photo: armGBA keeps the upper bay, gpSP the lower bay, and the outgoing
+        // Bright photo: arqGBA keeps the upper bay, gpSP the lower bay, and the outgoing
         // mGBA fills the bay vacated by the active core. Never infer the bay from the
         // logical standby index alone: options order and physical placement differ.
         let bays = gp::bright_bays(picker.active(), standby);
@@ -23634,7 +25092,7 @@ impl App {
     /// GBC reference: mGBA upper-left and LS-SYNC cloud-save lower-right. The full-size GBC
     /// selection bracket/caret wraps the active core, the real game title is already stamped in
     /// the dark-green capsule by the face builder, and the independent sage-olive companion board
-    /// on the right is restored with its armGBA / gpSP photographic standby modules.
+    /// on the right is restored with its arqGBA / gpSP photographic standby modules.
     fn draw_gb_core_picker(&self, picker: &CorePicker, out: &mut Vec<Draw>) {
         use slot_ui::gb_picker as gp;
         let now = self.now();
@@ -23722,7 +25180,7 @@ impl App {
                     });
                 }
             }
-            // Active core label: photographed mGBA or the shared neutral gpSP / armGBA restamp.
+            // Active core label: photographed mGBA or the shared neutral gpSP / arqGBA restamp.
             if exchange.is_none() {
             if let Some(row) = self.core_chip_faces.get(Platform::Gb.index()) {
                 if let Some(tex) = row.get(picker.active().index()).copied() {
@@ -23743,7 +25201,7 @@ impl App {
                 }
             }
             }
-            // armGBA prefers the upper bay; gpSP and promoted fallbacks prefer the lower bay.
+            // arqGBA prefers the upper bay; gpSP and promoted fallbacks prefer the lower bay.
             // Same stable rule as GBA: untouched modules stay, outgoing mGBA fills the vacated bay.
             let layout = slot_ui::gbc_picker::standby_bays(picker.active(), standby);
             let placement: Vec<Option<usize>> = standby
@@ -24003,7 +25461,7 @@ impl App {
     /// GBC-only rendering (photographic multicore edition): the opened portrait cartridge shows a
     /// photographed clear-shell GBC over an emerald PCB with mGBA / LS-SYNC markings and the real
     /// cart stem engraved at runtime in warm silkscreen ink. The active-core patch is drawn over
-    /// the left QFP: photographed mGBA by default, neutral stamped gpSP / armGBA when promoted.
+    /// the left QFP: photographed mGBA by default, neutral stamped gpSP / arqGBA when promoted.
     /// Installed GBA-family cores wait on the independent sage-olive companion board to the right;
     /// empty bays keep its clean photographic footprints. Arrow keys move focus, A promotes the
     /// focused standby. Stage, label patch, selection chrome and extension share the canvas offset
@@ -24087,7 +25545,7 @@ impl App {
                 }
             }
             // Active core label patch over the photographed left QFP: mGBA keeps the original
-            // photo lettering, promoted gpSP / armGBA relabel the cleaned epoxy body.
+            // photo lettering, promoted gpSP / arqGBA relabel the cleaned epoxy body.
             if exchange.is_none() {
             if let Some(row) = self.core_chip_faces.get(Platform::Gbc.index()) {
                 if let Some(tex) = row.get(picker.active().index()).copied() {
@@ -24108,7 +25566,7 @@ impl App {
                 }
             }
             }
-            // Assign each installed standby core to its physical bay (armGBA upper, the rest
+            // Assign each installed standby core to its physical bay (arqGBA upper, the rest
             // lower) and draw the photo module sprite, lifting the focused one slightly.
             let layout = slot_ui::gbc_picker::standby_bays(picker.active(), standby);
             let placement: Vec<Option<usize>> = standby
@@ -26167,10 +27625,46 @@ impl App {
 
     pub fn on_core_restarted(&mut self) {
         self.restart_clean = false;
+        if std::mem::take(&mut self.reopen_link_after_switch)
+            && matches!(self.phase, Phase::Playing { .. })
+        {
+            self.open_game_menu();
+        }
     }
 
     pub fn on_restart_failed(&mut self) {
         self.restart_clean = false;
+        self.reopen_link_after_switch = false;
+        self.gpsp_offer = None;
+    }
+
+    /// Switch a wireless GBA cart from mGBA to gpSP in place: remember gpSP as
+    /// the cart's core, save, and let the session reopen the core.  gpSP cannot
+    /// load mGBA's in-memory resume state, so the game restarts from its battery
+    /// save; the link menu reopens when the new core is ready.
+    fn switch_wireless_cart_to_gpsp(&mut self, stem: &str) {
+        if !matches!(self.phase, Phase::Playing { .. }) || self.seated() != Some(stem) {
+            return;
+        }
+        let Some(cart) = self.seated().map(str::to_string) else {
+            return;
+        };
+        self.write_core_for(stem, Core::Gpsp);
+        self.utility = None;
+        self.close_game_menu();
+        self.flush_eject(&cart);
+        self.flush_playtime_now();
+        self.pending = None;
+        self.refusal = None;
+        self.refused_from = None;
+        self.restart_pending = true;
+        self.restart_clean = true;
+        self.reopen_link_after_switch = true;
+        self.gpsp_offer = None;
+        self.hud.toast(Toast::SwitchingGpsp, self.now());
+        crate::link_log::debug(format!(
+            "link: switching {stem:?} from mGBA to gpSP for wireless link; restarting from battery save"
+        ));
     }
 
     fn play_hold(&mut self) {
@@ -26261,6 +27755,8 @@ impl App {
         // its clean flag into the next cartridge.
         self.restart_clean = false;
         self.restart_pending = false;
+        self.gpsp_offer = None;
+        self.reopen_link_after_switch = false;
         // The old fallback-cover refresh is gone; the default label is baked
         // into the cart face and does not depend on the exit screenshot.
         // A link lives with its game.  Ejecting ends the session, host and
@@ -26408,6 +27904,348 @@ impl App {
         match self.phase {
             Phase::Doze { .. } => self.wake(),
             _ => self.doze(),
+        }
+    }
+
+    /// Only the shelf (or its system-settings quick-menu page) may hand the
+    /// display over to linkdock.  Anything else returns a stable UI reason.
+    fn hostmode_context_reason(&self) -> Option<&'static str> {
+        let shelf_context = matches!(self.phase, Phase::Shelf)
+            || matches!(
+                self.phase,
+                Phase::QuickMenu { row } if QuickRow::SYSTEM_SETTINGS.contains(&row)
+            );
+        if !shelf_context || self.arcade_paused.is_some() {
+            return Some("not_on_shelf");
+        }
+        if self.link_active()
+            || !matches!(self.shelf_sync, ShelfSync::Idle)
+            || self.sync_insert.is_some()
+            || self.game_intro.is_some()
+            || self.utility.is_some()
+            || self.transfer.is_some()
+            || self.upgrade_ui.is_some()
+            || self.cart_delete_confirm
+            || self.restarting
+            || self.powering_off
+            || self.repairing
+            || self.web.as_ref().is_some_and(|web| web.busy())
+            || self.web_starting.is_some()
+        {
+            return Some("busy");
+        }
+        None
+    }
+
+    fn show_hostmode_reason(&mut self, code: &str) {
+        let title = slot_i18n::t(self.language, "device.app.hostmode.title").to_string();
+        let detail =
+            slot_i18n::t(self.language, crate::linkdock::reason_key(code)).to_string();
+        self.close_game_menu();
+        self.say_notice(title, detail);
+    }
+
+    fn start_hostmode_probe(&mut self) {
+        self.hostmode_probe = None;
+        self.hostmode_probe_rx = None;
+        if self.hostmode_context_reason().is_some() {
+            return;
+        }
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        if std::thread::Builder::new()
+            .name("slot-linkdock-probe".into())
+            .spawn(move || {
+                let _ = tx.send(crate::linkdock::probe(&root));
+            })
+            .is_ok()
+        {
+            self.hostmode_probe_rx = Some(rx);
+        } else {
+            self.hostmode_probe = Some(HostModeProbe::Unavailable {
+                code: "unavailable".into(),
+            });
+        }
+    }
+
+    fn poll_hostmode_probe(&mut self) {
+        let Some(rx) = &self.hostmode_probe_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(probe) => {
+                self.hostmode_probe = Some(probe);
+                self.hostmode_probe_rx = None;
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                self.hostmode_probe = Some(HostModeProbe::Unavailable {
+                    code: "unavailable".into(),
+                });
+                self.hostmode_probe_rx = None;
+            }
+        }
+    }
+
+    fn hostmode_menu_ready(&self) -> bool {
+        self.hostmode_context_reason().is_none()
+            && matches!(self.hostmode_probe, Some(HostModeProbe::Ready))
+    }
+
+    fn open_hostmode_confirm(&mut self) {
+        if let Some(code) = self.hostmode_context_reason() {
+            self.show_hostmode_reason(code);
+            return;
+        }
+        match self.hostmode_probe.clone() {
+            Some(HostModeProbe::Ready) => self.hostmode_confirm = true,
+            Some(HostModeProbe::NotReady { code })
+            | Some(HostModeProbe::Unavailable { code }) => self.show_hostmode_reason(&code),
+            None => {
+                self.show_hostmode_reason("detecting");
+                self.start_hostmode_probe();
+            }
+        }
+    }
+
+    fn hostmode_confirm_input(&mut self, action: Action) {
+        match action {
+            Action::GbaDown(Btn::A) | Action::Insert => {
+                self.hostmode_confirm = false;
+                if let Some(code) = self.hostmode_context_reason() {
+                    self.show_hostmode_reason(code);
+                } else if matches!(self.hostmode_probe, Some(HostModeProbe::Ready)) {
+                    self.hostmode_requested = true;
+                } else {
+                    self.show_hostmode_reason("detecting");
+                    self.start_hostmode_probe();
+                }
+            }
+            Action::GbaDown(Btn::B) | Action::QuickMenu | Action::PowerHold => {
+                self.hostmode_confirm = false;
+            }
+            _ => {}
+        }
+    }
+
+    pub fn hostmode_requested(&self) -> bool {
+        self.hostmode_requested
+    }
+
+    pub fn take_hostmode_request(&mut self) -> bool {
+        std::mem::take(&mut self.hostmode_requested)
+    }
+
+    pub fn refuse_hostmode(&mut self, code: &str) {
+        self.hostmode_confirm = false;
+        self.show_hostmode_reason(code);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn force_hostmode_probe(&mut self, probe: HostModeProbe) {
+        self.hostmode_probe_rx = None;
+        self.hostmode_probe = Some(probe);
+    }
+
+    /// Flush the shelf handoff state before linkSlot exits with code 75.
+    /// No poweroff/restart, no backlight write, no manual ALSA close: the
+    /// process exit releases audio and the EGL/fbdev surface naturally.
+    pub fn prepare_hostmode_handoff(&mut self) {
+        self.hostmode_confirm = false;
+        self.hostmode_requested = false;
+        self.hostmode_probe_rx = None;
+        // Host mode starts from the shelf; make sure the next boot does not
+        // treat this as an interrupted game session.
+        self.state.cart = None;
+        self.state.cart_platform = None;
+        self.remember_shelf();
+        self.persist();
+        self.flush_playtime_now();
+        self.cancel_shelf_sync();
+        self.stop_web();
+        self.settle_saves();
+        self.flush_state();
+        self.clear_run_marker();
+    }
+
+    pub fn apply_host_action(&mut self, action: HostAction) -> bool {
+        if !matches!(self.phase, Phase::Shelf | Phase::Arcade { .. }) {
+            eprintln!("slot: linkdock action ignored: not on shelf or arcade screen");
+            return false;
+        }
+        let platform = action.platform;
+        if matches!(platform, Platform::Arcade | Platform::Neogeo) {
+            return self.apply_host_arcade_action(action, platform);
+        }
+        if !Platform::BUILTIN.contains(&platform) && platform != Platform::Ons {
+            eprintln!(
+                "slot: linkdock action ignored: unsupported platform {:?}",
+                platform
+            );
+            return false;
+        }
+        if matches!(self.phase, Phase::Arcade { .. }) {
+            self.exit_arcade_to_shelf();
+        }
+        self.abandon_folder_mode();
+        let Some((at, index)) = self.seat_of(&action.stem, Some(platform)) else {
+            eprintln!(
+                "slot: linkdock action {}: cart {} ({}) not found",
+                match action.kind {
+                    HostActionKind::Launch => "launch",
+                    HostActionKind::Options => "options",
+                },
+                action.stem,
+                platform.dir_name()
+            );
+            return false;
+        };
+        self.shelf_at = at;
+        self.shelves[at].1.select(index);
+        self.shelf_platform = slot_ui::Printed::default();
+        self.slot_letter = None;
+        self.shelf_named = None;
+        self.name_pending = true;
+        match action.kind {
+            HostActionKind::Launch => {
+                eprintln!(
+                    "slot: linkdock action launch platform={} stem={} rom={}",
+                    platform.dir_name(),
+                    action.stem,
+                    action.rom
+                );
+                if platform == Platform::Ons {
+                    if let Some(root) = self.root.clone() {
+                        if matches!(
+                            slot_store::ons_game_state(&root, &action.stem),
+                            slot_store::OnsGameState::Installed { .. }
+                        ) {
+                            self.insert(false);
+                        } else {
+                            self.ons_activate(&action.stem, true);
+                        }
+                    }
+                } else {
+                    self.insert(action.clean);
+                }
+                matches!(self.phase, Phase::Inserting { .. }) || self.ons_install.is_some()
+            }
+            HostActionKind::Options => {
+                eprintln!(
+                    "slot: linkdock action options platform={} stem={}",
+                    platform.dir_name(),
+                    action.stem
+                );
+                self.open_core_picker();
+                self.core_picker.is_some()
+            }
+        }
+    }
+
+    /// Cancel a host-mode launch while it is still in `Inserting` (e.g. B on
+    /// the TV launch card).  Tears the pending launch down through the normal
+    /// eject path, then skips the handheld eject animation and lands back on
+    /// the shelf/cabinet so linkDock can run its own short return transition.
+    pub fn cancel_host_launch(&mut self) -> bool {
+        if !matches!(self.phase, Phase::Inserting { .. }) {
+            return false;
+        }
+        let was_arcade = self.arcade_return.is_some();
+        self.eject_inner();
+        if !was_arcade && matches!(self.phase, Phase::Ejecting { .. }) {
+            self.phase = Phase::Shelf;
+            self.refused_from = None;
+            self.settle_arcade_play();
+            self.link_loaded = None;
+            self.record_cart(None);
+            self.remember_shelf();
+        }
+        true
+    }
+
+    /// Host-desktop launch for Arcade / NeoGeo boards: enter the cabinet,
+    /// place the cursor on the requested set, then use the normal START
+    /// pipeline so all core/BIOS/exit handling stays identical to handheld.
+    fn apply_host_arcade_action(&mut self, action: HostAction, platform: Platform) -> bool {
+        let Some(at) = self.shelves.iter().position(|(rack, _)| {
+            matches!(rack, Rack::Cabinet(hosted) if *hosted == platform)
+        }) else {
+            eprintln!(
+                "slot: linkdock action {}: cabinet {} is not hosted",
+                match action.kind {
+                    HostActionKind::Launch => "launch",
+                    HostActionKind::Options => "options",
+                },
+                platform.dir_name()
+            );
+            return false;
+        };
+        if action.kind == HostActionKind::Options {
+            eprintln!(
+                "slot: linkdock action options unsupported for arcade platform={} stem={}",
+                platform.dir_name(),
+                action.stem
+            );
+            return false;
+        }
+        self.abandon_folder_mode();
+        self.shelf_at = at;
+        self.shelf_platform = slot_ui::Printed::default();
+        self.slot_letter = None;
+        self.shelf_named = None;
+        self.name_pending = true;
+        self.enter_arcade_for_host(platform);
+        let index = self
+            .arcade_boards
+            .iter()
+            .position(|board| board.platform == platform && board.stem == action.stem)
+            .or_else(|| {
+                self.arcade_boards.iter().position(|board| {
+                    board.platform == platform && board.stem.eq_ignore_ascii_case(&action.stem)
+                })
+            });
+        let Some(index) = index else {
+            eprintln!(
+                "slot: linkdock action launch: arcade board {} ({}) not found",
+                action.stem,
+                platform.dir_name()
+            );
+            self.exit_arcade_to_shelf();
+            return false;
+        };
+        let len = self.arcade_boards.len();
+        let prepared = if let Phase::Arcade { screen } = &mut self.phase {
+            screen.set_index(index, len);
+            // Host desktop A press is a single-step "plug and play": put the
+            // board straight into a ready attract state (with one credit) so
+            // arcade_start() can take the normal core/BIOS pipeline.
+            screen.prepare_host_launch(len)
+        } else {
+            false
+        };
+        if !prepared {
+            eprintln!(
+                "slot: linkdock action launch: arcade board {} ({}) cannot start",
+                action.stem,
+                platform.dir_name()
+            );
+            self.exit_arcade_to_shelf();
+            return false;
+        }
+        eprintln!(
+            "slot: linkdock action launch platform={} stem={} rom={}",
+            platform.dir_name(),
+            action.stem,
+            action.rom
+        );
+        self.arcade_start_clean(action.clean);
+        if matches!(self.phase, Phase::Inserting { .. }) {
+            true
+        } else {
+            self.exit_arcade_to_shelf();
+            false
         }
     }
 
@@ -26744,6 +28582,10 @@ impl App {
         let Some(cart) = self.shelf().carts.get(self.shelf().index).cloned() else {
             return;
         };
+        // ONS ships exactly one core; the detail page is its only entry.
+        if cart.platform == Platform::Ons {
+            return;
+        }
         self.sync_picker = None;
         // Opening the PCB is the one moment where a disabled/uninstalled mod
         // is removed from the chip and the default cloud route is restored.
@@ -26907,7 +28749,36 @@ impl App {
                 .seated()
                 .is_some_and(|stem| self.link_mode(stem).0 == LinkKind::Wireless);
             if wireless {
-                self.hud.toast(Toast::NeedsGpsp, self.now());
+                let Some(stem) = self.seated().map(str::to_string) else {
+                    return;
+                };
+                let gpsp_ready = self.root.as_deref().is_some_and(|root| {
+                    Core::Gpsp.is_available(root)
+                        && self.auto_link(&stem).is_some_and(|(cart, _)| {
+                            link_carried(&cart.code, &cart.title)
+                        })
+                });
+                if !gpsp_ready {
+                    self.gpsp_offer = None;
+                    self.hud.toast(Toast::GpspMissing, self.now());
+                    return;
+                }
+                let now = self.now();
+                let confirmed = self
+                    .gpsp_offer
+                    .take()
+                    .is_some_and(|(offered, at)| {
+                        offered == stem && now.saturating_sub(at) <= GPSP_CONFIRM_MS
+                    });
+                if confirmed {
+                    self.switch_wireless_cart_to_gpsp(&stem);
+                } else {
+                    self.gpsp_offer = Some((stem, now));
+                    self.hud.toast(Toast::NeedsGpspConfirm, now);
+                    crate::link_log::debug(
+                        "link: mGBA cannot use the Wireless Adapter; waiting for a second SELECT+M to switch to gpSP",
+                    );
+                }
                 return;
             }
             self.link_hardware = LinkKind::Cable;
@@ -26915,8 +28786,8 @@ impl App {
             self.game_menu = Some(GameMenu::Pick(self.last_role));
             return;
         }
-        if self.core == Core::Armgba {
-            // armGBA carries a two-player session over libretro's netpacket
+        if self.core == Core::Arqgba {
+            // arqGBA carries a two-player session over libretro's netpacket
             // interface (Link Mode Separate): the cable, or the Wireless
             // Adapter. Its netpacket implementation starts from gpSP's
             // carried whitelist, so an unproven cart is refused before a
@@ -26929,7 +28800,7 @@ impl App {
                 .seated()
                 .and_then(|stem| self.auto_link(stem))
                 .is_some_and(|(cart, _)| {
-                    crate::link_kind::armgba_link_carried(&cart.code, &cart.title)
+                    crate::link_kind::arqgba_link_carried(&cart.code, &cart.title)
                 });
             if !carried {
                 self.hud.toast(Toast::NoLink, self.now());
@@ -27945,9 +29816,9 @@ impl App {
         self.hud.toast_visible(now) || self.hud.visible(now)
     }
 
-    /// Layout of the top notification stack.  Every notification/HUD row shares
-    /// the same top area; the priority order is alarm, notice/achievement,
-    /// toast, then the volume/brightness/rewind bar.
+    /// Layout of the top notification stack. Every notification/HUD row shares
+    /// the same top area; the priority order is alarm, notice/achievement, the
+    /// in-game exit status, toast, then the volume/brightness/rewind bar.
     fn top_stack(&self) -> TopStack {
         let now = self.now();
         let mut y = slot_ui::TOAST_TOP;
@@ -27959,6 +29830,10 @@ impl App {
         if self.notice_view().is_some() {
             stack.notice = Some(y);
             y += slot_ui::notice::NOTICE_H + TOP_STACK_GAP;
+        }
+        if self.exit_status_view().is_some() {
+            stack.exit_status = Some(y);
+            y += slot_ui::EXIT_STATUS_H as f32 + TOP_STACK_GAP;
         }
         if self.hud.toast_view(now).is_some() || self.sync_small_active() {
             stack.toast = Some(y);
@@ -27975,6 +29850,11 @@ impl App {
         self.top_stack().notice
     }
 
+    /// Top edge of the in-game exit status in the shared notification stack.
+    pub fn exit_status_top(&self) -> Option<f32> {
+        self.top_stack().exit_status
+    }
+
     /// Top edge of the transient toast, when one is on screen.
     pub fn toast_top(&self) -> Option<f32> {
         self.top_stack().toast
@@ -27987,6 +29867,7 @@ impl App {
         let stack = self.top_stack();
         stack.alarm.is_some()
             || stack.notice.is_some()
+            || stack.exit_status.is_some()
             || stack.toast.is_some()
             || stack.bar.is_some()
     }
@@ -28325,6 +30206,13 @@ impl App {
         }
     }
 
+    pub fn clear_game_intro_faces(&mut self) {
+        if let Some(intro) = self.game_intro.as_mut() {
+            intro.faces = None;
+            intro.rebuild = false;
+        }
+    }
+
     pub fn set_game_intro_video(&mut self, video: IntroVideoFaces) {
         let now = self.now();
         if let Some(intro) = self.game_intro.as_mut() {
@@ -28371,7 +30259,279 @@ impl App {
         }
     }
 
-    fn delete_current_cart(&mut self) {
+    /// A on the shelf: ONS opens the game detail page (where A starts or
+    /// installs); every other platform keeps the direct insert path.
+    fn activate_current(&mut self) {
+        let Some(cart) = self.shelf().carts.get(self.shelf().index).cloned() else {
+            return;
+        };
+        if cart.platform == Platform::Ons {
+            if let Some(root) = self.root.clone() {
+                crate::ons::ensure_registered(&root, &cart.stem);
+            }
+            self.open_game_intro();
+            if let Some(intro) = self.game_intro.as_mut() {
+                intro.armed = true;
+            }
+        } else {
+            self.insert(false);
+        }
+    }
+
+    fn select_ons_cart(&mut self, stem: &str) -> bool {
+        for at in 0..self.shelves.len() {
+            if self.shelves[at].0 != Rack::Of(Platform::Ons) {
+                continue;
+            }
+            if let Some(index) = self.shelves[at]
+                .1
+                .carts
+                .iter()
+                .position(|cart| cart.stem == stem)
+            {
+                self.shelves[at].1.select(index);
+                self.shelf_at = at;
+                self.folder_mode = false;
+                return true;
+            }
+        }
+        false
+    }
+
+    fn ons_activate(&mut self, stem: &str, start_after: bool) {
+        if self.ons_install.is_some() {
+            return;
+        }
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        crate::ons::ensure_registered(&root, stem);
+        let now = self.now();
+        match slot_store::ons_game_state(&root, stem) {
+            slot_store::OnsGameState::Installed { .. } => {
+                if self.select_ons_cart(stem) {
+                    self.insert(false);
+                }
+            }
+            slot_store::OnsGameState::Pending { .. } => {
+                match crate::ons::start_install(root.clone(), stem.to_string(), start_after) {
+                    Some(task) => {
+                        self.game_intro = None;
+                        self.ons_install = Some(OnsInstallUi {
+                            stem: stem.to_string(),
+                            task: Some(task),
+                            start_after,
+                            error: None,
+                            cancelling: false,
+                            cancel_hold: None,
+                            started: now,
+                        });
+                    }
+                    None => {
+                        self.ons_install = Some(OnsInstallUi {
+                            stem: stem.to_string(),
+                            task: None,
+                            start_after,
+                            error: Some("已有另一个 ONS 游戏正在安装，请稍候".into()),
+                            cancelling: false,
+                            cancel_hold: None,
+                            started: now,
+                        });
+                    }
+                }
+            }
+            slot_store::OnsGameState::Incomplete { .. } => {
+                self.ons_install = Some(OnsInstallUi {
+                    stem: stem.to_string(),
+                    task: None,
+                    start_after,
+                    error: Some(
+                        "未找到可安装的 ONS 压缩包或有效脚本。请确认 Games/ONS/<名称>.zip 或解压目录根存在 nscript.dat / 0.txt / 00.txt。"
+                            .into(),
+                    ),
+                    cancelling: false,
+                    cancel_hold: None,
+                    started: now,
+                });
+            }
+        }
+    }
+
+    fn ons_install_input(&mut self, action: Action) {
+        let now = self.now();
+        let (has_task, cancelling) = match self.ons_install.as_ref() {
+            Some(ui) => (ui.task.is_some(), ui.cancelling),
+            None => return,
+        };
+        if !has_task {
+            // Error panel: B returns, A retries when the zip is still there.
+            if matches!(action, Action::GbaDown(Btn::B) | Action::QuickMenu) {
+                let Some(ui) = self.ons_install.take() else {
+                    return;
+                };
+                if ui.start_after {
+                    self.open_game_intro_on_ons(&ui.stem);
+                }
+                return;
+            }
+            if matches!(action, Action::GbaDown(Btn::A) | Action::Insert) {
+                let Some(ui) = self.ons_install.take() else {
+                    return;
+                };
+                let Some(root) = self.root.clone() else {
+                    self.ons_install = Some(ui);
+                    return;
+                };
+                let state = slot_store::ons_game_state(&root, &ui.stem);
+                if matches!(state, slot_store::OnsGameState::Pending { .. }) {
+                    if let Some(task) =
+                        crate::ons::start_install(root, ui.stem.clone(), ui.start_after)
+                    {
+                        self.ons_install = Some(OnsInstallUi {
+                            task: Some(task),
+                            error: None,
+                            cancelling: false,
+                            cancel_hold: None,
+                            started: now,
+                            ..ui
+                        });
+                    } else {
+                        self.ons_install = Some(ui);
+                    }
+                } else {
+                    self.ons_install = Some(ui);
+                }
+            }
+            return;
+        }
+        if cancelling {
+            return;
+        }
+        if let Some(ui) = self.ons_install.as_mut() {
+            match action {
+                Action::GbaDown(Btn::B) => {
+                    // Long hold: the timer is watched in `poll_ons_install`.
+                    ui.cancel_hold = Some(now);
+                }
+                Action::GbaUp(Btn::B) => {
+                    ui.cancel_hold = None;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn open_game_intro_on_ons(&mut self, stem: &str) {
+        if self.select_ons_cart(stem) {
+            self.open_game_intro();
+            if let Some(intro) = self.game_intro.as_mut() {
+                intro.armed = true;
+            }
+        }
+    }
+
+    fn poll_ons_install(&mut self) {
+        let now = self.now();
+        let Some(ui) = self.ons_install.as_mut() else {
+            return;
+        };
+        if let Some(task) = &ui.task {
+            if !ui.cancelling {
+                if let Some(hold) = ui.cancel_hold {
+                    if now.saturating_sub(hold) >= 900 {
+                        ui.cancelling = true;
+                        task.cancel
+                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+            }
+            if !task.done.load(std::sync::atomic::Ordering::Acquire) {
+                return;
+            }
+            let outcome = task.result.lock().ok().and_then(|mut slot| slot.take());
+            let Some(outcome) = outcome else {
+                return;
+            };
+            let ui = self.ons_install.take().expect("install ui checked");
+            match outcome {
+                Ok(_) => {
+                    self.reload_shelves();
+                    if ui.start_after && self.select_ons_cart(&ui.stem) {
+                        self.insert(false);
+                    }
+                }
+                Err(error) if error == "cancelled" => {
+                    eprintln!("slot: ons install cancelled: {}", ui.stem);
+                    if ui.start_after {
+                        self.open_game_intro_on_ons(&ui.stem);
+                    }
+                }
+                Err(error) => {
+                    eprintln!("slot: ons install failed: {}: {error}", ui.stem);
+                    self.ons_install = Some(OnsInstallUi {
+                        task: None,
+                        error: Some(error),
+                        cancelling: false,
+                        cancel_hold: None,
+                        ..ui
+                    });
+                }
+            }
+        }
+    }
+
+    pub fn ons_install_view(&self) -> Option<slot_ui::ons_install::OnsInstallView> {
+        let ui = self.ons_install.as_ref()?;
+        if let Some(error) = &ui.error {
+            let retryable = self.root.as_ref().is_some_and(|root| {
+                !matches!(
+                    slot_store::ons_game_state(root, &ui.stem),
+                    slot_store::OnsGameState::Incomplete { zip: None, .. }
+                )
+            });
+            return Some(slot_ui::ons_install::OnsInstallView {
+                stem: ui.stem.clone(),
+                phase: "inspect",
+                fraction: 0.0,
+                message: String::new(),
+                error: Some(error.clone()),
+                cancelling: false,
+                can_cancel: false,
+                retryable,
+                started_ms: ui.started,
+            });
+        }
+        let (progress, has_task) = match &ui.task {
+            Some(task) => (
+                task.progress
+                    .lock()
+                    .map(|p| p.clone())
+                    .unwrap_or_default(),
+                true,
+            ),
+            None => (crate::ons::InstallProgress::default(), false),
+        };
+        let phase = match progress.phase {
+            crate::ons::InstallPhase::Inspect => "inspect",
+            crate::ons::InstallPhase::Extract => "extract",
+            crate::ons::InstallPhase::Verify => "verify",
+            crate::ons::InstallPhase::Commit => "commit",
+            crate::ons::InstallPhase::Done => "done",
+        };
+        Some(slot_ui::ons_install::OnsInstallView {
+            stem: ui.stem.clone(),
+            phase,
+            fraction: progress.fraction(),
+            message: progress.message,
+            error: None,
+            cancelling: ui.cancelling,
+            can_cancel: has_task && !ui.cancelling,
+            retryable: false,
+            started_ms: ui.started,
+        })
+    }
+
+    pub fn delete_current_cart(&mut self) {
         self.cart_delete_confirm = false;
         let Some(root) = self.root.clone() else {
             return;
@@ -28379,6 +30539,36 @@ impl App {
         let Some(cart) = self.shelf().carts.get(self.shelf().index).cloned() else {
             return;
         };
+        if cart.platform == Platform::Ons {
+            if !matches!(
+                slot_store::ons_game_state(&root, &cart.stem),
+                slot_store::OnsGameState::Installed { .. }
+            ) {
+                return;
+            }
+            if self.card_read_only
+                || self
+                    .power
+                    .as_ref()
+                    .is_some_and(|power| power.card_read_only())
+            {
+                self.hud.toast(Toast::CartDeleteFailed, self.now());
+                return;
+            }
+            match crate::ons::delete_installed(&root, &cart.stem) {
+                Ok(()) => {
+                    self.game_intro = None;
+                    self.utility = None;
+                    self.reload_shelves();
+                    self.hud.toast(Toast::CartDeleted, self.now());
+                }
+                Err(error) => {
+                    eprintln!("slot: ons delete failed: {error}");
+                    self.hud.toast(Toast::CartDeleteFailed, self.now());
+                }
+            }
+            return;
+        }
         if self.card_read_only
             || self
                 .power
@@ -28432,7 +30622,7 @@ impl App {
         let cover = cart.label.clone();
         let mut description = slot_i18n::t(lang, "device.app.guide.no_intro").to_string();
         self.achievement_init();
-        let (achievements, ach_done, ach_total) = self.game_achievement_summary(&cart, lang);
+        let (mut achievements, mut ach_done, mut ach_total) = self.game_achievement_summary(&cart, lang);
         let mut stats = slot_i18n::t(lang, "device.app.intro.stats_never").to_string();
         let mut demo = None;
         if let Some(root) = self.root.clone() {
@@ -28466,8 +30656,38 @@ impl App {
                 };
             }
         }
+        if cart.platform == Platform::Ons {
+            demo = None;
+            achievements = "ONS · 不支持成就".to_string();
+            ach_done = 0;
+            ach_total = 0;
+            if let Some(root) = self.root.clone() {
+                match slot_store::ons_game_state(&root, &cart.stem) {
+                    slot_store::OnsGameState::Installed { .. } => {
+                        let encoding = crate::ons::encoding_for(&root, &cart.stem);
+                        description = format!(
+                            "ONS 视觉小说 · 已安装\n脚本编码：{encoding}（详情页按 Y 切换）\n存档保存在游戏目录内，首次启动需初始化字体与资源，请耐心等待。\n按 A 开始游戏；按 X 删除卡带；按 B 返回书架。"
+                        );
+                        stats = format!("脚本编码：{encoding}");
+                    }
+                    slot_store::OnsGameState::Pending { .. } => {
+                        description =
+                            "ONS 视觉小说 · 待安装\n压缩包尚未解压。按 A 开始安装，完成后会自动启动游戏；安装期间长按 B 可取消，不会破坏原压缩包。"
+                                .to_string();
+                        stats = "待安装".to_string();
+                    }
+                    slot_store::OnsGameState::Incomplete { .. } => {
+                        description =
+                            "ONS 视觉小说 · 安装不完整\n未在目录根找到 ONS 脚本（nscript.dat / 0.txt / 00.txt 等），且没有可用的同名 zip。请重新放入完整压缩包或手动解压到 Games/ONS/<名称>/。"
+                                .to_string();
+                        stats = "不可用".to_string();
+                    }
+                }
+            }
+        }
         self.game_intro = Some(GameIntro {
             platform: cart.platform,
+            stem: cart.stem.clone(),
             shell,
             title,
             description,
@@ -28483,6 +30703,7 @@ impl App {
             cancel: None,
             back: None,
             faces: None,
+            rebuild: false,
             scroll: 0,
             max_scroll: 0,
         });
@@ -29387,6 +31608,112 @@ impl App {
             return;
         };
         self.draw_arcade_screen(screen, out);
+    }
+
+    /// ONS 插卡载入进度：插卡动画 0.73 s 内走到 85%；核心还没 ready 时
+    /// 继续缓慢逼近 96% 并来回扫一道高光，避免长时间停在同一个数字上；
+    /// 核心 ready 后跟插卡动画一起走完到 100%。
+    fn ons_insert_loading_progress(t: f32, core_ready: bool) -> f32 {
+        let anim = (t / INSERT_S).clamp(0.0, 1.0);
+        if core_ready {
+            return anim;
+        }
+        if t <= INSERT_S {
+            return anim * 0.85;
+        }
+        let extra = t - INSERT_S;
+        0.85 + 0.11 * (extra / (extra + 2.5))
+    }
+
+    /// ONS 插卡时卡片架下方的载入进度条：标签 + 轨道 + 已走填充 + 等待高光。
+    fn draw_ons_insert_loading(
+        &self,
+        out: &mut Vec<Draw>,
+        t: f32,
+        core_ready: bool,
+    ) {
+        let out_w = slot_ui::out_w() as f32;
+        let stage_top = slot_ui::chrome().stage_top;
+        let bar_w = (out_w - 220.0).clamp(200.0, 340.0);
+        let bar_h = 6.0;
+        let bar_x = (out_w - bar_w) / 2.0;
+        let bar_y = stage_top - 34.0;
+        let accent = slot_ui::switch_style::accent();
+        let accent_f = [
+            accent[0] as f32 / 255.0,
+            accent[1] as f32 / 255.0,
+            accent[2] as f32 / 255.0,
+            1.0,
+        ];
+        let progress = Self::ons_insert_loading_progress(t, core_ready);
+
+        if let Some((tex, w, h)) = self.arcade_faces.loading {
+            let scale = (bar_w / w as f32).min(1.0);
+            let tw = w as f32 * scale;
+            let th = h as f32 * scale;
+            out.push(Draw::Tex {
+                x: bar_x + (bar_w - tw) / 2.0,
+                y: bar_y - 16.0 - th,
+                w: tw,
+                h: th,
+                tex,
+                alpha: 1.0,
+            });
+        }
+
+        // 轨道底衬 + 轨道
+        out.push(Draw::Rect {
+            x: bar_x - 1.0,
+            y: bar_y - 1.0,
+            w: bar_w + 2.0,
+            h: bar_h + 2.0,
+            colour: [0.0, 0.0, 0.0, 0.45],
+        });
+        out.push(Draw::Rect {
+            x: bar_x,
+            y: bar_y,
+            w: bar_w,
+            h: bar_h,
+            colour: [0.11, 0.12, 0.15, 1.0],
+        });
+        if progress > 0.0 {
+            let fw = (bar_w * progress)
+                .max(3.0)
+                .min(bar_w);
+            out.push(Draw::Rect {
+                x: bar_x,
+                y: bar_y,
+                w: fw,
+                h: bar_h,
+                colour: accent_f,
+            });
+            if fw > 14.0 {
+                out.push(Draw::Rect {
+                    x: bar_x + fw - 14.0,
+                    y: bar_y,
+                    w: 14.0,
+                    h: bar_h,
+                    colour: [1.0, 1.0, 1.0, 0.20],
+                });
+            }
+        }
+        // 核心加载慢于插卡动画：在轨道上扫一段柔和高光，表明还在干活。
+        if !core_ready && t > INSERT_S {
+            let sweep = 36.0;
+            let phase = (self.now() % 1300) as f32 / 1300.0;
+            let sx = bar_x - sweep + (bar_w + sweep) * phase;
+            let x0 = sx.max(bar_x);
+            let x1 = (sx + sweep).min(bar_x + bar_w);
+            if x1 > x0 {
+                out.push(Draw::Rect {
+                    x: x0,
+                    y: bar_y,
+                    w: x1 - x0,
+                    h: bar_h,
+                    colour: [1.0, 1.0, 1.0, 0.22],
+                });
+            }
+        }
     }
 
     /// 街机开局的柜内载入 + CRT 放大。画面主体仍是街机主界面；只把 CRT
@@ -32060,6 +34387,14 @@ impl App {
         if self.link_client_id() != Some(0) || !self.link_active() || self.starting.is_some() {
             return;
         }
+        // A freshly accepted socket sits here until the session drains it into
+        // its pending-join handshake on this same update.  Re-arming in that
+        // window would restart `link host` and reset the hotspot AP under the
+        // new peer.  `host_needs_waiting` then keeps covering pending_joins and
+        // pending_seat until the cable is attached or the handshake is over.
+        if !self.link_transports.is_empty() {
+            return;
+        }
         // The session asks for a re-arm every frame while no transport is
         // live; the backoff has to live here or it is bypassed.  Without it a
         // port another copy holds re-arms at frame rate.
@@ -32324,16 +34659,16 @@ impl App {
             });
             return;
         }
-        if self.core == Core::Armgba {
-            // armGBA reads Link Mode and the port at load (changing either
+        if self.core == Core::Arqgba {
+            // arqGBA reads Link Mode and the port at load (changing either
             // restarts the console), so the cart comes up again with the
             // netpacket link already on. The link itself starts after the
             // reload, and `attach_link` hands the socket to the core.
             self.link_hardware = kind;
             crate::link_log::debug(
-                "armGBA: both ends must run the same build (armGBA link 3)",
+                "arqGBA: both ends must run the same build (arqGBA link 3)",
             );
-            let port = crate::link_kind::armgba_port(kind);
+            let port = crate::link_kind::arqgba_port(kind);
             if loaded == port {
                 // This core is already open on the same netpacket port: no
                 // second restart, just start the cable.
@@ -32539,6 +34874,7 @@ impl App {
                             self.link_reconnected();
                         } else {
                             self.begin_link(client_id);
+                            self.link_wait_handshake(false);
                         }
                         self.link_transports.push((client_id, Box::new(link)));
                     }
@@ -32713,13 +35049,20 @@ impl App {
     }
 
     fn write_core(&self, core: Core) {
-        let (Some(root), Some(cart)) = (
-            self.root.clone(),
-            self.shelf().carts.get(self.shelf().index),
-        ) else {
+        let stem = self
+            .seated()
+            .map(str::to_string)
+            .or_else(|| self.shelf().carts.get(self.shelf().index).map(|cart| cart.stem.clone()));
+        if let Some(stem) = stem {
+            self.write_core_for(&stem, core);
+        }
+    }
+
+    fn write_core_for(&self, stem: &str, core: Core) {
+        let Some(root) = self.root.clone() else {
             return;
         };
-        if let Err(e) = slot_store::write_selected_core(&root, &cart.stem, core) {
+        if let Err(e) = slot_store::write_selected_core(&root, stem, core) {
             eprintln!("slot: core: could not write selected_core.txt: {e}");
         }
     }
@@ -32742,6 +35085,29 @@ impl App {
         self.powering_off = true;
         self.act_at = self.now() + SHUTDOWN_SHOW_MS;
         self.set_led(LedState::Off);
+    }
+
+    /// Read the gauge without letting one unreadable sample erase the last
+    /// good reading. The battery is fixed hardware; a missing capacity file is
+    /// treated as a transient failure, not as a console without a battery.
+    fn sample_battery(&mut self) {
+        let Some(raw) = self.power.as_ref().and_then(|p| p.battery()) else {
+            return;
+        };
+        // The slow gauge read carries its own status snapshot. Keep a known
+        // charge state if only that snapshot failed, so one bad read cannot
+        // clear charging or trigger the low-battery shutdown by mistake.
+        let charge = if raw.charge == Charge::Unknown {
+            self.battery.map_or(Charge::Unknown, |old| old.charge)
+        } else {
+            raw.charge
+        };
+        let b = Battery {
+            percent: raw.percent,
+            charge,
+        };
+        self.battery = Some(b);
+        self.on_battery(b);
     }
 
     pub fn on_battery(&mut self, b: Battery) {
@@ -32775,6 +35141,9 @@ impl App {
     fn autosave(&mut self) {
         self.autosave_at = self.now() + AUTOSAVE_MS;
         self.settle_saves();
+        if !self.core.uses_libretro_state() && !self.core.uses_libretro_save_ram() {
+            return;
+        }
         let (Some(root), Some(snapshot), Some(cart)) = (&self.root, &self.snapshot, self.seated())
         else {
             return;
@@ -32816,6 +35185,9 @@ impl App {
     pub fn flush_resume(&mut self) {
         self.settle_saves();
         self.autosave_at = self.now() + AUTOSAVE_MS;
+        if !self.core.uses_libretro_state() && !self.core.uses_libretro_save_ram() {
+            return;
+        }
         let (Some(root), Some(snapshot), Some(cart)) = (&self.root, &self.snapshot, self.seated())
         else {
             return;
@@ -32965,6 +35337,9 @@ impl App {
     }
 
     fn save_state(&mut self) {
+        if !self.core.uses_libretro_state() {
+            return self.refuse();
+        }
         let (Some(ring), Some(snapshot)) = (self.ring(), &self.snapshot) else {
             return;
         };
@@ -33591,6 +35966,14 @@ fn shader_value(shader: Shader) -> QuickValue {    match shader {
     }
 }
 
+fn blending_text(blend: Blending, lang: Language) -> &'static str {
+    match blend {
+        Blending::Off => slot_i18n::t(lang, "device.quick.value.off"),
+        Blending::Mix => slot_i18n::t(lang, "device.quick.value.blending_mix"),
+        Blending::Ghosting => slot_i18n::t(lang, "device.quick.value.blending_ghosting"),
+    }
+}
+
 fn sync_mode_value(mode: linkcfg::SyncMode) -> QuickValue {
     match mode {
         linkcfg::SyncMode::All => QuickValue::SyncAll,
@@ -34098,6 +36481,413 @@ mod gb_palette_row_tests {
 }
 
 #[cfg(test)]
+mod hostmode_tests {
+    use super::*;
+
+    fn cart(stem: &str) -> Cart {
+        Cart {
+            platform: Platform::Gba,
+            stem: stem.to_string(),
+            rom: PathBuf::from(format!("Games/GBA/{stem}.gba")),
+            label: None,
+            title: stem.to_uppercase(),
+            code: String::new(),
+            shell: None,
+            model: Default::default(),
+            front: None,
+        }
+    }
+
+    fn shelf_app_with_hostmode(probe: HostModeProbe) -> App {
+        let mut app = App::new(vec![cart("Emerald")]);
+        app.phase = Phase::QuickMenu {
+            row: QuickRow::HostMode,
+        };
+        app.force_hostmode_probe(probe);
+        app
+    }
+
+    #[test]
+    fn hostmode_is_only_offered_on_the_shelf_settings_page() {
+        let mut shelf = shelf_app_with_hostmode(HostModeProbe::Ready);
+        assert!(shelf.hostmode_menu_ready());
+
+        let mut playing = shelf_app_with_hostmode(HostModeProbe::Ready);
+        playing.phase = Phase::Playing {
+            cart: "Emerald".into(),
+        };
+        assert_eq!(playing.hostmode_context_reason(), Some("not_on_shelf"));
+        playing.open_hostmode_confirm();
+        assert!(!playing.hostmode_confirm);
+        assert!(!playing.hostmode_requested());
+
+        let mut other_page = shelf_app_with_hostmode(HostModeProbe::Ready);
+        other_page.phase = Phase::QuickMenu {
+            row: QuickRow::Screen,
+        };
+        assert_eq!(other_page.hostmode_context_reason(), Some("not_on_shelf"));
+        shelf.phase = Phase::QuickMenu {
+            row: QuickRow::Language,
+        };
+        assert!(shelf.hostmode_context_reason().is_none());
+    }
+
+    #[test]
+    fn ready_probe_shows_confirm_and_confirm_requests_handoff() {
+        let mut app = shelf_app_with_hostmode(HostModeProbe::Ready);
+        assert_eq!(app.hostmode_context_reason(), None);
+        app.apply(Action::GbaDown(Btn::A));
+        assert!(app.hostmode_confirm, "A on HostMode with Ready opens confirm");
+        assert!(!app.hostmode_requested(), "confirm is not yet accepted");
+        let face = (TexId::from_raw(77), 640, 480);
+        app.set_hostmode_confirm_face(face);
+        let mut out = Vec::new();
+        app.draw(&mut out);
+        assert!(out.iter().any(|draw| matches!(
+            draw,
+            Draw::Tex { tex, w, h, .. }
+                if *tex == face.0
+                    && *w == slot_ui::out_w() as f32
+                    && *h == slot_ui::out_h() as f32
+        )));
+
+        app.apply(Action::GbaDown(Btn::B));
+        assert!(!app.hostmode_confirm);
+        assert!(!app.hostmode_requested());
+
+        app.open_hostmode_confirm();
+        assert!(app.hostmode_confirm);
+        app.apply(Action::GbaDown(Btn::A));
+        assert!(!app.hostmode_confirm);
+        assert!(app.hostmode_requested());
+    }
+
+    #[test]
+    fn not_ready_or_unavailable_probe_explains_instead_of_confirming() {
+        for probe in [
+            HostModeProbe::NotReady {
+                code: "hdmi_disconnected".into(),
+            },
+            HostModeProbe::Unavailable {
+                code: "unavailable".into(),
+            },
+        ] {
+            let mut app = shelf_app_with_hostmode(probe);
+            app.open_hostmode_confirm();
+            assert!(!app.hostmode_confirm);
+            assert!(!app.hostmode_requested());
+            assert!(app.notice_view().is_some(), "the refusal is visible");
+        }
+    }
+
+    #[test]
+    fn prepare_handoff_clears_the_seated_cart_without_shutdown() {
+        let mut app = shelf_app_with_hostmode(HostModeProbe::Ready);
+        app.state.cart = Some("Emerald".into());
+        app.state.cart_platform = Some(Platform::Gba);
+        app.hostmode_requested = true;
+        app.hostmode_confirm = true;
+        app.prepare_hostmode_handoff();
+        assert!(app.state.cart.is_none());
+        assert!(app.state.cart_platform.is_none());
+        assert!(!app.hostmode_requested);
+        assert!(!app.hostmode_confirm);
+        assert!(!app.restarting);
+        assert!(!app.powering_off);
+        assert!(!app.repairing);
+    }
+
+    #[test]
+    fn host_action_selects_supported_platform_carts_for_launch_and_options() {
+        let mut launch = App::new(vec![cart("Emerald"), cart("Zzz")]);
+        assert!(launch.apply_host_action(HostAction {
+            kind: HostActionKind::Launch,
+            platform: Platform::Gba,
+            stem: "Emerald".into(),
+            rom: "Games/GBA/Emerald.gba".into(),
+            clean: false,
+        }));
+        assert!(matches!(launch.phase, Phase::Inserting { clean: false, .. }));
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut options = App::new(vec![cart("Emerald"), cart("Zzz")]);
+        options.root = Some(dir.path().to_path_buf());
+        assert!(options.apply_host_action(HostAction {
+            kind: HostActionKind::Options,
+            platform: Platform::Gba,
+            stem: "Zzz".into(),
+            rom: String::new(),
+            clean: false,
+        }));
+        assert!(options.core_picker.is_some());
+        assert_eq!(options.shelf().carts[options.shelf().index].stem, "Zzz");
+
+        let mut missing = App::new(vec![cart("Emerald")]);
+        assert!(!missing.apply_host_action(HostAction {
+            kind: HostActionKind::Launch,
+            platform: Platform::Gba,
+            stem: "Nope".into(),
+            rom: String::new(),
+            clean: false,
+        }));
+        assert!(matches!(missing.phase, Phase::Shelf));
+
+        let fc_cart = Cart {
+            platform: Platform::Fc,
+            stem: "Mario".into(),
+            rom: PathBuf::from("Games/FC/Mario.nes"),
+            label: None,
+            title: "MARIO".into(),
+            code: String::new(),
+            shell: None,
+            model: Default::default(),
+            front: None,
+        };
+        let mut fc = App::new(vec![fc_cart]);
+        let dir = tempfile::tempdir().unwrap();
+        fc.root = Some(dir.path().to_path_buf());
+        assert!(fc.apply_host_action(HostAction {
+            kind: HostActionKind::Launch,
+            platform: Platform::Fc,
+            stem: "Mario".into(),
+            rom: "Games/FC/Mario.nes".into(),
+            clean: false,
+        }));
+        assert!(matches!(fc.phase, Phase::Inserting { .. }));
+        assert_eq!(fc.shelf().carts[fc.shelf().index].platform, Platform::Fc);
+        assert_eq!(fc.shelf().carts[fc.shelf().index].stem, "Mario");
+
+        // Asking a GBA-only library for an FC cart must be refused cleanly.
+        let mut mismatch = App::new(vec![cart("Emerald")]);
+        assert!(!mismatch.apply_host_action(HostAction {
+            kind: HostActionKind::Options,
+            platform: Platform::Fc,
+            stem: "Emerald".into(),
+            rom: String::new(),
+            clean: false,
+        }));
+        assert!(matches!(mismatch.phase, Phase::Shelf));
+    }
+
+    #[test]
+    fn host_action_selects_remaining_builtin_platforms() {
+        for (platform, stem, title, rom) in [
+            (Platform::Gb, "tetris", "TETRIS", "Games/GB/Tetris.gb"),
+            (
+                Platform::Gbc,
+                "crystal",
+                "CRYSTAL",
+                "Games/GBC/Crystal.gbc",
+            ),
+            (Platform::Sfc, "smw", "SMW", "Games/SFC/SMW.sfc"),
+            (Platform::Md, "sonic", "SONIC", "Games/MD/Sonic.md"),
+        ] {
+            let cart = Cart {
+                platform,
+                stem: stem.into(),
+                rom: PathBuf::from(rom),
+                label: None,
+                title: title.into(),
+                code: String::new(),
+                shell: None,
+                model: Default::default(),
+                front: None,
+            };
+            let dir_guard = tempfile::tempdir().unwrap();
+            let mut app = App::new(vec![cart]);
+            app.root = Some(dir_guard.path().to_path_buf());
+            assert!(app.apply_host_action(HostAction {
+                kind: HostActionKind::Launch,
+                platform,
+                stem: stem.into(),
+                rom: rom.into(),
+                clean: false,
+            }));
+            assert!(
+                matches!(app.phase, Phase::Inserting { .. }),
+                "{platform:?} host launch must enter Inserting"
+            );
+            assert_eq!(app.shelf().carts[app.shelf().index].platform, platform);
+            assert_eq!(app.shelf().carts[app.shelf().index].stem, stem);
+            assert!(app.cancel_host_launch());
+            assert!(matches!(app.phase, Phase::Shelf));
+
+            assert!(app.apply_host_action(HostAction {
+                kind: HostActionKind::Options,
+                platform,
+                stem: stem.into(),
+                rom: String::new(),
+                clean: false,
+            }));
+            assert!(
+                app.core_picker.is_some(),
+                "{platform:?} host options must open the core picker"
+            );
+        }
+    }
+
+    #[test]
+    fn host_action_clean_launch_marks_inserting_clean() {
+        let mut app = App::new(vec![cart("Emerald")]);
+        assert!(app.apply_host_action(HostAction {
+            kind: HostActionKind::Launch,
+            platform: Platform::Gba,
+            stem: "Emerald".into(),
+            rom: "Games/GBA/Emerald.gba".into(),
+            clean: true,
+        }));
+        assert!(
+            matches!(app.phase, Phase::Inserting { clean: true, .. }),
+            "主机从头开始启动必须跳过及时存档自动读取"
+        );
+    }
+
+    #[test]
+    fn cancel_host_launch_returns_to_shelf_without_handheld_eject() {
+        let mut app = App::new(vec![cart("Emerald"), cart("Zzz")]);
+        assert!(app.apply_host_action(HostAction {
+            kind: HostActionKind::Launch,
+            platform: Platform::Gba,
+            stem: "Emerald".into(),
+            rom: "Games/GBA/Emerald.gba".into(),
+            clean: false,
+        }));
+        assert!(matches!(&app.phase, Phase::Inserting { cart, .. } if cart == "Emerald"));
+
+        assert!(app.cancel_host_launch());
+        assert!(matches!(app.phase, Phase::Shelf));
+        assert!(app.state.cart.is_none());
+        assert_eq!(app.shelf().carts[app.shelf().index].stem, "Emerald");
+
+        // Cancelling twice (or from the shelf) is a harmless no-op.
+        assert!(!app.cancel_host_launch());
+        assert!(matches!(app.phase, Phase::Shelf));
+    }
+
+    #[test]
+    fn host_action_launches_arcade_and_neogeo_boards_directly() {
+        for (platform, stem) in [(Platform::Arcade, "sf2"), (Platform::Neogeo, "mslug")] {
+            let dir = tempfile::tempdir().unwrap();
+            let board = Cart {
+                platform,
+                stem: stem.into(),
+                rom: PathBuf::from(format!("Games/{}/{stem}.zip", platform.dir_name())),
+                label: None,
+                title: stem.to_uppercase(),
+                code: String::new(),
+                shell: None,
+                model: Default::default(),
+                front: None,
+            };
+            let mut app = App::new(vec![board]);
+            app.root = Some(dir.path().to_path_buf());
+            app.hosted = vec![Platform::Arcade, Platform::Neogeo];
+            app.shelves = shelves_of(app.library.clone(), &app.state, &app.hosted);
+
+            assert!(
+                app.apply_host_action(HostAction {
+                    kind: HostActionKind::Launch,
+                    platform,
+                    stem: stem.into(),
+                    rom: format!("Games/{}/{stem}.zip", platform.dir_name()),
+                    clean: false,
+                }),
+                "{platform:?} host launch must enter Inserting"
+            );
+            assert!(matches!(&app.phase, Phase::Inserting { cart, .. } if cart == stem));
+            assert_eq!(app.arcade_coins, 1, "host launch seeds one credit for the core");
+            assert!(app.arcade_return.is_some(), "exit still returns to the cabinet snapshot");
+
+            // B-cancel during a host arcade launch lands back in the cabinet.
+            assert!(app.cancel_host_launch());
+            assert!(matches!(app.phase, Phase::Arcade { .. }));
+        }
+    }
+
+    #[test]
+    fn host_arcade_launch_skips_dat_load_and_reuses_cached_catalog() {
+        for (platform, stem) in [(Platform::Arcade, "sf2"), (Platform::Neogeo, "mslug")] {
+            let dir = tempfile::tempdir().unwrap();
+            let board = Cart {
+                platform,
+                stem: stem.into(),
+                rom: PathBuf::from(format!("Games/{}/{stem}.zip", platform.dir_name())),
+                label: None,
+                title: stem.to_uppercase(),
+                code: String::new(),
+                shell: None,
+                model: Default::default(),
+                front: None,
+            };
+            let mut app = App::new(vec![board]);
+            app.root = Some(dir.path().to_path_buf());
+            app.hosted = vec![Platform::Arcade, Platform::Neogeo];
+            app.shelves = shelves_of(app.library.clone(), &app.state, &app.hosted);
+
+            // First host launch: no DAT read, the unfiltered board list comes
+            // straight from the library.
+            assert!(app.apply_host_action(HostAction {
+                kind: HostActionKind::Launch,
+                platform,
+                stem: stem.into(),
+                rom: String::new(),
+                clean: false,
+            }));
+            assert!(matches!(app.phase, Phase::Inserting { .. }));
+            assert!(
+                app.arcade_catalog.is_none(),
+                "{platform:?} host launch must not synchronously load the DAT"
+            );
+            assert!(app.arcade_systems.is_empty());
+            assert_eq!(app.arcade_boards.len(), 1);
+            assert_eq!(app.arcade_boards[0].stem, stem);
+            assert_eq!(app.arcade_coins, 1);
+
+            // Cancel lands on the cabinet; a second launch with a cached catalog
+            // reuses it instead of clearing/reloading it.
+            assert!(app.cancel_host_launch());
+            assert!(matches!(app.phase, Phase::Arcade { .. }));
+            app.arcade_catalog = Some(slot_store::arcade_dat::Catalog::empty(platform));
+            app.arcade_systems = vec!["CACHED-SYSTEM".into()];
+            assert!(app.apply_host_action(HostAction {
+                kind: HostActionKind::Launch,
+                platform,
+                stem: stem.into(),
+                rom: String::new(),
+                clean: true,
+            }));
+            assert!(matches!(&app.phase, Phase::Inserting { clean: true, cart, .. } if cart == stem));
+            assert!(app.arcade_catalog.is_some(), "cached catalog must be reused");
+            assert_eq!(app.arcade_systems, vec!["CACHED-SYSTEM"]);
+            assert_eq!(app.arcade_boards.len(), 1);
+            assert_eq!(app.arcade_boards[0].stem, stem);
+        }
+    }
+
+    #[test]
+    fn handheld_enter_arcade_still_loads_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new(vec![Cart {
+            platform: Platform::Arcade,
+            stem: "sf2".into(),
+            rom: PathBuf::from("Games/Arcade/sf2.zip"),
+            label: None,
+            title: "SF2".into(),
+            code: String::new(),
+            shell: None,
+            model: Default::default(),
+            front: None,
+        }]);
+        app.root = Some(dir.path().to_path_buf());
+        app.enter_arcade(Platform::Arcade);
+        assert!(
+            app.arcade_catalog.is_some(),
+            "handheld cabinet entry keeps loading the platform catalog"
+        );
+    }
+}
+
+#[cfg(test)]
 mod arcade_rect_tests {
     use super::*;
 
@@ -34218,6 +37008,134 @@ mod clock_sync_tests {
             network_clock_offset(false, false, None, 0),
             DEFAULT_UTC_OFFSET_MIN
         );
+    }
+
+    #[test]
+    fn automatic_network_time_is_on_by_default_and_off_never_starts_a_lookup() {
+        let mut app = App::new(Vec::new());
+        assert!(app.auto_sync_time, "默认开启联网自动校时");
+        app.wifi_connected = true;
+        app.auto_sync_time = false;
+        app.clock_sync_retry_at = 0;
+        app.begin_clock_sync();
+        assert!(
+            app.clock_sync_job.is_none(),
+            "关闭自动校时后联网也不能发起校时"
+        );
+    }
+
+    #[test]
+    fn a_lookup_already_in_flight_is_discarded_when_auto_time_is_turned_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new(Vec::new());
+        app.root = Some(dir.path().to_path_buf());
+        app.auto_sync_time = true;
+        app.wifi_connected = true;
+        app.state.utc_offset_min = 480;
+        app.state.clock_set = false;
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.clock_sync_job = Some(rx);
+
+        // The Web page turns auto sync off while SNTP/IP lookup is running.
+        crate::linkcfg::write_clock_settings(
+            dir.path(),
+            &crate::linkcfg::ClockSettings {
+                auto_sync_time: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        tx.send(Ok(crate::network_time::ClockSync {
+            utc: 1_800_000_000,
+            offset_min: Some(-300),
+            timezone: Some("America/New_York".into()),
+        }))
+        .unwrap();
+        app.poll_clock_sync();
+        assert!(!app.auto_sync_time);
+        assert!(app.clock_sync_job.is_none());
+        assert_eq!(app.state.utc_offset_min, 480, "时区不能被迟到的结果改写");
+        assert!(!app.state.clock_set, "设备时间不能被迟到的结果改写");
+        assert_eq!(
+            app.clock_sync_retry_at, 0,
+            "重新开启后应能立即校时，不被旧冷却时间挡住"
+        );
+    }
+
+    #[test]
+    fn reenabling_online_auto_time_clears_the_old_backoff_and_normalizes_force() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new(Vec::new());
+        app.root = Some(dir.path().to_path_buf());
+        app.auto_sync_time = false;
+        app.wifi_connected = true;
+        app.clock_sync_retry_at = CLOCK_SYNC_REFRESH_MS;
+        crate::linkcfg::write_clock_settings(
+            dir.path(),
+            &crate::linkcfg::ClockSettings {
+                auto_sync_time: true,
+                timezone_explicit: true,
+                force_network_time: true,
+            },
+        )
+        .unwrap();
+        app.reload_clock_settings();
+        assert!(app.auto_sync_time);
+        assert!(app.timezone_explicit);
+        assert!(app.force_network_time);
+        assert_eq!(
+            app.clock_sync_retry_at, 0,
+            "运行中重新开启后下一次计时检查即可发起校时"
+        );
+
+        crate::linkcfg::write_clock_settings(
+            dir.path(),
+            &crate::linkcfg::ClockSettings {
+                auto_sync_time: false,
+                timezone_explicit: true,
+                force_network_time: true,
+            },
+        )
+        .unwrap();
+        app.reload_clock_settings();
+        assert!(!app.auto_sync_time);
+        assert!(!app.force_network_time, "关闭自动校时后强制覆盖不再生效");
+    }
+}
+
+#[cfg(test)]
+mod web_bgm_tests {
+    use super::*;
+
+    #[test]
+    fn web_bgm_settings_change_the_live_state_and_survive_a_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new(Vec::new());
+        app.root = Some(dir.path().to_path_buf());
+        assert!(!app.state.bgm_enabled);
+
+        app.apply_web_bgm_request(crate::web::BgmRequest {
+            enabled: Some(true),
+            mode: Some(slot_store::BgmPlayMode::Shuffle),
+            volume: Some(Some(7)),
+        });
+        assert!(app.state.bgm_enabled);
+        assert_eq!(app.state.bgm_mode, slot_store::BgmPlayMode::Shuffle);
+        assert_eq!(app.state.bgm_volume, Some(7));
+        let saved = slot_store::read_slot_state(dir.path());
+        assert!(saved.bgm_enabled, "the change must be persisted for the next boot");
+        assert_eq!(saved.bgm_mode, slot_store::BgmPlayMode::Shuffle);
+        assert_eq!(saved.bgm_volume, Some(7));
+
+        // A partial request only changes volume; null means follow system.
+        app.apply_web_bgm_request(crate::web::BgmRequest {
+            volume: Some(None),
+            ..Default::default()
+        });
+        assert!(app.state.bgm_enabled);
+        assert_eq!(app.state.bgm_mode, slot_store::BgmPlayMode::Shuffle);
+        assert_eq!(app.state.bgm_volume, None);
+        assert_eq!(slot_store::read_slot_state(dir.path()).bgm_volume, None);
     }
 }
 
@@ -34752,6 +37670,118 @@ mod notice_tests {
         assert_eq!(link_rearm_delay(5), 8_000);
         assert_eq!(link_rearm_delay(9), 8_000, "the delay is capped");
         assert!(LINK_REARM_LIMIT >= 3, "give up, do not spin");
+    }
+
+    #[test]
+    fn an_accepted_transport_keeps_the_host_from_rearming() {
+        let mut app = linked_app(0);
+        assert!(
+            app.starting.is_none(),
+            "the test needs an idle host session"
+        );
+        app.link_transports
+            .push((0, Box::new(slot_retro::LoopbackLink::default())));
+        app.ensure_host_waiting();
+        assert!(
+            app.starting.is_none(),
+            "the host started another listener (and would reset the hotspot AP) \
+             while an accepted transport was still waiting to be handed over"
+        );
+    }
+
+    #[test]
+    fn a_link_handshake_tells_both_roles_what_they_are_waiting_for() {
+        let mut host = linked_app(0);
+        host.link_reconnected();
+        assert_eq!(host.toast(), Some(Toast::LinkHandshakeHost));
+        assert!(
+            host.notice_view().is_none(),
+            "a fresh connection was announced as a restored link"
+        );
+        host.link_handshake_settled();
+        assert_eq!(
+            host.toast(),
+            None,
+            "the handshake row outlived the transport handshake"
+        );
+        host.link_wait_syncing(false);
+        assert_eq!(host.toast(), Some(Toast::LinkSyncing));
+        host.link_wait_ready();
+        assert_eq!(host.toast(), Some(Toast::LinkJoined));
+        assert!(host.notice_view().is_none());
+
+        let mut joiner = linked_app(1);
+        joiner.link_wait_handshake(false);
+        assert_eq!(joiner.toast(), Some(Toast::LinkHandshakeJoin));
+        joiner.apply_clock_sync(1_782_000_000, 480);
+        assert_eq!(
+            joiner.toast(),
+            Some(Toast::LinkHandshakeJoin),
+            "the clock echo replaced the handshake explanation"
+        );
+        joiner.link_handshake_settled();
+        assert_eq!(joiner.toast(), None);
+        joiner.link_wait_syncing(false);
+        assert_eq!(joiner.toast(), Some(Toast::LinkSyncing));
+        joiner.link_wait_ready();
+        assert_eq!(joiner.toast(), Some(Toast::LinkReady));
+
+        let mut restarted = linked_app(1);
+        restarted.link_wait_syncing(true);
+        assert_eq!(restarted.toast(), Some(Toast::LinkSyncing));
+        restarted.link_wait_ready();
+        assert_eq!(
+            restarted.toast(),
+            Some(Toast::HostRestarted),
+            "the wait row replaced the host-restart explanation"
+        );
+    }
+
+    #[test]
+    fn a_recovered_link_promises_restoration_only_after_it_is_armed() {
+        let mut host = linked_app(0);
+        host.peer_lost();
+        assert!(
+            host.notice_view().is_some(),
+            "the test needs the dropped-peer notice"
+        );
+
+        host.link_reconnected();
+        assert_eq!(host.link_badge(), LinkBadge::Hosting);
+        assert!(
+            host.notice_view().is_none(),
+            "the old drop notice stayed over the new handshake"
+        );
+        assert_eq!(host.toast(), Some(Toast::LinkHandshakeHost));
+
+        host.link_wait_syncing(false);
+        assert_eq!(host.toast(), Some(Toast::LinkSyncing));
+        host.link_wait_ready();
+        let (title, detail, _) = host.notice_view().expect("restored notice");
+        assert_eq!(title, "联机已恢复");
+        assert_eq!(detail, "对方重新连上了");
+        assert_eq!(host.toast(), None, "a success toast covered the notice");
+    }
+
+    #[test]
+    fn ending_a_wait_clears_its_status_before_showing_the_outcome() {
+        let mut host = linked_app(0);
+        host.link_wait_handshake(false);
+        host.link_wait_syncing(false);
+        assert_eq!(host.toast(), Some(Toast::LinkSyncing));
+        host.link_sync_failed();
+        assert_eq!(
+            host.toast(),
+            None,
+            "the syncing row kept spinning after the hand-over failed"
+        );
+        let (title, _, _) = host.notice_view().expect("failure notice");
+        assert_eq!(title, "联机未完成");
+
+        host.link_wait_syncing(false);
+        assert_eq!(host.toast(), Some(Toast::LinkSyncing));
+        host.end_link();
+        assert_eq!(host.toast(), None, "ending the link left its wait row");
     }
 
     #[test]
@@ -36432,6 +39462,72 @@ mod notification_stack_tests {
     }
 
     #[test]
+    fn the_exit_status_takes_its_own_row_above_a_toast() {
+        let mut app = App::new(Vec::new());
+        app.phase = Phase::Playing {
+            cart: "Emerald".to_string(),
+        };
+        let now = app.now();
+        app.hud.toast(Toast::StateSaved, now);
+        app.apply_at(Action::QuickMenu, 1_000);
+        app.clock = 1_350.0;
+        let status = app.exit_status_view().expect("exit status did not appear");
+        assert!((status.alpha - 0.5).abs() < 0.03);
+
+        let exit_y = slot_ui::TOAST_TOP;
+        let toast_y = exit_y + slot_ui::EXIT_STATUS_H as f32 + 8.0;
+        assert_eq!(app.exit_status_top(), Some(exit_y));
+        assert_eq!(app.toast_top(), Some(toast_y));
+        assert!(app.top_notification_up());
+
+        app.apply_at(Action::MenuUp, 1_360);
+        assert!(app.utility_is_game_menu());
+        assert_eq!(app.exit_status_top(), None);
+        assert_eq!(app.toast_top(), Some(slot_ui::TOAST_TOP));
+    }
+
+    #[test]
+    fn a_menu_shortcut_taking_over_the_press_cancels_the_pending_game_menu() {
+        let mut app = App::new(Vec::new());
+        app.phase = Phase::Playing {
+            cart: "Emerald".to_string(),
+        };
+        app.apply_at(Action::QuickMenu, 1_000);
+        app.clock = 1_350.0;
+        assert!(app.exit_status_view().is_some());
+
+        app.dismiss_in_game_menu();
+        assert_eq!(app.exit_status_view(), None);
+        app.apply_at(Action::MenuUp, 1_360);
+        assert_eq!(app.utility_text(), None, "the shortcut released into a stale game menu");
+        app.update(1.0);
+        assert_eq!(app.utility_text(), None, "the cancelled press armed a delayed menu");
+    }
+
+    #[test]
+    fn menu_priority_covers_the_press_open_menu_and_clears_when_b_closes_it() {
+        let mut app = App::new(Vec::new());
+        app.phase = Phase::Playing {
+            cart: "Emerald".to_string(),
+        };
+        assert!(!app.menu_press_needs_priority_frame());
+
+        // A light tap buffers until release: both halves keep the frame free
+        // from background UI texture uploads.
+        app.apply_at(Action::QuickMenu, 1_000);
+        assert!(app.pending_game_menu);
+        assert!(app.menu_press_needs_priority_frame());
+        app.apply_at(Action::MenuUp, 1_080);
+        assert!(app.utility_is_game_menu());
+        assert!(app.menu_press_needs_priority_frame());
+
+        // B is the normal silent close path and must release upload priority.
+        app.apply_at(Action::GbaDown(Btn::B), 1_200);
+        assert!(!app.utility_is_game_menu());
+        assert!(!app.menu_press_needs_priority_frame());
+    }
+
+    #[test]
     fn a_plain_shelf_has_no_top_stack() {
         let mut app = App::new(Vec::new());
         app.phase = Phase::Shelf;
@@ -36578,6 +39674,8 @@ mod controller_page_tests {
             press(&mut app, Btn::Down);
         }
         press(&mut app, Btn::A);
+        assert_eq!(app.quick_menu(), Some(QuickRow::ControlMap));
+        press(&mut app, Btn::Down);
         assert_eq!(app.quick_menu(), Some(QuickRow::Controllers));
         press(&mut app, Btn::A);
         assert!(app.controllers_ui.is_some(), "A did not open 手柄");
@@ -36838,6 +39936,66 @@ mod controller_page_tests {
         let ui = app.controllers_ui.as_ref().expect("B closed the page");
         assert_eq!(ui.page, ControllerPage::List);
         assert_eq!(ui.selected, 2, "B did not land on Pad B's list row");
+    }
+
+    #[test]
+    fn host_settings_stays_open_through_the_controller_mapping_stack() {
+        let (_d, mut app) = app_with_two_pads();
+        app.open_host_controllers_page();
+        assert!(app.host_settings_open());
+
+        // External pad → assignment page → 按键映射.
+        press(&mut app, Btn::Down); // Pad A
+        press(&mut app, Btn::A);
+        app.controllers_ui.as_mut().unwrap().selected = 5;
+        press(&mut app, Btn::A);
+        assert!(
+            app.controllers_ui.is_none(),
+            "the mapping stack should park the controller overlay"
+        );
+        assert!(app.controllers_return.is_some());
+        assert!(
+            app.host_settings_open(),
+            "the host settings loop would close and bounce back to the M menu"
+        );
+
+        press(&mut app, Btn::A); // fallback platform → mapping page
+        assert!(
+            matches!(app.phase, Phase::QuickMenu { row } if QuickRow::CONTROLS.contains(&row))
+        );
+        assert!(app.host_settings_open());
+        app.begin_control_capture(QuickRow::ControlUp, GameButton::Up);
+        assert!(app.host_settings_open());
+        app.back_to_control_page();
+
+        // B steps back to the assignment page, then the list, then closes.
+        press(&mut app, Btn::B);
+        assert!(matches!(
+            app.controllers_ui.as_ref().map(|ui| ui.page.clone()),
+            Some(ControllerPage::Assign(_))
+        ));
+        assert!(app.host_settings_open());
+        press(&mut app, Btn::B);
+        assert_eq!(
+            app.controllers_ui.as_ref().map(|ui| ui.page.clone()),
+            Some(ControllerPage::List)
+        );
+        assert!(app.host_settings_open());
+        press(&mut app, Btn::B);
+        assert!(app.controllers_ui.is_none());
+        assert!(!app.host_settings_open());
+
+        // 内置手柄 also enters the mapping stack directly from the list.
+        app.open_host_controllers_page();
+        press(&mut app, Btn::A);
+        assert!(app.controllers_ui.is_none());
+        assert!(app.host_settings_open());
+        press(&mut app, Btn::B);
+        assert!(app.host_settings_open());
+        assert_eq!(
+            app.controllers_ui.as_ref().map(|ui| ui.page.clone()),
+            Some(ControllerPage::List)
+        );
     }
 }
 
@@ -38328,6 +41486,57 @@ mod turbo_row_tests {
 }
 
 #[cfg(test)]
+mod developer_mode_tests {
+    use super::*;
+
+    #[test]
+    fn developer_mode_is_off_by_default_and_each_enable_switches_logs_to_debug() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut app = App::new(Vec::new());
+        app.root = Some(root.to_path_buf());
+        assert!(!app.developer_mode());
+        assert_eq!(
+            app.quick_value(QuickRow::DeveloperMode),
+            Some(QuickValue::Off)
+        );
+        assert!(!linkcfg::read_developer_mode(root));
+
+        linkcfg::write_log_level(root, linkcfg::LogLevel::Error).unwrap();
+        app.change_setting(QuickRow::DeveloperMode, true);
+        assert!(app.developer_mode());
+        assert_eq!(
+            app.quick_value(QuickRow::DeveloperMode),
+            Some(QuickValue::On)
+        );
+        assert!(linkcfg::read_developer_mode(root));
+        assert_eq!(linkcfg::read_log_level(root), linkcfg::LogLevel::Debug);
+
+        // Turning the mode off restores the saved default but does not undo
+        // the Debug log level the user/developer may still want.
+        app.change_setting(QuickRow::DeveloperMode, false);
+        assert!(!app.developer_mode());
+        assert_eq!(
+            app.quick_value(QuickRow::DeveloperMode),
+            Some(QuickValue::Off)
+        );
+        assert!(!linkcfg::read_developer_mode(root));
+        assert_eq!(linkcfg::read_log_level(root), linkcfg::LogLevel::Debug);
+
+        // A later enable writes Debug again, even if the level was changed
+        // while developer mode was off, and a repeat toggle turns it back off.
+        linkcfg::write_log_level(root, linkcfg::LogLevel::Info).unwrap();
+        app.change_setting(QuickRow::DeveloperMode, true);
+        assert_eq!(linkcfg::read_log_level(root), linkcfg::LogLevel::Debug);
+        assert!(linkcfg::read_developer_mode(root));
+        app.change_setting(QuickRow::DeveloperMode, true);
+        assert!(!app.developer_mode());
+        assert!(!linkcfg::read_developer_mode(root));
+        assert_eq!(linkcfg::read_log_level(root), linkcfg::LogLevel::Debug);
+    }
+}
+
+#[cfg(test)]
 mod service_door_tests {
     use super::*;
     use crate::service::{
@@ -39186,6 +42395,36 @@ mod arcade_restart_tests {
         assert!(app.notice_view().is_some(), "the joiner got no reason");
     }
 
+    /// 满房拒绝要直说“房间已满”，不能落成“主机拒绝”或旧协议提示。
+    #[test]
+    fn a_full_room_rejection_tells_the_joiner_the_room_is_full() {
+        let mut app = app_with_cart(Platform::Gba, "emerald");
+        app.begin_link(1);
+        app.room_join_rejected(crate::cable::ROOM_REJECT_FULL);
+        let (_, detail, _) = app.notice_view().expect("the joiner got no reason");
+        assert_eq!(detail, "房间已满。");
+    }
+
+    /// 同卡不同核使用专门的 CoreMismatch 失败页，并同时列出双方核心名。
+    #[test]
+    fn a_core_mismatch_names_both_cores_and_uses_core_mismatch_failure() {
+        let mut app = app_with_cart(Platform::Gba, "emerald");
+        app.begin_link(1);
+        app.core_mismatch(Core::Nes, Core::Nestopia);
+        let (_, detail, _) = app.notice_view().expect("the mismatch got no notice");
+        assert!(
+            detail.contains(Core::Nes.text()) && detail.contains(Core::Nestopia.text()),
+            "the core mismatch notice did not name both cores: {detail}"
+        );
+        assert!(matches!(
+            app.game_menu(),
+            Some(GameMenu::Failed {
+                fail: crate::link_start::LinkFail::CoreMismatch,
+                ..
+            })
+        ));
+    }
+
     /// 4P 已开局房间最后一席离开后，主机继续 solo，房间 listener 保留。
     #[test]
     fn a_finished_room_returns_the_host_to_solo() {
@@ -39366,6 +42605,8 @@ mod bt_page_tests {
             action_job: None,
             scan_job: None,
             pending_connect: None,
+            disconnect_prompt: None,
+            forget_prompt: None,
             audio_active: None,
             route_pending: None,
             route_job: None,
@@ -39505,6 +42746,8 @@ mod bt_input_tests {
             action_job: None,
             scan_job: None,
             pending_connect: None,
+            disconnect_prompt: None,
+            forget_prompt: None,
             audio_active: None,
             route_pending: None,
             route_job: None,
@@ -39537,6 +42780,126 @@ mod bt_input_tests {
     }
 
     #[test]
+    fn forgetting_a_pad_clears_its_saved_controller_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let pad = ControllerId::external("bt:B1:3B:A9:BE:7B:4A");
+        let mut registry = ControllerRegistry::load(dir.path());
+        registry.ensure_external(pad.clone(), "Xbox Wireless Controller", 0x045e, 0x0b13);
+        registry.assign(&pad, slot_store::PlayerSlot::P3).unwrap();
+        let pad_dir = dir
+            .path()
+            .join(slot_store::CONTROLLERS_DIR)
+            .join(pad.slug());
+        assert!(pad_dir.exists());
+
+        let mut app = bt_app(vec![row("b1:3b:a9:be:7b:4a", BtKind::Pad, true, false)]);
+        app.root = Some(dir.path().to_path_buf());
+        app.controllers = Some(ControllerRegistry::load(dir.path()));
+        app.connected_controllers.insert(pad.clone());
+        let _ = app.take_controllers_reload();
+
+        assert!(app.clear_forgotten_bluetooth_controller("b1:3b:a9:be:7b:4a"));
+        assert!(!pad_dir.exists(), "forgotten pad profile must be removed");
+        assert!(app.controllers.as_ref().unwrap().get(&pad).is_none());
+        assert!(app.connected_controllers.is_empty());
+        assert!(
+            app.take_controllers_reload(),
+            "running session must reload controller profiles"
+        );
+        assert!(!ControllerRegistry::load(dir.path()).profiles().any(|p| p.id == pad));
+    }
+
+    #[test]
+    fn x_on_a_paired_pad_asks_before_forgetting_and_clears_config_on_confirm() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = bt_app(vec![row("AA:BB:CC:DD:EE:02", BtKind::Pad, true, false)]);
+        app.root = Some(dir.path().to_path_buf());
+        app.bt_input(Action::GbaDown(Btn::Down));
+        app.bt_input(Action::GbaDown(Btn::X));
+        let ui = app.bt_ui.as_ref().unwrap();
+        assert!(ui.action_job.is_none(), "X must not forget immediately");
+        assert!(app.bt_forget_pending.is_none());
+        let prompt = ui.forget_prompt.as_ref().expect("confirmation dialog opened");
+        assert_eq!(prompt.addr, "AA:BB:CC:DD:EE:02");
+        assert_eq!(prompt.selected, 1, "default highlight must be cancel");
+        assert!(prompt.clears_controller, "a pad must mention cleared settings");
+
+        // Default A is cancel: keep the pairing and stay on the page.
+        app.bt_input(Action::GbaDown(Btn::A));
+        let ui = app.bt_ui.as_ref().unwrap();
+        assert!(ui.forget_prompt.is_none());
+        assert!(ui.action_job.is_none());
+        assert!(app.bt_forget_pending.is_none());
+        assert!(!app.take_controllers_reload());
+
+        // X again, move from cancel to confirm, then A starts exactly one job.
+        app.bt_input(Action::GbaDown(Btn::X));
+        app.bt_input(Action::GbaDown(Btn::Up));
+        assert_eq!(
+            app.bt_ui
+                .as_ref()
+                .unwrap()
+                .forget_prompt
+                .as_ref()
+                .unwrap()
+                .selected,
+            0
+        );
+        app.bt_input(Action::GbaDown(Btn::A));
+        let ui = app.bt_ui.as_ref().unwrap();
+        assert!(ui.forget_prompt.is_none());
+        assert!(ui.action_job.is_some(), "confirmed forget did not start");
+        assert!(ui.busy.is_some());
+        assert_eq!(
+            app.bt_forget_pending.as_deref(),
+            Some("AA:BB:CC:DD:EE:02")
+        );
+    }
+
+    #[test]
+    fn b_cancels_the_forget_confirmation_without_closing_the_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = bt_app(vec![row("AA:BB:CC:DD:EE:02", BtKind::Pad, true, false)]);
+        app.root = Some(dir.path().to_path_buf());
+        app.bt_input(Action::GbaDown(Btn::Down));
+        app.bt_input(Action::GbaDown(Btn::X));
+        app.bt_input(Action::GbaDown(Btn::B));
+        let ui = app.bt_ui.as_ref().expect("B only closes the dialog");
+        assert!(ui.forget_prompt.is_none());
+        assert!(ui.action_job.is_none());
+        assert!(app.bt_forget_pending.is_none());
+    }
+
+    #[test]
+    fn forgetting_an_audio_device_asks_without_the_controller_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = bt_app(vec![row("AA:BB:CC:DD:EE:03", BtKind::Audio, true, false)]);
+        app.root = Some(dir.path().to_path_buf());
+        app.bt_input(Action::GbaDown(Btn::Down));
+        app.bt_input(Action::GbaDown(Btn::X));
+        let prompt = app
+            .bt_ui
+            .as_ref()
+            .unwrap()
+            .forget_prompt
+            .as_ref()
+            .expect("confirmation dialog opened");
+        assert!(!prompt.clears_controller);
+        assert!(prompt.selected == 1);
+        assert!(app.bt_ui.as_ref().unwrap().action_job.is_none());
+    }
+
+    #[test]
+    fn x_on_an_unpaired_device_does_not_open_a_forget_prompt() {
+        let mut app = bt_app(vec![row("AA:BB:CC:DD:EE:05", BtKind::Pad, false, false)]);
+        app.bt_input(Action::GbaDown(Btn::Down));
+        app.bt_input(Action::GbaDown(Btn::X));
+        let ui = app.bt_ui.as_ref().unwrap();
+        assert!(ui.forget_prompt.is_none());
+        assert!(ui.action_job.is_none());
+    }
+
+    #[test]
     fn a_selected_controller_can_start_connecting() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = bt_app(vec![row("AA:BB:CC:DD:EE:02", BtKind::Pad, true, false)]);
@@ -39546,6 +42909,75 @@ mod bt_input_tests {
         let ui = app.bt_ui.as_ref().unwrap();
         assert!(ui.error.is_none());
         assert!(ui.action_job.is_some(), "the pad did not launch a job");
+        assert!(ui.busy.is_some());
+    }
+
+    #[test]
+    fn pressing_a_on_a_connected_device_asks_before_disconnecting() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = bt_app(vec![row("AA:BB:CC:DD:EE:04", BtKind::Pad, true, true)]);
+        app.root = Some(dir.path().to_path_buf());
+        app.bt_input(Action::GbaDown(Btn::Down));
+        app.bt_input(Action::GbaDown(Btn::A));
+        let ui = app.bt_ui.as_ref().unwrap();
+        assert!(ui.action_job.is_none(), "A must not disconnect immediately");
+        let prompt = ui
+            .disconnect_prompt
+            .as_ref()
+            .expect("confirmation dialog opened");
+        assert_eq!(prompt.addr, "AA:BB:CC:DD:EE:04");
+        assert_eq!(prompt.selected, 1, "default highlight must be cancel");
+    }
+
+    #[test]
+    fn cancelling_the_disconnect_confirmation_keeps_the_link_and_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = bt_app(vec![row("AA:BB:CC:DD:EE:04", BtKind::Pad, true, true)]);
+        app.root = Some(dir.path().to_path_buf());
+        app.bt_input(Action::GbaDown(Btn::Down));
+        app.bt_input(Action::GbaDown(Btn::A));
+        app.bt_input(Action::GbaDown(Btn::A)); // default is cancel
+        let ui = app.bt_ui.as_ref().unwrap();
+        assert!(ui.disconnect_prompt.is_none());
+        assert!(ui.action_job.is_none());
+        assert!(app.bt_ui.is_some(), "cancel stays on the Bluetooth page");
+    }
+
+    #[test]
+    fn b_cancels_the_disconnect_confirmation_without_closing_the_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = bt_app(vec![row("AA:BB:CC:DD:EE:04", BtKind::Pad, true, true)]);
+        app.root = Some(dir.path().to_path_buf());
+        app.bt_input(Action::GbaDown(Btn::Down));
+        app.bt_input(Action::GbaDown(Btn::A));
+        app.bt_input(Action::GbaDown(Btn::B));
+        let ui = app.bt_ui.as_ref().expect("B only closes the dialog");
+        assert!(ui.disconnect_prompt.is_none());
+        assert!(ui.action_job.is_none());
+    }
+
+    #[test]
+    fn confirming_disconnect_starts_one_disconnect_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = bt_app(vec![row("AA:BB:CC:DD:EE:04", BtKind::Pad, true, true)]);
+        app.root = Some(dir.path().to_path_buf());
+        app.bt_input(Action::GbaDown(Btn::Down));
+        app.bt_input(Action::GbaDown(Btn::A));
+        app.bt_input(Action::GbaDown(Btn::Up)); // move from cancel to disconnect
+        assert_eq!(
+            app.bt_ui
+                .as_ref()
+                .unwrap()
+                .disconnect_prompt
+                .as_ref()
+                .unwrap()
+                .selected,
+            0
+        );
+        app.bt_input(Action::GbaDown(Btn::A));
+        let ui = app.bt_ui.as_ref().unwrap();
+        assert!(ui.disconnect_prompt.is_none());
+        assert!(ui.action_job.is_some(), "confirmed disconnect did not start");
         assert!(ui.busy.is_some());
     }
 
@@ -39610,5 +43042,302 @@ mod bt_input_tests {
         assert_eq!(app.output_volume(), 45);
         app.bt_audio_active = false;
         assert_eq!(app.output_volume(), 20, "the wired level did not come back");
+    }
+}
+
+#[cfg(test)]
+mod ons_regression_tests {
+    use super::*;
+
+    fn ons_cart(stem: &str) -> Cart {
+        Cart {
+            platform: Platform::Ons,
+            stem: stem.to_string(),
+            rom: PathBuf::from(format!("Games/ONS/{stem}.zip")),
+            label: None,
+            title: stem.to_string(),
+            code: String::new(),
+            shell: None,
+            model: Default::default(),
+            front: None,
+        }
+    }
+
+    /// ONS 没有成就：启动游戏只记游玩时间，不弹“初次启动/游戏时长”成就，
+    /// 也不把 ONS 卡带算进书架的成就统计。
+    #[test]
+    fn starting_an_ons_cart_does_not_unlock_achievements() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let game = root.join("Games/ONS/test");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("nscript.dat"), b"script").unwrap();
+
+        let mut app = App::new(vec![ons_cart("test")]);
+        app.root = Some(root.to_path_buf());
+        app.hosted = vec![Platform::Ons];
+        app.shelves = shelves_of(app.library.clone(), &app.state, &app.hosted);
+        app.platform = Platform::Ons;
+        app.state.cart = Some("test".into());
+        app.state.cart_platform = Some(Platform::Ons);
+
+        app.record_play_start();
+
+        assert!(
+            app.ach_notices.is_empty(),
+            "ONS must not queue any achievement notice: {:?}",
+            app.ach_notices
+        );
+        assert!(
+            !root.join("linkSlot/Achievements").join("totals.json").exists(),
+            "ONS start must not write achievement totals"
+        );
+        let playtime = crate::playtime::read(&app.playtime_target().unwrap());
+        assert_eq!(playtime.plays, 1, "ONS playtime should still be recorded");
+
+        let (carts, platforms) = app.shelf_achievement_counts();
+        assert_eq!(
+            (carts, platforms),
+            (0, 0),
+            "ONS carts must not count toward achievement totals"
+        );
+    }
+
+    /// ONS 详情页的 X 必须能走到删除确认（旧版只有非 ONS 能按 X）；
+    /// 两次确认后删掉已解压目录，而不是保留死代码。
+    #[test]
+    fn ons_intro_x_deletes_the_extracted_game_after_confirmation() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let game = root.join("Games/ONS/demo");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("nscript.dat"), b"script").unwrap();
+
+        let mut app = App::new(vec![ons_cart("demo")]);
+        app.root = Some(root.to_path_buf());
+        app.hosted = vec![Platform::Ons];
+        app.shelves = shelves_of(app.library.clone(), &app.state, &app.hosted);
+        app.shelf_at = app
+            .shelves
+            .iter()
+            .position(|(rack, shelf)| rack.platform() == Some(Platform::Ons) && !shelf.carts.is_empty())
+            .expect("ONS shelf missing");
+        app.open_game_intro();
+        let intro = app.game_intro.as_mut().expect("ONS detail page did not open");
+        intro.armed = true;
+
+        app.apply(Action::GbaDown(Btn::X));
+        assert_eq!(
+            app.utility,
+            Some((10, DELETE_CONFIRM_CANCEL)),
+            "X on an ONS detail page must open the delete page with Cancel focused"
+        );
+        assert!(game.join("nscript.dat").exists(), "X alone deleted the game");
+
+        // Down moves to Delete, A opens the modal, A again confirms.
+        app.apply(Action::GbaDown(Btn::Down));
+        assert_eq!(app.utility, Some((10, 0)), "Down did not select Delete");
+        app.apply(Action::GbaDown(Btn::A));
+        assert!(app.cart_delete_confirm, "A on Delete must open the modal");
+        assert!(game.join("nscript.dat").exists(), "modal alone deleted the game");
+
+        app.apply(Action::GbaDown(Btn::A));
+        assert!(
+            !game.exists(),
+            "confirmed ONS delete left the extracted directory behind"
+        );
+        assert!(app.game_intro.is_none(), "detail page survived the delete");
+    }
+
+    /// ONS 核心没有 serialize 状态：即使设置里开着倒带，也不得每两帧录制，
+    /// 也不得提供读档/存档入口。
+    #[test]
+    fn ons_never_records_rewind_or_offers_state_loads() {
+        let mut app = App::new(vec![ons_cart("test")]);
+        app.platform = Platform::Ons;
+        app.state.rewind = true;
+
+        app.core = Core::Onsyuri;
+        assert!(!app.records_rewind(), "ONS must not record rewind snapshots");
+        assert!(!app.may_rewind(), "ONS rewind must be unavailable");
+        assert!(!app.may_load_state(), "ONS must not load libretro states");
+
+        // 反证：同一套设置换成支持状态的核心时，倒带照常录制。
+        app.core = Core::Mgba;
+        assert!(app.records_rewind());
+        assert!(app.may_rewind());
+        assert!(app.may_load_state());
+    }
+
+    /// ONS 插卡启动时卡片架下方要有载入文案和进度条：插卡动画期间走到
+    /// 约 85%，核心还没 ready 时继续缓慢前进但不假装完成，ready 后走满。
+    #[test]
+    fn inserting_an_ons_cart_shows_a_loading_bar_until_the_core_is_ready() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let game = root.join("Games/ONS/demo");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("nscript.dat"), b"script").unwrap();
+
+        let mut app = App::new(vec![ons_cart("demo")]);
+        app.root = Some(root.to_path_buf());
+        app.hosted = vec![Platform::Ons];
+        app.shelves = shelves_of(app.library.clone(), &app.state, &app.hosted);
+        app.shelf_at = app
+            .shelves
+            .iter()
+            .position(|(rack, shelf)| {
+                rack.platform() == Some(Platform::Ons) && !shelf.carts.is_empty()
+            })
+            .expect("ONS shelf missing");
+        app.platform = Platform::Ons;
+        app.language = Language::ZhCn;
+        app.state.cart = Some("demo".into());
+        app.state.cart_platform = Some(Platform::Ons);
+        app.arcade_faces.loading = Some((TexId::from_raw(88), 180, 18));
+
+        // 进度曲线：单调递增、未 ready 时封顶在 ~96%，ready 后才到 100%。
+        assert_eq!(App::ons_insert_loading_progress(0.0, false), 0.0);
+        let mid = App::ons_insert_loading_progress(0.365, false);
+        assert!((mid - 0.425).abs() < 0.01, "mid progress {mid}");
+        let at_insert = App::ons_insert_loading_progress(INSERT_S, false);
+        assert!((at_insert - 0.85).abs() < 0.001, "insert end {at_insert}");
+        let slow_a = App::ons_insert_loading_progress(2.0, false);
+        let slow_b = App::ons_insert_loading_progress(6.0, false);
+        assert!(slow_a > at_insert && slow_b > slow_a, "bar stopped moving while waiting");
+        assert!(
+            App::ons_insert_loading_progress(60.0, false) < 0.97,
+            "bar must not claim to be finished while the core is still loading"
+        );
+        assert_eq!(App::ons_insert_loading_progress(INSERT_S, true), 1.0);
+
+        let bar_w = (slot_ui::out_w() as f32 - 220.0).clamp(200.0, 340.0);
+        let accent = slot_ui::switch_style::accent();
+        let accent_f = [
+            accent[0] as f32 / 255.0,
+            accent[1] as f32 / 255.0,
+            accent[2] as f32 / 255.0,
+        ];
+        let fill_width = |out: &[Draw]| {
+            out.iter().find_map(|draw| match draw {
+                Draw::Rect {
+                    w, h, colour, ..
+                } if (h - 6.0).abs() < 0.01
+                    && (colour[0] - accent_f[0]).abs() < 0.01
+                    && (colour[1] - accent_f[1]).abs() < 0.01
+                    && (colour[2] - accent_f[2]).abs() < 0.01 =>
+                {
+                    Some(*w)
+                }
+                _ => None,
+            })
+        };
+        let frame = |app: &mut App| {
+            let mut out = Vec::new();
+            app.draw(&mut out);
+            out
+        };
+
+        app.phase = Phase::Inserting {
+            cart: "demo".into(),
+            t: 0.365,
+            core_ready: false,
+            resumed: false,
+            clean: false,
+        };
+        let label = app.ons_loading_label().expect("ONS insert has no loading label");
+        assert!(label.starts_with("正在载入"), "label was {label:?}");
+        assert!(label.contains("demo"), "label was {label:?}");
+        assert!(
+            app.arcade_loading_label().is_none(),
+            "ONS insert must not be treated as arcade loading"
+        );
+        let out = frame(&mut app);
+        assert!(
+            out.iter()
+                .any(|draw| matches!(draw, Draw::Tex { tex, .. } if *tex == TexId::from_raw(88))),
+            "ONS loading label texture was not drawn"
+        );
+        let early = fill_width(&out).expect("ONS insert progress fill missing");
+        assert!(early > 0.0 && early < bar_w * 0.6, "fill {early} vs track {bar_w}");
+
+        // 核心比插卡动画慢：进度条继续走，但不能走满。
+        app.phase = Phase::Inserting {
+            cart: "demo".into(),
+            t: 4.0,
+            core_ready: false,
+            resumed: false,
+            clean: false,
+        };
+        let out = frame(&mut app);
+        let late = fill_width(&out).expect("ONS insert progress fill missing");
+        assert!(late > early, "progress did not move: {early} -> {late}");
+        assert!(late < bar_w, "progress claimed completion while core was loading");
+        // 整条轨道仍在，进度条没有脱离轨道画到别处。
+        assert!(
+            out.iter().any(|draw| matches!(
+                draw,
+                Draw::Rect { w, h, colour, .. }
+                    if (h - 6.0).abs() < 0.01
+                        && (w - bar_w).abs() < 0.01
+                        && (colour[3] - 1.0).abs() < 0.01
+            )),
+            "ONS loading track missing"
+        );
+
+        // 核心 ready 且插卡动画结束：进度走满。
+        app.phase = Phase::Inserting {
+            cart: "demo".into(),
+            t: INSERT_S,
+            core_ready: true,
+            resumed: false,
+            clean: false,
+        };
+        let out = frame(&mut app);
+        let full = fill_width(&out).expect("ONS insert progress fill missing");
+        assert!((full - bar_w).abs() < 0.01, "fill {full} did not reach {bar_w}");
+
+        // 读档恢复（resumed）直接跳过插卡画面，不应再出载入条。
+        app.phase = Phase::Inserting {
+            cart: "demo".into(),
+            t: INSERT_S,
+            core_ready: true,
+            resumed: true,
+            clean: false,
+        };
+        assert!(app.ons_loading_label().is_none(), "resumed load must not show the bar");
+    }
+
+    /// 非 ONS 卡带插卡不出现 ONS 载入条/文案。
+    #[test]
+    fn a_gba_cart_insert_does_not_show_the_ons_loading_bar() {
+        let gba = Cart {
+            platform: Platform::Gba,
+            stem: "emerald".into(),
+            rom: PathBuf::from("Games/GBA/emerald.gba"),
+            label: None,
+            title: "Emerald".into(),
+            code: String::new(),
+            shell: None,
+            model: Default::default(),
+            front: None,
+        };
+        let mut app = App::new(vec![gba]);
+        app.hosted = vec![Platform::Gba];
+        app.shelves = shelves_of(app.library.clone(), &app.state, &app.hosted);
+        app.platform = Platform::Gba;
+        app.state.cart = Some("emerald".into());
+        app.state.cart_platform = Some(Platform::Gba);
+        app.phase = Phase::Inserting {
+            cart: "emerald".into(),
+            t: 0.3,
+            core_ready: false,
+            resumed: false,
+            clean: false,
+        };
+        assert!(
+            app.ons_loading_label().is_none(),
+            "GBA insert must not use the ONS loading label"
+        );
     }
 }

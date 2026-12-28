@@ -15,7 +15,7 @@
 //! - [`core_chip_face`] overlays the photographed mGBA label or a neutral alternate-core label
 //!   without changing any pin, frame or LED pixel;
 //! - [`extension_face`] / [`extension_chip_face`] expose the current GBC sage-olive independent
-//!   companion board and its `armGBA` / `gpSP` photographic standby modules;
+//!   companion board and its `arqGBA` / `gpSP` photographic standby modules;
 //! - [`selection_frame_face`] geometry is the white rounded bracket and caret used by GBC.
 //! - the lower-right `LS-SYNC 云存档` QFP is the cloud-sync focal point. Its photographed mint
 //!   lens can be re-lit as a moving ice-blue activity packet during the long-press preview;
@@ -26,10 +26,8 @@
 
 use slot_store::{Cart, Core};
 
-use crate::art;
 use crate::cart::CartFace;
 
-const STAGE_PNG: &[u8] = include_bytes!("../assets/gb/stage.png");
 
 /// Native texture dimensions and baseline 720×480 screen rectangle of the opened GB cartridge.
 pub const TEX_W: f32 = 1388.0;
@@ -93,7 +91,7 @@ pub const CLOUD_LED_TEX_W: u32 = 192;
 pub const CLOUD_LED_TEX_H: u32 = 104;
 pub const CLOUD_LED_SWEEP_FRAMES: usize = 24;
 
-/// Companion-board bay crops in the 392×856 extension texture (armGBA upper, gpSP lower),
+/// Companion-board bay crops in the 392×856 extension texture (arqGBA upper, gpSP lower),
 /// matching `crates/slot-ui/assets/gbc/extension.png`.
 const EXT_BAY_TEX: [(f32, f32, f32, f32); 2] =
     [(6.0, 108.0, 292.0, 280.0), (6.0, 420.0, 284.0, 280.0)];
@@ -125,11 +123,6 @@ pub fn offset() -> (f32, f32) {
     };
     let dy = if h > 480.0 { (h - 480.0) * 0.5 } else { 0.0 };
     (dx, dy)
-}
-
-fn decode_asset(bytes: &[u8]) -> CartFace {
-    let (rgba, w, h) = art::decode_bytes(bytes).expect("embedded GB picker asset must decode");
-    CartFace { rgba, w, h }
 }
 
 fn over_pixel(dst: &mut [u8], sr: u8, sg: u8, sb: u8, sa: f32) {
@@ -166,7 +159,7 @@ pub fn link_save_face() -> CartFace {
     )
 }
 
-/// Active-core label: mGBA keeps its photographed pixels; promoted gpSP / armGBA restamp only the
+/// Active-core label: mGBA keeps its photographed pixels; promoted gpSP / arqGBA restamp only the
 /// dark epoxy label area using the shared GBC photographic module.
 pub fn core_chip_face(core: Core) -> CartFace {
     crate::gbc_picker::core_chip_face(core)
@@ -177,7 +170,7 @@ pub fn extension_face() -> CartFace {
     crate::gbc_picker::extension_face()
 }
 
-/// Photographic armGBA / gpSP standby sprites, or a neutral restamped alternate label.
+/// Photographic arqGBA / gpSP standby sprites, or a neutral restamped alternate label.
 pub fn extension_chip_face(core: Core) -> CartFace {
     crate::gbc_picker::extension_chip_face(core)
 }
@@ -193,10 +186,10 @@ pub fn cloud_led_sweep_frames() -> Vec<CartFace> {
 /// these as its active chips or empty bays.
 pub use crate::gba_picker::empty_bay_face;
 
-/// Physical companion-board bay: armGBA prefers the upper QFP, gpSP and other promoted-core
+/// Physical companion-board bay: arqGBA prefers the upper QFP, gpSP and other promoted-core
 /// fallbacks prefer the lower QFP.
 pub fn standby_bay(core: Core) -> usize {
-    if core == Core::Armgba {
+    if core == Core::Arqgba {
         0
     } else {
         1
@@ -256,7 +249,7 @@ pub fn stage_face_for_sync(
     skin_png: Option<&[u8]>,
     fallback_label: Option<&str>,
 ) -> CartFace {
-    let mut face = decode_asset(STAGE_PNG);
+    let mut face = crate::assets::stage_face_or_placeholder(crate::assets::UiAsset::GbStage);
     if !uses_baked_warm_smoke(cart) {
         crate::picker_shell::tint_plastic(
             &mut face,
