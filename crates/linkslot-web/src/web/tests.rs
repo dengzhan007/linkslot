@@ -3067,6 +3067,79 @@ fn a_state_save_lands_in_the_cores_ring() {
     assert!(crate::web::saves::is_stamp(stamp), "the stamp shape: {stamp}");
 }
 
+/// 上传的即时存档时间戳用卡里的本地墙钟（`slot.state` 的时区偏移，默认 +480），
+/// 和掌机 `wall_secs()` 同一口径，不能是 UTC（否则在中国时区会比掌机新存的档差 8 小时）。
+#[test]
+fn an_uploaded_state_uses_the_cards_local_clock_not_utc() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let local_secs = || -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+            + 480 * 60
+    };
+    let before = local_secs();
+    let response = post_bytes(
+        &shared,
+        "/api/saves/upload",
+        "platform=GBA&stem=%E5%AE%9D%E5%8F%AF%E6%A2%A6&kind=state",
+        b"state-bytes",
+        true,
+    );
+    let after = local_secs();
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    let body = response_json(&response);
+    let stamp = body["stamp"].as_str().expect("a stamp");
+    let secs = slot_store::parse_stamp(stamp).unwrap_or_else(|| panic!("bad stamp {stamp}"));
+    assert!(
+        secs >= before && secs <= after,
+        "{stamp} is not local wall clock ({before}..{after})"
+    );
+}
+
+/// 相册里已有云同步回来、时间戳比本机时钟靠前的即时存档时，新上传的档必须排在它后面
+/// （字符串倒序第一），否则快速读档永远读到那份云端档、新档还会先被淘汰。
+#[test]
+fn an_uploaded_state_sorts_after_a_synced_state_from_the_future() {
+    let dir = rom_fixture();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+    let upload = || {
+        post_bytes(
+            &shared,
+            "/api/saves/upload",
+            "platform=GBA&stem=%E5%AE%9D%E5%8F%AF%E6%A2%A6&kind=state",
+            b"state-bytes",
+            true,
+        )
+    };
+    let first = response_json(&upload());
+    let first_path = first["path"].as_str().expect("a path").to_string();
+    let states_dir = first_path.rsplit_once('/').expect("a file name").0.to_string();
+    let future = "2099-01-01_00-00-00";
+    std::fs::write(
+        dir.path().join(&states_dir).join(format!("{future}.state")),
+        b"cloud-state",
+    )
+    .unwrap();
+
+    let response = upload();
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    let second = response_json(&response);
+    let stamp = second["stamp"].as_str().expect("a stamp");
+    assert_eq!(stamp, "2099-01-01_00-00-01");
+    assert_eq!(
+        std::fs::read(dir.path().join(second["path"].as_str().unwrap())).unwrap(),
+        b"state-bytes"
+    );
+    // 既有的同步档没被覆盖。
+    assert_eq!(
+        std::fs::read(dir.path().join(&states_dir).join(format!("{future}.state"))).unwrap(),
+        b"cloud-state"
+    );
+}
+
 /// 游戏不存在 / 未知类型 / 想爬目录，一律拒绝，不写任何文件。
 #[test]
 fn a_save_upload_refuses_unknown_games_and_bad_names() {

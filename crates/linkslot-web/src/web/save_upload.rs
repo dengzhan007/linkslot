@@ -130,19 +130,12 @@ pub(crate) fn upload(shared: &Shared, request: &Request) -> Response {
                 std::fs::create_dir_all(&dir)
                     .map_err(|e| Response::error(500, format!("无法创建存档目录：{e}")))?;
                 // 目录里的文件必须是 `<stamp>.state`（掌机的即时存档列表按这个
-                // 形状找），所以用"现在"生成一个时间戳，导入的档就是列表里最新的一条。
-                let mut stamp = slot_store::stamp_now();
-                let mut path = dir.join(format!("{stamp}.state"));
-                // 同一秒里连传两次：让名字带序号，别把上一份覆盖掉。
-                let mut suffix = 1;
-                while path.exists() {
-                    stamp = format!("{}-{suffix}", slot_store::stamp_now());
-                    path = dir.join(format!("{stamp}.state"));
-                    suffix += 1;
-                    if suffix > 9 {
-                        break;
-                    }
-                }
+                // 形状找）。时间戳跟掌机即时存档同一口径：卡里记录的本地时区下
+                // 的墙钟（不是 UTC，否则在中国时区会比掌机新存的档差 8 小时），
+                // 且保证排在相册已有档（含云同步回来的）后面，导入的档才是最新一条。
+                let stamp = slot_store::StateRing::new(&shared.root, platform, core, stem)
+                    .next_stamp(local_secs(&shared.root));
+                let path = dir.join(format!("{stamp}.state"));
                 super::api::guard_write(shared, request)?;
                 slot_store::atomic_write(&path, &request.body)
                     .map_err(|e| Response::error(500, format!("写入存档失败：{e}")))?;
@@ -168,6 +161,17 @@ fn battery_path(root: &Path, platform: slot_model::Platform, stem: &str) -> std:
     root.join("Saves")
         .join(platform.dir_name())
         .join(format!("{stem}.sav"))
+}
+
+/// 卡里记录的本地墙钟秒数（UTC + `slot.state` 的时区偏移，未初始化默认 +480），
+/// 与掌机存即时存档用的 `wall_secs()` 同一口径。
+fn local_secs(root: &Path) -> i64 {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let offset = i64::from(slot_store::read_slot_state(root).utc_offset_min);
+    secs + offset * 60
 }
 
 fn relative(root: &Path, path: &Path) -> String {
