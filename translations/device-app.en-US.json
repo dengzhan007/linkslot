@@ -794,6 +794,19 @@
     "device.app.shader_panel.shader": "Shader",
     "device.app.shader_panel.blending": "Frame Blend",
     "device.app.shader_panel.back": "Back",
-    "device.app.shader_panel.adjust": "Adjust"
+    "device.app.shader_panel.adjust": "Adjust",
+    "device.app.shelf.apps": "Apps",
+    "device.app.toast.ejected": "Cartridge ejected · {name}",
+    "device.app.toast.forced": "Force ejected · {name}",
+    "device.app.toast.crashed": "{name} exited unexpectedly, cartridge ejected",
+    "device.app.toast.launch_timeout": "Launch failed · app not responding",
+    "device.app.toast.launch_failed": "Launch failed · app exited unexpectedly",
+    "device.app.toast.app_unsupported": "This launcher does not support app cartridges",
+    "device.app.app_launch.reading": "APP CARTRIDGE · READING",
+    "device.app.app_launch.starting": "Starting app",
+    "device.app.app_cart.launch": "A Start",
+    "device.app.shelf.empty": "No apps installed",
+    "device.app.app_cart.no_description": "No description provided",
+    "device.app.app_cart.hints": "D-Pad Select   L1/R1 Change shelf"
   }
 }

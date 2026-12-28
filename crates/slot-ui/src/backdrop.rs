@@ -38,10 +38,13 @@ pub enum CollectionKind {
     Neogeo,
     /// ONS 视觉小说，书形卡带书架。追加在最后以保持缓存下标稳定。
     Ons,
+    /// 应用卡带（`linkSlot/apps/<id>/` 的第三方应用）。已装 ≥ 1 个应用时
+    /// 货架才出现该架；下标 11，仅供缓存槽位，不是 `Platform` 变体。
+    Apps,
 }
 
 impl CollectionKind {
-    pub const ALL: [CollectionKind; 11] = [
+    pub const ALL: [CollectionKind; 12] = [
         Self::Recents,
         Self::Favorites,
         Self::Gba,
@@ -53,6 +56,7 @@ impl CollectionKind {
         Self::Arcade,
         Self::Neogeo,
         Self::Ons,
+        Self::Apps,
     ];
 
     /// Stable slot used by the app's cached overlay textures.
@@ -69,6 +73,7 @@ impl CollectionKind {
             Self::Arcade => 8,
             Self::Neogeo => 9,
             Self::Ons => 10,
+            Self::Apps => 11,
         }
     }
 
@@ -85,6 +90,7 @@ impl CollectionKind {
             // 街机 / NeoGeo 沿用 Md 的强度：Phase 1 没有柜子画面，先保证
             // 这两台机种被选中时地面不会突变。
             Self::Arcade | Self::Neogeo | Self::Ons => 0.070,
+            Self::Apps => 0.072,
         }
     }
 
@@ -130,6 +136,10 @@ impl CollectionKind {
             Self::Arcade => "ARCADE",
             Self::Neogeo => "NEOGEO",
             Self::Ons => "ONS",
+            Self::Apps => match lang {
+                Language::ZhCn => slot_i18n::t(lang, "device.app.shelf.apps"),
+                Language::EnUs => "APPS",
+            },
         }
     }
 
@@ -155,6 +165,10 @@ impl CollectionKind {
             Self::Arcade => "ARCADE",
             Self::Neogeo => "NEOGEO",
             Self::Ons => "ONS",
+            Self::Apps => match lang {
+                Language::ZhCn => "应用",
+                Language::EnUs => "APPS",
+            },
         }
     }
 
@@ -176,6 +190,7 @@ impl CollectionKind {
             Self::Arcade => "slot_back_arcade.png",
             Self::Neogeo => "slot_back_neogeo.png",
             Self::Ons => "slot_back_ons.png",
+            Self::Apps => "slot_back_apps.png",
         }
     }
 }
@@ -417,6 +432,7 @@ pub fn collection_overlay_face(kind: CollectionKind) -> UndoFace {
         CollectionKind::Arcade => collection_style::platform(slot_store::Platform::Arcade),
         CollectionKind::Neogeo => collection_style::platform(slot_store::Platform::Neogeo),
         CollectionKind::Ons => collection_style::platform(slot_store::Platform::Ons),
+        CollectionKind::Apps => collection_style::apps(),
     };
     let base = style.base;
     let ink = style.on_dark;
@@ -615,6 +631,27 @@ pub fn collection_overlay_face(kind: CollectionKind) -> UndoFace {
                 ring(&mut face, cx, cy, 34.0, 3.0, tint(52));
                 circle(&mut face, cx, cy, 8.0, node(60));
             }
+        }
+        CollectionKind::Apps => {
+            // 应用架：四角的小方块网格（应用图标）与一枚圆环，中间 220..450 ×
+            // 140..330 留给卡带（有测试守着）。
+            for (x0, y0) in [(48.0f32, 92.0f32), (538.0, 300.0)] {
+                for i in 0..3 {
+                    for j in 0..3 {
+                        sw::fill_round(
+                            &mut face,
+                            x0 + i as f32 * 28.0,
+                            y0 + j as f32 * 28.0,
+                            20.0,
+                            20.0,
+                            6.0,
+                            tint(if (i + j) % 2 == 0 { 54 } else { 30 }),
+                        );
+                    }
+                }
+            }
+            ring(&mut face, 608.0, 106.0, 40.0, 3.0, tint(50));
+            circle(&mut face, 608.0, 106.0, 11.0, node(64));
         }
     }
     face

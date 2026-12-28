@@ -19,6 +19,7 @@
 
 mod achievements;
 mod api;
+mod apps;
 mod arcade_zip;
 mod assets;
 mod files;
@@ -895,13 +896,24 @@ fn serve_connection(mut stream: std::net::TcpStream, shared: &Arc<Shared>) {
     let body_limit = shared.upload_limit().max(http::PACK_BODY_BYTES);
     let upgrade_limit = shared.upload_limit().min(crate::upgrade::MAX_ZIP_BYTES);
     let upgrade_dir = crate::upgrade::upgrade_dir(&shared.root);
-    match http::read_request_with_spool(
-        &mut stream,
-        body_limit,
-        upgrade_limit,
-        "/api/upgrade",
-        &upgrade_dir,
-    ) {
+    // `.lsa` 应用包和升级包一样流式落盘：142 MB 的整包不能进内存。
+    let app_limit = shared
+        .upload_limit()
+        .min(http::MAX_SPOOL_BYTES);
+    let app_dir = slot_apps::catalog::incoming_dir(&shared.root);
+    let spool_routes = [
+        http::SpoolRoute {
+            route: "/api/upgrade",
+            limit: upgrade_limit,
+            dir: &upgrade_dir,
+        },
+        http::SpoolRoute {
+            route: "/api/apps/install",
+            limit: app_limit,
+            dir: &app_dir,
+        },
+    ];
+    match http::read_request_with_spools(&mut stream, body_limit, &spool_routes) {
         Ok(request) => {
             shared
                 .last_request_secs
@@ -965,6 +977,9 @@ fn route_inner(shared: &Shared, request: &Request) -> Response {
     }
     match request.method {
         Method::Get | Method::Head => {
+            if let Some(response) = apps::static_asset(&request.path) {
+                return response;
+            }
             let theme = slot_store::Theme::read(&shared.root).preset.as_str();
             assets::route_from_root(&shared.root, &request.path, theme)
         }

@@ -791,6 +791,8 @@ pub struct Frontend {
     upgrade_shown: Option<(slot_ui::mod_choice::ModChoiceView, Language)>,
     ons_install_tex: Option<TexId>,
     ons_install_shown: Option<slot_ui::ons_install::OnsInstallView>,
+    apps_tex: Option<TexId>,
+    apps_shown: Option<slot_ui::app_cart::AppShelfView>,
     intro_video: Option<IntroVideoJob>,
     /// Every GL texture owned by the current intro card.  Deleted together
     /// when the card closes, so opening videos repeatedly cannot grow the
@@ -1103,6 +1105,8 @@ impl Frontend {
             upgrade_shown: None,
             ons_install_tex: None,
             ons_install_shown: None,
+            apps_tex: None,
+            apps_shown: None,
             intro_video: None,
             intro_texs: Vec::new(),
             arcade_video: None,
@@ -5707,6 +5711,7 @@ impl Frontend {
         self.draw_mod_choice(compositor);
         self.draw_upgrade(compositor);
         self.draw_ons_install(compositor);
+        self.draw_app_shelf(compositor);
         if probe {
             crate::boot_time::mark("render: overlays");
         }
@@ -5739,6 +5744,36 @@ impl Frontend {
             self.ons_install_shown = Some(view);
         }
         if let Some(tex) = self.ons_install_tex {
+            self.draws.push(Draw::Tex {
+                x: 0.0,
+                y: 0.0,
+                w: slot_ui::out_w() as f32,
+                h: slot_ui::out_h() as f32,
+                tex,
+                alpha: 1.0,
+            });
+        }
+    }
+
+    /// 掌机书架停在「应用」架时，用一张缓存整屏贴图覆盖卡带架画面（应用卡带
+    /// 不进 `Cart`/`Platform` 体系，不参与 3D 货架绘制）。视图（应用清单、光标、
+    /// 提示、语言）不变时直接复用贴图。
+    fn draw_app_shelf(&mut self, compositor: &mut Compositor) {
+        let Some(view) = self.session.app().app_shelf_view() else {
+            self.apps_shown = None;
+            return;
+        };
+        if self.apps_shown.as_ref() != Some(&view) {
+            let face = slot_ui::app_cart::shelf_face(&view);
+            match self.apps_tex {
+                Some(id) => compositor.update_texture(id, face.w, face.h, &face.rgba),
+                None => {
+                    self.apps_tex = Some(compositor.create_texture(face.w, face.h, &face.rgba));
+                }
+            }
+            self.apps_shown = Some(view);
+        }
+        if let Some(tex) = self.apps_tex {
             self.draws.push(Draw::Tex {
                 x: 0.0,
                 y: 0.0,
@@ -7008,6 +7043,11 @@ impl Frontend {
 
     pub fn take_hostmode_request(&mut self) -> bool {
         self.session.app_mut().take_hostmode_request()
+    }
+
+    /// 应用卡带交接：`App` 已写好请求文件，主循环看到后以退出码 74 退出。
+    pub fn take_app_handoff(&mut self) -> bool {
+        self.session.app_mut().take_app_handoff()
     }
 
     pub fn refuse_hostmode(&mut self, code: &str) {

@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>应用卡带 · linkSlot Web</title>
+  <link rel="icon" href="/icon.svg">
+  <link rel="stylesheet" href="/apps/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">▣</span>
+      <div>
+        <h1>应用卡带</h1>
+        <p class="sub">安装第三方 <code>.lsa</code> 应用包；安装后在掌机货架的「应用」架启动。</p>
+      </div>
+    </div>
+    <div class="top-actions">
+      <span id="currentVersion" class="muted"></span>
+      <a class="btn ghost" href="/">返回管理页</a>
+      <button id="refreshBtn" class="btn" type="button">刷新</button>
+    </div>
+  </header>
+
+  <main>
+    <div class="warning" role="alert">
+      第三方应用以系统权限运行，请只安装可信来源的应用包。
+    </div>
+
+    <section class="panel">
+      <h2>安装应用包</h2>
+      <div id="dropZone" class="drop-zone" tabindex="0">
+        <input id="fileInput" type="file" accept=".lsa,application/zip" hidden>
+        <p class="drop-title">把 <code>.lsa</code> 文件拖到这里，或点击选择</p>
+        <p class="muted">单个应用包最大 512 MB。同名 id 会更新到新版本，应用数据（存档/日志）保留。</p>
+        <div id="uploadBar" class="progress" hidden><div id="uploadFill" class="progress-fill"></div></div>
+        <p id="uploadText" class="upload-text" hidden></p>
+      </div>
+      <div id="uploadResult" class="result" hidden></div>
+    </section>
+
+    <section class="panel">
+      <div class="section-head">
+        <h2>已安装应用</h2>
+        <span id="appCount" class="muted"></span>
+      </div>
+      <div id="runningBanner" class="running" hidden></div>
+      <div id="appList" class="app-grid"></div>
+      <p id="emptyHint" class="empty" hidden>还没有安装应用。拖入一个 <code>.lsa</code> 应用包开始吧。</p>
+
+      <h3 class="broken-title" id="brokenTitle" hidden>需要处理的条目</h3>
+      <ul id="brokenList" class="broken-list"></ul>
+    </section>
+  </main>
+
+  <dialog id="uninstallDialog" class="dialog">
+    <form method="dialog">
+      <h3>卸载应用</h3>
+      <p id="uninstallText"></p>
+      <label class="check">
+        <input id="deleteDataCheck" type="checkbox">
+        <span>同时删除应用数据（存档、日志、应用主目录）</span>
+      </label>
+      <p class="muted small">默认保留应用数据：重新安装同一应用后，存档与设置原位恢复。</p>
+      <div class="dialog-actions">
+        <button class="btn ghost" value="cancel" type="submit">取消</button>
+        <button id="uninstallConfirm" class="btn danger" value="ok" type="submit">卸载</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="logDialog" class="dialog wide">
+    <form method="dialog">
+      <h3 id="logTitle">应用日志</h3>
+      <pre id="logBody" class="log-body">加载中…</pre>
+      <div class="dialog-actions">
+        <button id="logReload" class="btn ghost" value="reload" type="button">刷新日志</button>
+        <button class="btn" value="close" type="submit">关闭</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="/apps/app.js"></script>
+</body>
+</html>

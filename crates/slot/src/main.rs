@@ -52,6 +52,18 @@ fn main() {
         }
     }
 
+    if args.first().map(String::as_str) == Some("--supervise-app") {
+        #[cfg(all(not(feature = "host"), unix))]
+        {
+            std::process::exit(slot::app_supervisor::run(&args[1..]));
+        }
+        #[cfg(not(all(not(feature = "host"), unix)))]
+        {
+            eprintln!("slot: --supervise-app is only available in the Linux device build");
+            std::process::exit(2);
+        }
+    }
+
     #[cfg(feature = "host")]
     host_app::run();
 

@@ -1,5 +1,7 @@
 pub mod achievements;
 pub mod app;
+#[cfg(all(unix, not(feature = "host")))]
+pub mod app_supervisor;
 pub mod intro_video;
 pub mod theme_pack;
 pub mod arcade;

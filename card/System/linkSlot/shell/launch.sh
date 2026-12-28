@@ -9,8 +9,14 @@ LINKDOCK_RUN_DIR="${LINKDOCK_RUN_DIR:-$RUN/linkdock}"
 LINKDOCK_ACTIVE="${LINKDOCK_ACTIVE:-$(dirname "$LINKDOCK_RUN_DIR")/linkdock.active}"
 LOADER="${LINKS_LOADER:-/lib/ld-linux-aarch64.so.1}"
 REQUEST="$RUN/linkdock.request"
+APP_REQUEST="$RUN/linkslot-app.request"
 LINK_STATE="$LINKDOCK_RUN_DIR/state.json"
 HOSTMODE_EXIT=75
+APP_EXIT=74
+# Tells slot that this launcher understands the app-cartridge handoff
+# (exit 74 + $APP_REQUEST -> `linkslot --supervise-app`). Without it slot
+# refuses to hand off instead of being mistaken for a crash by an old launcher.
+export SLOT_APP_HANDOFF=1
 
 # PaperPlane runs this script from /frontend/linkslot/start.sh with
 # PAPERPLANE_RUN / PAPERPLANE_REQUEST in the environment; the BaseOS launcher
@@ -101,6 +107,10 @@ req_val() {
     sed -n "s/^$1=//p" "$REQUEST" 2>/dev/null | tail -n 1
 }
 
+app_req_val() {
+    sed -n "s/^$1=//p" "$APP_REQUEST" 2>/dev/null | tail -n 1
+}
+
 # Keep the last 5 boots of slot.log (slot.log + .1..4) so multi-boot
 # timing runs retain both fast and slow boot traces for comparison.
 rotate_slot_logs() {
@@ -153,6 +163,20 @@ if [ "$PAPERPLANE" = 1 ]; then
 				status=78
 				;;
 			esac
+		fi
+		if [ "$status" -eq "$APP_EXIT" ] && [ -f "$APP_REQUEST" ]; then
+			# App cartridge handoff: run the one-shot supervisor (draws the
+			# launch card, spawns the app, forwards the control socket, reaps
+			# the process group, writes the result), then relaunch the shelf.
+			app="$(app_req_val app)"
+			root="$(app_req_val root)"
+			[ -n "$root" ] || root="$SD"
+			log "app handoff app=$app root=$root (paperplane)"
+			rm -f "$APP_REQUEST"
+			"$SLOT_BIN" --supervise-app --root "$root" >> "$LOGS/slot.log" 2>&1 || true
+			log "app session finished; relaunching handheld linkSlot (paperplane)"
+			rotate_slot_logs
+			continue
 		fi
 		if [ "$status" -eq "$HOSTMODE_EXIT" ] && [ -f "$REQUEST" ]; then
 			ui="$(req_val ui)"
@@ -298,6 +322,23 @@ if [ -f "$MARKER" ]; then
     status=$?
     rm -f "$MARKER"
     echo "modified exit=$status (after successful boot)" >> "$DIAG"
+    if [ "$status" -eq "$APP_EXIT" ] && [ -f "$APP_REQUEST" ]; then
+        app="$(app_req_val app)"
+        root="$(app_req_val root)"
+        [ -n "$root" ] || root="$SD"
+        log "app handoff app=$app root=$root"
+        rm -f "$APP_REQUEST"
+        if [ -f "$SLOT_BIN" ]; then
+            unset SLOT_BOOT_MARKER
+            run_slot --supervise-app --root "$root"
+            log "app supervisor exit=$?"
+        else
+            log "linkslot binary missing; skip app handoff"
+        fi
+        rm -f "$APP_REQUEST"
+        log "app session finished; relaunching handheld linkSlot"
+        continue
+    fi
     if [ "$status" -eq "$HOSTMODE_EXIT" ] && [ -f "$REQUEST" ]; then
         ui="$(req_val ui)"
         case "$ui" in auto | gba | testcard) ;; *) ui="auto" ;; esac

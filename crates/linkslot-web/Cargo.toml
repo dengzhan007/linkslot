@@ -25,6 +25,7 @@ slot-store = { path = "../slot-store" }
 slot-model = { path = "../slot-model" }
 slot-i18n = { path = "../slot-i18n" }
 slot-mods = { path = "../slot-mods" }
+slot-apps = { path = "../slot-apps" }
 slot-state-lock = { path = "../slot-state-lock" }
 slot-device = { path = "../slot-device" }
 serde = { workspace = true }

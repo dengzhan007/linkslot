@@ -44,6 +44,7 @@ slot-mods = { path = "../slot-mods" }
 slot-model = { path = "../slot-model" }
 slot-host = { path = "../slot-host", default-features = false }
 slot-card-ops = { path = "../slot-card-ops", default-features = false }
+slot-apps = { path = "../slot-apps" }
 slot-web-proto = { path = "../slot-web-proto" }
 slot-web-client = { path = "../slot-web-client" }
 linkslot-web = { path = "../linkslot-web", default-features = false, features = ["cart-render"], optional = true }

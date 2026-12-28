@@ -794,6 +794,19 @@
     "device.app.shader_panel.shader": "着色器",
     "device.app.shader_panel.blending": "帧混合",
     "device.app.shader_panel.back": "返回",
-    "device.app.shader_panel.adjust": "调整"
+    "device.app.shader_panel.adjust": "调整",
+    "device.app.shelf.apps": "应用",
+    "device.app.toast.ejected": "已弹出卡带 · {name}",
+    "device.app.toast.forced": "已强制弹出 · {name}",
+    "device.app.toast.crashed": "{name}意外退出，已弹出卡带",
+    "device.app.toast.launch_timeout": "启动失败 · 应用未响应",
+    "device.app.toast.launch_failed": "启动失败 · 应用意外退出",
+    "device.app.toast.app_unsupported": "当前启动器不支持应用卡带",
+    "device.app.app_launch.reading": "应用卡带 · 正在读取",
+    "device.app.app_launch.starting": "正在启动应用",
+    "device.app.app_cart.launch": "A 启动",
+    "device.app.shelf.empty": "还没有安装应用",
+    "device.app.app_cart.no_description": "这个应用没有写简介",
+    "device.app.app_cart.hints": "方向键 选择   L1/R1 换架"
   }
 }

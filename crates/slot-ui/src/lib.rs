@@ -6,6 +6,7 @@ pub mod cabinet;
 mod canvas;
 pub use canvas::{canvas, out_h, out_w, set_canvas, with_canvas, Canvas, Class};
 pub use layout::{chrome, chrome_for, row_w, tall_offset, wide_card_w, Chrome};
+pub mod app_cart;
 pub mod arcade_filter_modal;
 mod barcode;
 mod battery;

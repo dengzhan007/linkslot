@@ -1381,6 +1381,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "slot-apps",
  "slot-card-ops",
  "slot-device",
  "slot-i18n",
@@ -2708,6 +2709,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "slot-apps",
  "slot-card-ops",
  "slot-cheevos",
  "slot-device",
@@ -2729,6 +2731,16 @@ dependencies = [
  "toml",
  "ureq",
  "winit",
+ "zip",
+]
+
+[[package]]
+name = "slot-apps"
+version = "1.5.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
  "zip",
 ]
 

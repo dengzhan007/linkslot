@@ -93,6 +93,13 @@ pub const ONS: AccentStyle = AccentStyle {
     on_light: Some([0x14, 0x4f, 0x43]),
 };
 
+/// 应用：应用卡带架的靛蓝（与机种色拉开；不映射任何 `Platform`）。
+pub const APPS: AccentStyle = AccentStyle {
+    base: [0x4c, 0x5f, 0xd9],
+    on_dark: [0x9b, 0xaa, 0xff],
+    on_light: Some([0x33, 0x43, 0xa8]),
+};
+
 pub fn platform(platform: Platform) -> AccentStyle {
     match platform {
         Platform::Gba => GBA,
@@ -113,6 +120,10 @@ pub fn recents() -> AccentStyle {
 
 pub fn favorites() -> AccentStyle {
     FAVORITES
+}
+
+pub fn apps() -> AccentStyle {
+    APPS
 }
 
 /// Text colour for a platform badge or collection label.  The selected card's

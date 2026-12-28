@@ -209,6 +209,12 @@ pub const ROUTES: &[Route] = &[
     route!(Get, "/api/packs", super::packs::list),
     route!(Post, "/api/packs/install", super::packs::install),
     route!(Post, "/api/packs/remove", super::packs::remove),
+    // 应用卡带（`.lsa`）：列表 / 安装（流式 spool）/ 卸载 / 日志 / 封面。
+    route!(Get, "/api/apps", super::apps::list),
+    route!(Post, "/api/apps/install", super::apps::install),
+    route!(Post, "/api/apps/uninstall", super::apps::uninstall),
+    route!(Get, "/api/apps/log", super::apps::log),
+    route!(Get, "/api/apps/cover", super::apps::cover),
     route!(Get, "/api/upgrade/status", w_upgrade_status),
     route!(Get, "/api/system-update", w_system_update_info),
     route!(Post, "/api/system-update/check", w_system_update_check),

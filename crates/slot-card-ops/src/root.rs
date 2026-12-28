@@ -19,7 +19,7 @@ pub fn defer_warm() -> bool {
 ///
 /// 公共区（Games/Saves/States/Labels/...）按机种建子目录；本前端私有区统一
 /// 放在 `linkSlot/` 下；运行文件放在 `System/linkSlot/` 下。
-pub const DIRS: [&str; 67] = [
+pub const DIRS: [&str; 70] = [
     // 公共区
     "BIOS",
     "Bootlogos",
@@ -81,6 +81,11 @@ pub const DIRS: [&str; 67] = [
     "linkSlot/Logs",
     "linkSlot/Metadata",
     "linkSlot/mods",
+    // 应用卡带：安装单元 `apps/<id>/` 与用户数据 `apps-data/<id>/` 分开，
+    // `.incoming` 是 Web 上传落盘临时区（不随整包升级被清掉）。
+    "linkSlot/apps",
+    "linkSlot/apps/.incoming",
+    "linkSlot/apps-data",
     // 运行目录
     "System",
     "System/linkSlot",

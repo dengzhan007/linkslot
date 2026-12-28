@@ -3202,6 +3202,15 @@ pub struct App {
     /// Enabled `after_boot` actions, loaded once when the card is mounted.
     boot_mods: Option<BootSchedule>,
     boot_job: Option<BootJob>,
+    /// 应用卡带架：可启动的应用（按 id 排序）与当前光标。
+    apps: Vec<slot_apps::catalog::AppEntry>,
+    app_index: usize,
+    /// 已写好 `/run/linkslot-app.request`，主循环看到后以 74 退出。
+    app_handoff: bool,
+    /// 回架提示（提示文案, 过期时刻 ms）。
+    app_notice: Option<(String, u64)>,
+    /// 已消费过 `linkslot-app.result.json`；保证每次启动只提示一次。
+    app_result_consumed: bool,
 }
 
 const FACE_AHEAD: i32 = 8;
@@ -3317,6 +3326,9 @@ pub(crate) enum Rack {
     Of(Platform),
     /// 街机 / NeoGeo 的柜子：不是卡带架，架子恒空，靠 `is_cabinet()` 参与导航。
     Cabinet(Platform),
+    /// 应用卡带架：`Shelf.carts` 恒空（应用不进 `Platform`/`Cart`），只参与
+    /// 翻架导航；已装 ≥1 个兼容应用时才追加在书架末尾，卡片由 `app_cart` 绘制。
+    Apps,
 }
 
 impl Rack {
@@ -3325,8 +3337,13 @@ impl Rack {
             Rack::Of(p) => Some(p),
             // 柜子不是卡带架：`platform()` 只用来回答"这条 cart 该进哪一排"，
             // 柜子若返回 Some 会把街机卡带塞进一个恒空的架子里。
-            Rack::Recents | Rack::Favorites | Rack::Cabinet(_) => None,
+            Rack::Recents | Rack::Favorites | Rack::Cabinet(_) | Rack::Apps => None,
         }
+    }
+
+    /// 应用架（不是平台，也不是柜子）。
+    fn is_apps(self) -> bool {
+        matches!(self, Rack::Apps)
     }
 
     /// 柜子（街机 / NeoGeo 的入口）。
@@ -3345,6 +3362,7 @@ impl Rack {
         match self {
             Rack::Recents => slot_i18n::t(lang, "device.app.shelf.recents"),
             Rack::Favorites => slot_i18n::t(lang, "device.app.shelf.favorites"),
+            Rack::Apps => slot_i18n::t(lang, "device.app.shelf.apps"),
             Rack::Cabinet(platform) => match platform {
                 Platform::Neogeo => slot_i18n::t(lang, "device.app.arcade.neogeo"),
                 _ => slot_i18n::t(lang, "device.app.arcade.title"),
@@ -3369,6 +3387,7 @@ impl Rack {
         match self {
             Rack::Recents => "recents".into(),
             Rack::Favorites => "favorites".into(),
+            Rack::Apps => "apps".into(),
             // 与卡带架 `"arcade"` 区分：柜子是"物件"，不能和平台架共用一个 key，
             // 否则 reload 时会把光标从柜子挪到同名的空架子上。
             Rack::Cabinet(p) => format!("cabinet-{}", p.dir_name().to_ascii_lowercase()),
@@ -3391,6 +3410,7 @@ impl Rack {
             Rack::Of(Platform::Sfc) => slot_ui::CollectionKind::Sfc,
             Rack::Of(Platform::Md) => slot_ui::CollectionKind::Md,
             Rack::Of(Platform::Ons) => slot_ui::CollectionKind::Ons,
+            Rack::Apps => slot_ui::CollectionKind::Apps,
         }
     }
 
@@ -3402,6 +3422,7 @@ impl Rack {
             Rack::Favorites => slot_ui::collection_style::favorites().base,
             Rack::Cabinet(p) => slot_ui::collection_style::platform(p).base,
             Rack::Of(platform) => slot_ui::collection_style::platform(platform).base,
+            Rack::Apps => slot_ui::collection_style::apps().base,
         }
     }
 
@@ -3411,6 +3432,7 @@ impl Rack {
             Rack::Favorites => slot_ui::collection_style::favorites().on_dark,
             Rack::Cabinet(p) => slot_ui::collection_style::platform(p).on_dark,
             Rack::Of(platform) => slot_ui::collection_style::platform(platform).on_dark,
+            Rack::Apps => slot_ui::collection_style::apps().on_dark,
         }
     }
 }
@@ -3534,7 +3556,7 @@ pub(crate) fn reconcile_shelf_at(shelves: &[(Rack, Shelf)], at: usize) -> usize 
     let selectable = |index: usize| {
         shelves
             .get(index)
-            .is_some_and(|(rack, shelf)| !shelf.carts.is_empty() || rack.is_cabinet())
+            .is_some_and(|(rack, shelf)| !shelf.carts.is_empty() || rack.is_cabinet() || rack.is_apps())
     };
     if selectable(at) {
         return at;
@@ -3818,6 +3840,11 @@ impl App {
             sync_art: None,
             boot_mods: None,
             boot_job: None,
+            apps: Vec::new(),
+            app_index: 0,
+            app_handoff: false,
+            app_notice: None,
+            app_result_consumed: false,
             utility: None, guide: None,
             theme_preset: ThemePreset::Warm,
             language: Language::default(),
@@ -4480,6 +4507,8 @@ impl App {
         }
         // 平台包记录现在读得到：把两台柜子补进书架（没装包时这是一次空操作）。
         app.sync_hosted_platforms();
+        // 应用架：已装 ≥1 个兼容应用时追加在书架末尾，并消费上次会话结果。
+        app.refresh_app_shelf();
         let library: Vec<Cart> = app.carts().cloned().collect();
         app.folder_catalog = FolderCatalog::build(root, &library);
         let clock_settings = linkcfg::read_clock_settings(root);
@@ -5407,6 +5436,7 @@ impl App {
         }
         let len = self.shelves[self.shelf_at].1.carts.len();
         self.shelves[self.shelf_at].1.index = self.shelves[self.shelf_at].1.index.min(len.saturating_sub(1));
+        self.refresh_app_shelf();
     }
 
     /// 主界面若还开着、但它依赖的平台已经不在 `hosted` 里，就回书架。
@@ -5481,6 +5511,7 @@ impl App {
             self.reload_arcade_catalog(platform);
             self.refresh_arcade_boards();
         }
+        self.refresh_app_shelf();
     }
 
     /// 把机台状态重置为一台全新的柜子（不读取目录、不重算板列表）。
@@ -7023,7 +7054,7 @@ impl App {
         let selectable: Vec<bool> = self
             .shelves
             .iter()
-            .map(|(rack, shelf)| !shelf.carts.is_empty() || rack.is_cabinet())
+            .map(|(rack, shelf)| !shelf.carts.is_empty() || rack.is_cabinet() || rack.is_apps())
             .collect();
         // `ring_step` 的整圈那一步（`by == ±len` 在可选起点上回原地）是它自己的
         // 契约；对"换架"来说"回到自己"不算换架——只有一个可选架时（一张只玩
@@ -7031,6 +7062,146 @@ impl App {
         // 同一张卡的贴纸被要两遍，`switch_shelf` 还会因为"移动到自己"重播机种牌。
         ring_step(self.shelves.len(), self.shelf_at, by, &selectable)
             .filter(|at| *at != self.shelf_at)
+    }
+
+    /// 重扫 `linkSlot/apps/` 并把「应用」架追加到书架末尾（没有可启动应用时
+    /// 移除），同时消费一次上次会话的结果文件生成回架提示。测试与没有
+    /// `root` 的早期构造阶段调用都是安全的空操作。
+    pub(crate) fn refresh_app_shelf(&mut self) {
+        let mut resumed = false;
+        if !self.app_result_consumed {
+            self.app_result_consumed = true;
+            if let Some(result) =
+                slot_apps::result::SessionResult::take(&slot_apps::handoff::result_path())
+            {
+                let name = self
+                    .apps
+                    .iter()
+                    .find(|app| app.id == result.app_id)
+                    .map(|app| app.manifest.name.clone())
+                    .unwrap_or_else(|| result.app_id.clone());
+                let text = slot_i18n::t_args(
+                    self.language,
+                    result.reason.toast_key(),
+                    &[("name", name.as_str())],
+                );
+                self.app_notice = Some((text, self.now() + 4500));
+                resumed = true;
+            }
+        }
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let catalog = slot_apps::catalog::scan(&root, env!("CARGO_PKG_VERSION"));
+        self.apps = catalog
+            .apps
+            .into_iter()
+            .filter(|app| app.compatible)
+            .collect();
+        if self.app_index >= self.apps.len() {
+            self.app_index = 0;
+        }
+        let has = !self.apps.is_empty();
+        let present = self.shelves.last().is_some_and(|(rack, _)| rack.is_apps());
+        if has && !present {
+            self.shelves.push((Rack::Apps, Shelf::new(Vec::new())));
+        } else if !has && present {
+            let was_apps = self
+                .shelves
+                .get(self.shelf_at)
+                .is_some_and(|(rack, _)| rack.is_apps());
+            self.shelves.pop();
+            if self.shelf_at >= self.shelves.len() {
+                self.shelf_at = self.shelves.len().saturating_sub(1);
+            }
+            if was_apps && !self.shelves.is_empty() {
+                self.shelf_at = reconcile_shelf_at(&self.shelves, self.shelf_at);
+            }
+        }
+        // 应用会话刚结束：直接落回「应用」架，让弹卡结果提示立刻可见。
+        if resumed && matches!(self.phase, Phase::Shelf) && has {
+            if let Some(at) = self.shelves.iter().position(|(rack, _)| rack.is_apps()) {
+                self.shelf_at = at;
+            }
+        }
+    }
+
+    /// 当前是否停在书架阶段的「应用」架。
+    pub fn apps_shelf_active(&self) -> bool {
+        matches!(self.phase, Phase::Shelf)
+            && self
+                .shelves
+                .get(self.shelf_at)
+                .is_some_and(|(rack, _)| rack.is_apps())
+    }
+
+    /// 供 `frontend::draw_app_shelf` 缓存与光栅化的整屏视图。
+    pub fn app_shelf_view(&self) -> Option<slot_ui::app_cart::AppShelfView> {
+        if !self.apps_shelf_active() {
+            return None;
+        }
+        let notice = self
+            .app_notice
+            .as_ref()
+            .filter(|(_, expires)| self.now() < *expires)
+            .map(|(text, _)| text.clone());
+        Some(slot_ui::app_cart::AppShelfView {
+            apps: self
+                .apps
+                .iter()
+                .map(|app| slot_ui::app_cart::AppCard {
+                    id: app.id.clone(),
+                    name: app.manifest.name.clone(),
+                    version: app.manifest.version.clone(),
+                    author: app.manifest.author.clone(),
+                    description: app.manifest.description.clone(),
+                    cover: app.cover.clone(),
+                    has_data: app.has_data,
+                })
+                .collect(),
+            selected: self.app_index,
+            notice,
+            language: self.language,
+        })
+    }
+
+    fn app_step(&mut self, by: i32) {
+        let len = self.apps.len();
+        if len == 0 {
+            return;
+        }
+        self.app_index = (self.app_index as i32 + by).rem_euclid(len as i32) as usize;
+    }
+
+    /// 在「应用」架按 A：写交接请求文件并置位 `app_handoff`，主循环随即以
+    /// 74 退出（`launch.sh` 会拉起 `linkslot --supervise-app`）。
+    pub(crate) fn launch_selected_app(&mut self) {
+        let Some(app) = self.apps.get(self.app_index).cloned() else {
+            return;
+        };
+        if !slot_apps::handoff::handoff_enabled() {
+            eprintln!("slot: app cartridges need SLOT_APP_HANDOFF=1; start linkSlot via launch.sh");
+            self.app_notice = Some((
+                slot_i18n::t(self.language, "device.app.toast.app_unsupported").to_string(),
+                self.now() + 3000,
+            ));
+            return;
+        }
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let request = slot_apps::handoff::LaunchRequest::new(&app.id, &root.to_string_lossy());
+        match request.write_atomic(&slot_apps::handoff::request_path()) {
+            Ok(()) => {
+                eprintln!("slot: app handoff requested app={} (exiting 74)", app.id);
+                self.app_handoff = true;
+            }
+            Err(error) => eprintln!("slot: app handoff request write failed: {error}"),
+        }
+    }
+
+    pub fn take_app_handoff(&mut self) -> bool {
+        std::mem::take(&mut self.app_handoff)
     }
 
     fn restock(&mut self, at: usize, carts: Vec<Cart>) {
@@ -11418,6 +11589,8 @@ impl App {
         match rack {
             Rack::Recents => "recents",
             Rack::Favorites => "favorites",
+            // 应用架没有专属换架音；复用收藏架的通用提示音。
+            Rack::Apps => "favorites",
             Rack::Of(p) | Rack::Cabinet(p) => match p {
                 Platform::Gba => "gba",
                 Platform::Gb => "gb",
@@ -15308,6 +15481,17 @@ impl App {
                     }
                     _ => {}
                 },
+                // 应用架：方向键选应用，A 启动（写请求 → 74 退出），L1/R1 换架。
+                // 其余卡带架动作（B 简介 / X 搜索 / Y 同步 / ABC 翻字母）不适用。
+                _ if self.shelves[self.shelf_at].0.is_apps() => match action {
+                    Action::ShelfLeft => self.switch_shelf(-1),
+                    Action::ShelfRight => self.switch_shelf(1),
+                    Action::GbaDown(Btn::Left) => self.app_step(-1),
+                    Action::GbaDown(Btn::Right) => self.app_step(1),
+                    Action::GbaDown(Btn::A) | Action::Insert => self.launch_selected_app(),
+                    Action::QuickMenu => self.open_quick_menu(),
+                    _ => {}
+                },
                 Action::GbaDown(Btn::Start) if self.core_picker.is_none() => {
                     self.open_core_picker()
                 }
@@ -16493,7 +16677,8 @@ impl App {
             if let Some(next) = self
                 .shelves
                 .iter()
-                .position(|(rack, shelf)| !shelf.carts.is_empty() || rack.is_cabinet())
+                // 应用架也是合法落点（它的 carts 恒空，靠 `is_apps()` 参与导航）。
+                .position(|(rack, shelf)| !shelf.carts.is_empty() || rack.is_cabinet() || rack.is_apps())
             {
                 self.shelf_at = next;
             }
@@ -43530,5 +43715,102 @@ mod ons_regression_tests {
             app.ons_loading_label().is_none(),
             "GBA insert must not use the ONS loading label"
         );
+    }
+
+    fn write_test_app(root: &std::path::Path, id: &str, name: &str) {
+        let dir = root.join("linkSlot/apps").join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("app"), b"\x7fELF").unwrap();
+        std::fs::write(
+            dir.join("app.json"),
+            format!(
+                r#"{{"schema":1,"id":"{id}","name":"{name}","version":"1.0.0","entry":{{"program":"app"}}}}"#
+            ),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn app_shelf_appears_only_when_a_compatible_app_is_installed() {
+        let root = std::env::temp_dir().join(format!(
+            "slot-app-rack-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("linkSlot/apps")).unwrap();
+        let mut app = App::new(Vec::new());
+        app.root = Some(root.clone());
+        app.hosted = Vec::new();
+        app.phase = Phase::Shelf;
+        app.shelves = shelves_of(app.library.clone(), &app.state, &app.hosted);
+        assert!(
+            app.shelves.iter().all(|(rack, _)| !rack.is_apps()),
+            "no apps rack before any app is installed"
+        );
+        let before = app.shelves.len();
+        app.refresh_app_shelf();
+        assert_eq!(app.shelves.len(), before, "empty apps dir → rack not added");
+
+        write_test_app(&root, "alpha", "Alpha Demo");
+        app.refresh_app_shelf();
+        assert_eq!(app.shelves.len(), before + 1);
+        assert!(app.shelves.last().unwrap().0.is_apps(), "apps rack goes last");
+        app.shelf_at = app.shelves.len() - 1;
+        assert!(app.apps_shelf_active());
+        let view = app.app_shelf_view().expect("apps shelf view");
+        assert_eq!(view.apps.len(), 1);
+        assert_eq!(view.apps[0].id, "alpha");
+        assert_eq!(view.apps[0].name, "Alpha Demo");
+
+        std::fs::remove_dir_all(root.join("linkSlot/apps/alpha")).unwrap();
+        app.refresh_app_shelf();
+        assert!(
+            app.shelves.iter().all(|(rack, _)| !rack.is_apps()),
+            "last app removed → rack removed"
+        );
+        assert!(!app.apps_shelf_active());
+        assert!(app.app_shelf_view().is_none());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn app_shelf_steps_cyclically_and_launch_guards_without_handoff_env() {
+        let root = std::env::temp_dir().join(format!(
+            "slot-app-step-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("linkSlot/apps")).unwrap();
+        write_test_app(&root, "alpha", "Alpha Demo");
+        write_test_app(&root, "beta", "Beta Demo");
+        let mut app = App::new(Vec::new());
+        app.root = Some(root.clone());
+        app.hosted = Vec::new();
+        app.phase = Phase::Shelf;
+        app.shelves = shelves_of(app.library.clone(), &app.state, &app.hosted);
+        app.refresh_app_shelf();
+        assert_eq!(app.apps.len(), 2);
+        app.shelf_at = app.shelves.len() - 1;
+        assert!(app.apps_shelf_active());
+
+        app.apply(Action::GbaDown(Btn::Right));
+        assert_eq!(app.app_index, 1);
+        app.apply(Action::GbaDown(Btn::Right));
+        assert_eq!(app.app_index, 0, "wraps to the first app");
+        app.apply(Action::GbaDown(Btn::Left));
+        assert_eq!(app.app_index, 1, "wraps back to the last app");
+        app.apply(Action::GbaDown(Btn::Left));
+        assert_eq!(app.app_index, 0);
+
+        // 测试环境没有 SLOT_APP_HANDOFF=1：按 A 给出提示而不是写请求/退出。
+        app.apply(Action::GbaDown(Btn::A));
+        assert!(!app.take_app_handoff());
+        assert!(app.app_notice.is_some(), "unsupported notice is shown");
+        let view = app.app_shelf_view().unwrap();
+        assert!(view.notice.is_some());
+        assert_eq!(view.selected, 0);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

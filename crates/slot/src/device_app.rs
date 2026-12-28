@@ -935,6 +935,15 @@ pub fn run() {
                 }
             }
         }
+        if frontend.take_app_handoff() {
+            // 应用卡带走 `exit 74 + /run/linkslot-app.request`：launch.sh 看到
+            // 74 会拉起 `linkslot --supervise-app`，应用结束后再重启本进程。
+            drop(early_dumb.take());
+            eprintln!("slot: app handoff requested, exiting 74");
+            use std::io::Write;
+            let _ = std::io::stderr().flush();
+            std::process::exit(slot_apps::handoff::EXIT_APP_REQUEST);
+        }
         // Fast-Resume 纯游戏画面期间不阻塞主线程做 UI 贴图上传 / 字体重建；
         // 一旦打开游戏菜单、电源菜单、联机弹窗或退回书架，在当帧渲染前立刻补齐。
         // HUD 也算：toast（存/读档、着色器…）和音量/亮度条在游戏里就要画，

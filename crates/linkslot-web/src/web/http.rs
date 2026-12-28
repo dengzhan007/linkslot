@@ -139,11 +139,19 @@ pub fn read_request_with_limit<R: Read>(
     reader: &mut R,
     limit: usize,
 ) -> Result<Request, HttpError> {
-    read_request_inner(reader, limit, None)
+    read_request_inner(reader, limit, &[])
+}
+
+/// One streaming-upload route: POST `route` bodies up to `limit` bytes are
+/// written to a temp file under `dir` instead of being kept in memory.
+#[derive(Clone, Copy)]
+pub struct SpoolRoute<'a> {
+    pub route: &'a str,
+    pub limit: usize,
+    pub dir: &'a Path,
 }
 
 struct SpoolPlan<'a> {
-    route: &'a str,
     limit: usize,
     dir: &'a Path,
 }
@@ -159,21 +167,29 @@ pub fn read_request_with_spool<R: Read>(
     spool_route: &str,
     spool_dir: &Path,
 ) -> Result<Request, HttpError> {
-    read_request_inner(
-        reader,
-        memory_limit,
-        Some(SpoolPlan {
-            route: spool_route,
-            limit: spool_limit,
-            dir: spool_dir,
-        }),
-    )
+    let routes = [SpoolRoute {
+        route: spool_route,
+        limit: spool_limit,
+        dir: spool_dir,
+    }];
+    read_request_with_spools(reader, memory_limit, &routes)
+}
+
+/// Like [`read_request_with_spool`] but with several streaming-upload routes
+/// (upgrade package + `.lsa` app packages), each with its own cap and spool
+/// directory.
+pub fn read_request_with_spools<R: Read>(
+    reader: &mut R,
+    memory_limit: usize,
+    routes: &[SpoolRoute<'_>],
+) -> Result<Request, HttpError> {
+    read_request_inner(reader, memory_limit, routes)
 }
 
 fn read_request_inner<R: Read>(
     reader: &mut R,
     memory_limit: usize,
-    spool: Option<SpoolPlan<'_>>,
+    spool_routes: &[SpoolRoute<'_>],
 ) -> Result<Request, HttpError> {
     let memory_limit = memory_limit.clamp(1024 * 1024, MAX_BODY_BYTES);
     let mut buffer: Vec<u8> = Vec::with_capacity(2048);
@@ -254,7 +270,13 @@ fn read_request_inner<R: Read>(
     let path = crate::web::paths::percent_decode(raw_path)
         .map_err(|_| HttpError::new(400, "请求路径编码不合法"))?;
     let method = Method::parse(method);
-    let spool = spool.filter(|plan| method == Method::Post && path == plan.route);
+    let spool = spool_routes
+        .iter()
+        .find(|plan| method == Method::Post && path == plan.route)
+        .map(|plan| SpoolPlan {
+            limit: plan.limit,
+            dir: plan.dir,
+        });
     let limit = match &spool {
         Some(plan) => plan.limit.clamp(1024 * 1024, MAX_SPOOL_BYTES),
         None => memory_limit,
