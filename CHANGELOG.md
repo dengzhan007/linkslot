@@ -12,6 +12,7 @@
 - **修复 Panfrost 首次初始化 `696→420 MHz` 尖峰切频**（Release #127，`22a4bc22`）：
   - 调整 `crates/slot-power/src/cpufreq.rs` 中 `set_gpu()` 写入顺序，先写 `min_freq` / `max_freq`（封顶 `420 MHz`）再切 `governor=performance`，消除 Panfrost 初始 `max_freq=0` 时先飙升至 `696 MHz` 再被拉回的多余切频。
   - RG34XX 实机验收通过：开机 `dmesg` 中的 `governor_store` 与 `max_freq_store` 告警完全消失，仅剩 Panfrost 初始 `432 MHz` 对齐最低 OPP `420 MHz` 所需的唯一一次物理切换（冷启 `first ui frame 664.6 ms` / `uptime 1.77 s`）。
+- **开机 Logo 更新为 `linkSlot OS`**：保留原图形与 `linkSlot` 字标不变，在下方空白区居中放置红胶囊波浪液面徽章（上半深底、下半红色波浪液面，白色 `OS` 压印，两侧渐隐红线圆点；原图像素零改动），仍为 640×480 24 位 BMP（`card/System/linkSlot/assets/bootlogo.bmp`），同步用于 PaperPlane `slot-quickboot` 首屏烘焙、BaseOS `boot-resource` 固件 logo 与应用内启动图。
 
 ## PaperPlane_dev 阶段汇总（2026-12-27，合入提交 `c0c291c1` / PR #5）
 

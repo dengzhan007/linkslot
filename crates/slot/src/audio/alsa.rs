@@ -119,6 +119,7 @@ fn format_cards(cards: &[AlsaCard]) -> String {
 /// The file's card lines look like ` 1 [sun50ihdmi     ]: simple-card - ...`:
 /// the number precedes the bracketed id, and the description follows the
 /// colon after the closing bracket.
+#[cfg(test)]
 pub fn hdmi_cards_from_proc(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for card in cards_from_proc(text) {

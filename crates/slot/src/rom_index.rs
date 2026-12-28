@@ -77,6 +77,7 @@ impl RomIndex {
         }
     }
 
+    #[cfg(test)]
     pub fn started(&self) -> bool {
         self.started
     }
