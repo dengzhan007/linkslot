@@ -686,3 +686,56 @@ fn leaving_passthrough_releases_a_select_the_core_still_thinks_is_down() {
     assert_eq!(g.tick(100), vec![GbaUp(Select)]);
     assert!(g.tick(200).is_empty());
 }
+
+#[test]
+fn suppressing_a_remapped_chord_lets_its_button_reach_the_game() {
+    let mut g = Gestures::new();
+    g.set_factory_shortcut_overrides(&[R1], true, true);
+    // Untouched factory shortcuts keep working through the gesture layer.
+    assert!(g.feed(Down(Select), 0).is_empty());
+    assert_eq!(g.feed(Down(Btn::Up), 50), vec![BrightnessUp]);
+    assert!(g.feed(Up(Btn::Up), 60).is_empty());
+    assert!(g.feed(Up(Select), 70).is_empty());
+    // The suppressed SaveState chord no longer fires; R1 reaches the game.
+    assert!(g.feed(Down(Select), 500).is_empty());
+    assert_eq!(g.feed(Down(R1), 550), vec![GbaDown(Select), GbaDown(R1)]);
+    assert_eq!(g.feed(Up(R1), 560), vec![GbaUp(R1)]);
+    assert_eq!(g.feed(Up(Select), 650), vec![GbaUp(Select)]);
+    assert!(g.tick(2_000).is_empty());
+}
+
+#[test]
+fn a_custom_select_chord_does_not_emit_a_late_select_tap() {
+    let mut g = Gestures::new();
+    g.set_factory_shortcut_overrides(&[R1], true, true);
+    assert!(g.feed(Down(Select), 0).is_empty());
+    // The session custom layer matched SELECT+L2 for SaveState and tells the
+    // gesture layer; neither L2 nor the later SELECT release may reach the game.
+    g.note_select_chord();
+    assert!(g.feed(Up(Select), 90).is_empty());
+    assert!(g.tick(5_000).is_empty());
+    // A later plain tap still works normally.
+    assert!(g.feed(Down(Select), 6_000).is_empty());
+    assert_eq!(g.feed(Up(Select), 6_020), vec![GbaDown(Select)]);
+    assert!(g.tick(6_020 + SELECT_TAP_MS - 1).is_empty());
+    assert_eq!(g.tick(6_020 + SELECT_TAP_MS), vec![GbaUp(Select)]);
+}
+
+#[test]
+fn moved_plain_shortcuts_let_l2_and_r2_reach_the_game() {
+    let mut g = Gestures::new();
+    g.set_factory_shortcut_overrides(&[], false, false);
+    assert_eq!(g.feed(Down(L2), 10), vec![GbaDown(L2)]);
+    assert_eq!(g.feed(Up(L2), 20), vec![GbaUp(L2)]);
+    assert_eq!(g.feed(Down(R2), 30), vec![GbaDown(R2)]);
+    assert_eq!(g.feed(Up(R2), 40), vec![GbaUp(R2)]);
+    assert!(g.tick(1_000).is_empty());
+
+    // Leaving Rewind / FastForward at their factory plain bindings keeps the
+    // native hold behavior.
+    g.set_factory_shortcut_overrides(&[], true, true);
+    assert_eq!(g.feed(Down(L2), 2_000), vec![RewindStart]);
+    assert_eq!(g.feed(Up(L2), 2_020), vec![RewindStop]);
+    assert_eq!(g.feed(Down(R2), 2_100), vec![FfStart]);
+    assert_eq!(g.feed(Up(R2), 2_120), vec![FfStop]);
+}
