@@ -370,20 +370,25 @@ fn run_session(
                 }
                 if let Some(stream) = connector.as_mut() {
                     let mut sink = [0u8; 512];
+                    let mut closed = false;
                     loop {
                         match stream.read(&mut sink) {
                             Ok(0) => {
-                                connector = None;
+                                closed = true;
                                 break;
                             }
                             Ok(_) => {}
                             Err(error) if error.kind() == ErrorKind::WouldBlock => break,
                             Err(_) => {
-                                connector = None;
+                                closed = true;
                                 break;
                             }
                         }
                     }
+                    if closed {
+                        connector = None;
+                    }
+                }
                 if connector.is_none() {
                     // 应用重连：接受但不重发 grant（应用自己保存了）。
                     match listener.accept() {
