@@ -7032,6 +7032,14 @@ impl App {
         std::mem::take(&mut self.shortcut_reload)
     }
 
+    /// True while the shortcut-mapping popup waits for the player's key or
+    /// SELECT chord. The session hands raw physical presses straight to the
+    /// popup during this window instead of letting the gesture/shortcut layers
+    /// turn L2/R2 or SELECT+buttons into their normal game actions.
+    pub(crate) fn shortcut_capturing(&self) -> bool {
+        matches!(self.utility, Some((SHORTCUT_CAPTURE, _)))
+    }
+
     pub fn take_controls_reload(&mut self) -> bool {
         std::mem::take(&mut self.controls_reload)
     }

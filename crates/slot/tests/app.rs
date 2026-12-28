@@ -4509,6 +4509,102 @@ fn custom_state_chords_win_over_the_md_display_chord() {
     s.feed([RawEvent::Up(Btn::Select)], 260);
 }
 
+/// The mapping popup must see raw physical keys through the real input
+/// pipeline: plain L2/R2 are normally turned into rewind/fast-forward and
+/// SELECT+button into a factory/custom shortcut before the App sees them.
+#[test]
+fn shortcut_capture_records_plain_l2_and_select_r2_through_the_session() {
+    use slot_ui::{QuickRow, QuickValue};
+    use slot_store::Device;
+
+    let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
+    common::clocked(d.path());
+    // Free plain L2/R2 and SELECT+L2/R2 from their factory shortcuts so only
+    // the capture result can claim them (the clash guard would otherwise
+    // reject the staged binding).
+    let mut initial = slot_store::ShortcutKeys::default();
+    for disabled in [
+        slot_store::Shortcut::Rewind,
+        slot_store::Shortcut::FastForward,
+        slot_store::Shortcut::PaletteBack,
+        slot_store::Shortcut::PaletteNext,
+    ] {
+        initial.set(disabled, None);
+    }
+    slot_store::write_shortcuts(d.path(), &initial).expect("write initial shortcuts");
+    let mut s = common::boot_session(d.path().to_path_buf());
+    let mut t = 100u64;
+    let mut press = |s: &mut Session, btn: Btn, t: &mut u64| {
+        s.feed([RawEvent::Down(btn)], *t);
+        *t += 20;
+        s.feed([RawEvent::Up(btn)], *t);
+        *t += 20;
+    };
+
+    // Open 快捷键映射 -> 保存状态 through the real raw-input pipeline.
+    press(&mut s, Btn::Menu, &mut t);
+    let row = QuickRow::ShortcutSaveState;
+    let mut path = Vec::new();
+    let mut current = row;
+    while let Some(parent) = current.parent() {
+        path.push(parent);
+        current = parent;
+    }
+    path.reverse();
+    for step in path {
+        for _ in 0..step.position() {
+            press(&mut s, Btn::Down, &mut t);
+        }
+        press(&mut s, Btn::A, &mut t);
+    }
+    for _ in 0..row.position() {
+        press(&mut s, Btn::Down, &mut t);
+    }
+    assert_eq!(s.app().quick_menu(), Some(row), "did not reach 保存状态 row");
+
+    // Plain L2 must be captured as L2, not swallowed as RewindStart.
+    press(&mut s, Btn::A, &mut t);
+    assert!(
+        s.app().utility_text().is_some(),
+        "A did not open the shortcut capture popup"
+    );
+    press(&mut s, Btn::L2, &mut t);
+    press(&mut s, Btn::Menu, &mut t);
+    press(&mut s, Btn::A, &mut t);
+    assert_eq!(
+        s.app().quick_value(QuickRow::ShortcutSaveState),
+        Some(QuickValue::PlainShortcut(Device::L2)),
+        "plain L2 was not captured for SaveState"
+    );
+    let text = std::fs::read_to_string(d.path().join("linkSlot/Config/shortcuts.txt")).unwrap();
+    assert!(text.contains("save_state=l2\n"), "{text}");
+
+    // Move to 读取状态: SELECT+R2 must be captured immediately (without
+    // holding SELECT for the 600 ms hand-over window), and the existing
+    // SaveState=L2 binding must not fire while capture is active.
+    press(&mut s, Btn::Down, &mut t);
+    assert_eq!(s.app().quick_menu(), Some(QuickRow::ShortcutLoadState));
+    press(&mut s, Btn::A, &mut t);
+    s.feed([RawEvent::Down(Btn::Select)], t);
+    t += 20;
+    s.feed([RawEvent::Down(Btn::R2)], t);
+    t += 20;
+    s.feed([RawEvent::Up(Btn::R2)], t);
+    t += 20;
+    s.feed([RawEvent::Up(Btn::Select)], t);
+    t += 20;
+    press(&mut s, Btn::Menu, &mut t);
+    press(&mut s, Btn::A, &mut t);
+    assert_eq!(
+        s.app().quick_value(QuickRow::ShortcutLoadState),
+        Some(QuickValue::Shortcut(Device::R2)),
+        "SELECT+R2 was not captured for LoadState"
+    );
+    let text = std::fs::read_to_string(d.path().join("linkSlot/Config/shortcuts.txt")).unwrap();
+    assert!(text.contains("load_state=select+r2\n"), "{text}");
+    assert!(text.contains("save_state=l2\n"), "{text}");
+}
+
 /// The Super Famicom's X/Y are real buttons: the session opens the core with
 /// `direct_xy`, so the turbo remap leaves them alone.  A GBA cart keeps the
 /// turbo path, where X/Y are the auto-fire keys rather than pad buttons.
