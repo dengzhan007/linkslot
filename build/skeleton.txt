@@ -60,6 +60,9 @@ linkSlot/Fronts
 linkSlot/Logs
 linkSlot/Metadata
 linkSlot/mods
+linkSlot/apps
+linkSlot/apps/.incoming
+linkSlot/apps-data
 System
 System/linkSlot
 System/linkSlot/assets

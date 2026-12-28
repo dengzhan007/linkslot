@@ -7,7 +7,7 @@ projects it into the offline skeleton the packaging step uses.
 import io, os, re, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SRC = os.path.join(ROOT, "crates", "slot", "src", "root.rs")
+SRC = os.path.join(ROOT, "crates", "slot-card-ops", "src", "root.rs")
 OUT = os.path.join(ROOT, "build", "skeleton.txt")
 
 text = io.open(SRC, encoding="utf-8").read()
