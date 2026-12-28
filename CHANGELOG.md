@@ -1,5 +1,22 @@
 # Changelog
 
+## v1.5.1（2026-12-28 构建）
+**新增应用卡带（第三方应用 `.lsa`）与 Web 应用管理，合入 1.4.11/1.4.12 修复及 PaperPlane 续航、背光、GPU 切频优化。**
+
+- **应用卡带（新增）**：
+  - 掌机书架新增「应用」架：仅当卡内装有兼容应用时出现，固定在 NeoGeo 之后；方向键左右循环选应用，A/Insert 启动，L1/R1 换架，QuickMenu 打开快捷菜单；展示应用封面（或首字占位）、名称、版本、作者、简介与已存数据标记；卡片视图由 `slot-ui::app_cart::shelf_face` 整屏绘制并缓存贴图。
+  - `.lsa` 应用包：`app.json`（schema 1，必填 `id`/`name`/`version`/`entry.program`，可选 `author`/`description`/`permissions`/`cover`/`min_app_version`/`launch_budget_ms`）；校验 `id` 为 `[a-z0-9][a-z0-9-]{0,31}` 且与目录名一致、包内禁止 `saves/`/`logs/`/`home/`、单文件 ≤256 MiB、总解压 ≤512 MiB、条目 ≤4096、入口为 aarch64 ELF。应用装在 `linkSlot/apps/<id>`，用户数据独立在 `linkSlot/apps-data/<id>/`（`saves/`、`logs/`、`home/`）。
+  - 启动交接链路：应用架按 A 写 `/run/linkslot-app.request` 并以退出码 74 退出 → `launch.sh`（导出 `SLOT_APP_HANDOFF=1`）拉起 `linkslot --supervise-app --root <卡根>` → 监督进程复核清单与入口、绑定 `/run/linkslot-app/ctl.sock`、以 `setsid` 启动应用并注入 `SLOT_APP_*` 环境变量 → JSON Lines 控制协议 v1（`hello`/`grant`/`progress`/`ready`/`first_frame`），启动预算默认 10 s（可配 2–30 s）超时回收、协议版本不符拒绝、运行期等待应用退出或 `SIGUSR1` 强弹（下发 `exit` 后宽限 2 s，再 `SIGTERM`→`SIGKILL` 回收整个进程组）→ 写 `/run/linkslot-app.result.json` 并清理会话状态。`slot` 重启后消费结果文件，自动落回「应用」架并显示回架提示（正常退出/强弹/崩溃/启动超时/启动失败）。
+  - Web 端新增独立「应用」页（`/apps`）：拖拽或选择上传 `.lsa` 安装（带进度，运行中拒绝并返回 409）、应用列表（封面、版本、作者、数据占用、兼容性、损坏条目）、卸载（默认保留用户数据，可勾选同时删除数据）、日志查看（尾部最多 64 KiB）。新增 API：`GET /api/apps`、`POST /api/apps/install`、`POST /api/apps/uninstall`、`GET /api/apps/log`、`GET /api/apps/cover`。
+  - 卡目录骨架新增 `linkSlot/apps`、`linkSlot/apps/.incoming`、`linkSlot/apps-data`；`.lsa` 不进 `.lsp` 扩展包白名单，应用不进 `Platform`/`MACHINES`，主机模式 v1 不显示应用页签。
+  - 已知边界：应用运行期间 Web 服务离线；应用必须按协议接入 `ctl.sock` 才能正常拿到 `grant`；应用内短按 M 菜单尚未接入，强弹目前由监督进程 `SIGUSR1` / `SIGTERM` 入口触发。
+- **快捷键与按键映射修复（1.4.11）**：改绑或关闭快捷键后旧出厂绑定不再生效（覆盖全部 14 个快捷键）；自定义 SELECT 组合不再漏出多余 SELECT 点按；MD/SFC 显式绑定的自定义快捷键优先于默认画面切换；主界面按键与普通游戏按键改绑/设为「无」后旧物理键不再兜底或透传。
+- **遮罩自定义画面窗口（1.4.11）**：Web 遮罩编辑器新增「调整遮罩 / 调整画面」切换，可拖动、四角等比缩放、方向键 1 px（Shift 10 px）微调与自动居中/恢复默认；画面窗口以同名 JSON sidecar 保存并与实机渲染共用（FC/GB/GBC/SFC/GBA/MD 六机，街机/NeoGeo 不支持，缺失或非法回退自动居中）。
+- **libretro `GET_GAME_INFO_EXT`（1.4.11）**：环境回调 66 返回有界的 `GameInfoExt` 视图（完整路径、归档内条目名、元数据与 ROM 字节），在 `retro_load_game()` 前发布、返回后清除。
+- **即时存档时间戳不再被未来档压住（1.4.12）**：掌机新存即时存档与 Web「上传存档」统一用卡内时区墙钟并取 `max(当前时间, 已有最大时间戳 + 1 秒)`；云同步回来、时间戳靠前的即时存档不再长期占据第 1 位，Web 上传不再用 UTC。
+- **云同步拉取不丢本地新档（1.4.12）**：LinkSave 引擎下载覆盖本地（含选「云端覆盖本地」）时把本机新存、云端与缓存都不认识的即时存档并入相册（合计最多 10 个），而非只留在冲突备份。
+- **PaperPlane 续航、背光与 GPU 切频优化**：货架稳态 `720 MHz`、非线性 `pwm-backlight` 消除双重伽马、CPU-only boost 锁定 GPU `420 MHz`、`set_gpu()` 写序修复消除 Panfrost 首次初始化 `696→420 MHz` 尖峰切频，以及 `linkSlot OS` 开机 Logo（详见下方未发布条目与真机验收记录）。
+
 ## 未发布（PaperPlane_dev 续航、背光与 GPU 切频优化：2026-12-27）
 
 - **PaperPlaneOS 货架稳态 CPU 降频至 `720 MHz`**（Release #125，`05e32398`）：
