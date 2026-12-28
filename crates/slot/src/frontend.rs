@@ -717,6 +717,10 @@ pub struct Frontend {
     fc_mask_tex_name: Option<String>,
     /// Set once when the overlay is missing, so the log is not spammed.
     fc_mask_missing: bool,
+    /// 当前 `fc_mask_tex_name` 那张遮罩的自定义画面窗口（画布像素、左上原点）。
+    /// 只在遮罩重载时读 sidecar；`None` = 自动居中。`!wanted` 时不清理：
+    /// 否则重选同一张遮罩（纹理缓存命中、不走重载分支）会丢窗口。
+    mask_window: Option<[f32; 4]>,
     /// The menu rows' value faces (file names) and the names they show.
     fc_mask_value_tex: Option<TexId>,
     fc_mask_value_shown: Option<String>,
@@ -1033,6 +1037,7 @@ impl Frontend {
             fc_mask_tex: None,
             fc_mask_tex_name: None,
             fc_mask_missing: false,
+            mask_window: None,
             fc_mask_value_tex: None,
             fc_mask_value_shown: None,
             gb_mask_value_tex: None,
@@ -4512,6 +4517,8 @@ impl Frontend {
     fn sync_masks(&mut self, compositor: &mut Compositor) {
         let app = self.session.app();
         let wanted = app.mask_wanted();
+        let platform = app.platform();
+        let tate = app.tate();
         // 「反射」滤镜本身就要漏光（不选遮罩时用全透明 open mask）；此外带 x 的反射遮罩
         // 仍按上游约定在任何滤镜下自动启用。
         let glow = app.screen_shader() == slot_store::Shader::Reflective
@@ -4529,6 +4536,34 @@ impl Frontend {
                         .app()
                         .root()
                         .map(std::path::Path::to_path_buf);
+                    // 遮罩同目录的同名 JSON 描述自定义画面窗口。和 PNG 同一刷新
+                    // 时机、同一缓存 key：只在遮罩重载时读一次，热路径不碰盘。
+                    let overlay_dir = root.as_ref().map(|root| root.join("Overlay").join(dir));
+                    let window = overlay_dir
+                        .as_deref()
+                        .filter(|_| slot_card_ops::mask_window::platform_supported(platform))
+                        .and_then(|dir| {
+                            let picture = slot_card_ops::mask_window::read(
+                                dir,
+                                &name,
+                                (slot_ui::out_w(), slot_ui::out_h()),
+                            );
+                            if picture.is_none() {
+                                if let Some(path) =
+                                    slot_card_ops::mask_window::sidecar_path(dir, &name)
+                                {
+                                    if path.is_file() {
+                                        eprintln!(
+                                            "slot: ignore mask picture window {}",
+                                            path.display()
+                                        );
+                                    }
+                                }
+                            }
+                            picture
+                        });
+                    self.mask_window =
+                        window.map(|p| [p.x as f32, p.y as f32, p.w as f32, p.h as f32]);
                     let loaded = root
                         .map(|root| root.join("Overlay").join(dir).join(&name))
                         .filter(|path| path.is_file())
@@ -4544,6 +4579,7 @@ impl Frontend {
                         None => {
                             self.fc_mask_tex = None;
                             self.fc_mask_tex_name = None;
+                            self.mask_window = None;
                             if !self.fc_mask_missing {
                                 self.fc_mask_missing = true;
                                 eprintln!("slot: no {dir} mask at Overlay/{dir}/{name}");
@@ -4556,6 +4592,16 @@ impl Frontend {
         } else if self.session.app().mask_face().is_some() {
             self.session.app_mut().set_mask_face(None);
         }
+        // 自定义画面窗口只对六台卡带机生效；竖屏旋转（TATE）不参与。
+        let window = if wanted
+            && slot_card_ops::mask_window::platform_supported(platform)
+            && !tate
+        {
+            self.mask_window
+        } else {
+            None
+        };
+        compositor.set_picture_window(window);
         // 选了遮罩（反射或普通）就按它的 alpha 当孔/墙；没选遮罩时由 open mask 整圈外溢。
         compositor.set_glow_mask(if wanted {
             self.session.app().mask_face()

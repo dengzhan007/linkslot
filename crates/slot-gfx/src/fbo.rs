@@ -77,6 +77,20 @@ struct GlBackend {
     turn: Option<Turn>,
 }
 
+/// 自定义画面窗口进渲染前的最后一道兜底：非有限值直接丢弃，越界夹进画布。
+fn sanitize_window(canvas: Canvas, rect: [f32; 4]) -> Option<[f32; 4]> {
+    if !rect.iter().all(|value| value.is_finite()) {
+        return None;
+    }
+    let cw = canvas.w() as f32;
+    let ch = canvas.h() as f32;
+    let w = rect[2].clamp(1.0, cw);
+    let h = rect[3].clamp(1.0, ch);
+    let x = rect[0].clamp(0.0, cw - w);
+    let y = rect[1].clamp(0.0, ch - h);
+    Some([x, y, w, h])
+}
+
 impl GlBackend {
     fn new(surface: &dyn Surface, canvas: Canvas) -> Result<Self, GfxError> {
         crate::gl::load(surface);
@@ -501,6 +515,7 @@ impl Compositor {
         gl.game.set_fit_from_picture(game.fit_from_picture);
         gl.game.set_fit_aspect(game.fit_aspect);
         gl.game.set_target_rect(game.target);
+        gl.game.set_window(game.window);
         gl.game.set_power(self.state.screen);
         if game.has_frame && !game.xrgb8888.is_empty() {
             gl.game.upload(&game.xrgb8888, game.src_w, game.src_h);
@@ -711,6 +726,21 @@ impl Compositor {
             Backend::Software(soft) => {
                 if soft.game.fit_aspect != aspect {
                     soft.game.fit_aspect = aspect;
+                    soft.mark_dirty();
+                }
+            }
+        }
+    }
+
+    /// 遮罩的自定义画面窗口（画布像素、左上原点）；`None` 恢复自动居中/铺满。
+    /// 只在没有街机大屏目标矩形（`set_game_target_rect`）时生效。
+    pub fn set_picture_window(&mut self, rect: Option<[f32; 4]>) {
+        let rect = rect.and_then(|rect| sanitize_window(self.state.canvas, rect));
+        match &mut self.backend {
+            Backend::Gl(gl) => gl.game.set_window(rect),
+            Backend::Software(soft) => {
+                if soft.game.window != rect {
+                    soft.game.window = rect;
                     soft.mark_dirty();
                 }
             }

@@ -95,6 +95,15 @@ pub struct Gestures {
     r2_refused: bool,
     r2_last_release: Option<Millis>,
     rewinding: bool,
+    /// Factory SELECT+button chords that the session's custom shortcut layer
+    /// has taken over because the user moved or switched that shortcut off.
+    /// Bit values match [`chord`].
+    suppressed_chords: u16,
+    /// Plain L2→rewind was moved or switched off in the shortcut table.
+    plain_rewind_off: bool,
+    /// Plain R2→fast-forward was moved or switched off in the shortcut table.
+    /// Plain R2 then reaches the game instead of driving the fast-forward latch.
+    plain_fast_forward_off: bool,
 }
 
 fn ramp_due(down: Option<Millis>, last: Option<Millis>, now: Millis) -> bool {
@@ -132,6 +141,39 @@ impl Gestures {
 
     pub fn ff_latched(&self) -> bool {
         self.ff_latched
+    }
+
+    /// Tell the gesture layer which factory shortcuts are still its job.
+    ///
+    /// `suppressed_chords` lists physical buttons whose factory SELECT+button
+    /// chord was moved to another key or switched off; those presses must no
+    /// longer trigger the old action. `plain_rewind` / `plain_fast_forward`
+    /// keep their factory plain L2/R2 behavior only while the Rewind /
+    /// FastForward shortcuts still own those bindings.
+    pub fn set_factory_shortcut_overrides(
+        &mut self,
+        suppressed_chords: &[Btn],
+        plain_rewind: bool,
+        plain_fast_forward: bool,
+    ) {
+        let mut mask = 0u16;
+        for button in suppressed_chords {
+            if let Some((bit, _)) = chord(*button) {
+                mask |= bit;
+            }
+        }
+        self.suppressed_chords = mask;
+        self.plain_rewind_off = !plain_rewind;
+        self.plain_fast_forward_off = !plain_fast_forward;
+    }
+
+    /// The session's custom shortcut layer consumed a SELECT+button chord.
+    /// Mark SELECT as chorded so its release is swallowed instead of handing a
+    /// late SELECT tap to the game.
+    pub fn note_select_chord(&mut self) {
+        if matches!(self.select, Select::Held { .. }) {
+            self.mark_chorded();
+        }
     }
 
     pub fn drop_ff_latch(&mut self) -> Vec<Action> {
@@ -221,22 +263,26 @@ impl Gestures {
             return vec![Action::GbaDown(Btn::Select)];
         }
         if !self.select_passthrough {
-            if let (true, Some((bit, action))) = (self.chording(now), chord(b)) {
-                self.mark_chorded();
-                self.chord_held |= bit;
-                // 亮度键按住不放时按 ramp 节奏继续加减，起点与首次触发在此登记。
-                match action {
-                    Action::BrightnessUp => {
-                        self.bright_up_at = Some(now);
-                        self.bright_up_ramp = None;
+            if self.chording(now) {
+                if let Some((bit, action)) = chord(b) {
+                    if self.suppressed_chords & bit == 0 {
+                        self.mark_chorded();
+                        self.chord_held |= bit;
+                        // 亮度键按住不放时按 ramp 节奏继续加减，起点与首次触发在此登记。
+                        match action {
+                            Action::BrightnessUp => {
+                                self.bright_up_at = Some(now);
+                                self.bright_up_ramp = None;
+                            }
+                            Action::BrightnessDown => {
+                                self.bright_down_at = Some(now);
+                                self.bright_down_ramp = None;
+                            }
+                            _ => {}
+                        }
+                        return vec![action];
                     }
-                    Action::BrightnessDown => {
-                        self.bright_down_at = Some(now);
-                        self.bright_down_ramp = None;
-                    }
-                    _ => {}
                 }
-                return vec![action];
             }
         }
         match b {
@@ -249,8 +295,8 @@ impl Gestures {
             }
             Btn::Lid => vec![Action::LidClose],
             Btn::VolUp | Btn::VolDown => self.volume_press(b, now),
-            Btn::L2 => self.rewind_start(),
-            Btn::R2 => self.ff_down(now),
+            Btn::L2 if !self.plain_rewind_off => self.rewind_start(),
+            Btn::R2 if !self.plain_fast_forward_off => self.ff_down(now),
             _ => {
                 let mut out = self.hand_over_select(now);
                 out.push(Action::GbaDown(b));
@@ -290,8 +336,17 @@ impl Gestures {
             Btn::Power => self.power_up(),
             Btn::Lid => vec![Action::LidOpen],
             Btn::VolUp | Btn::VolDown => self.volume_release(b),
-            Btn::L2 => self.rewind_stop(),
-            Btn::R2 => self.ff_up(now),
+            // A binding change mid-hold still has to stop the hold it began.
+            Btn::L2 if !self.plain_rewind_off || self.rewinding => self.rewind_stop(),
+            Btn::R2
+                if !self.plain_fast_forward_off
+                    || self.ff_on
+                    || self.ff_latched
+                    || self.r2_refused
+                    || self.ff_latching_press =>
+            {
+                self.ff_up(now)
+            }
             _ => vec![Action::GbaUp(b)],
         }
     }

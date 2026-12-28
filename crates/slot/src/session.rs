@@ -9,7 +9,8 @@ use slot_input::{
 };
 use slot_retro::{LinkChannel, Rumble};
 use slot_store::{
-    ControllerId, ControllerRegistry, Controls, Core, Platform, PlayerSlot, Shortcut, ShortcutKeys,
+    ControllerId, ControllerRegistry, Controls, Core, Modifier, Platform, PlayerSlot, Shortcut,
+    ShortcutKeys,
 };
 use slot_ui::FfState;
 
@@ -914,6 +915,8 @@ impl Session {
         // keeps the old "no shortcuts.txt" behavior now that the built-in
         // profile always carries a migrated copy of the factory defaults.
         let shortcuts = (shortcuts != ShortcutKeys::default()).then_some(shortcuts);
+        let (suppressed_chords, plain_rewind, plain_fast_forward) =
+            shortcut_gesture_overrides(shortcuts.as_ref());
         let profile_layout = if source.is_builtin() {
             ctx.button_layout
         } else {
@@ -937,6 +940,11 @@ impl Session {
         let Some(state) = self.inputs.get_mut(source) else {
             return actions;
         };
+        state.gestures.set_factory_shortcut_overrides(
+            &suppressed_chords,
+            plain_rewind,
+            plain_fast_forward,
+        );
         state.gestures.set_select_passthrough(ctx.ons_mouse);
         let slot = state.slot;
         let raw_menu = crate::menu_diag::is_menu_raw(ev);
@@ -955,7 +963,23 @@ impl Session {
         // shoulders; SELECT+L2/R2 is the picture chord on both.  Claim it before
         // the shortcut table, and only for the P1 system player.  It is claimed
         // per source: a SELECT on another pad must not arm this pad's chord.
-        if slot == PlayerSlot::P1 && ctx.display_chord_phase && select_held {
+        // An explicit custom shortcut on SELECT+L2/R2 wins over the factory
+        // MD/SFC picture chord; otherwise the display chord keeps priority.
+        let event_btn = match ev {
+            RawEvent::Down(btn) | RawEvent::Up(btn) => btn,
+        };
+        let custom_display_chord = matches!(event_btn, Btn::L2 | Btn::R2)
+            && shortcuts.is_some_and(|keys| {
+                custom_shortcut_entry(
+                    &keys,
+                    event_btn,
+                    select_held,
+                    state.menu_down,
+                    &state.pressed,
+                )
+                .is_some()
+            });
+        if slot == PlayerSlot::P1 && ctx.display_chord_phase && select_held && !custom_display_chord {
             match ev {
                 RawEvent::Down(btn @ (Btn::L2 | Btn::R2)) => {
                     self.app.set_select_held(true);
@@ -1010,8 +1034,8 @@ impl Session {
             } else if btn == Btn::Menu {
                 state.menu_down = true;
             } else if !was_held && slot == PlayerSlot::P1 && !(ctx.ons_mouse && state.select_down) {
-                if let Some(action) = shortcuts.and_then(|keys| {
-                    custom_shortcut(
+                if let Some((action, modifier)) = shortcuts.and_then(|keys| {
+                    custom_shortcut_entry(
                         &keys,
                         btn,
                         state.select_down,
@@ -1019,6 +1043,9 @@ impl Session {
                         &state.pressed,
                     )
                 }) {
+                    if modifier == Some(Modifier::Select) {
+                        state.gestures.note_select_chord();
+                    }
                     if state.menu_down {
                         // A MENU+key custom shortcut owns that press: drop the
                         // still-queued QuickMenu intent and cancel any pending
@@ -3949,17 +3976,55 @@ fn controller_id(source: &SourceId) -> ControllerId {
     }
 }
 
+/// Split the effective shortcut table into gesture-layer overrides.
+///
+/// A table that equals the factory defaults leaves everything to the gesture
+/// layer. Otherwise untouched factory entries stay there too, preserving their
+/// native hold/repeat/latch behavior, while every remapped or disabled entry
+/// is owned solely by [`custom_shortcut_entry`]. Its old factory SELECT chord
+/// or plain L2/R2 behavior is suppressed so the previous binding cannot fire
+/// alongside the new one.
+fn shortcut_gesture_overrides(keys: Option<&ShortcutKeys>) -> (Vec<Btn>, bool, bool) {
+    let Some(keys) = keys else {
+        return (Vec::new(), true, true);
+    };
+    let factory = ShortcutKeys::default();
+    let mut suppressed_chords = Vec::new();
+    for shortcut in Shortcut::ALL {
+        let factory_binding = factory.get(shortcut);
+        if keys.get(shortcut) == factory_binding {
+            continue;
+        }
+        if let Some(binding) = factory_binding {
+            if binding.modifier == Some(Modifier::Select) {
+                suppressed_chords.push(device_btn(binding.button));
+            }
+        }
+    }
+    let plain_rewind = keys.get(Shortcut::Rewind) == factory.get(Shortcut::Rewind);
+    let plain_fast_forward = keys.get(Shortcut::FastForward) == factory.get(Shortcut::FastForward);
+    (suppressed_chords, plain_rewind, plain_fast_forward)
+}
+
 /// Match a custom shortcut binding for a freshly pressed physical button.  The
 /// caller suppresses MENU's quick menu when the binding owns that press.
-fn custom_shortcut(
+///
+/// Only entries that differ from their factory binding are handled here:
+/// untouched shortcuts keep using the gesture layer, including its native
+/// brightness repeat and fast-forward double-tap latch.
+fn custom_shortcut_entry(
     keys: &ShortcutKeys,
     physical: Btn,
     select: bool,
     menu: bool,
     pressed: &[Btn],
-) -> Option<Action> {
+) -> Option<(Action, Option<Modifier>)> {
+    let factory = ShortcutKeys::default();
     Shortcut::ALL.into_iter().find_map(|shortcut| {
         let binding = keys.get(shortcut)?;
+        if Some(binding) == factory.get(shortcut) {
+            return None;
+        }
         if device_btn(binding.button) != physical {
             return None;
         }
@@ -3970,30 +4035,39 @@ fn custom_shortcut(
                 let first = device_btn(first);
                 first != physical && pressed.contains(&first)
             }
-            None => {
-                !select
-                    && !menu
-                    && !(physical == Btn::R2 && shortcut == Shortcut::FastForward)
-                    && !(physical == Btn::L2 && shortcut == Shortcut::Rewind)
-            }
+            None => !select && !menu,
         };
-        matches.then(|| match shortcut {
-            Shortcut::SaveState => Action::SaveState,
-            Shortcut::LoadState => Action::LoadState,
-            Shortcut::BrightnessUp => Action::BrightnessUp,
-            Shortcut::BrightnessDown => Action::BrightnessDown,
-            Shortcut::BlueLightDown => Action::BlueLightDown,
-            Shortcut::BlueLightUp => Action::BlueLightUp,
-            Shortcut::ColorCorrection => Action::ColourCorrectionToggle,
-            Shortcut::PaletteBack => Action::PalettePrev,
-            Shortcut::PaletteNext => Action::PaletteNext,
-            Shortcut::ShaderNext => Action::ShaderNext,
-            Shortcut::ShaderBack => Action::ShaderPrev,
-            Shortcut::FastForward => Action::FfStart,
-            Shortcut::Rewind => Action::RewindStart,
-            Shortcut::Screenshot => Action::Screenshot,
+        matches.then(|| {
+            let action = match shortcut {
+                Shortcut::SaveState => Action::SaveState,
+                Shortcut::LoadState => Action::LoadState,
+                Shortcut::BrightnessUp => Action::BrightnessUp,
+                Shortcut::BrightnessDown => Action::BrightnessDown,
+                Shortcut::BlueLightDown => Action::BlueLightDown,
+                Shortcut::BlueLightUp => Action::BlueLightUp,
+                Shortcut::ColorCorrection => Action::ColourCorrectionToggle,
+                Shortcut::PaletteBack => Action::PalettePrev,
+                Shortcut::PaletteNext => Action::PaletteNext,
+                Shortcut::ShaderNext => Action::ShaderNext,
+                Shortcut::ShaderBack => Action::ShaderPrev,
+                Shortcut::FastForward => Action::FfStart,
+                Shortcut::Rewind => Action::RewindStart,
+                Shortcut::Screenshot => Action::Screenshot,
+            };
+            (action, binding.modifier)
         })
     })
+}
+
+#[cfg(test)]
+fn custom_shortcut(
+    keys: &ShortcutKeys,
+    physical: Btn,
+    select: bool,
+    menu: bool,
+    pressed: &[Btn],
+) -> Option<Action> {
+    custom_shortcut_entry(keys, physical, select, menu, pressed).map(|(action, _)| action)
 }
 
 fn custom_release(action: Action) -> Option<Action> {
@@ -4103,12 +4177,56 @@ mod tests {
             custom_shortcut(&keys, Btn::X, false, false, &[]),
             Some(Action::FfStart)
         );
-        // SELECT+X is the factory screenshot chord, so a MENU+X or plain X row
-        // must not steal it.
-        assert_eq!(
-            custom_shortcut(&keys, Btn::X, true, false, &[]),
-            Some(Action::Screenshot)
+        // SELECT+X is the untouched factory screenshot chord; the gesture layer
+        // keeps that binding, so the custom layer does not also claim it.
+        assert_eq!(custom_shortcut(&keys, Btn::X, true, false, &[]), None);
+    }
+
+    #[test]
+    fn remapping_a_state_shortcut_suppresses_its_old_factory_chord() {
+        let mut keys = ShortcutKeys::default();
+        keys.set(
+            Shortcut::SaveState,
+            Binding::with(Modifier::Select, Device::L2),
         );
+        // The new chord is served by the custom layer.
+        assert_eq!(
+            custom_shortcut(&keys, Btn::L2, true, false, &[]),
+            Some(Action::SaveState)
+        );
+        // The old chord is neither a custom binding nor a surviving factory one.
+        assert_eq!(custom_shortcut(&keys, Btn::R1, true, false, &[]), None);
+        let (suppressed, plain_rewind, plain_fast_forward) =
+            shortcut_gesture_overrides(Some(&keys));
+        assert_eq!(suppressed, vec![Btn::R1]);
+        assert!(plain_rewind);
+        assert!(plain_fast_forward);
+        // Untouched factory shortcuts stay with the gesture layer.
+        assert_eq!(custom_shortcut(&keys, Btn::L1, true, false, &[]), None);
+        assert_eq!(custom_shortcut(&keys, Btn::X, true, false, &[]), None);
+    }
+
+    #[test]
+    fn disabling_or_moving_plain_rewind_and_fast_forward_turns_off_the_factory_keys() {
+        let mut keys = ShortcutKeys::default();
+        keys.set(Shortcut::Rewind, None);
+        keys.set(Shortcut::FastForward, Binding::plain(Device::X));
+        let (suppressed, plain_rewind, plain_fast_forward) =
+            shortcut_gesture_overrides(Some(&keys));
+        assert!(suppressed.is_empty());
+        assert!(!plain_rewind);
+        assert!(!plain_fast_forward);
+        assert_eq!(
+            custom_shortcut(&keys, Btn::X, false, false, &[]),
+            Some(Action::FfStart)
+        );
+        assert_eq!(custom_shortcut(&keys, Btn::R2, false, false, &[]), None);
+        assert_eq!(custom_shortcut(&keys, Btn::L2, false, false, &[]), None);
+        // The factory table keeps everything on the gesture layer.
+        let (suppressed, plain_rewind, plain_fast_forward) = shortcut_gesture_overrides(None);
+        assert!(suppressed.is_empty());
+        assert!(plain_rewind);
+        assert!(plain_fast_forward);
     }
 }
 

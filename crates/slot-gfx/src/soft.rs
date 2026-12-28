@@ -31,6 +31,7 @@ pub(crate) struct SoftGameState {
     pub(crate) fit_from_picture: bool,
     pub(crate) fit_aspect: Option<f32>,
     pub(crate) target: Option<[f32; 4]>,
+    pub(crate) window: Option<[f32; 4]>,
     pub(crate) power: f32,
 }
 
@@ -50,6 +51,7 @@ impl Default for SoftGameState {
             fit_from_picture: false,
             fit_aspect: None,
             target: None,
+            window: None,
             power: 1.0,
         }
     }
@@ -67,6 +69,8 @@ impl SoftGameState {
         };
         if let Some(rect) = self.target {
             (rect[0], rect[1], rect[2], rect[3])
+        } else if let Some(window) = self.window {
+            crate::power::window_rect(canvas, window, self.power)
         } else if self.fit {
             match self.fit_aspect {
                 Some(aspect) => screen_rect_aspect(canvas, aspect, self.power),

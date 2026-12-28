@@ -7,7 +7,10 @@ use common::{
 use slot::app::{App, KeyboardPurpose, Phase, WifiUi};
 use slot::cart_transfer::TransferMode;
 use slot_input::{Action, Btn};
-use slot_store::{read_slot_state, write_slot_state, Platform, Recent, ResumeKind, Shader, SlotState};
+use slot_store::{
+    read_slot_state, write_carousel, write_slot_state, Binding, CarouselAction, CarouselKeys,
+    Device, Platform, Recent, ResumeKind, Shader, SlotState,
+};
 use slot_ui::{
     Draw, Icon, QuickMenuFaces, QuickRow, QuickValue, TexId, Toast, QUICK_PITCH, QUICK_TOP,
 };
@@ -554,6 +557,46 @@ fn the_shelf_key_page_also_lists_the_l2_favourites_jump() {
     );
     let text = std::fs::read_to_string(d.path().join("linkSlot/Config/carousel.txt")).unwrap();
     assert!(text.contains("favorites=r2\n"), "{text}");
+}
+
+#[test]
+fn remapping_shelf_keys_turns_off_the_old_default_actions() {
+    let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
+    write_slot_state(
+        d.path(),
+        &SlotState {
+            clock_set: true,
+            ..SlotState::default()
+        },
+    )
+    .expect("write slot.state");
+    let mut keys = CarouselKeys::default();
+    keys.set(CarouselAction::PreviousShelf, Binding::plain(Device::A));
+    keys.set(CarouselAction::NextShelf, Binding::plain(Device::B));
+    keys.set(CarouselAction::Favorite, Binding::plain(Device::X));
+    keys.set(CarouselAction::Favorites, Binding::plain(Device::Y));
+    write_carousel(d.path(), &keys).expect("write carousel.txt");
+    let (mut a, _) = app_booting_at(d.path(), CLOCK_IS_SET);
+    let stem = a.selected_stem().expect("selected cart").to_string();
+
+    // Old default Favorite (physical R2 -> FfStart) must not toggle after the
+    // Favorite row was moved to X.
+    a.apply(Action::FfStart);
+    assert!(
+        !read_slot_state(d.path())
+            .favorites
+            .iter()
+            .any(|f| f.stem == stem),
+        "old R2 still toggled Favorite after Favorite moved to X"
+    );
+    a.apply(Action::GbaDown(Btn::X));
+    assert!(
+        read_slot_state(d.path())
+            .favorites
+            .iter()
+            .any(|f| f.stem == stem),
+        "new Favorite key X did not toggle"
+    );
 }
 
 /// A per-platform row must only move that platform's map: the fallback map and

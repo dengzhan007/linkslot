@@ -15299,8 +15299,8 @@ impl App {
                 // 主界面一致，切换只走肩键），其余键 no-op，免得把"开搜索/翻字母/
                 // 换专辑"这些卡带架动作套到柜子上。
                 _ if self.shelves[self.shelf_at].0.is_cabinet() => match action {
-                    Action::GbaDown(Btn::L1) | Action::ShelfLeft => self.switch_shelf(-1),
-                    Action::GbaDown(Btn::R1) | Action::ShelfRight => self.switch_shelf(1),
+                    Action::ShelfLeft => self.switch_shelf(-1),
+                    Action::ShelfRight => self.switch_shelf(1),
                     Action::GbaUp(Btn::A) | Action::Insert => {
                         if let Some(platform) = self.shelves[self.shelf_at].0.cabinet() {
                             self.enter_arcade(platform);
@@ -15344,23 +15344,7 @@ impl App {
                     }
                 }
                 Action::Insert => self.activate_current(),
-                Action::FfStart if !self.link_active() => self.toggle_favorite(),
-
                 Action::GbaDown(Btn::Y) => self.start_sync_hold(),
-                Action::GbaDown(Btn::L1) => {
-                    if self.folder_mode {
-                        self.switch_folder_group(-1);
-                    } else {
-                        self.switch_shelf(-1);
-                    }
-                }
-                Action::GbaDown(Btn::R1) => {
-                    if self.folder_mode {
-                        self.switch_folder_group(1);
-                    } else {
-                        self.switch_shelf(1);
-                    }
-                }
                 _ => {}
             },
             // 主界面：所有键都在这里消化，绝不落到书架的翻架/启动/返回分支。
