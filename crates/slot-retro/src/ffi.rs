@@ -21,6 +21,10 @@ pub const GET_RUMBLE_INTERFACE: c_uint = 23;
 pub const GET_LOG_INTERFACE: c_uint = 27;
 pub const GET_SAVE_DIRECTORY: c_uint = 31;
 pub const SET_AUDIO_BUFFER_STATUS_CALLBACK: c_uint = 62;
+/// `RETRO_ENVIRONMENT_GET_GAME_INFO_EXT`: `data` is a
+/// `const struct retro_game_info_ext **` the frontend fills with a view that
+/// stays valid until `retro_load_game()` returns.
+pub const GET_GAME_INFO_EXT: c_uint = 66;
 /// SET_MEMORY_MAPS carries the experimental bit.
 pub const SET_MEMORY_MAPS: c_uint = 36 | 0x10000;
 pub const SET_NETPACKET_INTERFACE: c_uint = 78;
@@ -82,6 +86,27 @@ pub struct GameInfo {
     pub data: *const c_void,
     pub size: usize,
     pub meta: *const c_char,
+}
+
+/// `struct retro_game_info_ext` from libretro.h.
+///
+/// Cores that declare `need_fullpath = true` (FCEUmm) only read the ROM
+/// bytes from here, via `RETRO_ENVIRONMENT_GET_GAME_INFO_EXT`; the plain
+/// `GameInfo::data` is ignored by those cores.  Field order and types must
+/// match the C struct exactly.
+#[repr(C)]
+pub struct GameInfoExt {
+    pub full_path: *const c_char,
+    pub archive_path: *const c_char,
+    pub archive_file: *const c_char,
+    pub dir: *const c_char,
+    pub name: *const c_char,
+    pub ext: *const c_char,
+    pub meta: *const c_char,
+    pub data: *const c_void,
+    pub size: usize,
+    pub file_in_archive: bool,
+    pub persistent_data: bool,
 }
 
 #[repr(C)]
