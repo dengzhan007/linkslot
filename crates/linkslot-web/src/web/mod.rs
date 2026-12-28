@@ -896,10 +896,8 @@ fn serve_connection(mut stream: std::net::TcpStream, shared: &Arc<Shared>) {
     let body_limit = shared.upload_limit().max(http::PACK_BODY_BYTES);
     let upgrade_limit = shared.upload_limit().min(crate::upgrade::MAX_ZIP_BYTES);
     let upgrade_dir = crate::upgrade::upgrade_dir(&shared.root);
-    // `.lsa` 应用包和升级包一样流式落盘：142 MB 的整包不能进内存。
-    let app_limit = shared
-        .upload_limit()
-        .min(http::MAX_SPOOL_BYTES);
+    // `.lsa` 应用包和升级包一样流式落盘：整包不进内存，单包硬上限 2 GiB。
+    let app_limit = http::MAX_APP_SPOOL_BYTES;
     let app_dir = slot_apps::catalog::incoming_dir(&shared.root);
     let spool_routes = [
         http::SpoolRoute {

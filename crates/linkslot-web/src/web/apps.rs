@@ -376,7 +376,7 @@ mod tests {
         raw.extend_from_slice(&payload);
         let routes = [http::SpoolRoute {
             route: "/api/apps/install",
-            limit: http::MAX_SPOOL_BYTES,
+            limit: http::MAX_APP_SPOOL_BYTES,
             dir: &dir,
         }];
         http::read_request_with_spools(&mut Cursor::new(raw), http::PACK_BODY_BYTES, &routes).unwrap()

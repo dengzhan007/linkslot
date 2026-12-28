@@ -228,8 +228,8 @@
       showResult(false, '请选择 .lsa 应用包（' + file.name + ' 不是 .lsa 文件）');
       return;
     }
-    if (file.size > 512 * 1024 * 1024) {
-      showResult(false, '应用包超过 512 MB 限制');
+    if (file.size > 2 * 1024 * 1024 * 1024) {
+      showResult(false, '应用包超过 2 GB 限制');
       return;
     }
     state.uploading = true;

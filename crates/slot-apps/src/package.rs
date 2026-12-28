@@ -17,8 +17,8 @@ use crate::manifest::{validate_id, validate_rel_path, AppManifest, MANIFEST_FILE
 
 pub const LS_EXTENSION: &str = "lsa";
 pub const MAX_ENTRIES: usize = 4096;
-/// 解压后总大小上限（与 Web 上传的 `MAX_SPOOL_BYTES` 一致）。
-pub const MAX_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
+/// 解压后总大小上限（与 Web 上传的应用包硬上限 2 GiB 一致）。
+pub const MAX_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// 单文件解压上限。
 pub const MAX_SINGLE_FILE_BYTES: u64 = 256 * 1024 * 1024;
 /// 封面大小上限。
@@ -670,6 +670,12 @@ pub(crate) mod tests {
         assert!(!app_data_dir(root.path(), "demo").exists());
         assert!(uninstall(root.path(), "demo", false).is_err());
         assert!(uninstall(root.path(), "../x", true).is_err());
+    }
+
+    #[test]
+    fn package_size_caps_are_two_gib_total_and_256_mib_per_file() {
+        assert_eq!(MAX_TOTAL_BYTES, 2 * 1024 * 1024 * 1024);
+        assert_eq!(MAX_SINGLE_FILE_BYTES, 256 * 1024 * 1024);
     }
 
     #[test]

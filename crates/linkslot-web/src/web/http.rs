@@ -18,7 +18,9 @@ pub const MAX_HEADER_BYTES: usize = 16 * 1024;
 /// Default per-request upload cap; the Web settings page can raise it.
 #[cfg(test)]
 pub const DEFAULT_BODY_BYTES: usize = 32 * 1024 * 1024;
-pub use crate::limits::{MAX_BODY_BYTES, MAX_SPOOL_BYTES, PACK_BODY_BYTES};
+pub use crate::limits::{MAX_APP_SPOOL_BYTES, MAX_BODY_BYTES, PACK_BODY_BYTES};
+#[cfg(test)]
+pub use crate::limits::MAX_SPOOL_BYTES;
 /// A request target longer than this is rejected before decoding.
 const MAX_TARGET_BYTES: usize = 8 * 1024;
 
@@ -157,7 +159,7 @@ struct SpoolPlan<'a> {
 }
 
 /// Parse a request, streaming `POST spool_route` bodies (up to
-/// `spool_limit`, capped at [`MAX_SPOOL_BYTES`]) into a temporary file below
+/// `spool_limit`, capped at [`MAX_APP_SPOOL_BYTES`]) into a temporary file below
 /// `spool_dir`. The file is owned by the returned [`Request`] and removed on
 /// drop. All other routes keep the in-memory [`MAX_BODY_BYTES`] ceiling.
 pub fn read_request_with_spool<R: Read>(
@@ -278,7 +280,7 @@ fn read_request_inner<R: Read>(
             dir: plan.dir,
         });
     let limit = match &spool {
-        Some(plan) => plan.limit.clamp(1024 * 1024, MAX_SPOOL_BYTES),
+        Some(plan) => plan.limit.clamp(1024 * 1024, MAX_APP_SPOOL_BYTES),
         None => memory_limit,
     };
 
@@ -593,6 +595,44 @@ mod tests {
             0,
             "rejected/incomplete requests must not leave spool files"
         );
+    }
+
+    #[test]
+    fn the_app_install_route_accepts_up_to_two_gib_and_rejects_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let routes = [SpoolRoute {
+            route: "/api/apps/install",
+            limit: MAX_APP_SPOOL_BYTES,
+            dir: dir.path(),
+        }];
+        let over = format!(
+            "POST /api/apps/install HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
+            MAX_APP_SPOOL_BYTES + 1
+        );
+        let err = read_request_with_spools(
+            &mut Cursor::new(over.into_bytes()),
+            MAX_BODY_BYTES,
+            &routes,
+        )
+        .unwrap_err();
+        assert_eq!(err.status, 413);
+        assert!(err.message.contains("2048MB"), "{}", err.message);
+
+        // Exactly 2 GiB passes the size gate; the empty body then fails as an
+        // incomplete upload (400), not as oversized (413), and leaves no spool.
+        let at_cap = format!(
+            "POST /api/apps/install HTTP/1.1\r\nContent-Length: {MAX_APP_SPOOL_BYTES}\r\n\r\n"
+        );
+        let err = read_request_with_spools(
+            &mut Cursor::new(at_cap.into_bytes()),
+            MAX_BODY_BYTES,
+            &routes,
+        )
+        .unwrap_err();
+        assert_eq!(err.status, 400, "{}", err.message);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        // The upgrade route keeps its own 512 MiB cap.
+        assert_eq!(MAX_APP_SPOOL_BYTES, 4 * MAX_SPOOL_BYTES);
     }
 
     #[test]
