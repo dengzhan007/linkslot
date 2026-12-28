@@ -35728,7 +35728,8 @@ impl App {
             return;
         };
         let thumb = snapshot.thumb().unwrap_or_default();
-        let stamp = free_stamp(&ring, self.wall_secs());
+        // 新档必须排在环里所有已有档（含云同步回来的）后面，见 StateRing::next_stamp。
+        let stamp = ring.next_stamp(self.wall_secs());
         let evicted = doomed(&ring);
         if let Err(e) = ring.push(&state, &thumb, &stamp) {
             eprintln!("slot: save: {e}");
@@ -36405,20 +36406,6 @@ fn doomed(ring: &StateRing) -> Option<(String, Vec<u8>, Vec<u8>)> {
     let oldest = entries.get(RING_MAX - 1)?;
     let (state, thumb) = ring.read(&oldest.stamp).ok()?;
     Some((oldest.stamp.clone(), state, thumb))
-}
-
-fn free_stamp(ring: &StateRing, now: i64) -> String {
-    let taken: Vec<String> = ring
-        .list()
-        .map(|l| l.into_iter().map(|e| e.stamp).collect())
-        .unwrap_or_default();
-    let mut secs = now;
-    let mut stamp = format_stamp(secs);
-    while taken.contains(&stamp) {
-        secs += 1;
-        stamp = format_stamp(secs);
-    }
-    stamp
 }
 
 fn switch_colour(c: [u8; 4]) -> [f32; 4] {

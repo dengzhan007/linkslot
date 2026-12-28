@@ -255,3 +255,60 @@ fn a_second_retirement_in_the_same_second_does_not_overwrite_the_first() {
     assert_eq!(std::fs::read(&first).unwrap(), [1u8; 8], "the first went");
     assert_eq!(std::fs::read(&second).unwrap(), [2u8; 8]);
 }
+
+#[test]
+fn next_stamp_stays_above_a_synced_state_from_the_future() {
+    let d = tempdir().unwrap();
+    let r = StateRing::new(d.path(), Platform::Gba, Core::Mgba, "Emerald");
+    // 云同步回来的档，时间戳比本机时钟靠前（另一台设备时钟偏快、或本机回退过）。
+    r.push(b"cloud", b"png", "2030-01-01_00-00-00").unwrap();
+    let now = slot_store::parse_stamp("2026-12-28_10-00-00").unwrap();
+
+    let stamp = r.next_stamp(now);
+    assert_eq!(stamp, "2030-01-01_00-00-01");
+    r.push(b"new", b"png", &stamp).unwrap();
+
+    let l = r.list().unwrap();
+    assert_eq!(l[0].stamp, stamp, "new save must sort first (quick load)");
+    assert_eq!(l[1].stamp, "2030-01-01_00-00-00");
+}
+
+#[test]
+fn next_stamp_uses_wall_clock_when_ahead_and_steps_past_collisions() {
+    let d = tempdir().unwrap();
+    let r = StateRing::new(d.path(), Platform::Gba, Core::Mgba, "Emerald");
+    let now = slot_store::parse_stamp("2026-12-28_10-00-00").unwrap();
+
+    // 空环：就是本机墙钟。
+    assert_eq!(r.next_stamp(now), "2026-12-28_10-00-00");
+
+    // 同秒再存：+1 秒，不是覆盖也不是带后缀的怪名字。
+    r.push(b"one", b"png", "2026-12-28_10-00-00").unwrap();
+    assert_eq!(r.next_stamp(now), "2026-12-28_10-00-01");
+
+    // 环里混着更旧的档不影响：仍取最大那条之后。
+    r.push(b"old", b"png", "2026-12-28_09-00-00").unwrap();
+    assert_eq!(r.next_stamp(now), "2026-12-28_10-00-01");
+    assert!(slot_store::parse_stamp("2026-12-28_10-00-01").is_some());
+}
+
+#[test]
+fn next_stamp_keeps_the_whole_ring_and_evicts_only_the_oldest() {
+    let d = tempdir().unwrap();
+    let r = StateRing::new(d.path(), Platform::Gba, Core::Mgba, "Emerald");
+    // 满环，其中最新一条是"未来"云档。
+    for i in 0..RING_MAX {
+        let stamp = format!("2026-08-09_00-00-{i:02}");
+        r.push(b"s", b"p", &stamp).unwrap();
+    }
+    r.push(b"future", b"p", "2030-01-01_00-00-00").unwrap();
+    let now = slot_store::parse_stamp("2026-12-28_10-00-00").unwrap();
+
+    let stamp = r.next_stamp(now);
+    r.push(b"new", b"p", &stamp).unwrap();
+    let l = r.list().unwrap();
+    assert_eq!(l.len(), RING_MAX);
+    assert_eq!(l[0].stamp, stamp);
+    assert_eq!(l[1].stamp, "2030-01-01_00-00-00", "synced save is not the victim");
+    assert_eq!(l[RING_MAX - 1].stamp, "2026-08-09_00-00-02", "oldest ring slot dropped");
+}
