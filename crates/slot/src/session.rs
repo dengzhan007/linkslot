@@ -2169,6 +2169,7 @@ impl Session {
         if self.app.shutting_down() {
             if self.run_marker.take().is_some() {
                 crate::linkcfg::clear_last_run(&self.root);
+                crate::linkcfg::clear_boot_fail_count(&self.root);
             }
             return;
         }
@@ -2186,7 +2187,10 @@ impl Session {
         if text != self.run_marker {
             match &text {
                 Some(text) => crate::linkcfg::write_last_run(&self.root, text),
-                None => crate::linkcfg::clear_last_run(&self.root),
+                None => {
+                    crate::linkcfg::clear_last_run(&self.root);
+                    crate::linkcfg::clear_boot_fail_count(&self.root);
+                }
             }
             self.run_marker = text;
         }

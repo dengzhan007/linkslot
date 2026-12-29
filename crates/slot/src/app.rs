@@ -2986,6 +2986,9 @@ pub struct App {
     /// The marker the previous run left behind when it died mid-game or while
     /// linked; `Some` means this boot follows an unclean exit.
     previous_run_note: Option<String>,
+    /// Set on the boot that abandons an auto-resume after repeated crashes;
+    /// consumed by `start` so the shelf is entered instead of the cart.
+    skip_boot_resume: bool,
     shelf_backdrop: Option<TexId>,
     collection_overlays: [Option<TexId>; COLLECTION_KINDS],
     /// Per-machine background images uploaded from the Web settings page.
@@ -4108,6 +4111,7 @@ impl App {
             arcade_mask_value: None,
             neogeo_mask_value: None,
             previous_run_note: None,
+            skip_boot_resume: false,
             shelf_backdrop: None,
             collection_overlays: [None; COLLECTION_KINDS],
             collection_backdrops: [None; COLLECTION_KINDS],
@@ -4421,17 +4425,60 @@ impl App {
         crate::link_radio::set_hotspot_freq(app.link_band.frequency());
         app.rom_index = rom_index;
         // A marker left by the last run means it died mid-game or while linked
-        // (crash, rail cut): say so once, in the same log the link uses.
+        // (crash, rail cut): say so once, in the same log the link uses.  Keep
+        // the marker until the auto-resume guard below has counted this boot.
         app.previous_run_note = linkcfg::read_last_run(root);
         if let Some(note) = app.previous_run_note.clone() {
             let detail = note.replace(['\n', '\r'], ", ");
             crate::link_log::warn_to(root, format!("previous run ended unexpectedly ({detail})"));
-            linkcfg::clear_last_run(root);
         }
         if root.join("System/linkSlot/shell/linkslot.sh").is_file() {
             app.boot_mods = Some(BootSchedule::load(root));
         }
         app.state = read_slot_state(root);
+        let mut skipped_auto_resume = false;
+        match app.previous_run_note.clone() {
+            Some(_) => {
+                // Would this boot enter a cart on its own?  `start` seats the
+                // stored cart, and a single-cart card is always seated.
+                let auto_resume = app.single_cart()
+                    || app
+                        .state
+                        .cart
+                        .as_deref()
+                        .is_some_and(|stem| app.seat_of(stem, app.state.cart_platform).is_some());
+                if auto_resume {
+                    let fails = linkcfg::boot_fail_count(root).saturating_add(1);
+                    if fails > linkcfg::MAX_BOOT_RESUME_RETRIES {
+                        let cart = app
+                            .state
+                            .cart
+                            .clone()
+                            .or_else(|| app.carts().next().map(|c| c.stem.clone()))
+                            .unwrap_or_default();
+                        // Abandon this auto-resume: clear the stored seat and
+                        // the marker so the next boot (and the BaseOS side)
+                        // sees an ordinary shelf boot, not another crash retry.
+                        app.state.cart = None;
+                        app.state.cart_platform = None;
+                        app.skip_boot_resume = true;
+                        skipped_auto_resume = true;
+                        linkcfg::clear_boot_fail_count(root);
+                        let message = format!(
+                            "boot: auto-resume stopped after {fails} consecutive crashes (cart={cart}); returning to shelf"
+                        );
+                        crate::link_log::warn_to(root, message.clone());
+                        eprintln!("slot: {message}");
+                    } else {
+                        linkcfg::write_boot_fail_count(root, fails);
+                    }
+                } else {
+                    linkcfg::clear_boot_fail_count(root);
+                }
+                linkcfg::clear_last_run(root);
+            }
+            None => linkcfg::clear_boot_fail_count(root),
+        }
         crate::boot_time::mark("state");
         app.language = slot_store::read_language(root);
         app.fc_no_sprite_limit = slot_store::fc_no_sprite_limit(root);
@@ -4460,6 +4507,12 @@ impl App {
         // A fresh card does not stop at a clock picker: the first Wi-Fi
         // connection runs SNTP, and the clock remains editable from settings.
         app.start();
+        if skipped_auto_resume {
+            // Persist right away: if this boot were killed before the normal
+            // debounced write, the unchanged slot.state would ask for the
+            // crashing cart again on the next boot.
+            app.persist();
+        }
         crate::boot_time::mark("shelf started");
         app.refresh_masks();
         crate::boot_time::mark("masks");
@@ -4480,6 +4533,7 @@ impl App {
         // Keep the state file's folder request across that write; the restore
         // below is what decides whether it can still be honoured.
         let wanted_folder_mode = self.state.folder_mode;
+        let skip_resume = std::mem::take(&mut self.skip_boot_resume);
         // 上次停在街机界面：直接回柜子（含选中的板和筛选），不再先闪一下书架。
         if let Some(at) = self.arcade_shelf_at() {
             self.shelf_at = at;
@@ -4499,7 +4553,9 @@ impl App {
                 return;
             }
         }
-        let seated = if self.single_cart() {
+        let seated = if skip_resume {
+            None
+        } else if self.single_cart() {
             Some((self.shelf_at, 0))
         } else {
             let stem = self.state.cart.clone();
@@ -11777,6 +11833,7 @@ impl App {
     fn clear_run_marker(&mut self) {
         if let Some(root) = &self.root {
             linkcfg::clear_last_run(root);
+            linkcfg::clear_boot_fail_count(root);
         }
     }
 

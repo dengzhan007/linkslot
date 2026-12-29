@@ -1,0 +1,12 @@
+diff --git a/cpu_threaded.c b/cpu_threaded.c
+--- a/cpu_threaded.c
++++ b/cpu_threaded.c
+@@ -2726,6 +2726,8 @@ u8 function_cc *block_lookup_translate_##type(u32 pc)                         \
+      points to some random place (perhaps due to being garbage). This can     \
+      happen when especulatively compiling code in RAM. Perhaps the game       \
+      patches these instructions later, which would trigger a flush */         \
++  printf("bad jump: unsupported pc=%08x region=%02x\n", pc, (u32)pcregion);   \
++  fflush(stdout);                                                             \
+   return (u8*)(~0);                                                           \
+ }                                                                             \
+ 

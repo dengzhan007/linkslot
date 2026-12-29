@@ -519,6 +519,15 @@ pub fn fast_resume_target(root: &Path) -> Option<(String, slot_store::Platform)>
     let state = slot_store::read_slot_state(root);
     let stem = state.cart.clone()?;
     let platform = state.cart_platform?;
+    // Do not take the fast boot path (skip warm start, prestart the core)
+    // when the recovery guard is about to abandon this auto-resume.  App::boot
+    // owns the actual decision and cleanup; this only keeps the device-app
+    // boot path in step with it.
+    if crate::linkcfg::read_last_run(root).is_some()
+        && crate::linkcfg::boot_fail_count(root) >= crate::linkcfg::MAX_BOOT_RESUME_RETRIES
+    {
+        return None;
+    }
     state
         .resume(platform, slot_store::ResumeKind::Load)
         .then_some((stem, platform))
