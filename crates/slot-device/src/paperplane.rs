@@ -28,7 +28,7 @@ pub const DEVICE_FACTS_PATH: &str = "/etc/paperplane-device";
 ///
 /// `SLOT_PLATFORM=paperplane` is exported by our `start.sh`; the
 /// `PAPERPLANE_*` variables are set by PaperPlane's own `/init` and boot
-/// script, so either signal is enough.  BaseOS never sets any of them.
+/// script, so either signal is enough.
 pub fn is_paperplane() -> bool {
     detect(
         std::env::var(ENV_PLATFORM).ok().as_deref(),
@@ -127,30 +127,22 @@ pub fn record_failure(root: &Path, reason: &str) {
 }
 
 /// Leave with PaperPlane's "cannot start" contract: write the reason (when
-/// `PAPERPLANE_RUN` is known) and exit 78.  Outside PaperPlane it is a plain
-/// failure exit with the message on stderr.
+/// `PAPERPLANE_RUN` is known) and exit 78 so PaperPlane shows the reason
+/// instead of retrying.
 pub fn cannot_start(reason: &str) -> ! {
-    if is_paperplane() {
-        eprintln!("slot: cannot start: {reason}");
-        if let Some(path) = reason_path() {
-            let _ = write_reason(&path, reason);
-        }
-        if let Some(root) = std::env::var_os("SLOT_ROOT") {
-            record_failure(Path::new(&root), reason);
-        }
-        std::process::exit(CANNOT_START);
+    eprintln!("slot: cannot start: {reason}");
+    if let Some(path) = reason_path() {
+        let _ = write_reason(&path, reason);
     }
-    eprintln!("slot: {reason}");
-    std::process::exit(1)
+    if let Some(root) = std::env::var_os("SLOT_ROOT") {
+        record_failure(Path::new(&root), reason);
+    }
+    std::process::exit(CANNOT_START);
 }
 
-/// The platform word reported to the Web UI: `"paperplane"` or `"baseos"`.
+/// The platform word reported to the Web UI (`"paperplane"`).
 pub fn platform_name() -> &'static str {
-    if is_paperplane() {
-        PLATFORM_WORD
-    } else {
-        "baseos"
-    }
+    PLATFORM_WORD
 }
 
 /// Write a request (`poweroff`, `reboot`, ...) to PaperPlane's request file.
@@ -192,7 +184,7 @@ pub fn mark_menu_first_draw() {
         .unwrap_or_else(|| "0".into());
     let _ = std::fs::write(run_dir.join("menu_first_draw"), format!("{uptime}\n"));
 }
-/// Map a PaperPlane `PP_DEVICE_NAME` to linkSlot's `BASEOS_TARGET` style
+/// Map a PaperPlane `PP_DEVICE_NAME` to linkSlot's target-style
 /// target ("rg34xx", "rg34xxsp", "rgsp", ...).
 ///
 /// PaperPlane names are human strings such as `Anbernic RG34XX SP`; the
@@ -315,7 +307,7 @@ mod tests {
     #[test]
     fn detects_paperplane_from_any_of_its_environment_words() {
         assert!(!detect(None, None, None));
-        assert!(!detect(Some("baseos"), Some(""), Some("  ")));
+        assert!(!detect(Some("other-os"), Some(""), Some("  ")));
         assert!(detect(Some("paperplane"), None, None));
         assert!(detect(Some(" PaperPlane "), None, None));
         assert!(detect(None, Some("/run/paperplane"), None));
@@ -364,7 +356,6 @@ PP_INPUT_JOYPAD='gpio-keys-gamepad'
         assert_eq!(info.target(), "rg34xx");
         assert_eq!(info.model(), "Anbernic RG34XX");
         assert_eq!(info.paperplane_build(), Some("bld123"));
-        assert_eq!(info.baseos_version(), None);
         assert_eq!(
             facts_value(text, "PP_INPUT_JOYPAD").as_deref(),
             Some("gpio-keys-gamepad")

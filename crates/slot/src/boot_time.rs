@@ -47,7 +47,7 @@ fn proc_uptime_s() -> f64 {
         .unwrap_or(0.0)
 }
 
-/// Stable per-boot UUID shared with BaseOS logs and the launcher trace.
+/// Stable per-boot UUID shared with system logs and the launcher trace.
 pub fn boot_id() -> &'static str {
     BOOT_ID
         .get_or_init(|| {
@@ -119,13 +119,11 @@ pub fn mark_version() {
     );
 }
 
-/// Stamp the kernel/BaseOS identity next to the binary version so every slot
-/// log can be matched to a boot_id and to the BaseOS-owned diagnostics.
+/// Stamp the PaperPlane identity next to the binary version so every slot log
+/// can be matched to a boot_id and PaperPlane build.
 pub fn mark_identity() {
     let info = slot_device::DeviceInfo::current();
     emit(format!("slot: boot-id: {}", boot_id()));
-    match info.baseos_version() {
-        Some(version) => emit(format!("slot: boot-baseos: {version} ({})", info.target())),
-        None => emit(format!("slot: boot-baseos: unknown ({})", info.target())),
-    }
+    let build = slot_device::paperplane::build_id().unwrap_or_else(|| "unknown".into());
+    emit(format!("slot: boot-platform: paperplane {build} ({})", info.target()));
 }

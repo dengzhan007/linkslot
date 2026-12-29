@@ -31,11 +31,6 @@ const RELEASE_AFTER: Duration = Duration::from_secs(15);
 
 const DEVICES: [&str; 4] = ["plug:default", "default", "plughw:0,0", "hw:0,0"];
 
-/// The H700's HDMI sound card on BaseOS, tried first while the picture is on
-/// a TV.  Mainline kernels (PaperPlane) name the card differently, so
-/// `/proc/asound/cards` is consulted first and these stay as fallbacks.
-const HDMI_DEVICES: [&str; 2] = ["plughw:CARD=ahubhdmi,DEV=0", "plughw:ahubhdmi"];
-
 /// Set when linkSlot is launched for a host-mode game on HDMI; the process
 /// then tries the HDMI card before falling back to the normal device chain.
 pub const HDMI_ENV: &str = "SLOT_AUDIO_HDMI";
@@ -154,9 +149,7 @@ fn candidate_devices_for(hdmi: bool, cards: &[AlsaCard], has_asoundrc: bool) -> 
             push_unique(&mut names, format!("plughw:CARD={},DEV=0", card.id));
             push_unique(&mut names, format!("plughw:{}", card.id));
         }
-        for fixed in HDMI_DEVICES {
-            push_unique(&mut names, fixed.to_string());
-        }
+
         for dev in DEVICES {
             push_unique(&mut names, dev.to_string());
         }
@@ -268,7 +261,6 @@ impl Alsa {
     }
 
     fn open_pcm(&self, rate: u32, skip: &[String]) -> Result<(*mut c_void, String), AudioError> {
-        crate::boot_intro::wait_anim_done(Duration::from_secs(7));
         // The Bluetooth route rewrites $HOME/.asoundrc between opens; drop the
         // cached tree so this open sees it. Safe here: every close() has
         // already joined the previous playback thread.
@@ -757,13 +749,13 @@ mod tests {
         let normal = candidate_devices_for(false, &[], false);
         assert_eq!(normal, strings(&DEVICES));
 
-        let host = candidate_devices_for(true, &[], false);
+        let cards = cards_from_proc(" 1 [sun50ihdmi     ]: simple-card - HDMI\n");
+        let host = candidate_devices_for(true, &cards, false);
+        assert_eq!(host[0], "plughw:CARD=sun50ihdmi,DEV=0");
+        assert_eq!(host[1], "plughw:sun50ihdmi");
         let defaults = strings(&DEVICES);
-        let static_hdmi = strings(&HDMI_DEVICES);
         let split = host.len() - defaults.len();
         assert_eq!(&host[split..], &defaults[..]);
-        let hdmi_prefix = &host[..split];
-        assert_eq!(hdmi_prefix, &static_hdmi[..]);
     }
 
     #[test]
@@ -783,9 +775,7 @@ mod tests {
 
     #[test]
     fn hdmi_cards_are_discovered_from_proc_asound_cards() {
-        // BaseOS names the card ahubhdmi; mainline uses the DT name.
-        let baseos = " 0 [ahubhdmi        ]: simple-card - HDMI\n                       \n";
-        assert_eq!(hdmi_cards_from_proc(baseos), vec!["ahubhdmi"]);
+        // Mainline uses the device-tree card name.
         let mainline = " 0 [sun50iaudio     ]: simple-card - sun50i-audio\n 1 [sun50ihdmi      ]: simple-card - HDMI\n";
         assert_eq!(hdmi_cards_from_proc(mainline), vec!["sun50ihdmi"]);
         let none = " 0 [sun50iaudio     ]: simple-card - sun50i-audio\n";

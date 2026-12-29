@@ -433,9 +433,7 @@ fn status(shared: &Shared) -> Response {
         .link_version
         .get_or_init(|| read_link_version(&shared.root))
         .clone();
-    let baseos_version = slot_device::DeviceInfo::current()
-        .baseos_version()
-        .map(str::to_string);
+
     let slot_dev = shared
         .slot_dev
         .get_or_init(|| read_slot_dev(&shared.root))
@@ -455,7 +453,6 @@ fn status(shared: &Shared) -> Response {
             "slot": crate::PROJECT_VERSION,
             "slot_dev": slot_dev,
             "linkslot": linkslot,
-            "baseos_version": baseos_version,
             "platform": slot_device::paperplane::platform_name(),
             "paperplane_build": slot_device::paperplane::build_id(),
             "engine": engine,

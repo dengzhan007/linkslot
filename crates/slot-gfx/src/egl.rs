@@ -1,7 +1,6 @@
 //! EGL / GLESv2 loading shared by the display backends.
 //!
-//! Both the BaseOS fbdev surface (`fbdev.rs`) and the mainline DRM/KMS surface
-//! (`kms.rs`) `dlopen` the same user-space libraries on a worker thread and
+//! The DRM/KMS surface (`kms.rs`) `dlopen`s the same user-space libraries on a worker thread and
 //! only create the display/context on the thread that makes them current.
 
 use std::ffi::{c_char, c_void, CString};
@@ -33,7 +32,6 @@ pub(crate) const EGL_LUMINANCE_BUFFER: i32 = 0x308F;
 pub(crate) const EGL_PLATFORM_GBM_KHR: u32 = 0x31D7;
 
 pub(crate) type Ptr = *mut c_void;
-type GetDisplay = unsafe extern "C" fn(Ptr) -> Ptr;
 pub(crate) type GetPlatformDisplay = unsafe extern "C" fn(u32, Ptr, *const i32) -> Ptr;
 type Initialize = unsafe extern "C" fn(Ptr, *mut i32, *mut i32) -> u32;
 type BindApi = unsafe extern "C" fn(u32) -> u32;
@@ -50,7 +48,6 @@ type GetError = unsafe extern "C" fn() -> i32;
 type Terminate = unsafe extern "C" fn(Ptr) -> u32;
 
 pub(crate) struct Egl {
-    pub(crate) get_display: GetDisplay,
     pub(crate) initialize: Initialize,
     pub(crate) bind_api: BindApi,
     pub(crate) choose_config: ChooseConfig,
@@ -89,7 +86,6 @@ impl Egl {
         };
         unsafe {
             Ok(Egl {
-                get_display: sym(&lib, "eglGetDisplay")?,
                 initialize: sym(&lib, "eglInitialize")?,
                 bind_api: sym(&lib, "eglBindAPI")?,
                 choose_config: sym(&lib, "eglChooseConfig")?,
@@ -143,7 +139,7 @@ impl Egl {
 
 /// The GPU user-space libraries, loaded ahead of the surface.
 ///
-/// `dlopen`ing the Mali blobs (BaseOS) or the Mesa loader (PaperPlane) costs
+/// `dlopen`ing the Mesa loader (PaperPlane) costs
 /// hundreds of milliseconds on the H700.  They can be loaded on a worker while
 /// the card is still being read, then handed to the main thread; only the EGL
 /// display/surface/context are created there.

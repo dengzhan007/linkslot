@@ -140,7 +140,7 @@ impl FacesLang {
 }
 
 /// CPU-side rasterised/decoded RGBA buffers for the initial shelf frame.
-/// Built before the EGL surface opens (e.g. while BaseOS's boot animation is
+/// Built before the EGL surface opens (e.g. while the boot animation is
 /// playing) so `upload_boot_faces` only pays for `glTexImage2D`.
 /// Tiny subset of menu textures needed to open the power menu immediately on
 /// frame 1 without waiting for the full background `UiFaces` rasterisation.
@@ -164,7 +164,6 @@ impl PrebakedPowerFaces {
                         PowerChoice::PowerOff => {
                             slot_i18n::t(lang, "device.app.power.powering_off")
                         }
-                        PowerChoice::Repair => slot_i18n::t(lang, "device.app.power.repairing"),
                     })
                 })
                 .collect(),
@@ -7017,13 +7016,6 @@ impl Frontend {
         self.session.app().ready_to_restart()
     }
 
-    pub fn repairing(&self) -> bool {
-        self.session.app().ready_to_repair()
-    }
-
-    pub fn repair(&mut self) {
-        self.session.app_mut().repair();
-    }
 
     pub fn restart(&mut self) {
         self.session.app_mut().restart();
@@ -7081,12 +7073,12 @@ impl Frontend {
         self.session.app_mut().set_cpu_performance(mode);
     }
 
-    /// 书架稳态 CPU 性能档位（BaseOS 等价于 `Eco`，PaperPlane 封顶 720 MHz）。
+    /// 书架稳态 CPU 性能档位（PaperPlane 封顶 720 MHz）。
     pub fn set_cpu_shelf(&mut self) {
         self.session.app_mut().set_cpu_shelf();
     }
 
-    /// 纯 CPU 加速档位（BaseOS 等价于 `Max`，PaperPlane 仅拉满 CPU、GPU 维持 420 MHz）。
+    /// 纯 CPU 加速档位（PaperPlane 仅拉满 CPU、GPU 维持 420 MHz）。
     pub fn set_cpu_boost(&mut self) {
         self.session.app_mut().set_cpu_boost();
     }
@@ -7806,7 +7798,6 @@ impl UiFaces {
                     menu_face(match c {
                         PowerChoice::Restart => slot_i18n::t(lang, "device.app.power.restarting"),
                         PowerChoice::PowerOff => slot_i18n::t(lang, "device.app.power.powering_off"),
-                        PowerChoice::Repair => slot_i18n::t(lang, "device.app.power.repairing"),
                     })
                 })
                 .collect(),

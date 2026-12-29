@@ -12,7 +12,6 @@
 #   --release          出包时执行发布门槛（verify --release：许可证/对应源码/GLIBC）
 #   --dry-run          只打印将执行的命令
 #   --in-container     内部使用：已在构建容器中
-#   --legacy           转发到旧脚本 build/aarch64-linux.sh
 #
 # 环境变量：DOCKER_IMAGE / DOCKER_PLATFORM / JOBS / REGISTRY
 #
@@ -32,7 +31,6 @@ NO_PACKAGE=0
 RELEASE=0
 DRY=0
 IN_CONTAINER=0
-LEGACY=0
 
 DOCKER_IMAGE=${DOCKER_IMAGE:-rust:1-bullseye}
 DOCKER_PLATFORM=${DOCKER_PLATFORM:-linux/arm64}
@@ -74,14 +72,8 @@ for arg in "$@"; do
 	-h | --help) usage; exit 0 ;;
 	--dry-run) DRY=1 ;;
 	--in-container) IN_CONTAINER=1 ;;
-	--legacy) LEGACY=1 ;;
 	esac
 done
-
-if [ "$LEGACY" = 1 ]; then
-	say "--legacy：转发到 build/aarch64-linux.sh（旧入口，保留一个版本）"
-	exec sh "$ROOT/build/aarch64-linux.sh"
-fi
 
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -95,7 +87,7 @@ while [ $# -gt 0 ]; do
 	--no-cores) NO_CORES=1 ;;
 	--no-package) NO_PACKAGE=1 ;;
 	--release) RELEASE=1 ;;
-	--dry-run | --in-container | --legacy | --release) ;;
+	--dry-run | --in-container | --release) ;;
 	-h | --help) usage; exit 0 ;;
 	*) die "未知参数：$1" ;;
 	esac
@@ -125,13 +117,13 @@ if [ "$HOST_OS" = "Linux" ]; then
 	case "$HOST_ARCH" in aarch64 | arm64) NATIVE=1 ;; esac
 fi
 
-# 设备是 bullseye（glibc 2.31）；更新的 glibc 会要求新符号，同样走容器。
+# PaperPlane rootfs 为 Debian 13（glibc 2.41）；本机 glibc 高于 2.41 时走容器构建。
 if [ "$NATIVE" = 1 ] && command -v ldd >/dev/null 2>&1; then
 	version=$(ldd --version 2>&1 | head -n 1)
 	glibc=${version##* }
 	if [ -n "$glibc" ]; then
-		newest=$(printf '%s\n2.31\n' "$glibc" | sort -V | tail -n 1)
-		[ "$newest" = "2.31" ] || { say "本机 glibc $glibc > 2.31，改用容器"; NATIVE=0; }
+		newest=$(printf '%s\n2.41\n' "$glibc" | sort -V | tail -n 1)
+		[ "$newest" = "2.41" ] || { say "本机 glibc $glibc > 2.41，改用容器"; NATIVE=0; }
 	fi
 fi
 
@@ -153,7 +145,7 @@ if [ "$NATIVE" = 0 ] && [ "$IN_CONTAINER" = 0 ]; then
 		exit 0
 	fi
 	command -v docker >/dev/null 2>&1 ||
-		die "当前主机不能原生构建 aarch64，且找不到 docker。请安装 Docker（支持 linux/arm64）或在 glibc ≤2.31 的 aarch64 Linux 上运行。"
+		die "当前主机不能原生构建 aarch64，且找不到 docker。请安装 Docker（支持 linux/arm64）或在 glibc ≤2.41 的 aarch64 Linux 上运行。"
 	say "在 $DOCKER_IMAGE ($DOCKER_PLATFORM) 容器中构建"
 	# MSYS / Git Bash rewrite container-internal paths such as `-w /src` into
 	# host paths before docker sees them (the error reads "working directory
@@ -221,7 +213,7 @@ if [ "$DRY" = 0 ]; then
 	command -v strip >/dev/null 2>&1 || die "找不到 strip（剥离设备 ELF 需要 binutils）"
 fi
 
-# PaperPlane 的 GBA BIOS 开机动画播放器（独立小二进制，BaseOS 不用）
+# PaperPlane 的 GBA BIOS 开机动画播放器（独立小二进制）
 cargo_build --release --target-dir "$BUILD" -p slot-bootanim
 [ "$DRY" = 1 ] || [ -f "$BUILD/release/slot-bootanim" ] || die "缺少 $BUILD/release/slot-bootanim"
 cargo_build --profile quickboot --target-dir "$BUILD" -p slot-quickboot

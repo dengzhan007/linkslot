@@ -15,7 +15,7 @@ import (
 // requiredFiles 是任何 linkSlot 版本包都必须带的文件（与 build/verify.sh 对齐）。
 var requiredFiles = []string{
 	"System/linkSlot/bin/linkslot",
-	"System/launch_frontend.sh",
+	"System/linkSlot/shell/launch.sh",
 	"System/linkSlot/shell/linkslot.sh",
 }
 

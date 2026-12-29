@@ -6,7 +6,7 @@ use slot::boot_boost::{
 };
 use slot::frontend::Frontend;
 use slot::input::DeviceInput;
-use slot_gfx::{Compositor, Draw, NativeSurface, Surface};
+use slot_gfx::{Compositor, NativeSurface, Surface};
 use slot_power::{trace_first_frame, DevicePlatform};
 
 const MIN_FRAME: Duration = Duration::from_millis(12);
@@ -17,18 +17,8 @@ const STEP_TIMEOUT: Duration = Duration::from_millis(12);
 /// translation on Frame 1 does not miss the first vblank and slip by 16.7 ms.
 const FIRST_GAME_STEP_TIMEOUT: Duration = Duration::from_millis(30);
 
-const MARGIN: Duration = Duration::from_micros(1500);
-
 const LOG_SYNC: Duration = Duration::from_secs(5);
 
-/// CPU-only boot splash pixels prepared off the main thread. The RGBA buffer is
-/// exactly what the old synchronous `draw_boot_splash` uploaded, so moving the
-/// decode/scale work does not change the image or its filtering.
-struct BootSplashFace {
-    w: u32,
-    h: u32,
-    rgba: Vec<u8>,
-}
 
 /// One-shot accounting for the interval between entering the device loop and
 /// the first successful UI swap. The timestamps stay in boot_time's memory
@@ -190,13 +180,7 @@ fn paperplane_game_mode(
 }
 
 struct Pacer {
-    /// Late-start pacing sleeps until `work + MARGIN` before the next vblank.
-    /// `work` only measures CPU command submission, which works on BaseOS's
-    /// triple-buffered Mali fbdev driver but starves PaperPlane's KMS/GBM +
-    /// Panfrost pipeline (where `drmModePageFlip` waits for the GPU fence
-    /// before latching vblank), causing frames to miss 60 Hz and drop to
-    /// 30 fps. On PaperPlane, let `KmsSurface::swap()` pace directly on vblank.
-    enabled: bool,
+    /// Tracks observed swap cadence for emulator stepping and software frame pacing.
     last_return: Option<Instant>,
     period: Duration,
     work: Duration,
@@ -209,7 +193,6 @@ const WORK_WINDOW: usize = 32;
 impl Pacer {
     fn new() -> Self {
         Pacer {
-            enabled: !slot_device::paperplane::is_paperplane(),
             last_return: None,
             period: Duration::from_micros(16_760),
             work: Duration::from_millis(4),
@@ -218,18 +201,6 @@ impl Pacer {
         }
     }
 
-    fn wait(&self) {
-        if !self.enabled {
-            return;
-        }
-        let Some(last) = self.last_return else {
-            return;
-        };
-        let delay = self.period.saturating_sub(self.work + MARGIN);
-        if let Some(left) = (last + delay).checked_duration_since(Instant::now()) {
-            std::thread::sleep(left);
-        }
-    }
 
     fn swapped(&mut self, work: Duration, blocked: bool) -> bool {
         let now = Instant::now();
@@ -249,14 +220,10 @@ impl Pacer {
     }
 }
 
-/// A failure the app cannot recover from.  On PaperPlane a plain `return`
-/// from `run()` exits the process with status 0, which PaperPlane counts as a
-/// failed start without any reason ("failed 3 times, last rc=0"); write the
-/// cause to `$PAPERPLANE_RUN/frontend_reason` and exit 78 so the failure
-/// screen names it and does not retry a broken display setup.
+/// A failure the app cannot recover from: release PaperPlane's startup display
+/// layer, write the cause to `$PAPERPLANE_RUN/frontend_reason` and exit 78 so
+/// PaperPlane's failure screen names it instead of retrying.
 fn fatal(reason: &str) -> ! {
-    // Let the display-only startup layer release fb0 before PaperPlane paints
-    // its text failure screen.  A missing helper is a no-op.
     slot::quickboot::notify_failed(reason);
     eprintln!("slot: fatal: {reason}");
     {
@@ -267,10 +234,7 @@ fn fatal(reason: &str) -> ! {
     unsafe {
         libc::fsync(2);
     }
-    if slot_device::paperplane::is_paperplane() {
-        slot_device::paperplane::cannot_start(reason)
-    }
-    std::process::exit(1)
+    slot_device::paperplane::cannot_start(reason)
 }
 
 /// The first successful swap changed the scanout to linkSlot.  Publish that
@@ -316,11 +280,7 @@ fn open_surface(
             Err(_) => eprintln!("slot: egl libs: worker panicked"),
         }
     }
-    let attempts = if slot_device::paperplane::is_paperplane() {
-        3
-    } else {
-        1
-    };
+    let attempts: u32 = 3;
     for attempt in 0..attempts {
         if attempt > 0 {
             std::thread::sleep(Duration::from_millis(400 * attempt as u64));
@@ -372,19 +332,14 @@ pub fn run() {
     slot_gfx::set_boot_hook(slot::boot_time::mark);
     slot::boot_time::mark("start");
     log_cpu_state("init");
-    let paperplane = slot_device::paperplane::is_paperplane();
-    if paperplane {
-        eprintln!(
-            "slot: platform paperplane (build {})",
-            slot_device::paperplane::build_id().unwrap_or_else(|| "unknown".into())
-        );
-    }
-    // Fast-Resume（检测到有正在运行的卡带）把字体、bootlogo、日志同步和菜单
-    // 贴图推迟到游戏首帧之后；普通启动仍走完整的开机优化流程。
+    eprintln!(
+        "slot: platform paperplane (build {})",
+        slot_device::paperplane::build_id().unwrap_or_else(|| "unknown".into())
+    );
+    // Fast-Resume（检测到有正在运行的卡带）把字体、日志同步和菜单贴图推迟到
+    // 游戏首帧之后；普通启动仍走完整的开机优化流程。
     let root = slot_model::resolve_root(None, std::env::var_os("SLOT_ROOT").map(PathBuf::from));
-    if paperplane {
-        slot_power::apply_backlight_step(slot_store::read_slot_state(&root).brightness);
-    }
+    slot_power::apply_backlight_step(slot_store::read_slot_state(&root).brightness);
     // Optional sparse Fast-Resume cache. Installed before any emulator/core can
     // load a ROM; absent or invalid files transparently fall back to raw reads.
     slot_retro::fastrom::set_cache_path(root.join(slot_card_ops::settings::FASTROM_CACHE_REL));
@@ -420,8 +375,7 @@ pub fn run() {
     };
     let fast_resume = fast_resume_target.is_some();
     let mut fast_resume_guard_armed = false;
-    let early_dumb_enabled = paperplane
-        && !std::env::var("SLOT_EARLY_DUMB")
+    let early_dumb_enabled = !std::env::var("SLOT_EARLY_DUMB")
             .is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false" | "no"));
     let quickboot = slot::quickboot::QuickBoot::from_env();
     let mut quickboot_published = false;
@@ -440,7 +394,7 @@ pub fn run() {
     let intro_wanted = intro_cfg.mode == slot::boot_intro::BootIntroMode::GbaBios
         && (!intro_cfg.fast_resume_only || fast_resume)
         && slot::boot_intro::cache_ready(&root);
-    let paperplane_intro_active = paperplane && intro_wanted;
+    let paperplane_intro_active = intro_wanted;
     // 扫描是最长的一条卡 I/O，必须在 `slot-egl-libs` 的 `dlopen` 之前拉起并跑起来，
     // 否则 glibc 的 `_dl_load_lock` 会把新线程的启动一直卡到 `egl libs` 装载完成（~400 ms）。
     // Fast-Resume 时跳过全盘目录签名与 400+ 游戏元数据刷新，直接校验目标 ROM 存在后复用缓存，
@@ -479,7 +433,7 @@ pub fn run() {
     // Probe panel canvas read-only right after `slot-fonts` so normal boots can
     // overlap pure-canvas/root boot-face baking on 2 idle cores with
     // `DevicePlatform::new`, `Frontend::boot_with`, and `DeviceInput::open`.
-    let (mut pre_window, pre_canvas, mut early_prebake) = if !fast_resume {
+    let (pre_canvas, mut early_prebake) = if !fast_resume {
         let pre_panel = NativeSurface::probe_panel_size();
         let pre_window = if pre_panel.0 < pre_panel.1 {
             (pre_panel.1, pre_panel.0)
@@ -493,7 +447,6 @@ pub fn run() {
             .map(|d| d.as_secs())
             .unwrap_or(0);
         (
-            Some(pre_window),
             Some(pre_canvas),
             Some(slot::frontend::EarlyBootPrebake::spawn(
                 root.clone(),
@@ -502,12 +455,12 @@ pub fn run() {
             )),
         )
     } else {
-        (None, None, None)
+        (None, None)
     };
     // 音频设备在后台打开：立刻拿到 ring，ALSA 的装载不再卡在启动链上。
     // PaperPlane 直进书架且未开启开机 BIOS 动画时，把 ALSA 打开推迟到首帧上屏后，
     // 避免与首帧抢占 CPU/IO；开启 GBA BIOS 开机动画（含 PaperPlane 前端内置动画
-    // 与 BaseOS）或 Fast-Resume 时立刻后台打开，确保开机动画与游戏首帧正常出声。
+    // 或 Fast-Resume 时立刻后台打开，确保开机动画与游戏首帧正常出声。
     let (sink, mut audio_gate) = if let Some(sink) = fast_resume_sink {
         (sink, None)
     } else if early_dumb_enabled && !paperplane_intro_active {
@@ -542,7 +495,7 @@ pub fn run() {
     let egl_libs = if early_dumb_enabled {
         None
     } else {
-        if paperplane_intro_active || (paperplane && fast_resume) {
+        if paperplane_intro_active || fast_resume {
             // Let `slot-audio-open` finish `dlopen("libasound.so.2")` (~22 ms)
             // before `slot-egl-libs` grabs glibc's `_dl_load_lock` for Mesa so
             // Fast-Resume's emulator thread sees the real ALSA sample rate and
@@ -556,7 +509,7 @@ pub fn run() {
         }
         spawn_egl_preload()
     };
-    // 着色器二进制缓存：首启编译并写卡，之后的启动直接加载（Mali 支持时）。
+    // 着色器二进制缓存：首启编译并写卡，之后的启动直接加载。
     // On Fast-Resume, defer DRM panel probing until `slot-egl-libs` is already
     // running in parallel so `kms prepare` starts ~100 ms earlier.
     let pre_canvas = pre_canvas.unwrap_or_else(|| {
@@ -566,12 +519,10 @@ pub fn run() {
         } else {
             pre_panel
         };
-        pre_window = Some(window);
         let canvas = slot::screen::boot_canvas(window);
         slot_ui::set_canvas(canvas);
         canvas
     });
-    let pre_window = pre_window.expect("pre_window resolved with pre_canvas");
     slot_gfx::set_program_cache(root.join("linkSlot/Metadata/glcache"));
     let warm_card = root.join(slot_store::cart_meta::DB_FILE).is_file();
     if !fast_resume {
@@ -580,41 +531,19 @@ pub fn run() {
             slot::root::warm(&root);
             slot::boot_time::mark("warm done");
         }
-        if !(paperplane && warm_card) {
+        if !warm_card {
             slot::app::App::prefetch_boot_io(&root);
             slot::boot_time::mark("boot io done");
         }
     }
-    // Remember whether BaseOS played the GBA BIOS boot animation BEFORE waiting
-    // for the lock to disappear, so we never flash the old static bootlogo.bmp
-    // between the final white BIOS frame and the shelf UI.
-    // PaperPlane plays the GBA BIOS intro through its own built-in player;
-    // BaseOS relies on `baseos-boot-anim`.  Read the capability-gated config so
-    // a stock BaseOS without the helper keeps its default static boot.
-    let effective_intro_cfg = slot::boot_intro::effective_config(&root);
-    let anim_running = slot::boot_intro::is_anim_running();
-    let video_done = std::path::Path::new(slot::boot_intro::VIDEO_DONE_PATH).exists();
-    let boot_intro_active = if paperplane {
-        paperplane_intro.is_some()
-    } else {
-        anim_running
-            || (effective_intro_cfg.mode == slot::boot_intro::BootIntroMode::GbaBios
-                && (!effective_intro_cfg.fast_resume_only || fast_resume)
-                && slot::boot_intro::cache_ready(&root))
-    };
-    // One buffered line explains when a gap is BaseOS's boot animation holding
-    // the display, and when there is simply nothing to wait for.
+    // PaperPlane plays the GBA BIOS intro through its own built-in player.
+    let boot_intro_active = paperplane_intro.is_some();
     slot::boot_time::note(
         "boot-path",
-        format!(
-            "fast_resume={fast_resume} anim_running={anim_running} video_done={video_done} intro_mode={} intro_fast_resume_only={} intro_active={boot_intro_active}",
-            effective_intro_cfg.mode.as_str(),
-            effective_intro_cfg.fast_resume_only
-        ),
+        format!("fast_resume={fast_resume} intro_active={boot_intro_active}"),
     );
-    // Platform, Session/App, and input do not touch /dev/fb0 or OpenGL, so
-    // build them while EGL dlopen and BaseOS's framebuffer boot animation are
-    // still running; only surface/compositor/texture upload wait for fb0.
+    // Platform, Session/App, and input do not touch OpenGL, so build them while
+    // EGL dlopen runs in parallel.
     let mut platform = DevicePlatform::new(root.clone());
     {
         use slot_power::Platform as _;
@@ -643,35 +572,7 @@ pub fn run() {
     // card's full face is ready (or the fallback timeout fires).
     frontend.begin_title_wait();
     slot::boot_time::mark("frontend");
-    // Probe panel canvas read-only before EGL/fb0 so both boot paths can run
-    // CPU-only work while BaseOS's framebuffer boot animation is still playing:
-    // - Normal boot: pre-bake CPU boot textures (paper, HUD/shadows, backdrop,
-    //   vignette, wallpaper PNG decode).
-    // - Fast-Resume: enable driven mode and spawn the libretro core + ROM
-    //   decompression + resume.state restore on the worker thread BEFORE
-    //   opening evdev input, so `DeviceInput::open` overlaps with `slot-emu`
-    //   and `slot-egl-libs` instead of delaying `emu: loading`.
-    let boot_marker = std::env::var_os("SLOT_BOOT_MARKER");
-    let want_boot_splash = boot_marker.is_some() && !boot_intro_active;
-    // Decode, cover-scale and convert the launch picture on a low-priority
-    // worker while EGL/compositor and the emulator restore run in parallel.
-    // The main thread still owns the GL upload/draw; it must never read a PNG
-    // and resample 720x480 pixels on the first-frame critical path.
-    let boot_splash_prep = if want_boot_splash && !early_dumb_enabled {
-        let root = root.clone();
-        std::thread::Builder::new()
-            .name("slot-boot-splash".into())
-            .spawn(move || {
-                lower_thread_priority();
-                let prepared = prepare_boot_splash(&root, pre_window);
-                slot::boot_time::mark("logo prepared");
-                prepared
-            })
-            .ok()
-            .inspect(|_| slot::boot_time::mark("logo prep spawned"))
-    } else {
-        None
-    };
+
     slot_ui::set_canvas(pre_canvas);
     frontend.set_cpu_boost();
     if fast_resume {
@@ -745,11 +646,7 @@ pub fn run() {
         slot::boot_time::mark("compositor (soft)");
         (window, compositor, false)
     } else {
-        // Wait for BaseOS's framebuffer boot animation to finish before Mali EGL
-        // claims /dev/fb0; scan, fonts, dlopen, SD warm-up, app boot, and CPU
-        // texture pre-baking already ran in parallel.
-        slot::boot_intro::wait_video_done(Duration::from_secs(7));
-        let mut surf = match open_surface(egl_pending.take()) {
+        let surf = match open_surface(egl_pending.take()) {
             Ok(surface) => surface,
             Err(e) => {
                 drop(early_dumb.take());
@@ -791,47 +688,8 @@ pub fn run() {
             }
         }
         // 主菜单 / 未运行游戏保持省电；进游戏与快进由主循环按状态热切换。
-        // The launcher is still showing its own boot splash.  Put our copy of that
-        // logo on screen as soon as the compositor exists (~1 s instead of ~2.2 s)
-        // and drop the first-frame marker, so the launcher stops waiting early.
-        let mut drawn = false;
-        if want_boot_splash {
-            let prepared = match boot_splash_prep {
-                Some(worker) => match worker.join() {
-                    Ok(prepared) => prepared,
-                    Err(_) => {
-                        let prepared = prepare_boot_splash(&root, window);
-                        slot::boot_time::mark("logo prepared");
-                        prepared
-                    }
-                },
-                None => {
-                    // Either this is a PaperPlane early-soft boot that fell back
-                    // to GL, or the worker thread could not be created: keep
-                    // the synchronous preparation as the fallback path.
-                    let prepared = prepare_boot_splash(&root, window);
-                    slot::boot_time::mark("logo prepared");
-                    prepared
-                }
-            };
-            if let Some(face) = prepared {
-                slot::boot_time::mark("logo join done");
-                if draw_boot_splash(&mut compositor, &face, window) {
-                    let splash_presented = surf.swap().is_ok();
-                    drawn = true;
-                    slot::boot_time::mark("first frame");
-                    if splash_presented {
-                        note_first_present(quickboot.as_ref(), &mut quickboot_published, false);
-                    }
-                    if let Some(path) = &boot_marker {
-                        let _ = std::fs::write(path, b"zh-lcd4-r2 first frame\n");
-                    }
-                    trace_first_frame();
-                }
-            }
-        }
         surface = Some(surf);
-        (window, compositor, drawn)
+        (window, compositor, false)
     };
     if !fast_resume {
         frontend.upload_boot_faces(&mut compositor);
@@ -878,11 +736,7 @@ pub fn run() {
         if trace_first {
             first_probe.loops += 1;
         }
-        let pacer_start = trace_first.then(Instant::now);
-        pacer.wait();
-        if let Some(start) = pacer_start {
-            FirstFrameProbe::add_us(&mut first_probe.pacer_wait_us, start.elapsed());
-        }
+
         let began = Instant::now();
         let advance_start = trace_first.then(Instant::now);
         frontend.advance(&mut input);
@@ -995,11 +849,11 @@ pub fn run() {
         } else if boot_settling || compositor.is_software() || frontend.app().is_inserting() {
             WantedCpu::Boost
         } else if let Some(mode) = game_mode {
-            WantedCpu::Mode(if paperplane {
-                paperplane_game_mode(mode, frontend.app().platform(), frontend.app().core().id())
-            } else {
-                mode
-            })
+            WantedCpu::Mode(paperplane_game_mode(
+                mode,
+                frontend.app().platform(),
+                frontend.app().core().id(),
+            ))
         } else if frontend.app().in_arcade_ui() {
             WantedCpu::Mode(slot_store::CpuPerformanceMode::Balanced)
         } else {
@@ -1026,17 +880,9 @@ pub fn run() {
             drop(early_dumb.take());
             frontend.restart();
         }
-        if frontend.repairing() {
-            if fast_resume_guard_armed {
-                fast_resume_guard_armed = false;
-                clear_fast_resume_guard(&root);
-            }
-            drop(early_dumb.take());
-            frontend.repair();
-        }
+
         if frontend.powering_off() {
             if fast_resume_guard_armed {
-                fast_resume_guard_armed = false;
                 clear_fast_resume_guard(&root);
             }
             drop(early_dumb.take());
@@ -1101,7 +947,7 @@ pub fn run() {
                 }
             }
         }
-        // On Fast-Resume keep either the final BaseOS animation frame, the
+        // On Fast-Resume keep either the final boot animation frame, the
         // PaperPlane early-soft compositor's last frame, or our already-drawn
         // launch image on screen instead of swapping an empty frame while the
         // emulator finishes restoring state (capped in case the core fails).
@@ -1161,7 +1007,7 @@ pub fn run() {
         let post_render_start = trace_first.then(Instant::now);
         frame_no += 1;
         // On Fast-Resume, wait until the first real game frame is rendered
-        // before spawning deferred font/bootlogo/logsync work so they never
+        // before spawning deferred font/logsync work so they never
         // compete with ROM decompression or state restore.
         if frame_no >= DEFER_FRAMES && (!fast_resume || (game_marked && !compositor.is_software())) {
             if let Some(card) = deferred.take() {
@@ -1169,13 +1015,11 @@ pub fn run() {
                 spawn_fonts(card.clone());
                 let logo = card;
                 let _ = std::thread::Builder::new()
-                    .name("slot-bootlogo".into())
+                    .name("slot-deferred-io".into())
                     .spawn(move || {
                         lower_thread_priority();
                         slot::app::App::finish_deferred_boot_io(&logo);
-                        if paperplane {
-                            slot_power::configure_short_press_power_on(Some(&logo));
-                        }
+                        slot_power::configure_short_press_power_on(Some(&logo));
                         if let Err(error) = slot_store::cart_meta::flush_deferred_ensure_all() {
                             eprintln!("slot: deferred cart metadata: {error}");
                         }
@@ -1188,10 +1032,7 @@ pub fn run() {
                                 );
                             }
                         }
-                        slot::boot_time::mark("bootlogo start");
-                        slot::bootlogo::refresh(&logo);
                         slot::boot_intro::sync_follow_mask_on_boot(&logo, window);
-                        slot::boot_time::mark("bootlogo done");
                     });
                 let _ = std::thread::Builder::new()
                     .name("slot-logsync".into())
@@ -1210,11 +1051,7 @@ pub fn run() {
                 let _ = slot::sync_job::WifiWarmup::start(&root);
             }
         }
-        if !ui_frame && !compositor.is_software() {
-            slot::boot_time::mark("first swap wait start");
-            slot::boot_intro::wait_video_done(Duration::from_secs(7));
-            slot::boot_time::mark("first swap wait end");
-        }
+
         let swap = Instant::now();
         let work = swap - began;
         if let Some(start) = post_render_start {
@@ -1319,13 +1156,11 @@ pub fn run() {
                     slot_store::Core::parse(frontend.app().platform().machine().default_core)
                         .unwrap_or_default();
                 let _ = std::thread::Builder::new()
-                    .name("slot-bootlogo".into())
+                    .name("slot-deferred-io".into())
                     .spawn(move || {
                         lower_thread_priority();
                         slot::app::App::finish_deferred_boot_io(&card);
-                        if paperplane {
-                            slot_power::configure_short_press_power_on(Some(&card));
-                        }
+                        slot_power::configure_short_press_power_on(Some(&card));
                         if let Err(error) = slot_store::cart_meta::flush_deferred_ensure_all() {
                             eprintln!("slot: deferred cart metadata: {error}");
                         }
@@ -1339,10 +1174,7 @@ pub fn run() {
                             }
                         }
                         slot::core::warm_core_cache(&card, warm_core);
-                        slot::boot_time::mark("bootlogo start");
-                        slot::bootlogo::refresh(&card);
                         slot::boot_intro::sync_follow_mask_on_boot(&card, window);
-                        slot::boot_time::mark("bootlogo done");
                     });
                 let _ = std::thread::Builder::new()
                     .name("slot-logsync".into())
@@ -1386,11 +1218,7 @@ pub fn run() {
         if !drawn {
             drawn = true;
             slot::boot_time::mark("first frame");
-            if let Some(path) = std::env::var_os("SLOT_BOOT_MARKER") {
-                if let Err(err) = std::fs::write(path, b"zh-lcd4-r2 first frame\n") {
-                    eprintln!("slot: boot marker: {err}");
-                }
-            }
+
             trace_first_frame();
         }
         let min_frame = if compositor.is_software() && game_marked {
@@ -1445,65 +1273,4 @@ fn sync_log_writes() {
             synced = st.st_size;
         }
     }
-}
-
-/// Paint the boot logo (the same bitmap the firmware shows) over the whole
-/// panel.  Returns false when no decodable logo exists: in that case the
-/// bootloader's own splash is a better picture than a black frame.
-fn prepare_boot_splash(root: &std::path::Path, window: (u32, u32)) -> Option<BootSplashFace> {
-    let mut logo = None;
-    for name in [slot::bootlogo::USER_LOGO, slot::bootlogo::CARD_LOGO] {
-        let Ok(bytes) = std::fs::read(root.join(name)) else {
-            continue;
-        };
-        if let Some(decoded) = slot::bootlogo::decode(&bytes) {
-            logo = Some(decoded);
-            break;
-        }
-    }
-    let logo = logo?;
-    let (panel_w, panel_h) = window;
-    if panel_w == 0 || panel_h == 0 {
-        return None;
-    }
-    // Fill the whole panel with the picture: the boot screen should show the
-    // image, not a centred copy with a black frame around it.
-    let filled = slot::bootlogo::cover(&logo, (panel_w as usize, panel_h as usize));
-    let mut rgba = Vec::with_capacity(filled.rgb.len() * 4);
-    for pixel in &filled.rgb {
-        rgba.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
-    }
-    Some(BootSplashFace {
-        w: panel_w,
-        h: panel_h,
-        rgba,
-    })
-}
-
-fn draw_boot_splash(
-    compositor: &mut Compositor,
-    face: &BootSplashFace,
-    window: (u32, u32),
-) -> bool {
-    if face.w == 0 || face.h == 0 {
-        return false;
-    }
-    slot::boot_time::mark("logo upload start");
-    let tex = compositor.create_texture(face.w, face.h, &face.rgba);
-    slot::boot_time::mark("logo uploaded");
-    let (panel_w, panel_h) = window;
-    compositor.fit(window);
-    compositor.begin_frame();
-    compositor.draw_list(&[Draw::Tex {
-        x: 0.0,
-        y: 0.0,
-        w: panel_w as f32,
-        h: panel_h as f32,
-        tex,
-        alpha: 1.0,
-    }]);
-    compositor.end_frame(window);
-    compositor.delete_texture(tex);
-    slot::boot_time::mark("logo drawn");
-    true
 }

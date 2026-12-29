@@ -8,9 +8,7 @@
 
 pub mod arcade_bios;
 pub mod audio_rhythm;
-pub mod boot_evidence;
 pub mod boot_intro;
-pub mod bootlogo;
 pub mod build_info;
 pub mod cheevos;
 pub mod collection;

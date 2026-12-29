@@ -974,7 +974,7 @@
     var web = status.web || {};
     $('aboutSlot').textContent = slotVersionLabel(status, false);
     $('aboutLinkSlot').textContent = status.linkslot || 'unknown';
-    $('aboutBaseOS').textContent = status.baseos_version || t('web.about.baseosUnknown');
+    $('aboutPaperPlane').textContent = status.paperplane_build || t('web.about.paperplaneUnknown');
     $('aboutWeb').textContent = t('web.overview.web_port', { port: web.port || '—' });
     $('aboutUrl').textContent = web.url || '—';
     renderUpgradeStatus();
@@ -12924,7 +12924,7 @@
 
     var rt = ledState.runtime || {};
     if ($('webLedRuntime')) {
-      var availTxt = ledState.available ? 'baseos-led 已就绪' : '未检测到 baseos-led（需 BaseOS v1.6.0.2+）';
+      var availTxt = ledState.available ? '指示灯接口已就绪' : '未检测到可用的 sysfs 指示灯';
       var batTxt = rt.battery_percent != null ? ('电量 ' + rt.battery_percent + '%' + (rt.charge_full ? ' (已满)' : rt.charging ? ' (充电中)' : '')) : '';
       var effTxt = '绿:' + ledFmtEffect(rt.effective_work) + ' 红:' + ledFmtEffect(rt.effective_lowpwr) + ' 橙:' + ledFmtEffect(rt.effective_chg);
       $('webLedRuntime').textContent = [availTxt, batTxt, effTxt].filter(Boolean).join(' · ');

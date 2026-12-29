@@ -21,5 +21,5 @@ fn environment_is_used_when_no_explicit_root() {
 #[test]
 fn the_device_root_is_the_last_resort() {
     assert_eq!(resolve_root(None, None), PathBuf::from(DEVICE_ROOT));
-    assert_eq!(DEVICE_ROOT, "/mnt/sdcard");
+    assert_eq!(DEVICE_ROOT, "/mnt/games");
 }

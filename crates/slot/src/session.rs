@@ -2292,7 +2292,7 @@ impl Session {
     }
 
     /// Kick off the Fast-Resume core/ROM/save-state load before the EGL surface
-    /// opens (e.g. while BaseOS's framebuffer boot animation is playing).
+    /// opens (e.g. while the boot animation is playing).
     /// Call `set_driven(true)` beforehand so the worker finishes loading and
     /// unserializing `resume.state`, then pauses at frame 0 until the main loop
     /// calls `step_emulator()`.

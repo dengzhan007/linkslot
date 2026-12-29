@@ -51,14 +51,9 @@ jobs:
       - name: Card scripts
         run: |
           set -eu
-          sh card/test-slotlink.sh
-          sh card/test-linkslot-net.sh
-          sh card/test-led.sh
-          sh card/test-coresave.sh
-          sh card/test-lid.sh
-          sh card/test-launch.sh
-          sh card/test-repair.sh
-          sh card/test-slot-wifi.sh
+          sh card/test-paperplane-launch.sh
+          sh card/test-paperplane-wireless.sh
+          sh card/test-paperplane-link.sh
           sh card/test-linkslot-wrapper.sh
 
   manifest:

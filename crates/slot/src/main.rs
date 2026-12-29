@@ -32,18 +32,10 @@ fn main() {
     slot::crash::install();
     slot::diag::install_linkplay_logging();
 
-    if args.first().map(String::as_str) == Some("--host")
-        || args.first().map(String::as_str) == Some("--host-restore")
-    {
+    if args.first().map(String::as_str) == Some("--host") {
         #[cfg(all(not(feature = "host"), unix))]
         {
-            let restore = args.first().map(String::as_str) == Some("--host-restore");
-            let code = if restore {
-                host_dock::restore_host(&args[1..])
-            } else {
-                host_dock::run_host(&args[1..])
-            };
-            std::process::exit(code);
+            std::process::exit(host_dock::run_host(&args[1..]));
         }
         #[cfg(not(all(not(feature = "host"), unix)))]
         {

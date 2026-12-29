@@ -34,7 +34,7 @@ fn a_cart_gpsp_cannot_link_says_there_is_no_link() {
 fn the_banner_says_what_happened_and_never_what_is_on_screen() {
     let all = Toast::all();
     assert_eq!(
-        all[..26],
+        all[..23],
         [
             Toast::StateSaved,
             Toast::StateLoaded,
@@ -56,9 +56,6 @@ fn the_banner_says_what_happened_and_never_what_is_on_screen() {
             Toast::ShaderFourPass,
             Toast::FavoriteOn,
             Toast::FavoriteOff,
-            Toast::RepairClean,
-            Toast::RepairDone,
-            Toast::RepairFailed,
             Toast::LogDebug,
             Toast::LogDebugFailed,
             Toast::Duplicate,

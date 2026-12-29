@@ -10,13 +10,11 @@
 //! files written by older versions or diagnostics.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use slot_model::Platform;
 
 pub const EXIT_HOSTMODE_REQUEST: i32 = 75;
 pub const REQUEST_SCHEMA: u32 = 1;
-pub const PROBE_TIMEOUT: Duration = Duration::from_millis(1200);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostModeProbe {
@@ -129,59 +127,7 @@ pub fn reason_key(code: &str) -> &'static str {
     }
 }
 
-#[derive(serde::Deserialize)]
-struct RawProbe {
-    #[serde(default)]
-    schema: u32,
-    #[serde(default)]
-    ready: bool,
-    #[serde(default)]
-    reasons: Vec<String>,
-    #[serde(default)]
-    message: Option<String>,
-}
-
-pub fn parse_probe_json(text: &str, exit_code: Option<i32>) -> HostModeProbe {
-    let raw = match serde_json::from_str::<RawProbe>(text.trim()) {
-        Ok(raw) => raw,
-        Err(err) => {
-            eprintln!("slot: linkdock probe: invalid JSON: {err}");
-            return HostModeProbe::Unavailable {
-                code: "unavailable".into(),
-            };
-        }
-    };
-    if raw.schema != 1 {
-        eprintln!(
-            "slot: linkdock probe: unsupported schema {} (exit {:?})",
-            raw.schema, exit_code
-        );
-        return HostModeProbe::Unavailable {
-            code: "unavailable".into(),
-        };
-    }
-    match (exit_code, raw.ready) {
-        (Some(0), true) => HostModeProbe::Ready,
-        (Some(2), false) => HostModeProbe::NotReady {
-            code: raw
-                .reasons
-                .first()
-                .cloned()
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "generic".into()),
-        },
-        _ => {
-            eprintln!(
-                "slot: linkdock probe: unexpected result exit={exit_code:?} ready={} message={:?}",
-                raw.ready, raw.message
-            );
-            HostModeProbe::Unavailable {
-                code: "unavailable".into(),
-            }
-        }
-    }
-}
-
+/// Check TV HDMI connection and external power before offering host mode on PaperPlane.
 #[cfg(not(unix))]
 pub fn probe(_root: &Path) -> HostModeProbe {
     HostModeProbe::Unavailable {
@@ -189,48 +135,30 @@ pub fn probe(_root: &Path) -> HostModeProbe {
     }
 }
 
-/// Convert a probe report into linkSlot's presentation type.
-pub fn probe_result(report: &slot_host::probe::ProbeReport) -> HostModeProbe {
-    if report.ready {
-        HostModeProbe::Ready
-    } else {
-        HostModeProbe::NotReady {
-            code: report
-                .reasons
-                .first()
-                .cloned()
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "generic".into()),
-        }
-    }
-}
-
 #[cfg(unix)]
 pub fn probe(_root: &Path) -> HostModeProbe {
-    // PaperPlane: no vendor disp0/fb0/debugfs nodes; the TV is the DRM HDMI
-    // connector and host mode runs on a KMS surface (begin_host_drm).
-    if slot_device::paperplane::is_paperplane() {
-        use slot_host::hw::Device as _;
-        let paths = slot_host::state::Paths::new(run_dir());
-        let mut dev = slot_host::hw::sys::SystemDevice::new(paths);
-        if slot_host::hw::drm::hdmi_connected() != Some(true) {
-            return HostModeProbe::NotReady {
-                code: "no_hdmi".into(),
-            };
-        }
-        if !dev.external_power() {
-            return HostModeProbe::NotReady {
-                code: "no_power".into(),
-            };
-        }
-        return HostModeProbe::Ready;
-    }
-    // The host-mode core now lives in this process (slot-host crate): probe
-    // hardware/sysfs directly instead of spawning a separate linkdock binary.
+    use slot_host::hw::Device as _;
     let paths = slot_host::state::Paths::new(run_dir());
-    let mut dev = slot_host::hw::sys::SystemDevice::new(paths.clone());
-    let report = slot_host::probe::evaluate(&mut dev, &paths, false, false);
-    probe_result(&report)
+    let mut dev = slot_host::hw::sys::SystemDevice::new(paths);
+    match slot_host::hw::drm::hdmi_connected() {
+        Some(true) => {}
+        Some(false) => {
+            return HostModeProbe::NotReady {
+                code: "hdmi_disconnected".into(),
+            };
+        }
+        None => {
+            return HostModeProbe::NotReady {
+                code: "hdmi_unknown".into(),
+            };
+        }
+    }
+    if !dev.external_power() {
+        return HostModeProbe::NotReady {
+            code: "external_power_missing".into(),
+        };
+    }
+    HostModeProbe::Ready
 }
 
 fn write_request_tmp_in(root: &Path, ui: &str) -> std::io::Result<RequestDraft> {
@@ -407,68 +335,6 @@ pub fn take_action() -> Option<HostAction> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn probe_json(ready: bool, reasons: &[&str], schema: u32) -> String {
-        serde_json::json!({
-            "schema": schema,
-            "ready": ready,
-            "platform": "h700",
-            "reasons": reasons,
-            "message": "ignored"
-        })
-        .to_string()
-    }
-
-    #[test]
-    fn probe_json_ready_and_not_ready() {
-        assert_eq!(
-            parse_probe_json(&probe_json(true, &[], 1), Some(0)),
-            HostModeProbe::Ready
-        );
-        assert_eq!(
-            parse_probe_json(
-                &probe_json(false, &["hdmi_disconnected", "busy"], 1),
-                Some(2)
-            ),
-            HostModeProbe::NotReady {
-                code: "hdmi_disconnected".into()
-            }
-        );
-        assert_eq!(
-            parse_probe_json(&probe_json(false, &[], 1), Some(2)),
-            HostModeProbe::NotReady {
-                code: "generic".into()
-            }
-        );
-    }
-
-    #[test]
-    fn probe_json_malformed_or_inconsistent_is_unavailable() {
-        let unavailable = HostModeProbe::Unavailable {
-            code: "unavailable".into(),
-        };
-        assert_eq!(parse_probe_json("not json", Some(0)), unavailable);
-        assert_eq!(
-            parse_probe_json(&probe_json(true, &[], 2), Some(0)),
-            unavailable
-        );
-        assert_eq!(
-            parse_probe_json(&probe_json(true, &[], 1), Some(64)),
-            unavailable
-        );
-        assert_eq!(
-            parse_probe_json(&probe_json(true, &[], 1), Some(2)),
-            unavailable
-        );
-        assert_eq!(
-            parse_probe_json(&probe_json(false, &["busy"], 1), Some(0)),
-            unavailable
-        );
-        assert_eq!(
-            parse_probe_json(&probe_json(true, &[], 1), None),
-            unavailable
-        );
-    }
 
     #[test]
     fn reason_keys_cover_every_known_code_and_fall_back_to_generic() {
@@ -660,38 +526,4 @@ mod tests {
         assert!(!path.exists(), "malformed action is consumed too");
     }
 
-    #[test]
-    fn probe_report_maps_ready_and_first_reason() {
-        let mut report = slot_host::probe::ProbeReport {
-            schema: 1,
-            ready: true,
-            platform: "h700".into(),
-            target: Some("rg34xx".into()),
-            profile_status: "calibrated".into(),
-            panel: Some([720, 480]),
-            hdmi_connected: Some(true),
-            external_power: true,
-            output: "lcd".into(),
-            backlight: Some("class".into()),
-            state: "clean".into(),
-            reasons: Vec::new(),
-            message: None,
-        };
-        assert_eq!(probe_result(&report), HostModeProbe::Ready);
-        report.ready = false;
-        report.reasons = vec!["hdmi_disconnected".into(), "busy".into()];
-        assert_eq!(
-            probe_result(&report),
-            HostModeProbe::NotReady {
-                code: "hdmi_disconnected".into()
-            }
-        );
-        report.reasons.clear();
-        assert_eq!(
-            probe_result(&report),
-            HostModeProbe::NotReady {
-                code: "generic".into()
-            }
-        );
-    }
 }

@@ -1,5 +1,17 @@
 # Changelog
 
+## 未发布
+
+- **应用卡带启动修复（方案 B）**：修复 PaperPlane 真机「应用」架启动 `.lsa` 秒退回书架的问题。根因是卡上 `launch.sh` 在退出码 74 分支先删除 `/run/linkslot-app.request` 再启动 `linkslot --supervise-app`，监督进程读不到请求后写出 `app_id=""` 的失败结果，前端消费后报错回架。现在 `launch.sh` 改为纯 PaperPlane 单循环且保留请求文件交给监督进程消费；`app_supervisor` 新增 `run_in`，对缺失或损坏的请求只清理现场并返回非零退出码（不写结果文件），避免向书架投递无 `app_id` 的结果，并补充对应单测。
+- **PaperPlane-only 清理（移除不再使用的 BaseOS 代码）**：
+  - 移除 `slot-device` 的 `baseos_version`（`/etc/baseos-release`、`/run/baseos.conf` 解析）与 BaseOS 启动失败分支，`paperplane_build` 作为系统构建信息接入 Web 关于页；Web 资源与 i18n key 同步改为 `aboutPaperPlane` / `web.about.paperplaneUnknown`。
+  - LED 只走 sysfs（`led_available()` 改由 `sysfs_leds_available()` 判定），删除 `baseos-led` 调用与 `/dev/mem` GPIO PWM 引擎；修复此前因以 `baseos-led` 为门控导致 PaperPlane 上 Web 指示灯接口返回 409 的问题。
+  - 显示只保留 DRM/KMS（移除 `slot-gfx` fbdev 与 `slot-host` `hw/` 下 fbdev/disp 探测模块），TV 主机模式统一集成在 `linkslot --host`，清理独立 `linkdock` 相关残留。
+  - 输入只保留 `PadMap::PaperPlane`（内置）与 `PadMap::Standard`（外置），删除 BaseOS `Vendor` 按键表；电源休眠钩子固定执行 `ppwifi`/`ppbt` suspend/resume 序列；移除 BaseOS 开机 Logo/证据与存储卡修复 UI/脚本路径。
+  - 卡根默认路径统一为 PaperPlane GAMES 挂载点 `/mnt/games`；构建与升级校验 glibc 上限更新为 2.41（PaperPlane Debian 13），升级必需文件改为 `System/linkSlot/shell/launch.sh`。
+  - 精简卡上 shell：`launch.sh`、`linkslot.sh`、`linkslot-net.sh`、`slot-wifi.sh`、`slot-bt.sh`、`linkslot-link.sh` 只保留 `ppwifi`/`ppbt` 路径并删除死函数与不再使用的辅助脚本（`led.sh`/`lid.sh`/`coresave.sh`/`repair.sh`、`System/launch_frontend.sh`、`bin/fsck.exfat`、旧 `build/aarch64-linux.sh/.ps1` 及对应 BaseOS 专属测试）；同步更新 CI、`taskfile.yml`、Go 卡升级工具、PaperPlane 文档与脚本默认值。
+- 版本号保持 `1.5.1` 不变。
+
 ## v1.5.1（2026-12-28 构建）
 **新增应用卡带（第三方应用 `.lsa`）与 Web 应用管理，合入 1.4.11/1.4.12 修复及 PaperPlane 续航、背光、GPU 切频优化。**
 

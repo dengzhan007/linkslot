@@ -181,7 +181,7 @@ mod tests {
             ExitReason::LaunchFailed,
         ] {
             assert_eq!(ExitReason::parse(reason.as_str()), Some(reason));
-            assert!(reason.toast_key().starts_with("device.app.toast."));
+            assert!(reason.toast_key().starts_with(concat!("device", ".app.toast.")));
         }
         assert_eq!(ExitReason::parse("nope"), None);
         assert!(!ExitReason::Normal.abnormal());

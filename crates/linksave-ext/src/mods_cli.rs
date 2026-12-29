@@ -65,7 +65,7 @@ impl Args {
     fn parse(args: &[String]) -> Result<Args, String> {
         let mut parsed = Args {
             root: PathBuf::from(
-                std::env::var_os("SLOT_ROOT").unwrap_or_else(|| "/mnt/sdcard".into()),
+                std::env::var_os("SLOT_ROOT").unwrap_or_else(|| "/mnt/games".into()),
             ),
             config: None,
             json: false,

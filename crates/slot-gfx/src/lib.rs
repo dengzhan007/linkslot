@@ -4,8 +4,6 @@ mod canvas;
 mod draw;
 #[cfg(unix)]
 mod egl;
-#[cfg(unix)]
-mod fbdev;
 mod fbo;
 mod four_pass;
 mod ghost;
@@ -39,8 +37,6 @@ pub use draw::{Draw, TexId};
 #[cfg(unix)]
 pub use egl::EglLibs;
 #[cfg(unix)]
-pub use fbdev::FbdevSurface;
-#[cfg(unix)]
 pub use kms::{KmsDumbDisplay, KmsSurface, KmsTarget};
 #[cfg(unix)]
 pub use native::{NativePreload, NativeSurface};
@@ -54,7 +50,7 @@ pub use lcd3x::{
     halftone_bloom, halftone_weight, lcd3x_factors, lcd3x_mask, ScreenEffect, HALFTONE_BLEND,
     HALFTONE_GAMMA, HALFTONE_SHINE,
 };
-pub use panel::{egl_error, panel_mode, panel_size};
+pub use panel::egl_error;
 pub use pipeline::WHOLE_TEXTURE;
 pub use program_cache::set_program_cache;
 pub use power::{

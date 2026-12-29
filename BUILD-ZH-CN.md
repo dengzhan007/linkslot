@@ -22,24 +22,22 @@ cargo +1.99.0 build --locked --profile device -p slot --no-default-features --fe
 
 ## R2
 
-启动保护、字库裁剪和着色器按需初始化见 README-ZH-CN.md。构建后必须同时复制 card/System/launch_frontend.sh，并从用户原版 H700 包提取 System/slot 为 System/slot.original。嵌入字体为 assets/SlotSimplifiedChinese.otf，原始完整字体不再参与构建。tools/qa 增加可选着色器故障注入验证，故障注入只在 test-support 功能下编译，不包含在掌机发行构建中。
+启动保护、字库裁剪和着色器按需初始化见 README-ZH-CN.md。产物包含 System/linkSlot/shell/launch.sh 等启动脚本，按 PaperPlane GAMES 卡根结构组装（无需旧版 System/slot.original 回退）。嵌入字体为 assets/SlotSimplifiedChinese.otf，原始完整字体不再参与构建。tools/qa 增加可选着色器故障注入验证，故障注入只在 test-support 功能下编译，不包含在掌机发行构建中。
 
 ## 一键构建 aarch64 Linux 产物（build/）
 
-Linux 上一键生成 SD 卡根目录产物（Slot + linkSlot + mGBA/gpSP 核心 + 卡上脚本 + 许可证）：
+Linux 上一键生成 PaperPlane GAMES 分区（卡根）产物（Slot + linkSlot + 核心 + 卡上脚本 + 许可证）：
 
 ```sh
-bash build/aarch64-linux.sh
-# 产物：target/aarch64-linux/，把其内容复制到 SD 卡根目录即可
+sh build/dist.sh h700
+# 产物目录：artifacts/linkslot；同时打包到 artifacts/linkslot-v<版本>-h700.zip
+# （开发分支为带 dev-NNN 小版本号的 zip）
 ```
 
-- 在 aarch64 Linux 上直接编译。
-- 在 x86_64 Linux / macOS / Windows 上自动用 Docker（`rust:1-bullseye`, `linux/arm64`）构建，需要 Docker 与 arm64 模拟。
-- Windows 也可用 `powershell -File build\aarch64-linux.ps1`（优先 WSL，其次 Docker Desktop）。
-- 首次构建会下载并编译 mGBA / gpSP 核心，耗时较长；后续复用 `target/aarch64-build/` 缓存。
-- 可选用 `--slot-original <原版 System/slot>` 让启动回退可用、`--tar` 生成压缩包、`--no-cores` 只迭代 UI。完整选项见 `build/README.md`。
-
-该脚本等价于 `task dist:device OUT=target/aarch64-linux`，但不需要安装 `task`，并固定输出到 `target/aarch64-linux/`。
+- 在 aarch64 Linux 上可直接编译；在 x86_64 Linux / macOS / Windows 上默认用 Docker（`linux/arm64`）构建，需要 Docker 与 arm64 模拟。
+- Windows 可用 `powershell -File build\dist.ps1`（封装 `build/dist.sh`）。
+- 若需同时生成 linkSlot OS 可刷写镜像，使用 `paperplane/scripts/inject-official-image.sh` 或 PaperPlane 镜像构建流程（镜像命名 `linkslotOS-<机型>-<版本>.img.xz`）。
+- 可选 `--no-cores` 只迭代 UI、`--out DIR` 指定产物目录等；完整选项见 `build/README.md`。`task dist:h700` 与 `task dist:host` 是对应的薄封装。
 
 ## 云同步引擎（LinkSave）
 
@@ -96,12 +94,12 @@ bash build/aarch64-linux.sh
 - 产物检查：
   ```sh
   file …/linksave                                        # 必须是 aarch64
-  readelf -V …/linksave | grep GLIBC | sort -u           # 需要 ≤ 2.31（bullseye）
+  readelf -V …/linksave | grep GLIBC | sort -u           # 需要 ≤ 2.41（PaperPlane Debian 13）
   ```
 - 部署文件：`System/linkSlot/bin/linksave`（动态链接 AArch64 二进制）+ `System/linkSlot/shell/linkslot.sh`
   （`/bin/sh` 包装，经 `/lib/ld-linux-aarch64.so.1` 启动，FAT32 无可执行位也适用）+
-  `System/linkSlot/shell/linkslot-net.sh`（按需连接家用 Wi-Fi）。`task dist:device` /
-  `task deploy:device` 已包含这三个文件。
+  `System/linkSlot/shell/linkslot-net.sh`（按需连接家用 Wi-Fi）。`sh build/dist.sh h700`（或
+  `task dist:h700`）组装的产物已包含这三个文件。
 - 配置：`linkSlot/Config/config.toml`，可用 `linkslot.sh config init` 生成模板。卡上每次调用都要带
   `--profile linkslot --data-dir linkSlot`（前端与 `linksave_ext` 会自动加）：LinkSave 0.0.3
   的默认值是中性的 `generic` 布局与 `<卡根>/linksave` 私有目录，漏掉等于换了一张新卡。

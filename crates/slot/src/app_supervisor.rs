@@ -98,6 +98,11 @@ fn log_line(message: &str) {
 /// `linkslot --supervise-app [--root DIR]`。返回给 `launch.sh` 的进程退出码
 /// 只表示监督进程自身是否正常收尾（结果文件才是会话结论）。
 pub fn run(args: &[String]) -> i32 {
+    install_signals();
+    run_in(args, &handoff::run_root())
+}
+
+fn run_in(args: &[String], run_root: &Path) -> i32 {
     let mut root_arg: Option<PathBuf> = None;
     let mut index = 0;
     while index < args.len() {
@@ -114,11 +119,9 @@ pub fn run(args: &[String]) -> i32 {
         index += 1;
     }
 
-    install_signals();
-    let run_root = handoff::run_root();
-    let request_path = handoff::request_path_in(&run_root);
-    let result_path = handoff::result_path_in(&run_root);
-    let state_dir = handoff::state_dir_in(&run_root);
+    let request_path = handoff::request_path_in(run_root);
+    let result_path = handoff::result_path_in(run_root);
+    let state_dir = handoff::state_dir_in(run_root);
 
     // 新会话开始：清掉上次残留的 socket 与会话文件。
     let _ = fs::create_dir_all(&state_dir);
@@ -130,7 +133,7 @@ pub fn run(args: &[String]) -> i32 {
         Ok(request) => request,
         Err(error) => {
             log_line(&format!("bad request: {error}"));
-            return fail_without_app(&result_path, &state_dir, &error);
+            return fail_bad_request(&request_path, &result_path, &state_dir);
         }
     };
     // 请求只消费一次；即使后面失败也不会被下一轮误读。
@@ -164,12 +167,15 @@ pub fn run(args: &[String]) -> i32 {
     0
 }
 
-fn fail_without_app(result_path: &Path, state_dir: &Path, detail: &str) -> i32 {
-    let mut result = SessionResult::new("", ExitReason::LaunchFailed);
-    result.detail = detail.to_string();
-    result.finished_at = unix_now();
-    finish(result_path, state_dir, &result);
-    1
+/// 请求文件缺失或内容损坏时不存在可归属的应用 id；写一个 `app_id=""` 的结果文件
+/// 只会让下一次书架启动报 `result 缺少 app_id`。这里只清理坏请求和旧会话状态并
+/// 返回非零码，由 `launch.sh` 正常拉回书架（结果文件保持不存在）。
+fn fail_bad_request(request_path: &Path, result_path: &Path, state_dir: &Path) -> i32 {
+    let _ = fs::remove_file(request_path);
+    let _ = fs::remove_file(result_path);
+    let _ = fs::remove_file(state_dir.join(SOCKET_FILE_NAME));
+    SessionFile::remove(&state_dir.join(handoff::SESSION_FILE_NAME));
+    2
 }
 
 fn finish(result_path: &Path, state_dir: &Path, result: &SessionResult) {
@@ -692,5 +698,62 @@ fn handle_app_line(
             LineAction::Continue
         }
         AppToSupervisor::FirstFrame { .. } => LineAction::FirstFrame,
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "slot-supervisor-{tag}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn missing_request_writes_no_result_file() {
+        let dir = temp_dir("missing");
+        let code = run_in(&[], &dir);
+        assert_ne!(code, 0);
+        let result_path = handoff::result_path_in(&dir);
+        assert!(!result_path.exists(), "must not write an app_id-less result file");
+        assert!(SessionResult::take(&result_path).is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn malformed_request_is_consumed_without_result_file() {
+        let dir = temp_dir("malformed");
+        let request_path = handoff::request_path_in(&dir);
+        fs::write(&request_path, b"not a valid request\n").unwrap();
+        let code = run_in(&[], &dir);
+        assert_ne!(code, 0);
+        assert!(!request_path.exists(), "poisoned request must be consumed");
+        let result_path = handoff::result_path_in(&dir);
+        assert!(!result_path.exists());
+        assert!(SessionResult::take(&result_path).is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unknown_app_still_records_its_own_app_id_in_result() {
+        let dir = temp_dir("unknown-app");
+        let request_path = handoff::request_path_in(&dir);
+        let req = LaunchRequest::new("does-not-exist", &dir.display().to_string());
+        fs::write(&request_path, req.render()).unwrap();
+        let code = run_in(&[], &dir);
+        assert_ne!(code, 0);
+        let result_path = handoff::result_path_in(&dir);
+        let result = SessionResult::take(&result_path).expect("session failure writes result");
+        assert_eq!(result.app_id, "does-not-exist");
+        assert_eq!(result.reason, ExitReason::LaunchFailed);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

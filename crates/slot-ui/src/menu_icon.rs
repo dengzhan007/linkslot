@@ -941,7 +941,6 @@ pub(crate) fn glyph(icon: MenuIcon, badge: Badge, ink: [u8; 3], size: u32) -> Un
 pub(crate) enum PowerKind {
     Restart,
     PowerOff,
-    Repair,
 }
 
 /// The power menu's glyphs, drawn at the same grid and stroke as the quick
@@ -955,10 +954,7 @@ pub(crate) fn power_glyph(kind: PowerKind, ink: [u8; 3], size: u32) -> UndoFace 
             c.arc(17.0, 18.5, 9.5, -52.0, 232.0, w);
             c.line((17.0, 4.0), (17.0, 15.5), w);
         }
-        PowerKind::Repair => {
-            c.arc(21.5, 12.0, 5.0, -45.0, 215.0, 2.6);
-            c.line((19.0, 15.5), (7.0, 27.0), 3.4);
-        }
+
     }
     c.face(ink)
 }

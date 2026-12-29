@@ -9,15 +9,6 @@
 # No `sort`/`mktemp`/`rfkill` here: PaperPlane's BusyBox stages only its
 # required applets (plus sed/awk/wc/cmp/devmem).
 
-slot_pp_is_paperplane() {
-	case "${SLOT_PLATFORM:-}" in
-	paperplane) return 0 ;;
-	esac
-	[ -n "${PAPERPLANE_RUN:-}" ] && return 0
-	[ -n "${PAPERPLANE_REQUEST:-}" ] && return 0
-	return 1
-}
-
 SLOT_PPWIFI="${SLOT_PPWIFI:-/lib/paperplane/ppwifi}"
 SLOT_PPBT="${SLOT_PPBT:-/lib/paperplane/ppbt}"
 SLOT_PPWIFI_RUN="${SLOT_PPWIFI_RUN:-/run/ppwifi}"

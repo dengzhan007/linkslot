@@ -4,8 +4,8 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use common::{
-    app_playing_in, app_playing_with_card, boot, clocked, panel, session_with_platform,
-    tmp_root_with_carts, tmp_root_with_real_carts, StubSnapshot,
+    app_playing_in, boot, clocked, panel, session_with_platform, tmp_root_with_carts,
+    tmp_root_with_real_carts, StubSnapshot,
 };
 use slot::app::Phase;
 use slot::emu::Speed;
@@ -19,6 +19,18 @@ use slot::link_radio::{RadioJob, RadioJobs};
 
 const FRAME_MS: Millis = 16;
 const DT: f32 = 1.0 / 60.0;
+
+fn app_menu(root: &std::path::Path, stem: &str) -> slot::app::App {
+    common::app_playing_with_state(
+        root,
+        stem,
+        common::StubSnapshot::boxed(),
+        slot_store::SlotState {
+            power_hold_off: false,
+            ..Default::default()
+        },
+    )
+}
 
 #[test]
 fn lid_close_flushes_resume_before_dozing() {
@@ -143,7 +155,7 @@ fn the_backlight_follows_brightness_from_boot() {
 #[test]
 fn the_menu_covers_the_screen_in_the_case_materials() {
     let d = tmp_root_with_carts(&["Emerald"]);
-    let mut a = app_playing_in(d.path(), "Emerald");
+    let mut a = app_menu(d.path(), "Emerald");
     a.apply(Action::PowerHold);
 
     let mut out = Vec::new();
@@ -172,7 +184,7 @@ fn the_menu_covers_the_screen_in_the_case_materials() {
 #[test]
 fn a_power_off_draws_a_shutdown_screen_over_everything() {
     let d = tmp_root_with_carts(&["Emerald"]);
-    let mut a = app_playing_in(d.path(), "Emerald");
+    let mut a = app_menu(d.path(), "Emerald");
     a.apply(Action::PowerHold);
     a.apply(Action::GbaDown(Btn::A));
 
@@ -196,7 +208,7 @@ fn a_power_off_draws_a_shutdown_screen_over_everything() {
 #[test]
 fn a_hold_opens_the_menu_and_commits_nothing() {
     let d = tmp_root_with_carts(&["Emerald"]);
-    let mut a = app_playing_in(d.path(), "Emerald");
+    let mut a = app_menu(d.path(), "Emerald");
     a.apply(Action::PowerHold);
     assert_eq!(
         a.power_menu(),
@@ -216,7 +228,7 @@ fn a_hold_opens_the_menu_and_commits_nothing() {
 #[test]
 fn the_menu_moves_and_wraps_at_both_ends() {
     let d = tmp_root_with_carts(&["Emerald"]);
-    let mut a = app_playing_in(d.path(), "Emerald");
+    let mut a = app_menu(d.path(), "Emerald");
     let last = PowerChoice::ALL.len() - 1;
     a.apply(Action::PowerHold);
     // The default is Power Off; Restart is one step up.
@@ -236,40 +248,11 @@ fn the_menu_moves_and_wraps_at_both_ends() {
     }
 }
 
-#[test]
-fn select_start_repairs_a_read_only_card() {
-    let d = tmp_root_with_carts(&["Emerald"]);
-    let (mut a, read_only) = app_playing_with_card(d.path(), "Emerald");
-    read_only.store(true, Ordering::Relaxed);
-    a.apply(Action::GbaDown(Btn::Select));
-    a.apply(Action::GbaDown(Btn::Start));
-    assert!(a.repairing(), "SELECT+START did not start a repair");
-}
-
-#[test]
-fn the_power_menu_offers_card_repair() {
-    let d = tmp_root_with_carts(&["Emerald"]);
-    let (mut a, _read_only) = app_playing_with_card(d.path(), "Emerald");
-    a.apply(Action::PowerHold);
-    let repair = PowerChoice::ALL
-        .iter()
-        .position(|c| *c == PowerChoice::Repair)
-        .expect("repair option");
-    let start = a.power_menu().expect("menu open");
-    let steps = (repair + PowerChoice::ALL.len() - start) % PowerChoice::ALL.len();
-    for _ in 0..steps {
-        a.apply(Action::GbaDown(Btn::Down));
-    }
-    assert_eq!(a.power_menu(), Some(repair));
-    a.apply(Action::GbaDown(Btn::A));
-    assert!(a.repairing(), "choosing repair did not commit");
-    assert_eq!(a.power_menu(), None);
-}
 
 #[test]
 fn b_leaves_the_menu_without_doing_anything() {
     let d = tmp_root_with_carts(&["Emerald"]);
-    let mut a = app_playing_in(d.path(), "Emerald");
+    let mut a = app_menu(d.path(), "Emerald");
     a.apply(Action::PowerHold);
     a.apply(Action::GbaDown(Btn::B));
     assert_eq!(a.power_menu(), None);
@@ -287,7 +270,7 @@ fn each_row_commits_to_its_own_outcome() {
         (PowerChoice::PowerOff, "off"),
     ] {
         let d = tmp_root_with_carts(&["Emerald"]);
-        let mut a = app_playing_in(d.path(), "Emerald");
+        let mut a = app_menu(d.path(), "Emerald");
         a.apply(Action::PowerHold);
         let start = a.power_menu().expect("menu open");
         let steps = (choice.index() + PowerChoice::ALL.len() - start) % PowerChoice::ALL.len();
@@ -310,7 +293,7 @@ fn each_row_commits_to_its_own_outcome() {
 #[test]
 fn the_shutdown_screen_is_up_before_the_machine_may_stop() {
     let d = tmp_root_with_carts(&["Emerald"]);
-    let mut a = app_playing_in(d.path(), "Emerald");
+    let mut a = app_menu(d.path(), "Emerald");
     a.apply(Action::PowerHold);
     a.apply(Action::GbaDown(Btn::A));
 
@@ -352,6 +335,9 @@ fn a_dozing_device_powers_off_by_itself_rather_than_waiting_for_the_lid() {
 #[test]
 fn the_power_menu_holds_the_core_still() {
     let d = tmp_root_with_real_carts(&["Advance Wars", "Emerald"]);
+    let mut state = slot_store::read_slot_state(d.path());
+    state.power_hold_off = false;
+    slot_store::write_slot_state(d.path(), &state).unwrap();
     let (mut s, _motor) = session_with_platform(d.path());
     let mut now = 0;
     play(&mut s, &mut now);
@@ -373,6 +359,9 @@ fn the_power_menu_holds_the_core_still() {
 #[test]
 fn a_committed_shutdown_holds_the_core_still() {
     let d = tmp_root_with_real_carts(&["Advance Wars", "Emerald"]);
+    let mut state = slot_store::read_slot_state(d.path());
+    state.power_hold_off = false;
+    slot_store::write_slot_state(d.path(), &state).unwrap();
     let (mut s, _motor) = session_with_platform(d.path());
     let mut now = 0;
     play(&mut s, &mut now);

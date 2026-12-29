@@ -1583,13 +1583,14 @@ fn status_json_shape() {
         "a card without a matching DEV manifest must stay a plain semantic version: {value}"
     );
     assert!(value["linkslot"].is_string());
+    assert_eq!(value["platform"], "paperplane");
     assert!(
-        value.get("baseos_version").is_some(),
-        "status must carry the running BaseOS version (or null off-device): {value}"
+        value.get("paperplane_build").is_some(),
+        "status must carry paperplane_build (or null off-device): {value}"
     );
     assert!(
-        value["baseos_version"].is_null() || value["baseos_version"].is_string(),
-        "BaseOS version must be a version string, not a structured object: {value}"
+        value["paperplane_build"].is_null() || value["paperplane_build"].is_string(),
+        "paperplane_build must be a string or null, not an object: {value}"
     );
     assert!(value["uptime_secs"].as_u64().is_some());
     assert_eq!(value["web"]["port"], 18080);

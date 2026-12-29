@@ -129,7 +129,7 @@ pub fn deferred_opened_sink_preopen() -> Box<dyn AudioSink> {
 /// Like [`deferred_opened_sink`], but holds ALSA `sink.open` until the returned
 /// [`AudioGate`] is released (or dropped).  Only used on PaperPlane direct-to-
 /// shelf boots where no BIOS boot animation or game audio plays before Frame 1;
-/// BaseOS (including the GBA BIOS boot animation) and Fast-Resume keep
+/// The GBA BIOS boot animation and Fast-Resume keep
 /// [`deferred_opened_sink`] so audio is ready immediately.
 pub fn deferred_opened_sink_gated() -> (Box<dyn AudioSink>, AudioGate) {
     let (gate_tx, gate_rx) = std::sync::mpsc::sync_channel(1);

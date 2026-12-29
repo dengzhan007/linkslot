@@ -14,9 +14,8 @@ mod sim;
 
 pub use axp::configure_short_press_power_on;
 pub use device::{
-    apply_backlight_step, card_kernel_lines, card_mount_in, has_bit, motor_change, read_only,
-    read_only_in, record_first_frame, rumble_node, stage_repair, take_repair_result,
-    trace_first_frame, uptime_seconds, CardMount, DevicePlatform,
+    apply_backlight_step, card_kernel_lines, has_bit, motor_change, read_only, read_only_in,
+    record_first_frame, rumble_node, trace_first_frame, uptime_seconds, DevicePlatform,
 };
 pub use motor::Motor;
 pub use power::Power;
@@ -27,12 +26,6 @@ use std::time::Duration;
 
 pub use slot_model::{Battery, Charge, CpuPerformanceMode};
 
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
-pub enum RepairResult {
-    Repaired,
-    Clean,
-    Failed,
-}
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum LedState {
@@ -58,19 +51,16 @@ pub trait Platform: Send {
     /// H700 CPU 性能档位；非设备平台默认空实现。
     fn set_cpu_performance(&mut self, _mode: CpuPerformanceMode) {}
 
-    /// 书架稳态 CPU 性能档位；BaseOS 等价于 `Eco`，PaperPlane 封顶 720 MHz。
+    /// 书架稳态 CPU 性能档位；PaperPlane 封顶 720 MHz。
     fn set_cpu_shelf(&mut self) {
         self.set_cpu_performance(CpuPerformanceMode::Eco);
     }
 
-    /// 纯 CPU 加速档位；BaseOS 等价于 `Max`，PaperPlane 仅拉满 CPU（GPU 维持 420 MHz）。
+    /// 纯 CPU 加速档位；PaperPlane 仅拉满 CPU（GPU 维持 420 MHz，Max 游戏档例外）。
     fn set_cpu_boost(&mut self) {
         self.set_cpu_performance(CpuPerformanceMode::Max);
     }
 
-    fn relink_adb(&mut self) -> bool {
-        false
-    }
 
     fn headphones(&self) -> bool {
         false
@@ -88,13 +78,7 @@ pub trait Platform: Send {
         Vec::new()
     }
 
-    fn repair_card(&mut self) -> ! {
-        self.restart()
-    }
 
-    fn take_repair_result(&mut self) -> Option<RepairResult> {
-        None
-    }
 }
 
 pub trait LidPolicy {

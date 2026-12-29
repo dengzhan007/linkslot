@@ -6,40 +6,23 @@ use std::io::Write;
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::cpufreq::CpuFreq;
-use crate::{Battery, Charge, CpuPerformanceMode, LedState, Platform, RepairResult};
+use crate::{Battery, Charge, CpuPerformanceMode, LedState, Platform};
 
 /// 亮度档位上限：0 = 关背光，1..=19 有效（共 20 档，和 `slot_store::BRIGHTNESS_MAX` 一致）。
 const TOP_STEP: u32 = 19;
 
-const BACKLIGHT_FLOOR: f64 = 8.0 / 255.0;
-
-const BACKLIGHT_CURVE: f64 = 1.75;
-
 /// PaperPlane 主线 `pwm-backlight` 内核驱动已内置 CIE 1931 感知曲线（实测约 x^2.42）。
 /// 用户态改为线性步进避免双重伽马叠加，下限取 15%（`~375/2499`，实机约 `1.0%` PWM）
-/// 以保留比 BaseOS（`3.1%`）更暗的夜间低亮档位。
-const NONLINEAR_BACKLIGHT_FLOOR: f64 = 0.15;
+/// 以保留更暗的夜间低亮档位。
+const BACKLIGHT_FLOOR: f64 = 0.15;
 
 const DEV_INPUT: &str = "/dev/input";
 
 const RUN_DIR: &str = "/run";
 
-const CARD_LOG: &str = "/data/slot-card.log";
-
-const REPAIR_SCRIPT: &str = "repair.sh";
-
-const FSCK_EXFAT: &str = "fsck.exfat";
-
-const REPAIR_STAGE: &str = "/tmp/slot-repair";
-
-const REPAIR_RESULT: &str = "/data/slot-repair.result";
-
-const WIFI_MODULE: &str = "8821cs";
-
-const WIFI_UNLOAD_WAIT: Duration = Duration::from_secs(5);
 
 const KERNEL_LINES: usize = 40;
 
@@ -89,12 +72,6 @@ const FF_RUMBLE: u16 = 0x50;
 #[cfg(unix)]
 const EVIOCSFF: c_ulong = 0x4030_4580;
 
-const DISPDBG_MAX: u32 = 255;
-
-enum Backlight {
-    Class(PathBuf),
-    Dispdbg(PathBuf),
-}
 
 enum Led {
     Multi(PathBuf),
@@ -104,9 +81,8 @@ enum Led {
 pub struct DevicePlatform {
     root: PathBuf,
     sysfs: PathBuf,
-    backlight: Option<Backlight>,
+    backlight: Option<PathBuf>,
     max_brightness: u32,
-    backlight_nonlinear: bool,
     battery: Option<PathBuf>,
     rtc: Option<PathBuf>,
     motor: Option<Motor>,
@@ -124,26 +100,13 @@ impl DevicePlatform {
     }
 
     pub fn probe(sysfs: &Path, root: PathBuf) -> Self {
-        let paperplane = slot_device::paperplane::is_paperplane();
-        let class = first_dir(&sysfs.join("class/backlight"), |d| {
+        let backlight = first_dir(&sysfs.join("class/backlight"), |d| {
             d.join("brightness").is_file()
         });
-        let max_brightness = class
+        let max_brightness = backlight
             .as_ref()
             .and_then(|d| read_number(&d.join("max_brightness")))
-            .unwrap_or(DISPDBG_MAX);
-        let backlight_nonlinear = class
-            .as_ref()
-            .is_some_and(|d| backlight_is_nonlinear(d, paperplane));
-        let backlight = match class {
-            Some(dir) => Some(Backlight::Class(dir)),
-            None => {
-                let dbg = sysfs.join("kernel/debug/dispdbg");
-                dbg.join("param")
-                    .is_file()
-                    .then_some(Backlight::Dispdbg(dbg))
-            }
-        };
+            .unwrap_or(255);
         let battery = first_dir(&sysfs.join("class/power_supply"), is_battery);
         let rtc = first_dir(&sysfs.join("class/rtc"), |_| true);
         let motor = Motor::open(sysfs);
@@ -180,7 +143,6 @@ impl DevicePlatform {
             sysfs: sysfs.to_path_buf(),
             backlight,
             max_brightness,
-            backlight_nonlinear,
             battery,
             rtc,
             motor,
@@ -257,8 +219,7 @@ impl DevicePlatform {
             None => absent.to_string(),
         };
         let backlight = match &self.backlight {
-            Some(Backlight::Class(dir)) => leaf(dir),
-            Some(Backlight::Dispdbg(_)) => "dispdbg".to_string(),
+            Some(dir) => leaf(dir),
             None => "no backlight".to_string(),
         };
         let motor = match &self.motor {
@@ -364,51 +325,10 @@ struct FfEvent {
 #[cfg(unix)]
 extern "C" {
     fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
-    fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
+
     fn dup2(old: c_int, new: c_int) -> c_int;
 }
 
-#[cfg(unix)]
-const F_GETFD: c_int = 1;
-#[cfg(unix)]
-const F_SETFD: c_int = 2;
-#[cfg(unix)]
-const FD_CLOEXEC: c_int = 1;
-
-#[cfg(unix)]
-fn close_on_exec() {
-    let Ok(fds) = fs::read_dir("/proc/self/fd") else {
-        return;
-    };
-    let fds: Vec<c_int> = fds
-        .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
-        .filter(|fd| *fd > 2)
-        .collect();
-    for fd in fds {
-        unsafe {
-            let flags = fcntl(fd, F_GETFD);
-            if flags >= 0 {
-                fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
-            }
-        }
-    }
-}
-
-#[cfg(not(unix))]
-fn close_on_exec() {}
-
-fn unload_wifi() {
-    let Ok(mut rmmod) = Command::new("rmmod").arg(WIFI_MODULE).spawn() else {
-        return;
-    };
-    let until = Instant::now() + WIFI_UNLOAD_WAIT;
-    while Instant::now() < until {
-        if !matches!(rmmod.try_wait(), Ok(None)) {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
 
 fn release_logs() {
     #[cfg(unix)]
@@ -547,30 +467,15 @@ fn headphones_in(gpio: &str) -> bool {
         .is_some_and(|(_, state)| state.split_whitespace().nth(1) == Some("hi"))
 }
 
-fn backlight_is_nonlinear(dir: &Path, paperplane: bool) -> bool {
-    if paperplane {
-        return true;
-    }
-    fs::read_to_string(dir.join("scale"))
-        .is_ok_and(|s| s.trim().eq_ignore_ascii_case("non-linear"))
-}
-
-fn backlight_value(step: u8, max: u32, nonlinear_kernel: bool) -> u32 {
+fn backlight_value(step: u8, max: u32) -> u32 {
     let step = u32::from(step).min(TOP_STEP);
     if step == 0 {
         return 0;
     }
     let t = f64::from(step - 1) / f64::from(TOP_STEP - 1);
-    if nonlinear_kernel {
-        let floor = (f64::from(max) * NONLINEAR_BACKLIGHT_FLOOR)
-            .round()
-            .max(1.0);
-        let span = f64::from(max) - floor;
-        return (floor + span * t).round() as u32;
-    }
     let floor = (f64::from(max) * BACKLIGHT_FLOOR).round().max(1.0);
     let span = f64::from(max) - floor;
-    (floor + span * t.powf(BACKLIGHT_CURVE)).round() as u32
+    (floor + span * t).round() as u32
 }
 
 /// Immediately apply a saved brightness step to the panel backlight without
@@ -578,43 +483,15 @@ fn backlight_value(step: u8, max: u32, nonlinear_kernel: bool) -> u32 {
 /// U-Boot's 100% default before the BIOS intro or first frame is painted.
 pub fn apply_backlight_step(step: u8) {
     let sysfs = Path::new("/sys");
-    let paperplane = slot_device::paperplane::is_paperplane();
-    let class = first_dir(&sysfs.join("class/backlight"), |d| {
+    let Some(dir) = first_dir(&sysfs.join("class/backlight"), |d| {
         d.join("brightness").is_file()
-    });
-    let max_brightness = class
-        .as_ref()
-        .and_then(|d| read_number(&d.join("max_brightness")))
-        .unwrap_or(DISPDBG_MAX);
-    let nonlinear = class
-        .as_ref()
-        .is_some_and(|d| backlight_is_nonlinear(d, paperplane));
-    let backlight = match class {
-        Some(dir) => Some(Backlight::Class(dir)),
-        None => {
-            let dbg = sysfs.join("kernel/debug/dispdbg");
-            dbg.join("param")
-                .is_file()
-                .then_some(Backlight::Dispdbg(dbg))
-        }
-    };
-    let Some(backlight) = backlight else {
+    }) else {
         return;
     };
-    let value = backlight_value(step, max_brightness, nonlinear);
-    let write = |file: PathBuf, body: String| {
-        if let Err(e) = fs::write(&file, body) {
-            eprintln!("slot: {}: {e}", file.display());
-        }
-    };
-    match backlight {
-        Backlight::Class(dir) => write(dir.join("brightness"), value.to_string()),
-        Backlight::Dispdbg(dir) => {
-            write(dir.join("name"), "lcd0".to_string());
-            write(dir.join("command"), "setbl".to_string());
-            write(dir.join("param"), value.to_string());
-            write(dir.join("start"), "1".to_string());
-        }
+    let max_brightness = read_number(&dir.join("max_brightness")).unwrap_or(255);
+    let value = backlight_value(step, max_brightness);
+    if let Err(e) = fs::write(dir.join("brightness"), value.to_string()) {
+        eprintln!("slot: {}: {e}", dir.join("brightness").display());
     }
 }
 
@@ -628,15 +505,10 @@ impl Platform for DevicePlatform {
     }
 
     fn card_log(&self) -> Option<PathBuf> {
-        // All linkSlot logs live in one directory: `<card>/linkSlot/Logs`.
-        // BaseOS had a writable `/data` partition for this; PaperPlane does
-        // not, so the card log goes next to the others on GAMES.
-        if slot_device::paperplane::is_paperplane() {
-            let dir = self.root.join("linkSlot/Logs");
-            let _ = fs::create_dir_all(&dir);
-            return Some(dir.join("slot-card.log"));
-        }
-        Some(PathBuf::from(CARD_LOG))
+        // All linkSlot logs live in one directory: `<card>/linkSlot/Logs` on GAMES.
+        let dir = self.root.join("linkSlot/Logs");
+        let _ = fs::create_dir_all(&dir);
+        Some(dir.join("slot-card.log"))
     }
 
     fn card_kernel_lines(&self) -> Vec<String> {
@@ -659,23 +531,13 @@ impl Platform for DevicePlatform {
     }
 
     fn set_backlight(&mut self, step: u8) {
-        let Some(backlight) = &self.backlight else {
+        let Some(dir) = &self.backlight else {
             return;
         };
-        let value = backlight_value(step, self.max_brightness, self.backlight_nonlinear);
-        let write = |file: PathBuf, body: String| {
-            if let Err(e) = fs::write(&file, body) {
-                eprintln!("slot: {}: {e}", file.display());
-            }
-        };
-        match backlight {
-            Backlight::Class(dir) => write(dir.join("brightness"), value.to_string()),
-            Backlight::Dispdbg(dir) => {
-                write(dir.join("name"), "lcd0".to_string());
-                write(dir.join("command"), "setbl".to_string());
-                write(dir.join("param"), value.to_string());
-                write(dir.join("start"), "1".to_string());
-            }
+        let value = backlight_value(step, self.max_brightness);
+        let file = dir.join("brightness");
+        if let Err(e) = fs::write(&file, value.to_string()) {
+            eprintln!("slot: {}: {e}", file.display());
         }
     }
 
@@ -722,77 +584,10 @@ impl Platform for DevicePlatform {
             self.breadcrumb("restart: handing reboot to PaperPlane");
             self.paperplane_request("reboot");
         }
-        self.breadcrumb("restart: reached slot, syncing before the WiFi driver unloads");
+        self.breadcrumb("restart: PaperPlane request file missing, syncing and exiting");
         let _ = Command::new("sync").status();
-        unload_wifi();
-        self.breadcrumb("restart: WiFi driver unloaded or given up on, about to sync");
-        let _ = Command::new("sync").status();
-        self.breadcrumb("restart: sync returned, about to signal init");
         release_logs();
-        // A reboot that never takes leaves the panel dark with the rail still
-        // on: try the forceful variants before falling back to a clean power
-        // off, so a short press brings the machine back either way.
-        let mut tried = Vec::new();
-        for (program, args) in [
-            ("reboot", &[][..]),
-            ("/sbin/reboot", &["-f"][..]),
-            ("poweroff", &[][..]),
-        ] {
-            self.breadcrumb(&format!("restart: trying {program}"));
-            match Command::new(program).args(args).status() {
-                Ok(status) => {
-                    tried.push(format!("{program} {status}"));
-                    self.breadcrumb(&format!("restart: {program} returned {status}"));
-                }
-                Err(error) => {
-                    tried.push(format!("{program} {error}"));
-                    self.breadcrumb(&format!("restart: {program} failed: {error}"));
-                }
-            }
-            // A real reboot never comes back; give the kernel a moment.
-            std::thread::sleep(Duration::from_secs(3));
-        }
-        eprintln!("slot: restart: nothing worked: {}", tried.join(", "));
-        std::thread::sleep(Duration::from_secs(5));
         std::process::exit(0)
-    }
-
-    fn repair_card(&mut self) -> ! {
-        if self.paperplane_request.is_some() {
-            // PaperPlane has no BaseOS repair splash or fsk helper; the card
-            // repair flow stays BaseOS-only for now and turns into a restart.
-            self.restart()
-        }
-        let mount = fs::read_to_string("/proc/mounts")
-            .ok()
-            .and_then(|m| card_mount_in(&m, &self.root));
-        match (mount, stage_repair(&self.root, Path::new(REPAIR_STAGE))) {
-            (Some(m), Ok(script)) => {
-                let _ = (&m, &script);
-                close_on_exec();
-                #[cfg(unix)]
-                {
-                    use std::os::unix::process::CommandExt;
-                    let e = Command::new("/bin/sh")
-                        .arg(&script)
-                        .arg(&m.device)
-                        .arg(&m.point)
-                        .arg(&m.fs)
-                        .exec();
-                    eprintln!("slot: repair: {e}");
-                }
-            }
-            (None, _) => eprintln!(
-                "slot: repair: no block device under {}",
-                self.root.display()
-            ),
-            (_, Err(e)) => eprintln!("slot: repair: {e}"),
-        }
-        self.restart()
-    }
-
-    fn take_repair_result(&mut self) -> Option<RepairResult> {
-        take_repair_result(Path::new(REPAIR_RESULT))
     }
 
     fn poweroff(&mut self) -> ! {
@@ -800,18 +595,11 @@ impl Platform for DevicePlatform {
             self.breadcrumb("poweroff: handing poweroff to PaperPlane");
             self.paperplane_request("poweroff");
         }
-        self.breadcrumb("poweroff: reached slot, syncing before the WiFi driver unloads");
+        self.breadcrumb("poweroff: PaperPlane request file missing, syncing and exiting");
         let _ = Command::new("sync").status();
-        unload_wifi();
-        self.breadcrumb("poweroff: WiFi driver unloaded or given up on, about to sync");
-        let _ = Command::new("sync").status();
-        self.breadcrumb("poweroff: sync returned, about to signal init");
         release_logs();
-        let _ = Command::new("poweroff").status();
-        std::thread::sleep(Duration::from_secs(10));
         std::process::exit(0)
     }
-
     fn root(&self) -> &Path {
         &self.root
     }
@@ -834,26 +622,6 @@ impl Platform for DevicePlatform {
         );
     }
 
-    fn relink_adb(&mut self) -> bool {
-        let gadget = self.sysfs.join("kernel/config/usb_gadget/g1/UDC");
-        if !gadget.is_file() {
-            return false;
-        }
-        let Some(udc) = first_dir(&self.sysfs.join("class/udc"), |_| true) else {
-            return false;
-        };
-        let Some(name) = udc.file_name().map(|n| n.to_string_lossy().into_owned()) else {
-            return false;
-        };
-        let _ = fs::write(&gadget, "\n");
-        match fs::write(&gadget, &name) {
-            Ok(()) => true,
-            Err(e) => {
-                eprintln!("slot: adb {}: {e}", gadget.display());
-                false
-            }
-        }
-    }
 
     fn set_rumble(&mut self, strength: u16) {
         let Some(motor) = &mut self.motor else {
@@ -887,9 +655,7 @@ pub fn card_kernel_lines(dmesg: &str) -> Vec<String> {
 }
 
 struct MountLine<'a> {
-    device: &'a str,
     point: &'a Path,
-    fs: &'a str,
     options: &'a str,
 }
 
@@ -898,65 +664,15 @@ fn closest_mount<'a>(mounts: &'a str, path: &Path) -> Option<MountLine<'a>> {
         .lines()
         .filter_map(|l| {
             let mut f = l.split_whitespace();
-            let device = f.next()?;
+            f.next()?;
             let point = Path::new(f.next()?);
-            let fs = f.next()?;
+            f.next()?;
             let options = f.next()?;
-            path.starts_with(point).then_some(MountLine {
-                device,
-                point,
-                fs,
-                options,
-            })
+            path.starts_with(point).then_some(MountLine { point, options })
         })
         .max_by_key(|m| m.point.as_os_str().len())
 }
 
 pub fn read_only_in(mounts: &str, path: &Path) -> bool {
     closest_mount(mounts, path).is_some_and(|m| m.options.split(',').any(|o| o == "ro"))
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CardMount {
-    pub device: String,
-    pub point: PathBuf,
-    pub fs: String,
-}
-
-pub fn card_mount_in(mounts: &str, path: &Path) -> Option<CardMount> {
-    let m = closest_mount(mounts, path)?;
-    m.device.starts_with("/dev/").then(|| CardMount {
-        device: m.device.to_owned(),
-        point: m.point.to_path_buf(),
-        fs: m.fs.to_owned(),
-    })
-}
-
-pub fn stage_repair(root: &Path, stage: &Path) -> std::io::Result<PathBuf> {
-    let shell = root.join(slot_model::layout::SYSTEM_SHELL);
-    let bin = root.join(slot_model::layout::SYSTEM_BIN);
-    fs::create_dir_all(stage)?;
-    let script = stage.join(REPAIR_SCRIPT);
-    fs::copy(shell.join(REPAIR_SCRIPT), &script)?;
-    let fsck = bin.join(FSCK_EXFAT);
-    if fsck.exists() {
-        let staged = stage.join(FSCK_EXFAT);
-        fs::copy(&fsck, &staged)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))?;
-        }
-    }
-    Ok(script)
-}
-
-pub fn take_repair_result(file: &Path) -> Option<RepairResult> {
-    let text = fs::read_to_string(file).ok()?;
-    let _ = fs::remove_file(file);
-    Some(match text.trim() {
-        "repaired" => RepairResult::Repaired,
-        "clean" => RepairResult::Clean,
-        _ => RepairResult::Failed,
-    })
 }

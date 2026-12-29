@@ -135,7 +135,7 @@ fn link_command(root: &Path, verb: &str) -> Command {
 fn link(verb: &str) -> Command {
     let root = std::env::var_os("SLOT_ROOT")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from("/mnt/sdcard"));
+        .unwrap_or_else(|| std::path::PathBuf::from("/mnt/games"));
     link_command(&root, verb)
 }
 

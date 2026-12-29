@@ -83,7 +83,7 @@ card-upgrade --list
 
 - 升级包必须是带 `linkSlot/version.json` 的 h700 版本包；
 - 逐文件校验 `version.json` 里的 sha256（缺文件、哈希不符直接拒绝）；
-- 必需文件检查（`linkslot`、`launch_frontend.sh`、`linkslot.sh`、同步引擎）；
+- 必需文件检查（`linkslot`、`shell/launch.sh`、`linkslot.sh`、同步引擎）；
 - 版本检查：默认拒绝同版本重装和降级；
 - 解压时拒绝绝对路径、`..`、反斜杠等 zip-slip 写法；
 - 完成后自检：卡上 `version.json` 版本正确、必需文件齐全。

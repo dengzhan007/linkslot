@@ -34,7 +34,7 @@ pub struct BtPromptView<'a> {
 /// Everything the Bluetooth panel prints.
 #[derive(Clone, Debug, Default)]
 pub struct BtPanelView<'a> {
-    /// False when the device/BaseOS has no usable Bluetooth stack.
+    /// False when the device has no usable Bluetooth stack.
     pub supported: bool,
     /// The adapter state has been read at least once.
     pub known: bool,

@@ -5,9 +5,7 @@
 //! The archive holds:
 //! * `linkSlot/Logs/**` — all linkSlot logs (the one log directory);
 //! * `linkSlot/version.json` — the version manifest (which build reported it);
-//! * BaseOS-owned boot evidence (boot log, kernel ring buffer, release and
-//!   handoff markers) on a BaseOS device. It is read at export time, never
-//!   during startup, so collecting it does not perturb boot;
+
 //! * `PaperPlane/logs/**` — PaperPlane's own boot records on GAMES (system
 //!   owned, written by `/lib/paperplane/logger.sh` / `boot-record.sh`);
 //! * `PaperPlane/run/**` — PaperPlane's per-boot runtime files from
@@ -50,17 +48,7 @@ fn export_with(shared: &Shared, paperplane_run: Option<&Path>) -> Response {
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let mut total = 0u64;
     collect(&shared.root.join("linkSlot/Logs"), "linkSlot/Logs", &mut files, &mut total);
-    // Read-only BaseOS evidence is gathered only when the user exports logs.
-    // Respect the same per-file and whole-archive caps as the card logs.
-    let remaining = MAX_TOTAL_BYTES.saturating_sub(total) as usize;
-    let evidence = crate::boot_evidence::capture(
-        &shared.root,
-        MAX_FILE_BYTES as usize,
-        remaining,
-    );
-    for (name, bytes) in evidence {
-        files.push((name, bytes));
-    }
+
     // The version manifest places the logs (which build reported the crash).
     if let Ok(bytes) = std::fs::read(shared.root.join("linkSlot/version.json")) {
         if bytes.len() as u64 <= MAX_FILE_BYTES {

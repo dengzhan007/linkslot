@@ -38,9 +38,6 @@ pub enum Toast {
     ShaderReflective,
     FavoriteOn,
     FavoriteOff,
-    RepairClean,
-    RepairDone,
-    RepairFailed,
     LogDebug,
     LogDebugFailed,
     Palette(GbPalette),
@@ -113,7 +110,7 @@ pub enum Toast {
 }
 
 impl Toast {
-    const FIXED: [Toast; 64] = [
+    const FIXED: [Toast; 61] = [
         Toast::StateSaved,
         Toast::StateLoaded,
         Toast::NeedsGpsp,
@@ -134,9 +131,6 @@ impl Toast {
         Toast::ShaderFourPass,
         Toast::FavoriteOn,
         Toast::FavoriteOff,
-        Toast::RepairClean,
-        Toast::RepairDone,
-        Toast::RepairFailed,
         Toast::LogDebug,
         Toast::LogDebugFailed,
         Toast::Duplicate,
@@ -196,8 +190,6 @@ impl Toast {
             Toast::StateSaved
             | Toast::StateLoaded
             | Toast::FavoriteOn
-            | Toast::RepairClean
-            | Toast::RepairDone
             | Toast::LogDebug
             | Toast::ShortcutsReset
             | Toast::ClockSynced
@@ -218,7 +210,6 @@ impl Toast {
             | Toast::CoreMissing
             | Toast::ServiceBusy
             | Toast::LinkEnded
-            | Toast::RepairFailed
             | Toast::LogDebugFailed
             | Toast::Duplicate
             | Toast::UpgradeNoPackage
@@ -301,9 +292,6 @@ impl Toast {
             Toast::ShaderReflective => slot_i18n::t(lang, "device.toast.shader_reflective"),
             Toast::FavoriteOn => slot_i18n::t(lang, "device.toast.favorite_on"),
             Toast::FavoriteOff => slot_i18n::t(lang, "device.toast.favorite_off"),
-            Toast::RepairClean => slot_i18n::t(lang, "device.toast.repair_clean"),
-            Toast::RepairDone => slot_i18n::t(lang, "device.toast.repair_done"),
-            Toast::RepairFailed => slot_i18n::t(lang, "device.toast.repair_failed"),
             Toast::LogDebug => slot_i18n::t(lang, "device.toast.log_debug"),
             Toast::LogDebugFailed => slot_i18n::t(lang, "device.toast.log_debug_failed"),
             Toast::Duplicate => slot_i18n::t(lang, "device.toast.duplicate"),

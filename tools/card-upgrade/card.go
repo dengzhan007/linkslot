@@ -19,7 +19,7 @@ type Card struct {
 func looksLikeCard(root string) bool {
 	candidates := []string{
 		filepath.Join(root, "linkSlot", "version.json"),
-		filepath.Join(root, "System", "launch_frontend.sh"),
+		filepath.Join(root, "System", "linkSlot", "shell", "launch.sh"),
 		filepath.Join(root, "System", "linkSlot", "bin"),
 	}
 	for _, path := range candidates {

@@ -1,5 +1,5 @@
 #!/bin/sh
-# linkSlot 的启动包装：BaseOS 的前端卡是 FAT32，二进制可能没有可执行位，
+# linkSlot 的启动包装：PaperPlane 的 GAMES 分区是 FAT32，二进制没有可执行位，
 # 因此和 System/linkSlot/bin/linkslot 一样，经动态 loader 启动而不是直接 exec。
 # Slot 通过 /bin/sh 调用本脚本，脚本不需要可执行位。
 #
@@ -9,7 +9,7 @@
 # 按第一个参数路由；扩展还没安装时给出明确提示，而不是让 CLI 报“未知命令”。
 set -u
 
-ROOT="${SLOT_ROOT:-/mnt/sdcard}"
+ROOT="${SLOT_ROOT:-/mnt/games}"
 BIN="$ROOT/System/linkSlot/bin/linksave"
 [ -f "$BIN" ] || BIN="$ROOT/System/linkSlot/bin/linkslot_sync"
 EXT="$ROOT/System/linkSlot/bin/linksave_ext"

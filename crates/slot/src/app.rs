@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use slot_i18n::Language;
 use slot_input::{Action, Btn, MUTE_CHORD_MS};
-use slot_power::{Battery, Charge, LedState, LidPolicy, Power, RepairResult};
+use slot_power::{Battery, Charge, LedState, LidPolicy, Power};
 use slot_retro::{LinkChannel, NETPACKET_RELIABLE};
 use slot_store::{
     format_stamp, read_slot_state, scan_cached, scan_fast_resume, write_slot_state, Binding,
@@ -2890,7 +2890,6 @@ pub struct App {
     /// Content hashes of the whole card, persisted and filled in the
     /// background so a link request never reads ROMs on the UI thread.
     rom_index: RomIndex,
-    repairing: bool,
     act_at: Millis,
     last_input_at: Millis,
     /// Consecutive host arm failures, and when the next attempt is due.
@@ -4083,7 +4082,6 @@ impl App {
             follow_answer: None,
             rom_hashes: HashMap::new(),
             rom_index: RomIndex::empty(),
-            repairing: false,
             act_at: 0,
             last_input_at: 0,
             root: None,
@@ -11904,37 +11902,11 @@ impl App {
     }
 
     pub fn shutting_down(&self) -> bool {
-        self.powering_off || self.restarting || self.repairing
+        self.powering_off || self.restarting
     }
 
     pub fn restarting(&self) -> bool {
         self.restarting
-    }
-
-    pub fn ready_to_repair(&self) -> bool {
-        self.repairing && self.now() >= self.act_at
-    }
-
-    pub fn repairing(&self) -> bool {
-        self.repairing
-    }
-
-    fn begin_repair(&mut self) {
-        if self.power.is_none() {
-            return;
-        }
-        self.power_menu = None;
-        self.close_game_menu();
-        self.repairing = true;
-        self.act_at = self.now() + SHUTDOWN_SHOW_MS;
-        self.set_led(LedState::Off);
-    }
-
-    pub fn repair(&mut self) {
-        self.clear_run_marker();
-        if let Some(power) = &mut self.power {
-            power.repair_card();
-        }
     }
 
     /// Forget the mid-game marker: this exit is on purpose.
@@ -11955,7 +11927,7 @@ impl App {
         self.cancel_shelf_sync();
         self.stop_web();
         self.settle_saves();
-        self.sync_fast_resume_bootlogo();
+        self.prepare_fast_resume_intro();
         if let Some(power) = &mut self.power {
             power.restart();
         }
@@ -15095,7 +15067,7 @@ impl App {
         self.flush_playtime_now();
         self.stop_web();
         self.settle_saves();
-        self.sync_fast_resume_bootlogo();
+        self.prepare_fast_resume_intro();
         if let Some(power) = &mut self.power {
             power.poweroff();
         }
@@ -15109,14 +15081,13 @@ impl App {
         self.settle_saves();
     }
 
-    fn sync_fast_resume_bootlogo(&self) {
+    fn prepare_fast_resume_intro(&self) {
         let Some(root) = &self.root else {
             return;
         };
         let intro = crate::boot_intro::effective_config(root);
         if intro.mode == crate::boot_intro::BootIntroMode::GbaBios && intro.fast_resume_only {
             self.flush_state();
-            crate::bootlogo::refresh(root);
         }
     }
 
@@ -15317,8 +15288,6 @@ impl App {
         if action == Action::GbaUp(Btn::Select) {
             self.release_folder_hold();
         }
-        // SELECT+START is a core repair / picker chord: it must never be
-        // mistaken for the folder hold that happens to be in progress.
         if action == Action::GbaDown(Btn::Start) && self.folder_hold_since.is_some() {
             self.cancel_folder_hold();
         }
@@ -15327,17 +15296,6 @@ impl App {
         }
         if action == Action::GbaUp(Btn::Select) {
             self.select_held = false;
-        }
-        if action == Action::GbaDown(Btn::Start) && self.select_held {
-            let read_only = self.card_read_only
-                || self
-                    .power
-                    .as_ref()
-                    .is_some_and(|power| power.card_read_only());
-            if read_only {
-                self.begin_repair();
-                return;
-            }
         }
         if matches!(self.phase, Phase::Shelf) && self.core_picker.is_none() {
             let physical = match action {
@@ -21720,14 +21678,7 @@ impl App {
         self.poll_led_controller();
         self.poll_wifi_power();
         self.poll_boot_mods();
-        if let Some(result) = self.power.as_mut().and_then(|power| power.take_repair_result()) {
-            let said = match result {
-                RepairResult::Repaired => Toast::RepairDone,
-                RepairResult::Clean => Toast::RepairClean,
-                RepairResult::Failed => Toast::RepairFailed,
-            };
-            self.hud.toast(said, self.now());
-        }
+
         self.refresh_shelf_playtime();
         let offer = self.undo_label();
         if let Some(p) = &mut self.polaroids {
@@ -22519,9 +22470,7 @@ impl App {
                 h: slot_ui::out_h() as f32,
                 colour: [0.0, 0.0, 0.0, 1.0],
             });
-            let which = if self.repairing {
-                PowerChoice::Repair
-            } else if self.restarting {
+            let which = if self.restarting {
                 PowerChoice::Restart
             } else {
                 PowerChoice::PowerOff
@@ -28312,7 +28261,6 @@ impl App {
             || self.cart_delete_confirm
             || self.restarting
             || self.powering_off
-            || self.repairing
             || self.web.as_ref().is_some_and(|web| web.busy())
             || self.web_starting.is_some()
         {
@@ -28670,7 +28618,6 @@ impl App {
                         self.set_led(LedState::Off);
                     }
                     PowerChoice::PowerOff => self.begin_power_off(),
-                    PowerChoice::Repair => self.begin_repair(),
                 }
             }
             _ => {}
@@ -31267,7 +31214,6 @@ impl App {
         }
         if self.powering_off
             || self.restarting
-            || self.repairing
             || self.shutting_down()
             || self.power_menu.is_some()
         {
@@ -36965,7 +36911,6 @@ mod hostmode_tests {
         assert!(!app.hostmode_confirm);
         assert!(!app.restarting);
         assert!(!app.powering_off);
-        assert!(!app.repairing);
     }
 
     #[test]
@@ -38981,6 +38926,7 @@ mod transfer_docket_tests {
     #[test]
     fn the_docket_view_names_the_direction_and_the_sides() {
         let mut app = App::new(Vec::new());
+        app.link_network = LinkTransport::Wifi;
         app.phase = Phase::Shelf;
         app.language = Language::ZhCn;
         app.transfer = Some(Transfer::stub(true, TransferStage::Sending));

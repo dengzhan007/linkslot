@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use super::evdev::{
-    abs_axis_name, code_to_btn, device_name, pick_devices, Ev, EV_ABS, EV_KEY, EV_SW, SW_LID,
+    abs_axis_name, code_to_btn_paperplane, device_name, pick_devices, Ev, EV_ABS, EV_KEY, EV_SW, SW_LID,
 };
 
 pub const TRACE_VAR: &str = "SLOT_TRACE_INPUT";
@@ -56,7 +56,7 @@ pub fn survey(dev: &Path, sys: &Path) -> Vec<String> {
 
 pub fn event_line(node: &str, ms: u128, ev: Ev) -> String {
     let btn = match ev.kind {
-        EV_KEY => code_to_btn(ev.code).map_or_else(|| "unmapped".to_string(), |b| format!("{b:?}")),
+        EV_KEY => code_to_btn_paperplane(ev.code).map_or_else(|| "unmapped".to_string(), |b| format!("{b:?}")),
         EV_SW if ev.code == SW_LID => "Lid".to_string(),
         EV_ABS => abs_axis_name(ev.code)
             .map(|name| name.to_string())

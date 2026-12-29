@@ -32,7 +32,7 @@ func makePackage(t *testing.T, version string) string {
 		"System/linkSlot/bin/linkslot":              "slot-binary-" + version,
 		"System/linkSlot/bin/linkslot_sync":         "sync-binary-" + version,
 		"System/linkSlot/bin/linksave_ext":          "ext-binary-" + version,
-		"System/launch_frontend.sh":                 "#!/bin/sh\n",
+		"System/linkSlot/shell/launch.sh":           "#!/bin/sh\n",
 		"System/linkSlot/shell/linkslot.sh":         "#!/bin/sh\n",
 		"System/linkSlot/assets/bezels/640x480.png": "png",
 		"README-ZH-CN.md":                           "docs-" + version,
@@ -102,7 +102,7 @@ func makeCard(t *testing.T, version string) string {
 	writeCardFile(t, root, "System/linkSlot/bin/linkslot", "old-slot")
 	writeCardFile(t, root, "System/linkSlot/bin/linkslot_sync", "old-sync")
 	writeCardFile(t, root, "System/linkSlot/bin/linksave_ext", "old-ext")
-	writeCardFile(t, root, "System/launch_frontend.sh", "old")
+	writeCardFile(t, root, "System/linkSlot/shell/launch.sh", "old")
 	writeCardFile(t, root, "System/linkSlot/shell/linkslot.sh", "old")
 	writeCardFile(t, root, "System/old-only.txt", "stale")
 	writeCardFile(t, root, "System/linkSlot/extensions/platforms/arcade/x.bin", "pack-data")

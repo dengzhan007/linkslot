@@ -1,6 +1,6 @@
 //! AXP2202 / AXP717 PMIC short-press power-on configuration.
 //!
-//! Ported from BaseOS v1.7.2 (`axp-off.c`, commit `420a9df`): clears bits `1:0`
+//! Ported from the upstream H700 `axp-off.c` (`420a9df`): clears bits `1:0`
 //! (`ONLEVEL`) of `REG_BUTTON_TIMING` (`0x26`) on the AXP2202/AXP717 PMIC at
 //! I2C address `0x34` so the next cold power-on only requires a 128 ms press
 //! instead of the stock multi-second hold, while preserving sleep/wake and

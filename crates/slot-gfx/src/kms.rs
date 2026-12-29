@@ -1,21 +1,15 @@
-//! DRM/KMS + GBM display surface for mainline kernels (PaperPlane).
-//!
-//! BaseOS drives the panel through the vendor Mali fbdev EGL (`fbdev.rs`):
-//! `/dev/fb0` plus `eglGetDisplay(EGL_DEFAULT_DISPLAY)`.  PaperPlane runs a
-//! mainline kernel with Mesa (Panfrost) and no vendor EGL platform, so the
-//! display is owned the way any KMS client does it:
+//! DRM/KMS + GBM display surface on PaperPlane (mainline kernel, Mesa Panfrost):
 //!
 //! * open `/dev/dri/card0` and pick a connected connector + CRTC (`libdrm`);
 //! * create a GBM surface for the connector's mode;
 //! * create the EGL display with `eglGetPlatformDisplay(EGL_PLATFORM_GBM_KHR)`
 //!   and the window surface from the GBM surface;
 //! * on every swap, lock the front buffer, wrap it in a DRM framebuffer and
-//!   present it with a page flip, waiting for the flip-complete event.  The
-//!   flip wait replaces the vendor `FBIO_WAITFORVSYNC` and blocks until vblank.
+//!   present it with a page flip, waiting for the flip-complete event until vblank.
 //!
-//! `libdrm`, `libgbm`, `libEGL` and `libGLESv2` are all loaded with
-//! `dlopen`, so the binary keeps no new link-time dependency and still runs on
-//! BaseOS builds.
+//! `libdrm`, `libgbm`, `libEGL` and `libGLESv2` are all loaded with `dlopen`, so
+//! the binary keeps no new link-time dependency.
+
 
 use std::ffi::{c_int, c_uint, c_ulong, c_void, CString};
 use std::os::unix::io::AsRawFd;

@@ -35,14 +35,14 @@ python3 -I tools/build_image.py --device rg34xx \
 设备识别：`/etc/paperplane-device` 的 `PP_DEVICE_NAME`（`Anbernic RG34XX` 等）由
 `slot-device` 读取并映射到 linkSlot 的 target；`start.sh` 也透传 `SLOT_DEVICE`。
 
-## 运行时行为（与 BaseOS 的差异）
+## 运行时行为（PaperPlane 契约）
 
 - **关机/重启**：不执行 `poweroff`/`reboot`，写 `$PAPERPLANE_REQUEST`（`poweroff` / `reboot`）后退出；
   PaperPlane 的 `boot.sh` 负责卸载 GAMES、停服务并执行。交接前先 `set_backlight(0)` 熄灭背光：`paperplane_request()`
   以 `process::exit(0)` 结束，不会运行 KMS/EGL 析构，不熄屏会让最后一帧在 PaperPlane 停 Wi‑Fi、卸载分区的约 1.6 秒内继续显示，看起来像卡在菜单页。
-- **启动**：`launch.sh` 检测到 `PAPERPLANE_RUN`/`PAPERPLANE_REQUEST`/`SLOT_PLATFORM` 后走 PaperPlane 分支：
-  直接 `exec linkslot`（退出码就是 linkSlot 的退出码）、不轮询 `SLOT_BOOT_MARKER`、不启动 BaseOS 的
-  `led.sh`/`lid.sh` 守护；二进制预读由“整文件 `dd`”改为“头 1 MiB + 尾 4 MiB”。
+- **启动**：卡上 `System/linkSlot/shell/launch.sh` 只跑 PaperPlane（导出 `SLOT_PLATFORM=paperplane`、`SLOT_ROOT=/mnt/games`），
+  单循环拉起 `linkslot`：退出码 0 按 `$PAPERPLANE_REQUEST` 交还 PaperPlane（无有效请求则报 78 防止系统误判），
+  74 拉起 `--supervise-app` 跑应用卡带后回到书架，75 拉起 `--host` 跑 TV 主机模式后回到手持前端。
 - **开机日志**：`start.sh` 默认写入 `$PAPERPLANE_RUN/diag`，打开 PaperPlane 自带的 Diagnostic logs，使每次启动在
   首帧后由系统 logger 写出 `GAMES/PaperPlane/logs/system-<n>.txt` 与 `.csv`（含 U-Boot/内核启动标记和
   `/run/paperplane` 各阶段 uptime），Web 一键导出会连同 `PaperPlane/run/**` 一起打包。需做无插桩的正式性能对比时，
@@ -50,12 +50,12 @@ python3 -I tools/build_image.py --device rg34xx \
   `startup.log` 自身每行也带 `/proc/uptime`，可与 `slot-startup-r2.log`、`slot.log` 对齐。
 - **内置手柄（H700 主线）**：`gpio-keys-gamepad`（以及带摇杆机型的 `H700 Gamepad`）发射 Linux `BTN_*` 码，
   但 A/B/X/Y 等以机壳上的印刷标签为准（例如 A=305、B=304、X=308、Y=307、方向键=544–547）。
-  linkSlot 使用独立的 `PadMap::PaperPlane` 表解码；BaseOS 内置手柄仍走 `Vendor`，外置 USB/蓝牙手柄仍走 `Standard`。
+  linkSlot 内置手柄使用 `PadMap::PaperPlane` 表解码，外置 USB/蓝牙手柄使用 `PadMap::Standard` 表。
 - **显示**：PaperPlane 上使用 DRM/KMS + GBM + Mesa 的 `KmsSurface`（`eglGetPlatformDisplay(EGL_PLATFORM_GBM_KHR)`、
-  页翻转等待 vblank）；BaseOS 仍走 `FbdevSurface`（vendor fbdev EGL）。可用 `SLOT_DISPLAY=kms|fbdev` 强制。
+  页翻转等待 vblank），显示后端仅此一条 KMS 路径，无 fbdev 分支。
 - **TV 主机模式**：PaperPlane 上走 DRM 路径（`session::begin_host_drm` + `NativeSurface::new_kms_hdmi`），
   由 DRM 选 HDMI connector 与 host 模式（优先 1280x720，其次 1920x1080），不碰 vendor `/dev/disp`；
-  自检读 `/sys/class/drm/card*-HDMI-A-*/status` 与外接电源。launch.sh 的 PaperPlane 分支处理退出码 75：
+  自检读 `/sys/class/drm/card*-HDMI-A-*/status` 与外接电源。`launch.sh` 处理退出码 75：
   运行 `--host` 后自动回到手持前端。
 - **Wi-Fi 休眠钩子**：linkSlot 不做 suspend-to-RAM，因此 `frontend.json` 声明 `wifi_sleep_hook: true`（条件为空成立，
   `ppwifi` 允许打开 Wi-Fi）。**如果以后实现休眠，必须在进入/退出休眠前后调用 `ppwifi suspend` / `ppwifi resume`**。
@@ -71,15 +71,15 @@ python3 -I tools/build_image.py --device rg34xx \
 - **蓝牙**：`slot-bt.sh` 通过 `slot-paperplane.sh` 调 `ppbt` 开关/等待状态，`bluetoothctl`/`hciconfig` 用
   PaperPlane rootfs 的 Debian 版并走 ppbt 的私有系统总线（`DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/dbus/system_bus_socket`）；
   A2DP 路由写 ppbt 的 relay 回环卡（`run/ppbt/summary` 的 `audio_card=N`）。
-- **LED**：`led.rs` 在无 `baseos-led` 时退回 sysfs LED 类（按名字 `work/green`、`lowpwr/red`、`chg/charge/orange`
-  发现），`SysfsPwm` 以 10 ms 软件 PWM 实现 BlinkSlow/BlinkFast/Breathe 与 BGM 律动亮度（2.2 伽马，绿/红/交替）；
-  `/dev/mem` 的 BGM PWM 引脚探测仍仅在 BaseOS（`baseos-led` 存在）路径使用。
+- **LED**：`led.rs` 只使用 sysfs LED 类（`led_available()` 检查是否存在可用的 sysfs 指示灯，按名字 `work/green`、
+  `lowpwr/red`、`chg/charge/orange` 发现），`SysfsPwm` 以 10 ms 软件 PWM 实现 BlinkSlow/BlinkFast/Breathe 与 BGM 律动亮度
+  （2.2 伽马，绿/红/交替）；不调用外部 LED 命令，也不写 `/dev/mem` GPIO。
 - **系统更新**：`system_update.rs` 封装 `/usr/sbin/ppupdate`（`check/online/download/install`）并解析行协议；
   Web 端提供 `GET /api/system-update`、`POST /api/system-update/{check,download,install}`（install 只接受
   `GAMES/Update/*.update`）。应用层 zip 升级（`/api/upgrade`）不变。
 - **开机画面**：`scripts/make-kernel-logo.py` 把 `bootlogo.bmp` 转成内核 CLUT224 PPM（6×6×6 调色板 ≤224 色）并可
   改写 PaperPlane 的 logo 补丁；**GBA BIOS 开机动画**由独立播放器 `System/linkSlot/bin/slot-bootanim`
-  （`crates/slot-bootanim`）在 `start.sh` 里先于前端播放（SBAN 帧写 fb0 + WAV 走 ALSA，遵守 `fast_resume_only`/音量），
+  （`crates/slot-bootanim`）在 `start.sh` 里先于前端播放（SBAN 帧写 DRM fbdev 模拟的 /dev/fb0 + WAV 走 ALSA，遵守 `fast_resume_only`/音量），
   禁用或缺文件时立即返回、不阻塞启动。
 
 ## 校验
@@ -87,7 +87,7 @@ python3 -I tools/build_image.py --device rg34xx \
 ```sh
 python3 paperplane/tests/check_frontend.py                 # 结构自检（不需要 PaperPlane 仓库）
 python3 paperplane/tests/check_frontend.py ../paperplane   # 用 PaperPlane 的 load_frontend 校验
-sh card/test-paperplane-launch.sh                          # launch.sh 的 PaperPlane 分支（含 host 交接）
+sh card/test-paperplane-launch.sh                          # launch.sh 启动与交接循环（含 host / 应用交接）
 sh card/test-paperplane-wireless.sh                        # WiFi/BT 适配层（mock ppwifi/ppbt）
 python3 paperplane/scripts/make-kernel-logo.py --height 200 --out /tmp/logo.ppm
 sh paperplane/scripts/frontend.sh build quick              # 打印 FRONTEND_DIR=...

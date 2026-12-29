@@ -17,7 +17,6 @@
 #![cfg(unix)]
 
 use std::collections::HashMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, TryRecvError};
@@ -172,39 +171,6 @@ fn resolve_root(opts: &HostOptions) -> PathBuf {
     }
 }
 
-fn saved_resolution_path(root: &Path) -> PathBuf {
-    root.join("linkSlot/Metadata/host_resolution")
-}
-
-/// Read the persisted host output preference (`720p` by default).
-fn load_saved_resolution(root: &Path) -> HostResolution {
-    fs::read_to_string(saved_resolution_path(root))
-        .ok()
-        .and_then(|text| HostResolution::parse(&text))
-        .unwrap_or(HostResolution::P720)
-}
-
-/// Persist the selected host output resolution for the next `--host` launch.
-fn save_saved_resolution(root: &Path, resolution: HostResolution) -> Result<(), String> {
-    let path = saved_resolution_path(root);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|err| err.to_string())?;
-    }
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, format!("{}\n", resolution.as_str())).map_err(|err| err.to_string())?;
-    fs::rename(&tmp, &path).map_err(|err| err.to_string())
-}
-
-fn install_panic_restore(paths: &Paths) {
-    let prev = std::panic::take_hook();
-    let panic_paths = paths.clone();
-    std::panic::set_hook(Box::new(move |info| {
-        eprintln!("slot: host: panic: {info}");
-        let _ = session::emergency_restore_state(&panic_paths);
-        prev(info);
-    }));
-}
-
 // ---------------------------------------------------------------------------
 // Public entry points
 // ---------------------------------------------------------------------------
@@ -221,7 +187,7 @@ pub fn run_host(args: &[String]) -> i32 {
     prepare_env(&opts);
     let root = resolve_root(&opts);
     // Host UI font lives on the card now (wide SlotHost-UI.ttf): preflight and
-    // parse it before begin_host_app touches display/audio/backlight.  A
+    // parse it before begin_host_drm checks TV preconditions.  A
     // missing or broken file returns the existing precondition code with a
     // clear path-bearing log and never leaves hardware switched to HDMI.
     let mut preloaded_text = if opts.ui == "testcard" {
@@ -247,26 +213,21 @@ pub fn run_host(args: &[String]) -> i32 {
         paths.run_dir.display()
     );
     install_signals();
-    let paperplane = slot_device::paperplane::is_paperplane();
     slot::boot_time::mark("host start");
     slot_gfx::set_program_cache(root.join("linkSlot/Metadata/glcache"));
-    // Load EGL while begin_host_app performs the slow display switch/sleep.
+    // Preload EGL in parallel with the DRM host preconditions.
     let egl_libs = std::thread::Builder::new()
         .name("slot-egl-libs".into())
         .spawn(slot_gfx::EglLibs::load)
         .ok();
 
     let mut dev = SystemDevice::new(paths.clone());
-    let mut reporter = CliReporter::new(false);
-    let entered = if paperplane {
-        // PaperPlane has no vendor disp0/fb0 layer stack: the session only
-        // checks the TV/power preconditions and the KMS surface below drives
-        // the HDMI connector directly.
-        let target = slot_device::DeviceInfo::current().target().to_string();
-        session::begin_host_drm(&mut dev, &paths, &mut reporter, &target)
-    } else {
-        session::begin_host_app(&mut dev, &paths, &mut reporter)
-    };
+    let mut reporter = CliReporter::new();
+    // PaperPlane has no vendor disp0/fb0 layer stack: the session only checks
+    // the TV/power preconditions and the KMS surface below drives the HDMI
+    // connector directly.
+    let target = slot_device::DeviceInfo::current().target().to_string();
+    let entered = session::begin_host_drm(&mut dev, &paths, &mut reporter, &target);
     let mut host = match entered {
         Ok(host) => host,
         Err(code) => {
@@ -286,7 +247,6 @@ pub fn run_host(args: &[String]) -> i32 {
             return code;
         }
     };
-    install_panic_restore(&paths);
     // Host mode is often launched with Bluetooth off. Power it on once in
     // the background so wireless pads are ready without delaying first frame.
     let bt_root = root.clone();
@@ -299,95 +259,19 @@ pub fn run_host(args: &[String]) -> i32 {
         });
     slot::boot_time::mark("host display ready");
 
-    // 720p is the safe default. Native 1080p needs fb0 to hold two 32 bpp
-    // 1920x1080 pages; on H700 the framebuffer reserves only ~7.4 MB (enough
-    // for 720P), so FBIOPUT_VSCREENINFO may accept 1080p but EGL and fb writes
-    // fail afterwards (EGL_BAD_ALLOC / ENOSPC). Check the reservation first
-    // and keep the resolution choice out of the menu when it cannot work.
-    let native_1080p_supported = !paperplane
-        && dev
-        .fb_screen_info()
-        .map(|info| {
-            let (w, h) = HostResolution::P1080.fb_size();
-            slot_host::hw::geometry_fits_smem(w, h, info.smem_len)
-        })
-        .unwrap_or(false);
-    let mut persisted_resolution = load_saved_resolution(&root);
-    let mut resolution = if opts.ui == "testcard" || paperplane {
-        HostResolution::P720
-    } else {
-        persisted_resolution
-    };
-    if resolution != HostResolution::P720 && !native_1080p_supported {
-        eprintln!(
-            "slot: host: native {} output exceeds fb0 memory; using 720P",
-            resolution.label()
-        );
-        resolution = HostResolution::P720;
-    }
-    if !paperplane && resolution != HostResolution::P720 {
-        let target = resolution.fb_size();
-        if let Err(err) = host.set_host_fb(&mut dev, &paths, &mut reporter, target) {
-            eprintln!(
-                "slot: host: saved {} output unavailable ({err}); using 720P",
-                resolution.label()
-            );
-            resolution = HostResolution::P720;
-        }
-    }
-
+    // PaperPlane DRM host output renders at 1280x720 (the KMS connector owns the HDMI timing).
+    let native_1080p_supported = false;
+    let resolution = HostResolution::P720;
     let mut resume: Option<(HostPlatform, String)> = None;
     let mut pending_egl = egl_libs;
     let outcome = loop {
-        let mut surface = match open_surface(pending_egl.take(), resolution.fb_size(), paperplane) {
+        let mut surface = match open_surface(pending_egl.take(), resolution.fb_size()) {
             Ok(surface) => surface,
             Err(err) => {
-                // Never lose host mode because a higher resolution failed to
-                // create an EGL surface: roll fb0 back and keep host mode at
-                // the safe 720P layout instead of dropping to handheld.
-                if resolution != HostResolution::P720 {
-                    eprintln!(
-                        "slot: host: {} surface unavailable ({err}); falling back to 720P",
-                        resolution.label()
-                    );
-                    if host
-                        .set_host_fb(
-                            &mut dev,
-                            &paths,
-                            &mut reporter,
-                            HostResolution::P720.fb_size(),
-                        )
-                        .is_ok()
-                    {
-                        resolution = HostResolution::P720;
-                        pending_egl = std::thread::Builder::new()
-                            .name("slot-egl-libs".into())
-                            .spawn(slot_gfx::EglLibs::load)
-                            .ok();
-                        continue;
-                    }
-                }
-                eprintln!("slot: host: EGL/fbdev surface unavailable: {err}");
+                eprintln!("slot: host: KMS/EGL HDMI surface unavailable: {err}");
                 break "surface_failed".to_string();
             }
         };
-        // Persist the preference only after the matching EGL surface exists;
-        // a geometry that cannot be allocated must never become the next
-        // launch's saved default.
-        if resolution != persisted_resolution {
-            match save_saved_resolution(&root, resolution) {
-                Ok(()) => persisted_resolution = resolution,
-                Err(err) => eprintln!(
-                    "slot: host: could not persist {} preference: {err}",
-                    resolution.label()
-                ),
-            }
-        }
-        // Lock host-mode presentation to HDMI vblank.  Without this the
-        // fbdev EGL swap can flip mid-scanout and tear during transitions
-        // and gameplay; hand-held mode keeps its existing pacing.
-        surface.set_vblank_sync(true);
-        eprintln!("slot: host: vblank-locked presentation enabled");
         slot::boot_time::mark("host surface");
         let window = surface.window_size();
         eprintln!(
@@ -411,41 +295,18 @@ pub fn run_host(args: &[String]) -> i32 {
             &mut preloaded_text,
         );
         drop(surface);
-
-        if let Some(target) = exit.switch_to {
-            // Start loading EGL again while fb0 is resized and re-committed.
-            let spawned = std::thread::Builder::new()
-                .name("slot-egl-libs".into())
-                .spawn(slot_gfx::EglLibs::load)
-                .ok();
-            match host.set_host_fb(&mut dev, &paths, &mut reporter, target.fb_size()) {
-                Ok(()) => {
-                    resolution = target;
-                    eprintln!(
-                        "slot: host: switched output to {} ({}x{})",
-                        resolution.label(),
-                        resolution.fb_size().0,
-                        resolution.fb_size().1
-                    );
-                }
-                Err(err) => {
-                    eprintln!(
-                        "slot: host: switch to {} failed ({err}); staying on {}",
-                        target.label(),
-                        resolution.label()
-                    );
-                }
-            }
-            resume = exit.resume;
-            pending_egl = spawned;
-            continue;
+        if exit.switch_to.is_some() {
+            // native_1080p_supported is always false on PaperPlane, so the UI
+            // never offers a resolution switch; guard anyway instead of resizing fb0.
+            eprintln!("slot: host: resolution switch not supported on PaperPlane DRM output");
+            break "switch_resolution_unsupported".to_string();
         }
         break exit.outcome;
     };
     slot::boot_time::mark("host loop done");
     eprintln!("slot: host: leaving host mode ({outcome})");
 
-    let restore = host.restore(&mut dev, &paths, &mut reporter);
+    let restore = host.restore(&paths, &mut reporter);
     match restore {
         Ok(()) => {
             eprintln!("slot: host: handheld display restored");
@@ -461,49 +322,20 @@ pub fn run_host(args: &[String]) -> i32 {
 fn open_surface(
     egl_libs: Option<std::thread::JoinHandle<Result<slot_gfx::EglLibs, slot_gfx::GfxError>>>,
     size: (u32, u32),
-    paperplane: bool,
 ) -> Result<NativeSurface, String> {
     if let Some(handle) = egl_libs {
         match handle.join() {
             Ok(Ok(libs)) => {
-                let surface = if paperplane {
-                    // PaperPlane: mainline DRM/KMS on the HDMI connector.
-                    NativeSurface::new_kms_hdmi(libs, size)
-                } else {
-                    NativeSurface::new_with_libs(libs)
-                };
-                return surface.map_err(|e| e.to_string());
+                // PaperPlane: mainline DRM/KMS on the HDMI connector.
+                return NativeSurface::new_kms_hdmi(libs, size).map_err(|e| e.to_string());
             }
             Ok(Err(e)) => eprintln!("slot: host: egl libs: {e}"),
             Err(_) => eprintln!("slot: host: egl libs worker panicked"),
         }
     }
-    if paperplane {
-        NativeSurface::new_kms_hdmi(slot_gfx::EglLibs::load().map_err(|e| e.to_string())?, size)
-            .map_err(|e| e.to_string())
-    } else {
-        NativeSurface::new().map_err(|e| e.to_string())
-    }
+    NativeSurface::new_kms_hdmi(slot_gfx::EglLibs::load().map_err(|e| e.to_string())?, size)
+        .map_err(|e| e.to_string())
 }
-
-/// `linkslot --host-restore` — clean stale state and bring the LCD back.
-pub fn restore_host(args: &[String]) -> i32 {
-    if let Some(pos) = args.iter().position(|a| a == "--root") {
-        if let Some(root) = args.get(pos + 1) {
-            std::env::set_var("SLOT_ROOT", root);
-        }
-    }
-    if std::env::var_os("LINKDOCK_RUN_DIR").is_none() {
-        std::env::set_var("LINKDOCK_RUN_DIR", slot::linkdock::linkdock_run_dir());
-    }
-    let paths = Paths::from_env();
-    let mut dev = SystemDevice::new(paths.clone());
-    let mut reporter = CliReporter::new(false);
-    let code = session::leave(&mut dev, &paths, &mut reporter);
-    eprintln!("slot: host-restore: leave exit={code}");
-    code
-}
-
 // ---------------------------------------------------------------------------
 // GPU presenter: two 1280x720 textures with cross-fade transitions
 // ---------------------------------------------------------------------------
@@ -4184,9 +4016,7 @@ let mut mode = if opts.ui == "testcard" {
                         if g.frontend.restarting() {
                             g.frontend.restart();
                         }
-                        if g.frontend.repairing() {
-                            g.frontend.repair();
-                        }
+
                         let _ = g.frontend.step_emulator(g.pacer.period, STEP_TIMEOUT);
                         g.fps_overlay.update(
                             &mut g.compositor,

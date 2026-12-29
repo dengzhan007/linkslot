@@ -82,7 +82,15 @@ fn a_power_tap_dozes_and_a_second_one_wakes() {
 #[test]
 fn opening_the_menu_flushes_and_the_choice_powers_off() {
     let d = tmp_root_with_carts(&["Emerald"]);
-    let mut a = app_playing_in(d.path(), "Emerald");
+    let mut a = app_playing_with_state(
+        d.path(),
+        "Emerald",
+        StubSnapshot::boxed(),
+        SlotState {
+            power_hold_off: false,
+            ..Default::default()
+        },
+    );
 
     a.apply(Action::PowerHold);
     assert!(
@@ -109,7 +117,15 @@ fn opening_the_menu_flushes_and_the_choice_powers_off() {
 #[test]
 fn a_release_after_the_hold_does_nothing_on_its_own() {
     let d = tmp_root_with_carts(&["Emerald"]);
-    let mut a = app_playing_in(d.path(), "Emerald");
+    let mut a = app_playing_with_state(
+        d.path(),
+        "Emerald",
+        StubSnapshot::boxed(),
+        SlotState {
+            power_hold_off: false,
+            ..Default::default()
+        },
+    );
     a.apply(Action::PowerHold);
     a.apply(Action::PowerOff);
     assert!(!a.powering_off());

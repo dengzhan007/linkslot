@@ -16,7 +16,6 @@ pub const PPWIFI: &str = "/lib/paperplane/ppwifi";
 pub const PPBT: &str = "/lib/paperplane/ppbt";
 
 pub struct SuspendEnv {
-    pub paperplane: bool,
     pub power_state: PathBuf,
     pub ppwifi: PathBuf,
     pub ppbt: PathBuf,
@@ -25,7 +24,6 @@ pub struct SuspendEnv {
 impl SuspendEnv {
     pub fn current() -> Self {
         SuspendEnv {
-            paperplane: slot_device::paperplane::is_paperplane(),
             power_state: PathBuf::from(POWER_STATE),
             ppwifi: std::env::var_os("SLOT_PPWIFI")
                 .map(PathBuf::from)
@@ -47,7 +45,7 @@ pub fn supported(env: &SuspendEnv) -> bool {
 }
 
 /// Run one hook (`ppwifi suspend` / `ppbt resume` ...).  A missing program is
-/// not an error (BaseOS has no ppwifi/ppbt); a program that runs and fails is.
+/// not an error (e.g. Wi-Fi/BT radio disabled); a program that runs and fails is.
 fn run_hook(program: &Path, arg: &str) -> Result<(), String> {
     if !program.is_file() {
         return Ok(());
@@ -76,20 +74,16 @@ fn enter_with(
     if !state_supports_mem(state_text) {
         return Err("内核不支持 suspend-to-RAM（/sys/power/state 没有 mem）".into());
     }
-    if env.paperplane {
-        // PaperPlane contract: Wi-Fi (and Bluetooth) fully off before `mem`.
-        hook(&env.ppwifi, "suspend")?;
-        if let Err(e) = hook(&env.ppbt, "suspend") {
-            let _ = hook(&env.ppwifi, "resume");
-            return Err(e);
-        }
+    // PaperPlane contract: Wi-Fi (and Bluetooth) fully off before `mem`.
+    hook(&env.ppwifi, "suspend")?;
+    if let Err(e) = hook(&env.ppbt, "suspend") {
+        let _ = hook(&env.ppwifi, "resume");
+        return Err(e);
     }
     let result = write_state(&env.power_state);
     // After the wake (or a failed write) always undo the suspend hooks.
-    if env.paperplane {
-        let _ = hook(&env.ppbt, "resume");
-        let _ = hook(&env.ppwifi, "resume");
-    }
+    let _ = hook(&env.ppbt, "resume");
+    let _ = hook(&env.ppwifi, "resume");
     result.map_err(|e| format!("写入 {} 失败：{e}", env.power_state.display()))
 }
 
@@ -134,9 +128,8 @@ pub fn take_request(dir: &Path) -> bool {
 mod tests {
     use super::*;
 
-    fn env(paperplane: bool) -> SuspendEnv {
+    fn env() -> SuspendEnv {
         SuspendEnv {
-            paperplane,
             power_state: PathBuf::from("/sys/power/state"),
             ppwifi: PathBuf::from("/lib/paperplane/ppwifi"),
             ppbt: PathBuf::from("/lib/paperplane/ppbt"),
@@ -155,7 +148,7 @@ mod tests {
         let mut calls: Vec<String> = Vec::new();
         let mut writes = 0;
         let res = enter_with(
-            &env(true),
+            &env(),
             "freeze mem disk\n",
             &mut |p, a| {
                 calls.push(format!("{} {a}", p.file_name().unwrap().to_string_lossy()));
@@ -179,32 +172,12 @@ mod tests {
         );
     }
 
-    #[test]
-    fn baseos_suspend_skips_the_hooks() {
-        let mut calls = 0;
-        let mut writes = 0;
-        let res = enter_with(
-            &env(false),
-            "mem\n",
-            &mut |_, _| {
-                calls += 1;
-                Ok(())
-            },
-            &mut |_| {
-                writes += 1;
-                Ok(())
-            },
-        );
-        assert!(res.is_ok());
-        assert_eq!(calls, 0);
-        assert_eq!(writes, 1);
-    }
 
     #[test]
     fn a_failed_wifi_suspend_aborts_before_mem_and_failed_bt_rolls_back_wifi() {
         let mut wrote = false;
         let err = enter_with(
-            &env(true),
+            &env(),
             "mem\n",
             &mut |p, a| {
                 if p.ends_with("ppwifi") && a == "suspend" {
@@ -224,7 +197,7 @@ mod tests {
 
         let mut calls = Vec::new();
         let err = enter_with(
-            &env(true),
+            &env(),
             "mem\n",
             &mut |p, a| {
                 calls.push(format!("{} {a}", p.file_name().unwrap().to_string_lossy()));
@@ -245,7 +218,7 @@ mod tests {
         );
 
         let err = enter_with(
-            &env(false),
+            &env(),
             "freeze disk\n",
             &mut |_, _| Ok(()),
             &mut |_| panic!("must not write when mem is unsupported"),
@@ -258,7 +231,7 @@ mod tests {
     fn resume_hooks_run_even_when_the_mem_write_fails() {
         let mut calls = Vec::new();
         let err = enter_with(
-            &env(true),
+            &env(),
             "mem\n",
             &mut |p, a| {
                 calls.push(format!("{} {a}", p.file_name().unwrap().to_string_lossy()));

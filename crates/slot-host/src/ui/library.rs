@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub const SLOT_ROOT_ENV: &str = "SLOT_ROOT";
-pub const DEFAULT_SLOT_ROOT: &str = "/mnt/sdcard";
+pub const DEFAULT_SLOT_ROOT: &str = "/mnt/games";
 pub const DB_REL_PATH: &str = "linkSlot/Metadata/library.db";
 pub const SELECTED_CORE_FILE: &str = "linkSlot/Config/selected_core.txt";
 pub const CORES_DIR_REL: &str = "System/linkSlot/cores";

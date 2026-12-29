@@ -28,7 +28,6 @@ section "identity"
 say "uname: $(uname -a 2>/dev/null)"
 show "$ETC/paperplane-device"
 show "$ETC/paperplane-build-id"
-show "$ETC/baseos-release"
 show "$PROC/cmdline"
 show "$PROC/uptime"
 

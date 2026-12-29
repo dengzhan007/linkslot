@@ -71,9 +71,6 @@ impl Power {
         self.platform.set_cpu_boost();
     }
 
-    pub fn relink_adb(&mut self) -> bool {
-        self.platform.relink_adb()
-    }
 
     pub fn poweroff(&mut self) -> ! {
         self.platform.poweroff()
@@ -83,13 +80,6 @@ impl Power {
         self.platform.restart()
     }
 
-    pub fn repair_card(&mut self) -> ! {
-        self.platform.repair_card()
-    }
-
-    pub fn take_repair_result(&mut self) -> Option<crate::RepairResult> {
-        self.platform.take_repair_result()
-    }
 
     pub fn now(&self) -> i64 {
         self.platform.now()

@@ -4,7 +4,7 @@ keyboard.lower 720x480 ce5ce8a66f4800c2
 keyboard.upper 720x480 d611d1e92c2fa1b9
 keyboard.symbols 720x480 43e4d1b7ac35680a
 guide.text 720x480 0c9229b39f8c9e2c
-power.panel 456x320 4f8692321185866d
+power.panel 456x256 a3bc583cd463f26d
 power.card.on 416x56 1aa3994993c19985
 power.card.off 416x56 fd95d6a83a609325
 power.title 71x44 cee359be7eed7d6d

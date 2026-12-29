@@ -24,7 +24,7 @@ const REQUIRED_FILES: [&str; 5] = [
     "System/linkSlot/bin/linkslot",
     "System/linkSlot/bin/linksave",
     "System/linkSlot/bin/linksave_ext",
-    "System/launch_frontend.sh",
+    "System/linkSlot/shell/launch.sh",
     "System/linkSlot/shell/linkslot.sh",
 ];
 
@@ -1296,7 +1296,7 @@ pub mod tests {
             ("System/linkSlot/bin/linkslot", b"slot".as_slice()),
             ("System/linkSlot/bin/linksave", b"link".as_slice()),
             ("System/linkSlot/bin/linksave_ext", b"ext".as_slice()),
-            ("System/launch_frontend.sh", b"#!/bin/sh\n".as_slice()),
+            ("System/linkSlot/shell/launch.sh", b"#!/bin/sh\n".as_slice()),
             ("System/linkSlot/shell/linkslot.sh", b"#!/bin/sh\n".as_slice()),
         ]
     }
@@ -1364,7 +1364,7 @@ pub mod tests {
             ("System/linkSlot/bin/linkslot", b"slot".as_slice()),
             ("System/linkSlot/bin/linksave", b"link".as_slice()),
             ("System/linkSlot/bin/linksave_ext", b"ext".as_slice()),
-            ("System/launch_frontend.sh", b"#!/bin/sh\n".as_slice()),
+            ("System/linkSlot/shell/launch.sh", b"#!/bin/sh\n".as_slice()),
             ("System/linkSlot/shell/linkslot.sh", b"#!/bin/sh\n".as_slice()),
             ("System/version.json", b"{}\n".as_slice()),
         ];

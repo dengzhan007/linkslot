@@ -1,11 +1,8 @@
-//! The handheld display surface for the platform we run on.
+//! The handheld display surface on PaperPlane (mainline DRM/KMS + GBM).
 //!
-//! BaseOS uses the vendor fbdev EGL (`FbdevSurface`); PaperPlane (mainline
-//! kernel, Mesa) uses DRM/KMS + GBM (`KmsSurface`).  The rest of the app only
-//! ever sees this enum behind the `Surface` trait.
+//! The rest of the app only ever sees this wrapper behind the `Surface` trait.
 
 use crate::egl::EglLibs;
-use crate::fbdev::FbdevSurface;
 use crate::kms::{KmsPrepared, KmsSurface, KmsTarget};
 use crate::surface::{GfxError, Surface};
 use std::collections::HashSet;
@@ -79,65 +76,19 @@ impl PrepareDiag {
     }
 }
 
-pub enum NativeSurface {
-    Fbdev(Box<FbdevSurface>),
-    Kms(Box<KmsSurface>),
-}
+pub struct NativeSurface(Box<KmsSurface>);
 
-/// Result of background display preloading (`EglLibs::load`, plus `KmsPrepared`
-/// on PaperPlane/KMS so `eglInitialize` overlaps with boot I/O and prebake).
-pub enum NativePreload {
-    EglLibs(EglLibs),
-    KmsPrepared(Box<KmsPrepared>),
-}
-
-/// True when the environment describes a PaperPlane frontend session.
-fn paperplane_session() -> bool {
-    let non_empty = |name: &str| {
-        std::env::var(name)
-            .ok()
-            .is_some_and(|v| !v.trim().is_empty())
-    };
-    std::env::var("SLOT_PLATFORM")
-        .ok()
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("paperplane"))
-        || non_empty("PAPERPLANE_RUN")
-        || non_empty("PAPERPLANE_BUILD_ID")
-}
-
-/// Whether the DRM/KMS backend should be used.  `SLOT_DISPLAY` (`kms` or
-/// `fbdev`) overrides the platform default for debugging.
-pub fn prefer_kms() -> bool {
-    match std::env::var("SLOT_DISPLAY") {
-        Ok(v) if v.trim().eq_ignore_ascii_case("kms") || v.trim().eq_ignore_ascii_case("gbm") => {
-            true
-        }
-        Ok(v) if v.trim().eq_ignore_ascii_case("fbdev") || v.trim().eq_ignore_ascii_case("fb0") => {
-            false
-        }
-        _ => paperplane_session(),
-    }
-}
+/// Result of background display preloading (`EglLibs::load` + `KmsPrepared` so
+/// `eglInitialize` overlaps with boot I/O and prebake).
+pub struct NativePreload(Box<KmsPrepared>);
 
 impl NativeSurface {
-    pub fn is_kms(&self) -> bool {
-        matches!(self, NativeSurface::Kms(_))
-    }
-
     pub fn backend_name(&self) -> &'static str {
-        if self.is_kms() {
-            "kms"
-        } else {
-            "fbdev"
-        }
+        "kms"
     }
 
     pub fn probe_panel_size() -> (u32, u32) {
-        if prefer_kms() {
-            KmsSurface::probe_panel_size()
-        } else {
-            FbdevSurface::probe_panel_size()
-        }
+        KmsSurface::probe_panel_size()
     }
 
     pub fn new() -> Result<Self, GfxError> {
@@ -145,90 +96,52 @@ impl NativeSurface {
     }
 
     pub fn new_with_libs(libs: EglLibs) -> Result<Self, GfxError> {
-        if prefer_kms() {
-            KmsSurface::new_with_libs(libs).map(|s| NativeSurface::Kms(Box::new(s)))
-        } else {
-            FbdevSurface::new_with_libs(libs).map(|s| NativeSurface::Fbdev(Box::new(s)))
-        }
+        KmsSurface::new_with_libs(libs).map(|s| NativeSurface(Box::new(s)))
     }
 
     pub fn preload() -> Result<NativePreload, GfxError> {
         let libs = EglLibs::load()?;
         crate::boot_mark::mark("egl libs loaded");
-        if prefer_kms() {
-            let diag = PrepareDiag::start();
-            let res = KmsSurface::prepare_panel(libs)
-                .map(|p| NativePreload::KmsPrepared(Box::new(p)));
-            eprintln!("slot: kms prepare diag: {}", diag.finish());
-            res
-        } else {
-            Ok(NativePreload::EglLibs(libs))
-        }
+        let diag = PrepareDiag::start();
+        let res = KmsSurface::prepare_panel(libs).map(|p| NativePreload(Box::new(p)));
+        eprintln!("slot: kms prepare diag: {}", diag.finish());
+        res
     }
 
     pub fn new_with_preload(preload: NativePreload) -> Result<Self, GfxError> {
-        match preload {
-            NativePreload::KmsPrepared(prepared) => {
-                KmsSurface::finish_prepared(*prepared).map(|s| NativeSurface::Kms(Box::new(s)))
-            }
-            NativePreload::EglLibs(libs) => NativeSurface::new_with_libs(libs),
-        }
+        KmsSurface::finish_prepared(*preload.0).map(|s| NativeSurface(Box::new(s)))
     }
 
-    /// Open a DRM/KMS surface on the HDMI connector (TV host mode on
-    /// PaperPlane, where the vendor disp ioctls do not exist).
+    /// Open a DRM/KMS surface on the HDMI connector (TV host mode).
     pub fn new_kms_hdmi(libs: EglLibs, size: (u32, u32)) -> Result<Self, GfxError> {
-        KmsSurface::new_on(KmsTarget::Hdmi, size, libs).map(|s| NativeSurface::Kms(Box::new(s)))
+        KmsSurface::new_on(KmsTarget::Hdmi, size, libs).map(|s| NativeSurface(Box::new(s)))
     }
 
-    /// The HDMI output's host mode (1280x720 preferred, else 1920x1080), when
-    /// a TV is connected; `None` without a DRM HDMI output (or on BaseOS).
+    /// The HDMI output's mode (1280x720 preferred, else 1920x1080) when a TV is
+    /// connected; `None` without a DRM HDMI output.
     pub fn probe_hdmi_size() -> Option<(u32, u32)> {
         crate::kms::probe_hdmi_size()
     }
 
-    /// Lock the presentation to vblank where the backend needs it explicitly:
-    /// the fbdev EGL swap can tear on BaseOS, while the KMS backend already
-    /// waits for the page-flip event in `swap`.
-    pub fn set_vblank_sync(&mut self, enabled: bool) {
-        if let NativeSurface::Fbdev(s) = self {
-            s.set_vblank_sync(enabled);
-        }
-    }
-
     pub fn claim_master(&self) {
-        if let NativeSurface::Kms(s) = self {
-            s.claim_master();
-        }
+        self.0.claim_master();
     }
 }
 
 impl Surface for NativeSurface {
     fn make_current(&mut self) -> Result<(), GfxError> {
-        match self {
-            NativeSurface::Fbdev(s) => s.make_current(),
-            NativeSurface::Kms(s) => s.make_current(),
-        }
+        self.0.make_current()
     }
 
     fn window_size(&self) -> (u32, u32) {
-        match self {
-            NativeSurface::Fbdev(s) => s.window_size(),
-            NativeSurface::Kms(s) => s.window_size(),
-        }
+        self.0.window_size()
     }
 
     fn swap(&mut self) -> Result<(), GfxError> {
-        match self {
-            NativeSurface::Fbdev(s) => s.swap(),
-            NativeSurface::Kms(s) => s.swap(),
-        }
+        self.0.swap()
     }
 
     fn proc_address(&self, name: &str) -> *const c_void {
-        match self {
-            NativeSurface::Fbdev(s) => s.proc_address(name),
-            NativeSurface::Kms(s) => s.proc_address(name),
-        }
+        self.0.proc_address(name)
     }
 }

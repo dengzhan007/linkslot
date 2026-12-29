@@ -29,7 +29,7 @@ fn parse_args() -> Args {
     let mut root = std::env::var_os("SLOT_ROOT")
         .map(PathBuf::from)
         .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| PathBuf::from("/mnt/sdcard"));
+        .unwrap_or_else(|| PathBuf::from("/mnt/games"));
     let mut fb = "/dev/fb0".to_string();
     let mut info = false;
     let mut args = std::env::args().skip(1);

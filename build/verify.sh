@@ -3,7 +3,7 @@
 #
 #   build/verify.sh <目录> [--release]
 #
-# 默认做结构检查；--release 额外要求许可证齐全、GLIBC ≤2.31（缺一项即失败）。
+# 默认做结构检查；--release 额外要求许可证齐全、GLIBC ≤2.41（缺一项即失败）。
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
@@ -24,7 +24,7 @@ echo "==> 必需文件"
 for f in \
 	"System/linkSlot/bin/linkslot" "System/linkSlot/bin/linksave" "System/linkSlot/bin/linksave_ext" \
 	"System/linkSlot/bin/linkslot-media" "System/linkSlot/bin/linkslot-web" \
-	"System/launch_frontend.sh" "System/linkSlot/shell/launch.sh" "System/linkSlot/shell/linkslot.sh" "System/linkSlot/shell/linkslot-net.sh" \
+	"System/linkSlot/shell/launch.sh" "System/linkSlot/shell/linkslot.sh" "System/linkSlot/shell/linkslot-net.sh" \
 	"System/linkSlot/licenses/linkslot-deps.txt" \
 	"README-ZH-CN.md" "linkSlot/version.json" "linkSlot/mods/README.txt"; do
 	[ -e "$DIR/$f" ] && ok "$f" || bad "缺少 $f"
@@ -61,11 +61,11 @@ check_binary() {
 			sed -n 's/.*Name: GLIBC_\([0-9][0-9.]*\).*/\1/p' |
 			sort -V | tail -n 1)
 		if [ -n "$max" ]; then
-			newest=$(printf '%s\n2.31\n' "$max" | sort -V | tail -n 1)
-			if [ "$newest" = "2.31" ]; then
-				ok "$(basename "$bin") GLIBC ≤ 2.31"
+			newest=$(printf '%s\n2.41\n' "$max" | sort -V | tail -n 1)
+			if [ "$newest" = "2.41" ]; then
+				ok "$(basename "$bin") GLIBC ≤ 2.41"
 			else
-				bad "$(basename "$bin") 需要 GLIBC_$max（设备只有 2.31）"
+				bad "$(basename "$bin") 需要 GLIBC_$max（PaperPlane rootfs 为 2.41）"
 			fi
 		fi
 	fi

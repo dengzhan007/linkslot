@@ -4,7 +4,6 @@
 //! State is always written atomically (temp file -> fsync -> rename -> dir
 //! fsync).  Nothing here persists across a reboot by design.
 
-use crate::hw::CpuPerfSnapshot;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -13,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 /// Production run directory (tmpfs).
 pub const DEFAULT_RUN_DIR: &str = "/run/linkdock";
-/// Production active marker checked by linkSlot's `lid.sh`.
+/// Production active marker recording host/session activity.
 pub const DEFAULT_ACTIVE_FILE: &str = "/run/linkdock.active";
 /// Environment override for the run directory (tests / development).
 pub const RUN_DIR_ENV: &str = "LINKDOCK_RUN_DIR";
@@ -236,47 +235,6 @@ pub fn remove_state(path: &Path) -> io::Result<()> {
 
 pub fn state_exists(path: &Path) -> bool {
     path.exists()
-}
-
-/// Sidecar snapshot of the CPU policy saved before linkdock boosts to max.
-/// Kept beside state.json so a later `linkdock leave` can restore it even
-/// after the original process was killed.
-pub fn cpu_snapshot_path(paths: &Paths) -> PathBuf {
-    paths.run_dir.join("cpu.json")
-}
-
-pub fn save_cpu_snapshot(path: &Path, snapshot: &CpuPerfSnapshot) -> io::Result<()> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let tmp = parent.join("cpu.json.tmp");
-    let mut body = serde_json::to_vec_pretty(snapshot).map_err(io::Error::other)?;
-    body.push(b'\n');
-    {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&tmp)?;
-        file.write_all(&body)?;
-        file.sync_all()?;
-    }
-    if let Err(err) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(err);
-    }
-    sync_dir(parent);
-    Ok(())
-}
-
-pub fn load_cpu_snapshot(path: &Path) -> Option<CpuPerfSnapshot> {
-    let text = fs::read_to_string(path).ok()?;
-    serde_json::from_str(&text).ok()
-}
-
-pub fn remove_cpu_snapshot(path: &Path) {
-    let _ = fs::remove_file(path);
-    if let Some(parent) = path.parent() {
-        sync_dir(parent);
-    }
 }
 
 /// `/run/linkdock.active`: present only while a host session owns the display.

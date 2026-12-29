@@ -17,7 +17,6 @@
 #   bootanim-info.txt, hostapd-version.txt, files.txt (ls -l of app binaries)
 OUT_DIR="${1:-${SLOT_ROOT:-/mnt/games}/linkSlot/Logs}"
 ROOT="${SLOT_ROOT:-/mnt/games}"
-[ -d "$ROOT/System/linkSlot" ] || ROOT=/mnt/sdcard
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 STAMP=$(date '+%Y%m%d-%H%M%S' 2>/dev/null || echo now)
 DEVICE=$(sed -n "s/^PP_DEVICE_NAME='\(.*\)'$/\1/p" /etc/paperplane-device 2>/dev/null | head -n 1 | tr ' ' '_')

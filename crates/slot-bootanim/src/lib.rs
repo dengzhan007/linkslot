@@ -1,10 +1,9 @@
 //! GBA BIOS boot animation playback for PaperPlane.
 //!
-//! BaseOS plays `linkSlot/Metadata/gba_boot.{anim,wav}` with its own
-//! `/usr/sbin/baseos-boot-anim`.  PaperPlane has no such helper, so
-//! `slot-bootanim` runs from `/frontend/linkslot/start.sh` before the
-//! frontend: it decodes the SBAN frames onto the framebuffer (DRM fbdev
-//! emulation on mainline) and plays the WAV through ALSA, then exits.
+//! PaperPlane runs `slot-bootanim` from `/frontend/linkslot/start.sh` before
+//! the frontend: it decodes the SBAN frames of `linkSlot/Metadata/gba_boot.anim`
+//! onto the DRM fbdev emulation and plays `gba_boot.wav` through ALSA, then
+//! exits.
 //!
 //! This library holds the pure format codecs and policy so they are testable
 //! on the host without a framebuffer or sound card.

@@ -14,7 +14,7 @@ use crate::web::Shared;
 fn status_json(shared: &Shared, cfg: &BootIntroConfig, baked: bool) -> serde_json::Value {
     json!({
         "ok": true,
-        "available": boot_intro::baseos_boot_anim_available(),
+        "available": true,
         "mode": cfg.mode.as_str(),
         "nintendo": cfg.nintendo,
         "fast_resume_only": cfg.fast_resume_only,
@@ -43,12 +43,7 @@ pub(crate) fn info(shared: &Shared, _request: &Request) -> Response {
 pub(crate) fn save(shared: &Shared, request: &Request) -> Response {
     let handled = (|| -> Result<Response, Response> {
         super::api::guard_write(shared, request)?;
-        if !boot_intro::baseos_boot_anim_available() {
-            return Err(Response::error(
-                409,
-                "当前 BaseOS 不提供 baseos-boot-anim：开机动画按默认静态 Logo 生效，原改版配置保持不变",
-            ));
-        }
+
         let value = http::json_body(request)
             .map_err(|e| Response::error(e.status, e.message))?;
         let prev = boot_intro::read_config(&shared.root);
@@ -131,9 +126,6 @@ pub(crate) fn save(shared: &Shared, request: &Request) -> Response {
         boot_intro::write_config(&shared.root, &next)
             .map_err(|e| Response::error(500, e))?;
 
-        // Sync U-Boot bootlogo.bmp immediately (solid black for GBA BIOS, or
-        // restore static USER_LOGO/CARD_LOGO when switched back).
-        crate::bootlogo::refresh(&shared.root);
 
         Ok(Response::json(200, status_json(shared, &next, baked)))
     })();
@@ -143,12 +135,6 @@ pub(crate) fn save(shared: &Shared, request: &Request) -> Response {
 pub(crate) fn upload_bios(shared: &Shared, request: &Request) -> Response {
     let handled = (|| -> Result<Response, Response> {
         super::api::guard_write(shared, request)?;
-        if !boot_intro::baseos_boot_anim_available() {
-            return Err(Response::error(
-                409,
-                "当前 BaseOS 不提供 baseos-boot-anim：开机动画相关文件保持不变",
-            ));
-        }
         if request.body.is_empty() {
             return Err(Response::error(400, "BIOS 文件为空"));
         }
@@ -160,7 +146,6 @@ pub(crate) fn upload_bios(shared: &Shared, request: &Request) -> Response {
             if boot_intro::bake_gba_bios(&shared.root, cfg.nintendo, cfg.color_correction).is_ok() {
                 baked = true;
                 let _ = boot_intro::sync_mask_cache(&shared.root, &cfg.mask, shared.canvas);
-                crate::bootlogo::refresh(&shared.root);
             }
         }
         Ok(Response::json(200, status_json(shared, &cfg, baked)))
@@ -171,12 +156,6 @@ pub(crate) fn upload_bios(shared: &Shared, request: &Request) -> Response {
 pub(crate) fn upload_mask(shared: &Shared, request: &Request) -> Response {
     let handled = (|| -> Result<Response, Response> {
         super::api::guard_write(shared, request)?;
-        if !boot_intro::baseos_boot_anim_available() {
-            return Err(Response::error(
-                409,
-                "当前 BaseOS 不提供 baseos-boot-anim：开机动画相关文件保持不变",
-            ));
-        }
         if request.body.is_empty() {
             return Err(Response::error(400, "遮罩图片为空"));
         }
@@ -209,59 +188,33 @@ mod tests {
     use crate::web::test_support::{json_request, request, test_shared, with_slot_header};
 
     #[test]
-    fn stock_baseos_reads_default_animation_and_rejects_changes() {
-        if boot_intro::baseos_boot_anim_available() {
-            return;
-        }
+    fn paperplane_boot_intro_reports_available_and_accepts_static_config() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_path_buf();
-        let custom = BootIntroConfig {
-            mode: BootIntroMode::GbaBios,
-            nintendo: false,
-            fast_resume_only: true,
-            color_correction: true,
-            shader: "lcd3x".to_string(),
-            volume_mode: BootVolumeMode::Fixed,
-            volume: 75,
-            mask: "custom".to_string(),
-        };
-        boot_intro::write_config(&root, &custom).unwrap();
-        let conf_path = root.join(boot_intro::CONF_REL);
-        let persisted = std::fs::read(&conf_path).unwrap();
         let shared = test_shared(root.clone());
 
         let info = super::info(&shared, &request(Method::Get, "/api/boot-intro", ""));
         assert_eq!(info.status, 200);
         let value: serde_json::Value = serde_json::from_slice(&info.body).unwrap();
-        assert_eq!(value["available"], false);
-        assert_eq!(value["mode"], "static", "stale GBA animation leaked into Web state");
-        assert_eq!(value["nintendo"], true);
-        assert_eq!(value["fast_resume_only"], false);
-        assert_eq!(value["mask"], "none");
-        assert_eq!(value["shader"], "none");
-        assert_eq!(value["volume_mode"], "system");
-        assert_eq!(std::fs::read(&conf_path).unwrap(), persisted);
+        assert_eq!(value["available"], true);
+        assert_eq!(value["mode"], "static");
 
         let save = super::save(
             &shared,
             &with_slot_header(json_request(
                 Method::Post,
                 "/api/boot-intro",
-                serde_json::json!({ "mode": "static" }),
+                serde_json::json!({ "mode": "static", "nintendo": false }),
             )),
         );
-        assert_eq!(save.status, 409, "{}", String::from_utf8_lossy(&save.body));
-        assert_eq!(std::fs::read(&conf_path).unwrap(), persisted);
-
-        let mut bios_req = with_slot_header(request(Method::Put, "/api/boot-intro/bios", ""));
-        bios_req.body = vec![0u8; boot_intro::GBA_BIOS_LEN];
-        assert_eq!(super::upload_bios(&shared, &bios_req).status, 409);
-        assert!(!root.join(boot_intro::BIOS_REL).exists());
+        assert_eq!(save.status, 200, "{}", String::from_utf8_lossy(&save.body));
+        let stored = boot_intro::read_config(&root);
+        assert_eq!(stored.mode, BootIntroMode::Static);
+        assert!(!stored.nintendo);
 
         let mut mask_req = with_slot_header(request(Method::Put, "/api/boot-intro/mask", ""));
         mask_req.body = b"not-a-png".to_vec();
-        assert_eq!(super::upload_mask(&shared, &mask_req).status, 409);
+        assert_eq!(super::upload_mask(&shared, &mask_req).status, 400);
         assert!(!root.join(boot_intro::CUSTOM_MASK_REL).exists());
-        assert_eq!(boot_intro::read_config(&root), custom, "stored override was lost");
     }
 }

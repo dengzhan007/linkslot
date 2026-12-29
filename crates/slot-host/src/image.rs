@@ -304,16 +304,6 @@ impl PixelFormat {
         })
     }
 
-    pub fn from_var(var: &crate::hw::fbdev::FbVarScreeninfo) -> Result<Self, ImageError> {
-        PixelFormat::new(
-            var.bits_per_pixel,
-            (var.red.offset, var.red.length),
-            (var.green.offset, var.green.length),
-            (var.blue.offset, var.blue.length),
-            (var.transp.length > 0).then_some((var.transp.offset, var.transp.length)),
-        )
-    }
-
     pub fn pack(&self, r: u8, g: u8, b: u8) -> u32 {
         let mut word = (u32::from(r) << self.red.offset)
             | (u32::from(g) << self.green.offset)

@@ -4824,6 +4824,9 @@ fn a_cart_with_no_line_reads_as_actual_size() {
 #[test]
 fn the_power_menus_own_buttons_never_reach_the_game() {
     let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
+    let mut state = slot_store::read_slot_state(d.path());
+    state.power_hold_off = false;
+    slot_store::write_slot_state(d.path(), &state).unwrap();
     let mut s = session_playing(d.path());
     s.feed([RawEvent::Down(Btn::Power)], 1000);
     s.feed([], 2100);

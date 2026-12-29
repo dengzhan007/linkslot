@@ -8,7 +8,7 @@ PaperPlane 的 `wpa_supplicant` 构建**故意不含 `CONFIG_AP` / `CONFIG_P2P`*
   `libnl-3/-genl-3/-route-3` 与 `libssl3/libcrypto3`，来源与许可证见
   `paperplane/hostapd/NOTICE.md`，已用 Debian trixie arm64 容器验证
   `hostapd -v` 正常运行）；
-- `build/dist.sh` 与 `build/aarch64-linux.sh` 会把它复制到卡上
+- `build/dist.sh` 会把它复制到卡上
   `System/linkSlot/hostapd/{sbin,lib}`；
 - `linkslot-link.sh` 的 PaperPlane 分支查找顺序：`$AGS_HOSTAPD`、`PATH`、
   `/usr/sbin/hostapd`、`System/linkSlot/hostapd/sbin/hostapd`、

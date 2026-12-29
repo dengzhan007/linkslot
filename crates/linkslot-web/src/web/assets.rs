@@ -811,7 +811,7 @@ mod tests {
             "webBgmPlayer",
             "aboutSlot",
             "aboutLinkSlot",
-            "aboutBaseOS",
+            "aboutPaperPlane",
         ] {
             assert!(
                 INDEX_HTML.contains(&format!("id=\"{id}\"")),
@@ -837,8 +837,8 @@ mod tests {
         assert!(APP_JS.contains("function uploadBgmFiles"));
         assert!(APP_JS.contains("/api/bgm/upload"));
         assert!(APP_JS.contains("'sound'"));
-        assert!(APP_JS.contains("status.baseos_version"));
-        assert!(APP_JS.contains("web.about.baseosUnknown"));
+        assert!(APP_JS.contains("status.paperplane_build"));
+        assert!(APP_JS.contains("web.about.paperplaneUnknown"));
         assert!(APP_JS.contains("function upgradeUploadCap"));
         assert!(APP_JS.contains("upgradeUploadCap()"));
         assert!(APP_JS.contains("upgrade_max_mb"));

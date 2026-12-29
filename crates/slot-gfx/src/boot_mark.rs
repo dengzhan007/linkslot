@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 
 static HOOK: OnceLock<fn(&str)> = OnceLock::new();
 
-/// Point the fbdev bring-up at the frontend's boot logger.
+/// Point the KMS display bring-up at the frontend's boot logger.
 pub fn set_boot_hook(hook: fn(&str)) {
     let _ = HOOK.set(hook);
 }

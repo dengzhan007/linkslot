@@ -5,8 +5,8 @@
 
 use std::path::PathBuf;
 
-/// 设备上的卡根目录（BaseOS 挂载点）。
-pub const DEVICE_ROOT: &str = "/mnt/sdcard";
+/// 设备上的卡根目录（PaperPlane 挂载点 `/mnt/games`）。
+pub const DEVICE_ROOT: &str = "/mnt/games";
 
 /// 本前端在卡上的私有命名空间。
 pub const APP_ID: &str = "linkSlot";

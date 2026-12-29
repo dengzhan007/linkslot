@@ -9,14 +9,12 @@ use crate::text;
 pub enum PowerChoice {
     Restart,
     PowerOff,
-    Repair,
 }
 
 impl PowerChoice {
-    pub const ALL: [PowerChoice; 3] = [
+    pub const ALL: [PowerChoice; 2] = [
         PowerChoice::Restart,
         PowerChoice::PowerOff,
-        PowerChoice::Repair,
     ];
 
     pub fn index(self) -> usize {
@@ -27,7 +25,6 @@ impl PowerChoice {
         match self {
             PowerChoice::Restart => slot_i18n::t(lang, "device.app.power.choice.restart"),
             PowerChoice::PowerOff => slot_i18n::t(lang, "device.app.power.choice.power_off"),
-            PowerChoice::Repair => slot_i18n::t(lang, "device.app.power.choice.repair"),
         }
     }
 
@@ -35,7 +32,6 @@ impl PowerChoice {
         match self {
             PowerChoice::Restart => '\u{f01e}',
             PowerChoice::PowerOff => '\u{f011}',
-            PowerChoice::Repair => '\u{f0ad}',
         }
     }
 
@@ -43,7 +39,6 @@ impl PowerChoice {
         match self {
             PowerChoice::Restart => slot_i18n::t(lang, "device.app.power.choice.restart_short"),
             PowerChoice::PowerOff => slot_i18n::t(lang, "device.app.power.choice.power_off_short"),
-            PowerChoice::Repair => slot_i18n::t(lang, "device.app.power.choice.repair_short"),
         }
     }
 }
@@ -51,7 +46,7 @@ impl PowerChoice {
 pub const POWER_CARD_W: u32 = 416;
 pub const POWER_CARD_H: u32 = 56;
 pub const POWER_PANEL_W: u32 = 456;
-pub const POWER_PANEL_H: u32 = 320;
+pub const POWER_PANEL_H: u32 = 256;
 
 pub fn power_panel_face() -> UndoFace {
     switch_style::rounded_face(
@@ -99,7 +94,6 @@ pub fn power_icon_face(choice: PowerChoice, lit: bool, _lang: Language) -> CartF
     let kind = match choice {
         PowerChoice::Restart => crate::menu_icon::PowerKind::Restart,
         PowerChoice::PowerOff => crate::menu_icon::PowerKind::PowerOff,
-        PowerChoice::Repair => crate::menu_icon::PowerKind::Repair,
     };
     let face = crate::menu_icon::power_glyph(kind, colour, 34);
     CartFace {

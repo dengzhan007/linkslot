@@ -1507,7 +1507,7 @@ fn card_at(face: &mut UndoFace, x: f32, y: f32, w: f32, h: f32, selected: bool) 
 ///
 /// 和当前绑定有关的行在 `app` 侧会被替换成实时值（`App::quick_help_rows`），
 /// 其余行原样使用这里的静态文案。
-pub const HELP_KEYS: [&'static str; 42] = [
+pub const HELP_KEYS: [&'static str; 41] = [
     "device.quick.help.shelf_pick",
     "device.quick.help.shelf_search",
     "device.quick.help.shelf_settings",
@@ -1518,7 +1518,6 @@ pub const HELP_KEYS: [&'static str; 42] = [
     "device.quick.help.shelf_intro",
     "device.quick.help.shelf_favorite",
     "device.quick.help.shelf_folders",
-    "device.quick.help.shelf_repair",
     "device.quick.help.sync_conflict",
     "device.quick.help.game_menu",
     "device.quick.help.game_exit",

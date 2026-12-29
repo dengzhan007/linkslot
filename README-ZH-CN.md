@@ -185,7 +185,7 @@ H700 系列有三种**画幅**，前端按面板的宽高比**自动选画幅**�
 2. 解压 `linkslot-v1.0.49-h700.zip`。
 3. 把解压后**文件夹里的内容**合并到 SD 卡（SD2）根目录，替换同名文件；
    不要在卡里再套一层 `linkslot/` 目录。
-4. 插卡开机，BaseOS 会通过 `System/launch_frontend.sh` 启动前端。
+4. 插卡开机，PaperPlane 的前端入口 `/frontend/linkslot/start.sh` 会启动卡上的 `System/linkSlot/shell/launch.sh`，由它拉起前端并处理应用卡带 / TV 主机模式交接。
 
 完成后卡根应有 `System/`、`Games/`、`Saves/`、`States/`、`Screenshots/`、`Labels/`、
 `Cheats/`、`Info/`、`Guides/`、`Overlay/`、`Wallpapers/`、`linkSlot/` 等目录。
@@ -303,7 +303,7 @@ H700 系列有三种**画幅**，前端按面板的宽高比**自动选画幅**�
 | `linkSlot/Config/` | 设置与状态（见 4.3） |
 | `linkSlot/Logs/` | 日志、崩溃记录 |
 | `linkSlot/version.json` | 当前版本、构建、逐文件 SHA-256 |
-| `System/linkSlot/bin/` | `linkslot`（前端）、`linksave`（云同步引擎，LinkSave）、`linksave_ext`（扩展）、`fsck.exfat` |
+| `System/linkSlot/bin/` | `linkslot`（前端）、`linksave`（云同步引擎，LinkSave）、`linksave_ext`（扩展） |
 | `System/linkSlot/cores/` | 模拟器核心 |
 | `System/linkSlot/shell/` | 卡内脚本 |
 | `System/linkSlot/assets/` | 内置美术、开机图、卡带铭牌 |
@@ -1620,7 +1620,7 @@ Web 固定使用最初的青色 SaveContinue 风格（深色背景 + 青绿→�
 - **网络**：当前网络、保存 WiFi、已保存 WiFi、可用网络；
 - **维护**：上传系统更新、上传限制（默认 512 MB，1–4096 MB）、加密密钥、
   日志导出、日志清理、服务日志（最后 200 行）与日志级别；
-- **关于**：Slot 版本、LinkSave 版本及源码地址、当前 BaseOS 版本（读取 `/etc/baseos-release` 的 `BASEOS_VERSION`，不可用时显示未知）、Web 服务端口、访问地址、许可证、
+- **关于**：Slot 版本、LinkSave 版本及源码地址、PaperPlane 构建号（读取 `PAPERPLANE_BUILD_ID`，不可用时显示未知）、Web 服务端口、访问地址、许可证、
   使用说明。
 
 ### 15.4 浏览器游玩
@@ -1672,17 +1672,12 @@ Web 游戏详情 → 操作 → **在浏览器游玩**，新标签打开
   手动设置覆盖；
 - 首次开机不再强制弹出时区选择。
 
-### 16.2 休眠、关机与修复
+### 16.2 休眠与关机
 
 - 合盖进入休眠，开盖唤醒；持续休眠达到「合盖自动关机」所选时间后保存并关机；
-- 短按电源休眠/唤醒；长按约 1 秒打开电源菜单：**重新启动 / 关机 / 修复存储卡**；
-- 关机/重启前会先 `sync`、卸载 WiFi 驱动，再次 `sync`，避免存档未落盘；
-- **只读卡修复**：
-  - 主界面在卡只读时按 **SELECT + START** 直接进入修复；
-  - 或电源菜单 → 修复存储卡；
-  - 修复脚本会调用 `fsck.fat` / `fsck.exfat`，最多 6 轮，完成后重启；
-  - 结果在下次启动提示：未发现问题 / 修复完成 / 修复失败；
-  - 修复前建议先备份存档。
+- 短按电源休眠/唤醒；长按约 1 秒打开电源菜单（重新启动 / 关机）；
+- 休眠执行 `ppwifi suspend` → `ppbt suspend` → 写 `/sys/power/state` 后恢复；
+- 关机/重启写 `$PAPERPLANE_REQUEST` 后退出，由 PaperPlane 自身流程卸载 GAMES、停服务并执行。
 
 ### 16.3 日志
 
@@ -1886,9 +1881,8 @@ artifacts/linkslot/
 │  ├─ Logs/
 │  └─ version.json
 ├─ System/
-│  ├─ launch_frontend.sh
 │  └─ linkSlot/
-│     ├─ bin/ linkslot、linksave、linksave_ext、fsck.exfat
+│     ├─ bin/ linkslot、linksave、linksave_ext、slot-bootanim
 │     ├─ shell/
 │     ├─ cores/
 │     ├─ assets/

@@ -667,7 +667,7 @@
       </section>
         <section class="card" id="webBootIntroCard">
         <h2>开机画面</h2>
-        <div class="banner warn led-unavail-banner" id="webBootIntroUnavailableBanner" hidden>当前系统未检测到 <code>baseos-boot-anim</code>，需升级至 <b>BaseOS-MultiFrontend v1.6.0.1+</b> 才可启用开机动画。</div>
+        <div class="banner warn led-unavail-banner" id="webBootIntroUnavailableBanner" hidden>当前系统不支持自定义开机动画。</div>
         <div class="kv"><span>GBA BIOS</span><b class="mono" id="webBootBiosState">—</b></div>
         <div class="actions">
           <button class="btn" type="button" id="webBootBiosUpload">上传 gba_bios.bin</button>
@@ -757,7 +757,7 @@
           </label>
         </div>
         <div class="led-meta mono" id="webLedRuntime">正在读取指示灯状态…</div>
-        <div class="banner warn led-unavail-banner" id="webLedUnavailableBanner" hidden>当前系统未检测到 <code>baseos-led</code>，需升级至 <b>BaseOS-MultiFrontend v1.6.0.2+</b> 才可启用指示灯控制。</div>
+        <div class="banner warn led-unavail-banner" id="webLedUnavailableBanner" hidden>当前系统未检测到可用的 sysfs 指示灯接口，指示灯接管保持默认关闭。</div>
         <div class="led-notice" role="note">
           <b>功耗与占用：</b>绿/红<b>软件呼吸</b>约增 <b>0.2%–0.5% 单核 CPU</b> 与少量待机唤醒功耗（游戏默认灭灯时不运行，不影响帧率）；绿/红<b>闪烁</b> <b>&lt; 0.05%</b>；常亮/熄灭/自动及<b>橙灯全部模式（含硬件呼吸）</b>为 <b>0%</b>。
         </div>
@@ -1339,7 +1339,7 @@
         <h2 data-i18n="web.about.version">版本</h2>
         <div class="kv"><span>Slot</span><b id="aboutSlot">—</b></div>
         <div class="kv"><span>LinkSave</span><b id="aboutLinkSlot">—</b></div>
-        <div class="kv"><span>BaseOS</span><b id="aboutBaseOS">—</b></div>
+        <div class="kv"><span>PaperPlane</span><b id="aboutPaperPlane">—</b></div>
         <div class="kv"><span data-i18n="web.about.webService">Web 服务</span><b id="aboutWeb">—</b></div>
         <div class="kv"><span data-i18n="web.overview.address">访问地址</span><b class="mono small" id="aboutUrl">—</b></div>
       </section>

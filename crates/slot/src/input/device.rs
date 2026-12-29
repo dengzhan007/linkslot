@@ -729,7 +729,7 @@ mod tests {
     fn rotated_h700_axes_drive_analog_and_the_dpad_fallback() {
         use crate::input::evdev::{AbsInfo, AxisMap, PadMap, ABS_RX, ABS_RY, ABS_RZ, ABS_Z};
 
-        let map = AxisMap::for_node(PadMap::Vendor, "3c");
+        let map = AxisMap::for_node(PadMap::PaperPlane, "3c");
         let info = AbsInfo {
             minimum: -4096,
             maximum: 4096,

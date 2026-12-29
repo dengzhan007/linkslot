@@ -8,7 +8,6 @@ pub struct SimPlatform {
     offset: i64,
     stopped: Option<i64>,
     motor: Motor,
-    relinks: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl SimPlatform {
@@ -22,7 +21,6 @@ impl SimPlatform {
             offset: 0,
             stopped: None,
             motor: Motor::default(),
-            relinks: std::sync::Arc::default(),
         }
     }
 
@@ -31,9 +29,6 @@ impl SimPlatform {
         self
     }
 
-    pub fn relinks(&self) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
-        self.relinks.clone()
-    }
 
     pub fn motor(&self) -> Motor {
         self.motor.clone()
@@ -85,11 +80,6 @@ impl Platform for SimPlatform {
         }
     }
 
-    fn relink_adb(&mut self) -> bool {
-        self.relinks
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        true
-    }
 
     fn set_rumble(&mut self, strength: u16) {
         self.motor.set(strength);

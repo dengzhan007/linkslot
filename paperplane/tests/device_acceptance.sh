@@ -10,7 +10,6 @@
 # Prints PASS/FAIL/INFO lines and a summary; exit 0 only when every required
 # check passed.  Read-only: it never changes settings or starts services.
 ROOT="${SLOT_ROOT:-/mnt/games}"
-[ -d "$ROOT/System/linkSlot" ] || ROOT=/mnt/sdcard
 SYS="${PAPERPLANE_SYS:-/sys}"
 PROC="${PAPERPLANE_PROC:-/proc}"
 ETC="${PAPERPLANE_ETC:-/etc}"

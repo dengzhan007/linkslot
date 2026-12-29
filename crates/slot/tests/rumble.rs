@@ -122,6 +122,9 @@ fn play(s: &mut Session, now: &mut Millis) {
 #[test]
 fn the_power_menu_takes_the_motor_down() {
     let d = tmp_root_with_real_carts(&["Advance Wars", "Emerald"]);
+    let mut state = slot_store::read_slot_state(d.path());
+    state.power_hold_off = false;
+    slot_store::write_slot_state(d.path(), &state).unwrap();
     let (mut s, motor) = session_with_platform(d.path());
     let mut now = 0;
     play(&mut s, &mut now);

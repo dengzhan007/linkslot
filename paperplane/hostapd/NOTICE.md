@@ -21,5 +21,5 @@ copyright files are in `licenses/`.
 
 Files: `sbin/hostapd` (from hostapd), `lib/libnl-3.so.200`,
 `lib/libnl-genl-3.so.200`, `lib/libnl-route-3.so.200`, `lib/libssl.so.3`,
-`lib/libcrypto.so.3`.  `build/dist.sh` and `build/aarch64-linux.sh` copy this
-directory to `System/linkSlot/hostapd/` on the card.
+`lib/libcrypto.so.3`.  `build/dist.sh` copies this directory to
+`System/linkSlot/hostapd/` on the card.

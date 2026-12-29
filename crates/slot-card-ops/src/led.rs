@@ -1,35 +1,31 @@
-//! BaseOS multi-LED scene controller for linkOS.
+//! Multi-LED scene controller for linkSlot on PaperPlane.
 //!
-//! Drives `/usr/sbin/baseos-led` (`work` green, `lowpwr` red, `chg` orange)
-//! according to user-editable profiles and optional daily schedules stored in
+//! Drives `/sys/class/leds` indicator nodes (`work`, `lowpwr`, `chg`) according
+//! to user-editable profiles and optional daily schedules stored in
 //! `linkSlot/Config/led.json`.
 //!
 //! Design goals:
 //! - Zero impact on 60fps rendering: evaluation runs on a ~1s tick (or on
 //!   explicit scene transitions) with pure integer comparisons, deduplicates
-//!   against the last applied state, and dispatches `/usr/sbin/baseos-led`
-//!   calls on a dedicated worker thread so the UI thread never blocks.
+//!   against the last applied state, and dispatches sysfs updates on a
+//!   dedicated worker thread so the UI thread never blocks.
 //! - Independent per-LED arbitration: green, red, and orange are resolved
 //!   separately by priority so simultaneous states (e.g. in-game + charging +
 //!   low battery) compose cleanly without fighting.
-//! - Clean fallback & cleanup: if `/usr/sbin/baseos-led` is absent (non-BaseOS
-//!   or desktop host), the controller is a no-op; on disable or shutdown it
+//! - Clean fallback & cleanup: if no indicator LEDs are present under sysfs
+//!   (e.g. desktop host), the controller is a no-op; on disable or shutdown it
 //!   restores all three LEDs to `auto`.
 
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
-#[cfg(unix)]
-use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
 pub const FILE_REL: &str = "linkSlot/Config/led.json";
-pub const BASEOS_LED_BIN: &str = "/usr/sbin/baseos-led";
 
 pub const MIN_BREATHE_MS: u32 = 300;
 pub const MAX_BREATHE_MS: u32 = 20000;
@@ -731,8 +727,8 @@ impl LedConfig {
     }
 }
 
-/// Read the persisted LED settings without changing them. Runtime/Web must
-/// use [`effective_config`] so stock BaseOS without `baseos-led` sees defaults.
+/// Read the persisted LED settings without changing them. Runtime/Web use
+/// [`effective_config`] to gate takeover on LED availability.
 pub fn read_config(root: &Path) -> LedConfig {
     let path = root.join(FILE_REL);
     let Ok(text) = std::fs::read_to_string(&path) else {
@@ -743,9 +739,8 @@ pub fn read_config(root: &Path) -> LedConfig {
     cfg
 }
 
-/// Non-destructive BaseOS capability gate. The customised profile/schedule
-/// file stays on the card for a later modified BaseOS, but it has no effect
-/// and is not shown as active while `baseos-led` is unavailable.
+/// Non-destructive capability gate: the customised profile/schedule file stays
+/// on the card, and only takes effect when LED output is available.
 pub fn effective_config_with_availability(root: &Path, available: bool) -> LedConfig {
     if available {
         read_config(root)
@@ -755,7 +750,7 @@ pub fn effective_config_with_availability(root: &Path, available: bool) -> LedCo
 }
 
 pub fn effective_config(root: &Path) -> LedConfig {
-    effective_config_with_availability(root, baseos_led_available())
+    effective_config_with_availability(root, led_available())
 }
 
 pub fn write_config(root: &Path, cfg: &LedConfig) -> Result<LedConfig, String> {
@@ -773,21 +768,6 @@ pub fn write_config(root: &Path, cfg: &LedConfig) -> Result<LedConfig, String> {
     Ok(clean)
 }
 
-pub fn baseos_led_available() -> bool {
-    let p = Path::new(BASEOS_LED_BIN);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(p)
-            .map(|m| m.is_file() && (m.permissions().mode() & 0o111) != 0)
-            .unwrap_or(false)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = p;
-        false
-    }
-}
 
 const LEDS_CLASS: &str = "/sys/class/leds";
 
@@ -801,7 +781,7 @@ pub struct SysfsLeds {
 
 /// Discover LED class devices by name: `work`/green, `lowpwr`/red and
 /// `chg`/charge/orange.  PaperPlane's mainline kernel exposes LEDs through the
-/// LED class; BaseOS's `baseos-led` tool does not exist there.
+/// LED class indicator directory.
 /// Parse the currently active kernel LED trigger from `<node>/trigger`
 /// (format: `none mmc0 [heartbeat] default-on`).
 pub fn read_active_trigger(node: &Path) -> Option<String> {
@@ -912,9 +892,8 @@ impl SysfsLeds {
             .unwrap_or(255)
     }
 
-    /// Write one LED's steady state.  sysfs LEDs have no breathe/blink
-    /// primitive we drive from here, so Blink/Breathe stay steady on; the
-    /// BaseOS `baseos-led` backend keeps full pattern support.  `Auto` is
+    /// Write one LED's steady state. Plain trigger writes keep Blink/Breathe
+    /// steady on (software PWM uses `SysfsPwm` instead).  `Auto` is
     /// the hardware default: the green work LED on, the red/charge LEDs left
     /// to the kernel's own trigger.
     pub fn set(&self, target: &str, led: AppliedLed) -> bool {
@@ -942,9 +921,9 @@ pub fn sysfs_leds_available() -> bool {
     discover_sysfs_leds(Path::new(LEDS_CLASS)).any()
 }
 
-/// Any LED output backend: BaseOS's `baseos-led`, else sysfs LEDs.
+/// LED output is available through `/sys/class/leds` indicator nodes.
 pub fn led_available() -> bool {
-    baseos_led_available() || sysfs_leds_available()
+    sysfs_leds_available()
 }
 
 /// Brightness (0..=max) of a sysfs LED for a steady / blink / breathe action
@@ -996,7 +975,7 @@ pub fn sysfs_pattern_brightness(led: AppliedLed, target: &str, elapsed_ms: u64, 
 }
 
 /// 100 Hz BGM rhythm envelope mapped to a brightness value with the same
-/// gamma curve as the BaseOS GPIO PWM (`gamma_duty_us`).
+/// gamma curve shared with `gamma_duty_us`.
 pub fn sysfs_bgm_brightness(level: f32, max: u32) -> u32 {
     let duty = gamma_duty_us(level) as f32 / 10_000.0;
     ((duty * max as f32).round() as u32).min(max)
@@ -1007,7 +986,7 @@ const SYSFS_TARGETS: [&str; 3] = ["work", "lowpwr", "chg"];
 /// Software pattern engine for sysfs LEDs: 10 ms tick driving steady, blink
 /// and breathe actions and, while BGM rhythm is active, the green/red work
 /// LEDs from the decoded audio envelope (PaperPlane's mainline kernel exposes
-/// the LEDs only through `/sys/class/leds`, and `baseos-led` does not exist).
+/// the LEDs only through `/sys/class/leds`).
 struct SysfsPwm {
     leds: SysfsLeds,
     max: [u32; 3],
@@ -1436,74 +1415,6 @@ enum WorkerMsg {
     RestoreAuto(Sender<()>),
 }
 
-fn run_baseos_led_cmd(target: &str, led: AppliedLed) {
-    let Some(action) = led.action.cli_name() else {
-        return;
-    };
-    let mut cmd = Command::new(BASEOS_LED_BIN);
-    cmd.arg(target).arg(action);
-    if target != "chg" {
-        if let Some(ms) = led.period_ms {
-            if led.action.supports_period() {
-                cmd.arg(ms.to_string());
-            }
-        }
-    }
-    let _ = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-}
-
-
-// ---------------------------------------------------------------------------
-// Real-time 100 Hz Allwinner H700 GPIO software PWM for shelf BGM rhythm LED
-// ---------------------------------------------------------------------------
-
-// The PWM driver below is Unix-only; these two helpers stay under `test` too
-// so the pin-number parsing can still be exercised on a Windows dev host.
-#[cfg(any(unix, test))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct GpioPin {
-    phys_base: usize,
-    cfg_offset: usize,
-    shift: u32,
-}
-
-#[cfg(any(unix, test))]
-fn parse_baseos_led_status_pin(stdout: &str) -> Option<GpioPin> {
-    let mut bank: Option<u32> = None;
-    let mut pin: Option<u32> = None;
-    for tok in stdout.split_whitespace() {
-        if let Some(v) = tok.strip_prefix("bank=") {
-            bank = v.parse::<u32>().ok();
-        } else if let Some(v) = tok.strip_prefix("pin=") {
-            pin = v.parse::<u32>().ok();
-        }
-    }
-    let bank = bank?;
-    let pin = pin?;
-    if pin > 31 {
-        return None;
-    }
-    let (phys_base, bank_offset) = if bank <= 8 {
-        // Allwinner H700/H616 main PIO controller (PA..=PI)
-        (0x0300_B000_usize, (bank as usize) * 0x24)
-    } else if (11..=13).contains(&bank) {
-        // R_PIO controller (PL..=PN)
-        (0x0702_2000_usize, ((bank - 11) as usize) * 0x24)
-    } else {
-        return None;
-    };
-    let cfg_offset = bank_offset + ((pin as usize) / 8) * 4;
-    let shift = (pin % 8) * 4;
-    Some(GpioPin {
-        phys_base,
-        cfg_offset,
-        shift,
-    })
-}
 
 fn gamma_duty_us(level: f32) -> u64 {
     let clamped = level.clamp(0.0, 1.0);
@@ -1515,358 +1426,6 @@ fn gamma_duty_us(level: f32) -> u64 {
     us.clamp(80, 10_000)
 }
 
-#[cfg(unix)]
-struct PioMap {
-    phys_base: usize,
-    ptr: *mut libc::c_void,
-    len: usize,
-}
-
-#[cfg(unix)]
-unsafe impl Send for PioMap {}
-
-#[cfg(unix)]
-impl PioMap {
-    fn open(phys_base: usize) -> Option<Self> {
-        use std::os::unix::fs::OpenOptionsExt;
-        use std::os::unix::io::AsRawFd;
-
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .custom_flags(libc::O_SYNC)
-            .open("/dev/mem")
-            .ok()?;
-        let len = 4096_usize;
-        let ptr = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                len,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_SHARED,
-                file.as_raw_fd(),
-                phys_base as libc::off_t,
-            )
-        };
-        if ptr == libc::MAP_FAILED {
-            return None;
-        }
-        Some(Self {
-            phys_base,
-            ptr,
-            len,
-        })
-    }
-
-    #[inline]
-    fn set_pin(&self, pin: GpioPin, on: bool) {
-        if pin.phys_base != self.phys_base || pin.cfg_offset + 4 > self.len {
-            return;
-        }
-        unsafe {
-            let reg = (self.ptr as *mut u8).add(pin.cfg_offset) as *mut u32;
-            let cur = std::ptr::read_volatile(reg);
-            let mode: u32 = if on { 0x1 } else { 0x7 };
-            let next = (cur & !(0xF_u32 << pin.shift)) | (mode << pin.shift);
-            std::ptr::write_volatile(reg, next);
-        }
-    }
-}
-
-#[cfg(unix)]
-impl Drop for PioMap {
-    fn drop(&mut self) {
-        unsafe {
-            libc::munmap(self.ptr, self.len);
-        }
-    }
-}
-
-#[cfg(unix)]
-fn probe_baseos_led_pin(target: &str) -> Option<GpioPin> {
-    let out = Command::new(BASEOS_LED_BIN)
-        .arg(target)
-        .arg("status")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    parse_baseos_led_status_pin(&text)
-}
-
-#[cfg(unix)]
-fn prepare_pin_for_pwm(target: &str) {
-    // Calling `on` then `off` kills any baseos-led daemon and latches the board's
-    // exact active DAT polarity while leaving CFG=0x7 (IO_DISABLE).
-    run_baseos_led_cmd(
-        target,
-        AppliedLed {
-            action: LedAction::On,
-            period_ms: None,
-        },
-    );
-    run_baseos_led_cmd(
-        target,
-        AppliedLed {
-            action: LedAction::Off,
-            period_ms: None,
-        },
-    );
-}
-
-#[cfg(unix)]
-struct BgmPwmShared {
-    mode: BgmRhythmLedMode,
-    running: bool,
-    shutdown: bool,
-    source: Arc<AtomicU32>,
-}
-
-#[cfg(unix)]
-struct BgmPwmEngine {
-    shared: Arc<(Mutex<BgmPwmShared>, Condvar)>,
-    thread_started: bool,
-    active: bool,
-}
-
-#[cfg(unix)]
-impl BgmPwmEngine {
-    fn new() -> Self {
-        Self {
-            shared: Arc::new((
-                Mutex::new(BgmPwmShared {
-                    mode: BgmRhythmLedMode::Off,
-                    running: false,
-                    shutdown: false,
-                    source: Arc::new(AtomicU32::new(0)),
-                }),
-                Condvar::new(),
-            )),
-            thread_started: false,
-            active: false,
-        }
-    }
-
-    fn set_source(&mut self, src: Arc<AtomicU32>) {
-        let (lock, _) = &*self.shared;
-        let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
-        s.source = src;
-    }
-
-    fn set_mode(&mut self, mode: BgmRhythmLedMode) {
-        if mode == BgmRhythmLedMode::Off {
-            self.stop_sync();
-            return;
-        }
-        if !self.active {
-            // Stop baseos-led daemons and latch DAT polarity before PWM takes over.
-            prepare_pin_for_pwm("work");
-            prepare_pin_for_pwm("lowpwr");
-            self.ensure_thread();
-            self.active = true;
-        }
-        let (lock, cv) = &*self.shared;
-        let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
-        s.mode = mode;
-        cv.notify_all();
-    }
-
-    fn stop_sync(&mut self) {
-        if !self.active {
-            return;
-        }
-        let (lock, cv) = &*self.shared;
-        let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
-        s.mode = BgmRhythmLedMode::Off;
-        cv.notify_all();
-        // Wait briefly (<= 30ms) for the PWM loop to park and release the pins
-        // so subsequent baseos-led commands never race with /dev/mem writes.
-        let deadline = Instant::now() + Duration::from_millis(40);
-        while s.running && Instant::now() < deadline {
-            let rem = deadline.saturating_duration_since(Instant::now());
-            let (guard, _) = cv.wait_timeout(s, rem).unwrap_or_else(|e| e.into_inner());
-            s = guard;
-        }
-        self.active = false;
-    }
-
-    fn ensure_thread(&mut self) {
-        if self.thread_started {
-            return;
-        }
-        self.thread_started = true;
-        let shared = self.shared.clone();
-        let _ = std::thread::Builder::new()
-            .name("slot-led-bgm".into())
-            .spawn(move || bgm_pwm_loop(shared));
-    }
-}
-
-#[cfg(unix)]
-impl Drop for BgmPwmEngine {
-    fn drop(&mut self) {
-        let (lock, cv) = &*self.shared;
-        if let Ok(mut s) = lock.lock() {
-            s.mode = BgmRhythmLedMode::Off;
-            s.shutdown = true;
-            cv.notify_all();
-        }
-    }
-}
-
-#[cfg(unix)]
-fn bgm_pwm_loop(shared: Arc<(Mutex<BgmPwmShared>, Condvar)>) {
-    let mut work_pin: Option<GpioPin> = None;
-    let mut red_pin: Option<GpioPin> = None;
-    let mut pio_work: Option<PioMap> = None;
-    let mut pio_red: Option<PioMap> = None;
-    let mut probed = false;
-    let mut g_cur = 0.0_f32;
-    let mut r_cur = 0.0_f32;
-
-    loop {
-        let (mode, source) = {
-            let (lock, cv) = &*shared;
-            let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
-            loop {
-                if s.shutdown {
-                    s.running = false;
-                    cv.notify_all();
-                    return;
-                }
-                if s.mode != BgmRhythmLedMode::Off {
-                    s.running = true;
-                    break (s.mode, s.source.clone());
-                }
-                if s.running {
-                    s.running = false;
-                    cv.notify_all();
-                }
-                g_cur = 0.0;
-                r_cur = 0.0;
-                s = cv.wait(s).unwrap_or_else(|e| e.into_inner());
-            }
-        };
-
-        if !probed {
-            probed = true;
-            work_pin = probe_baseos_led_pin("work");
-            red_pin = probe_baseos_led_pin("lowpwr");
-            if let Some(wp) = work_pin {
-                pio_work = PioMap::open(wp.phys_base);
-            }
-            if let Some(rp) = red_pin {
-                if work_pin.is_some_and(|wp| wp.phys_base == rp.phys_base) {
-                    // Reuse pio_work via Option::or below
-                    pio_red = None;
-                } else {
-                    pio_red = PioMap::open(rp.phys_base);
-                }
-            }
-        }
-
-        let set_work = |on: bool| {
-            if let (Some(map), Some(pin)) = (pio_work.as_ref(), work_pin) {
-                map.set_pin(pin, on);
-            }
-        };
-        let set_red = |on: bool| {
-            let map = pio_red.as_ref().or(pio_work.as_ref());
-            if let (Some(map), Some(pin)) = (map, red_pin) {
-                map.set_pin(pin, on);
-            }
-        };
-
-        if pio_work.is_none() && pio_red.is_none() {
-            // /dev/mem unavailable (non-root / desktop): park quietly.
-            std::thread::sleep(Duration::from_millis(50));
-            continue;
-        }
-
-        // Run 100 Hz (10 ms) software PWM frames until mode switches to Off.
-        let mut cur_mode = mode;
-        loop {
-            let (env, alt_mix) = crate::audio_rhythm::unpack_rhythm_sample(
-                source.load(Ordering::Relaxed),
-            )
-            .unwrap_or((0.0, 0.0));
-
-            let (g_target, r_target) = match cur_mode {
-                BgmRhythmLedMode::Green => (env, 0.0),
-                BgmRhythmLedMode::Red => (0.0, env),
-                BgmRhythmLedMode::Alternate => (env * (1.0 - alt_mix), env * alt_mix),
-                BgmRhythmLedMode::Off => (0.0, 0.0),
-            };
-
-            // 2nd-stage smoothing at 100 Hz removes any staircase stepping.
-            g_cur += (g_target - g_cur) * 0.35;
-            r_cur += (r_target - r_cur) * 0.35;
-
-            let g_us = gamma_duty_us(g_cur);
-            let r_us = gamma_duty_us(r_cur);
-
-            const FRAME_US: u64 = 10_000;
-            if g_us == 0 && r_us == 0 {
-                set_work(false);
-                set_red(false);
-                std::thread::sleep(Duration::from_micros(FRAME_US));
-            } else if g_us >= FRAME_US && r_us == 0 {
-                set_red(false);
-                set_work(true);
-                std::thread::sleep(Duration::from_micros(FRAME_US));
-            } else if r_us >= FRAME_US && g_us == 0 {
-                set_work(false);
-                set_red(true);
-                std::thread::sleep(Duration::from_micros(FRAME_US));
-            } else {
-                let frame_start = Instant::now();
-                set_work(g_us > 0);
-                set_red(r_us > 0);
-
-                // Schedule turn-off events in ascending time order (at most 2 sleeps).
-                if g_us > 0 && r_us > 0 {
-                    if g_us <= r_us {
-                        if g_us < FRAME_US {
-                            sleep_until_us(frame_start, g_us);
-                            set_work(false);
-                        }
-                        if r_us < FRAME_US {
-                            sleep_until_us(frame_start, r_us);
-                            set_red(false);
-                        }
-                    } else {
-                        if r_us < FRAME_US {
-                            sleep_until_us(frame_start, r_us);
-                            set_red(false);
-                        }
-                        if g_us < FRAME_US {
-                            sleep_until_us(frame_start, g_us);
-                            set_work(false);
-                        }
-                    }
-                } else if g_us > 0 && g_us < FRAME_US {
-                    sleep_until_us(frame_start, g_us);
-                    set_work(false);
-                } else if r_us > 0 && r_us < FRAME_US {
-                    sleep_until_us(frame_start, r_us);
-                    set_red(false);
-                }
-                sleep_until_us(frame_start, FRAME_US);
-            }
-
-            let (lock, _) = &*shared;
-            let s = lock.lock().unwrap_or_else(|e| e.into_inner());
-            if s.shutdown || s.mode == BgmRhythmLedMode::Off {
-                set_work(false);
-                set_red(false);
-                break;
-            }
-            cur_mode = s.mode;
-        }
-    }
-}
-
 #[inline]
 fn sleep_until_us(start: Instant, target_us: u64) {
     let elapsed = start.elapsed().as_micros() as u64;
@@ -1875,18 +1434,6 @@ fn sleep_until_us(start: Instant, target_us: u64) {
     }
 }
 
-#[cfg(not(unix))]
-struct BgmPwmEngine;
-
-#[cfg(not(unix))]
-impl BgmPwmEngine {
-    fn new() -> Self {
-        Self
-    }
-    fn set_source(&mut self, _src: Arc<AtomicU32>) {}
-    fn set_mode(&mut self, _mode: BgmRhythmLedMode) {}
-    fn stop_sync(&mut self) {}
-}
 
 pub struct LedController {
     available: bool,
@@ -1911,94 +1458,67 @@ impl LedController {
             let _ = std::thread::Builder::new()
                 .name("slot-led".into())
                 .spawn(move || {
-                    let baseos = baseos_led_available();
-                    let mut bgm_pwm = BgmPwmEngine::new();
-                    let mut sysfs_pwm = if baseos { None } else { Some(SysfsPwm::new()) };
-                    let handle = |msg: WorkerMsg,
-                                      bgm_pwm: &mut BgmPwmEngine,
-                                      sysfs_pwm: &mut Option<SysfsPwm>| {
-                        match msg {
-                            WorkerMsg::Set { target, led } => {
-                                if baseos {
-                                    run_baseos_led_cmd(target, led);
-                                } else if let Some(pwm) = sysfs_pwm.as_mut() {
-                                    pwm.set(target, led);
-                                }
+                    let mut sysfs_pwm = Some(SysfsPwm::new());
+                    let handle = |msg: WorkerMsg, sysfs_pwm: &mut Option<SysfsPwm>| match msg {
+                        WorkerMsg::Set { target, led } => {
+                            if let Some(pwm) = sysfs_pwm.as_mut() {
+                                pwm.set(target, led);
                             }
-                            WorkerMsg::BgmPwmSet(mode) => {
-                                if baseos {
-                                    bgm_pwm.set_mode(mode);
-                                } else if let Some(pwm) = sysfs_pwm.as_mut() {
-                                    pwm.set_bgm_mode(mode);
-                                }
+                        }
+                        WorkerMsg::BgmPwmSet(mode) => {
+                            if let Some(pwm) = sysfs_pwm.as_mut() {
+                                pwm.set_bgm_mode(mode);
                             }
-                            WorkerMsg::BgmPwmSetSource(src) => {
-                                if baseos {
-                                    bgm_pwm.set_source(src);
-                                } else if let Some(pwm) = sysfs_pwm.as_mut() {
-                                    pwm.set_bgm_source(src);
-                                }
+                        }
+                        WorkerMsg::BgmPwmSetSource(src) => {
+                            if let Some(pwm) = sysfs_pwm.as_mut() {
+                                pwm.set_bgm_source(src);
                             }
-                            WorkerMsg::RestoreAuto(ack) => {
-                                if baseos {
-                                    bgm_pwm.stop_sync();
-                                    let auto = AppliedLed::auto();
-                                    for target in SYSFS_TARGETS {
-                                        run_baseos_led_cmd(target, auto);
-                                    }
-                                } else if let Some(pwm) = sysfs_pwm.as_mut() {
-                                    pwm.restore_all_auto();
-                                }
-                                let _ = ack.send(());
+                        }
+                        WorkerMsg::RestoreAuto(ack) => {
+                            if let Some(pwm) = sysfs_pwm.as_mut() {
+                                pwm.restore_all_auto();
                             }
+                            let _ = ack.send(());
                         }
                     };
 
-                    if baseos {
-                        while let Ok(msg) = rx.recv() {
-                            handle(msg, &mut bgm_pwm, &mut sysfs_pwm);
-                        }
-                        bgm_pwm.stop_sync();
-                    } else {
-                        'sysfs: loop {
-                            let needs_pwm =
-                                sysfs_pwm.as_ref().is_some_and(SysfsPwm::needs_pwm);
-                            if needs_pwm {
-                                loop {
-                                    match rx.try_recv() {
-                                        Ok(msg) => handle(msg, &mut bgm_pwm, &mut sysfs_pwm),
-                                        Err(mpsc::TryRecvError::Empty) => break,
-                                        Err(mpsc::TryRecvError::Disconnected) => break 'sysfs,
-                                    }
-                                }
-                                if let Some(pwm) = sysfs_pwm.as_mut() {
-                                    if pwm.needs_pwm() {
-                                        pwm.run_pwm_frame();
-                                    }
-                                }
-                                continue;
-                            }
-                            let needs_blink =
-                                sysfs_pwm.as_ref().is_some_and(SysfsPwm::needs_blink);
-                            if needs_blink {
-                                match rx.recv_timeout(Duration::from_millis(25)) {
-                                    Ok(msg) => handle(msg, &mut bgm_pwm, &mut sysfs_pwm),
-                                    Err(mpsc::RecvTimeoutError::Timeout) => {}
-                                    Err(mpsc::RecvTimeoutError::Disconnected) => break 'sysfs,
-                                }
-                                if let Some(pwm) = sysfs_pwm.as_mut() {
-                                    pwm.tick_blink();
-                                }
-                            } else {
-                                match rx.recv() {
-                                    Ok(msg) => handle(msg, &mut bgm_pwm, &mut sysfs_pwm),
-                                    Err(_) => break 'sysfs,
+                    'sysfs: loop {
+                        let needs_pwm = sysfs_pwm.as_ref().is_some_and(SysfsPwm::needs_pwm);
+                        if needs_pwm {
+                            loop {
+                                match rx.try_recv() {
+                                    Ok(msg) => handle(msg, &mut sysfs_pwm),
+                                    Err(mpsc::TryRecvError::Empty) => break,
+                                    Err(mpsc::TryRecvError::Disconnected) => break 'sysfs,
                                 }
                             }
+                            if let Some(pwm) = sysfs_pwm.as_mut() {
+                                if pwm.needs_pwm() {
+                                    pwm.run_pwm_frame();
+                                }
+                            }
+                            continue;
                         }
-                        if let Some(pwm) = sysfs_pwm.as_mut() {
-                            pwm.restore_all_auto();
+                        let needs_blink = sysfs_pwm.as_ref().is_some_and(SysfsPwm::needs_blink);
+                        if needs_blink {
+                            match rx.recv_timeout(Duration::from_millis(25)) {
+                                Ok(msg) => handle(msg, &mut sysfs_pwm),
+                                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                                Err(mpsc::RecvTimeoutError::Disconnected) => break 'sysfs,
+                            }
+                            if let Some(pwm) = sysfs_pwm.as_mut() {
+                                pwm.tick_blink();
+                            }
+                        } else {
+                            match rx.recv() {
+                                Ok(msg) => handle(msg, &mut sysfs_pwm),
+                                Err(_) => break 'sysfs,
+                            }
                         }
+                    }
+                    if let Some(pwm) = sysfs_pwm.as_mut() {
+                        pwm.restore_all_auto();
                     }
                 });
             Some(tx)
@@ -2262,24 +1782,11 @@ impl LedController {
         for slot in &mut self.last_applied {
             *slot = Some(auto);
         }
-        if baseos_led_available() {
-            if self.bgm_pwm_mode != BgmRhythmLedMode::Off {
-                self.bgm_pwm_mode = BgmRhythmLedMode::Off;
-                if let Some(tx) = &self.tx {
-                    let _ = tx.send(WorkerMsg::BgmPwmSet(BgmRhythmLedMode::Off));
-                }
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            for target in SYSFS_TARGETS {
-                run_baseos_led_cmd(target, auto);
-            }
-        } else {
-            self.bgm_pwm_mode = BgmRhythmLedMode::Off;
-            if let Some(tx) = &self.tx {
-                let (ack_tx, ack_rx) = mpsc::channel();
-                let _ = tx.send(WorkerMsg::RestoreAuto(ack_tx));
-                let _ = ack_rx.recv_timeout(Duration::from_millis(200));
-            }
+        self.bgm_pwm_mode = BgmRhythmLedMode::Off;
+        if let Some(tx) = &self.tx {
+            let (ack_tx, ack_rx) = mpsc::channel();
+            let _ = tx.send(WorkerMsg::RestoreAuto(ack_tx));
+            let _ = ack_rx.recv_timeout(Duration::from_millis(200));
         }
     }
 }
@@ -2599,7 +2106,7 @@ mod tests {
     }
 
     #[test]
-    fn stock_baseos_sees_default_led_and_keeps_the_custom_file() {
+    fn unavailable_leds_gate_takeover_without_touching_the_saved_file() {
         let dir = tempfile::tempdir().unwrap();
         let mut custom = LedConfig::default();
         custom.enabled = true;
@@ -2613,14 +2120,14 @@ mod tests {
         assert_eq!(
             effective_config_with_availability(dir.path(), false),
             LedConfig::default(),
-            "stock BaseOS must see LED takeover disabled with the factory profiles"
+            "without LED hardware LED takeover must stay disabled"
         );
         assert_eq!(std::fs::read(&path).unwrap(), persisted, "led.json was modified");
         assert_eq!(read_config(dir.path()), saved);
         assert_eq!(
             effective_config_with_availability(dir.path(), true),
             saved,
-            "returning to modified BaseOS must restore the custom LED setup"
+            "with LED hardware available the custom LED setup applies"
         );
     }
 
@@ -2707,25 +2214,11 @@ mod tests {
         assert_eq!(low[1].period_ms, Some(1000));
         assert_eq!(low[0].action, LedAction::On);
 
-        // Parse real RG34XX baseos-led status output
-        let work = parse_baseos_led_status_pin(
-            "led=work bank=8 pin=12 cfg=0x1 dat=1 pull=0 daemon=none",
-        )
-        .unwrap();
-        assert_eq!(work.phys_base, 0x0300_B000);
-        assert_eq!(work.cfg_offset, 0x124);
-        assert_eq!(work.shift, 16);
-        let lowpwr = parse_baseos_led_status_pin(
-            "led=lowpwr bank=8 pin=11 cfg=0x7 dat=1 pull=0 daemon=none",
-        )
-        .unwrap();
-        assert_eq!(lowpwr.phys_base, 0x0300_B000);
-        assert_eq!(lowpwr.cfg_offset, 0x124);
-        assert_eq!(lowpwr.shift, 12);
+
     }
 
     #[test]
-    fn sysfs_leds_are_discovered_and_driven_without_baseos_tool() {
+    fn sysfs_leds_are_discovered_and_driven() {
         let dir = tempfile::tempdir().unwrap();
         for name in ["work-green", "lowpwr-red", "chg-orange", "unrelated"] {
             let node = dir.path().join(name);

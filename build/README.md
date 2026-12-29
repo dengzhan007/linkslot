@@ -1,7 +1,6 @@
 # 构建（唯一的构建说明）
 
-本目录是 linkSlot 的**唯一构建入口**。旧的 `build/aarch64-linux.sh` 保留一个版本，
-`build/dist.sh --legacy` 会转发过去；文档与 CI 只使用 `build/dist.sh`。
+本目录是 linkSlot 面向 PaperPlane 的**唯一构建入口**；文档与 CI 只使用 `build/dist.sh`。
 
 ```
 build/
@@ -113,13 +112,11 @@ artifacts/linkslot/
 │  ├─ Logs/
 │  └─ version.json       # 版本、commit、upstream、逐文件 sha256
 ├─ System/
-│  ├─ launch_frontend.sh    # BaseOS 入口（唯一留在 System 根的文件）
 │  └─ linkSlot/
 │     ├─ bin/
 │     │  ├─ linkslot        # 前端主程序（aarch64）
 │     │  ├─ linksave        # 云同步引擎（LinkSave）
-│     │  ├─ linksave_ext    # 扩展（mods / 成就 / 时长）
-│     │  └─ fsck.exfat
+│     │  └─ linksave_ext    # 扩展（mods / 成就 / 时长）
 │     ├─ shell/             # 全部 .sh（launch.sh、linkslot.sh、slot-wifi.sh…）
 │     ├─ cores/<核心>/      # 每个核心一个目录（mgba、gpsp、snes9x…）
 │     ├─ assets/            # bezels、carts、bootlogo.bmp

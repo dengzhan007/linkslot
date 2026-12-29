@@ -1,5 +1,5 @@
 //! GBA BIOS boot animation configuration, BIOS upload, offline baker, mask
-//! compiler, and runtime handoff with BaseOS's `/usr/sbin/baseos-boot-anim`.
+//! compiler, and asset preparation for PaperPlane's built-in intro player.
 //!
 //! Zero copyrighted assets are stored in this repository. When the user enables
 //! `gba_bios` mode and provides their own `BIOS/gba_bios.bin`, this module runs
@@ -12,7 +12,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 use slot_retro::{ButtonMask, LibretroCore, RetroCore, GBA_H, GBA_W};
 use slot_store::Core;
@@ -25,45 +24,10 @@ const MASK_STAMP_REL: &str = "linkSlot/Metadata/gba_boot.mask.stamp";
 pub const CUSTOM_MASK_REL: &str = "linkSlot/Config/boot_intro_mask.png";
 pub const GBA_MASKS_DIR_REL: &str = "Overlay/GBA";
 pub const BIOS_REL: &str = "BIOS/gba_bios.bin";
-pub const BASEOS_BOOT_ANIM_BIN: &str = "/usr/sbin/baseos-boot-anim";
-pub const LOCK_PATH: &str = "/run/boot-anim.running";
-
-pub fn baseos_boot_anim_available() -> bool {
-    if slot_device::paperplane::is_paperplane() {
-        return true;
-    }
-    let p = Path::new(BASEOS_BOOT_ANIM_BIN);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::metadata(p)
-            .map(|m| m.is_file() && (m.permissions().mode() & 0o111) != 0)
-            .unwrap_or(false)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = p;
-        false
-    }
-}
-
-/// Non-destructive BaseOS capability gate: without the modified BaseOS
-/// `baseos-boot-anim` helper, the animation settings have no effect, so runtime
-/// and Web treat them as the default static boot. The persisted file is kept
-/// untouched and becomes effective again when the helper returns.
-pub fn effective_config_with_availability(root: &Path, available: bool) -> BootIntroConfig {
-    if available {
-        read_config(root)
-    } else {
-        BootIntroConfig::default()
-    }
-}
-
+/// Read the persisted PaperPlane boot intro configuration.
 pub fn effective_config(root: &Path) -> BootIntroConfig {
-    effective_config_with_availability(root, baseos_boot_anim_available())
+    read_config(root)
 }
-
-pub const VIDEO_DONE_PATH: &str = "/run/boot-anim.video-done";
 
 /// Official GBA BIOS is always 16 KiB.
 pub const GBA_BIOS_LEN: usize = 16 * 1024;
@@ -199,8 +163,8 @@ pub fn normalize_mask_spec(raw: &str) -> Option<String> {
     }
 }
 
-/// Read the persisted modified-BaseOS settings. Runtime callers must use
-/// [`effective_config`] so a stock BaseOS is never driven by a stale override.
+/// Read the persisted settings. Runtime callers must use
+/// [`effective_config`] gated on availability.
 pub fn read_config(root: &Path) -> BootIntroConfig {
     let mut cfg = BootIntroConfig::default();
     let Ok(text) = fs::read_to_string(root.join(CONF_REL)) else {
@@ -265,7 +229,7 @@ pub fn write_config(root: &Path, cfg: &BootIntroConfig) -> Result<(), String> {
     let mask = normalize_mask_spec(&cfg.mask).unwrap_or_else(|| "none".to_string());
     let shader = normalize_shader_spec(&cfg.shader).unwrap_or_else(|| "none".to_string());
     let body = format!(
-        "# linkSlot 开机画面设置（由 Web 设置页写入，BaseOS 开机时读取）\nmode={}\nnintendo={}\nfast_resume_only={}\ncolor_correction={}\nshader={}\nvolume_mode={}\nvolume={}\nmask={}\n",
+        "# linkSlot 开机画面设置（由 Web 设置页写入，PaperPlane 前端开机动画读取）\nmode={}\nnintendo={}\nfast_resume_only={}\ncolor_correction={}\nshader={}\nvolume_mode={}\nvolume={}\nmask={}\n",
         cfg.mode.as_str(),
         u8::from(cfg.nintendo),
         u8::from(cfg.fast_resume_only),
@@ -338,7 +302,7 @@ pub fn save_custom_mask(root: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// Encode screen-native RGBA8888 pixels into BaseOS's `SBMK` v1 binary mask:
+/// Encode screen-native RGBA8888 pixels into the `SBMK` v1 binary mask:
 /// 12-byte LE header (`"SBMK"`, version=1, width, height, flags=0) followed by
 /// `width * height * 4` bytes of premultiplied `[r_pm, g_pm, b_pm, inv_a]`.
 pub fn encode_sbmk_mask(width: u16, height: u16, rgba: &[u8]) -> Vec<u8> {
@@ -523,7 +487,7 @@ pub fn save_bios(root: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 /// Whether `slot.state` currently requests a Fast-Resume boot into an active
-/// game (matching BaseOS's `rcS` / `baseos-boot-anim` check).
+/// game.
 pub fn fast_resume_target(root: &Path) -> Option<(String, slot_store::Platform)> {
     let state = slot_store::read_slot_state(root);
     let stem = state.cart.clone()?;
@@ -537,36 +501,6 @@ pub fn fast_resume_wanted(root: &Path) -> bool {
     fast_resume_target(root).is_some()
 }
 
-pub fn is_anim_running() -> bool {
-    Path::new(LOCK_PATH).exists()
-}
-
-/// Wait for BaseOS's `baseos-boot-anim` to finish its video frames so Mali EGL
-/// can immediately take `/dev/fb0` while the chime tail finishes decaying.
-pub fn wait_video_done(max_wait: Duration) {
-    if !is_anim_running() || Path::new(VIDEO_DONE_PATH).exists() {
-        return;
-    }
-    let started = Instant::now();
-    while is_anim_running()
-        && !Path::new(VIDEO_DONE_PATH).exists()
-        && started.elapsed() < max_wait
-    {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
-/// Wait for BaseOS's `baseos-boot-anim` to finish playing both video and audio
-/// so the frontend never fights over ALSA.
-pub fn wait_anim_done(max_wait: Duration) {
-    if !is_anim_running() {
-        return;
-    }
-    let started = Instant::now();
-    while is_anim_running() && started.elapsed() < max_wait {
-        std::thread::sleep(Duration::from_millis(15));
-    }
-}
 
 #[derive(Copy, Clone, Debug)]
 pub struct BakeStats {
@@ -904,7 +838,7 @@ mod tests {
     }
 
     #[test]
-    fn stock_baseos_sees_default_animation_and_keeps_the_custom_file() {
+    fn effective_config_reads_the_persisted_config() {
         let dir = tempdir().unwrap();
         let custom = BootIntroConfig {
             mode: BootIntroMode::GbaBios,
@@ -917,21 +851,8 @@ mod tests {
             mask: "custom".to_string(),
         };
         write_config(dir.path(), &custom).unwrap();
-        let path = dir.path().join(CONF_REL);
-        let persisted = fs::read(&path).unwrap();
-
-        assert_eq!(
-            effective_config_with_availability(dir.path(), false),
-            BootIntroConfig::default(),
-            "stock BaseOS must see the default static boot even with stale GBA animation settings"
-        );
-        assert_eq!(fs::read(&path).unwrap(), persisted, "the custom file was modified");
+        assert_eq!(effective_config(dir.path()), custom);
         assert_eq!(read_config(dir.path()), custom);
-        assert_eq!(
-            effective_config_with_availability(dir.path(), true),
-            custom,
-            "returning to modified BaseOS must restore the old custom settings"
-        );
     }
 
     #[test]

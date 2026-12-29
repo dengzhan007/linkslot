@@ -389,26 +389,19 @@ pub fn decode(bytes: &[u8]) -> Option<Ev> {
 
 /// Which key table a node uses.
 ///
-/// BaseOS's built-in pad uses a vendor layout where 0x132/0x133 are Y/X.  Every
-/// external HID pad (Xbox, DualShock, Switch Pro, 8BitDo) uses the standard
-/// Linux gamepad table.  PaperPlane's mainline H700 driver is built-in too,
-/// but follows the Linux `BTN_*` names with the buttons as printed on an
-/// Anbernic shell, so it needs a table of its own.
+/// Every external HID pad (Xbox, DualShock, Switch Pro, 8BitDo) uses the standard
+/// Linux gamepad table.  PaperPlane's mainline H700 built-in driver follows the
+/// Linux `BTN_*` names with the buttons as printed on an Anbernic shell, so it
+/// needs a table of its own.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PadMap {
-    Vendor,
     Standard,
     PaperPlane,
-}
-
-pub fn to_raw(ev: Ev) -> Option<RawEvent> {
-    to_raw_map(ev, PadMap::Vendor)
 }
 
 pub fn to_raw_map(ev: Ev, map: PadMap) -> Option<RawEvent> {
     let btn = match ev.kind {
         EV_KEY => match map {
-            PadMap::Vendor => code_to_btn(ev.code)?,
             PadMap::Standard => code_to_btn_standard(ev.code)?,
             PadMap::PaperPlane => code_to_btn_paperplane(ev.code)?,
         },
@@ -427,30 +420,8 @@ pub fn to_raw_map(ev: Ev, map: PadMap) -> Option<RawEvent> {
 /// which the raw event converter deliberately drops.
 pub fn is_menu_code(code: u16, map: PadMap) -> bool {
     code == match map {
-        PadMap::Vendor => 0x138,
-        PadMap::Standard => 0x13c,
-        PadMap::PaperPlane => 0x13c,
+        PadMap::Standard | PadMap::PaperPlane => 0x13c,
     }
-}
-
-pub fn code_to_btn(code: u16) -> Option<Btn> {
-    Some(match code {
-        0x130 => Btn::A,
-        0x131 => Btn::B,
-        0x132 => Btn::Y,
-        0x133 => Btn::X,
-        0x134 => Btn::L1,
-        0x135 => Btn::R1,
-        0x136 => Btn::Select,
-        0x137 => Btn::Start,
-        0x138 => Btn::Menu,
-        0x13a => Btn::L2,
-        0x13b => Btn::R2,
-        115 => Btn::VolUp,
-        114 => Btn::VolDown,
-        116 => Btn::Power,
-        _ => return None,
-    })
 }
 
 /// PaperPlane's built-in H700 gamepad (`gpio-keys-gamepad`, or ROCKNIX's
@@ -461,8 +432,8 @@ pub fn code_to_btn(code: u16) -> Option<Btn> {
 ///
 /// In particular the printed A sends `BTN_EAST` (305), B sends `BTN_SOUTH`
 /// (304), X sends `BTN_WEST` (308) and Y sends `BTN_NORTH` (307).  That is
-/// not the BaseOS vendor table, nor the Xbox-style `code_to_btn_standard`
-/// table, and all three must stay separate.
+/// distinct from the Xbox-style `code_to_btn_standard`
+/// table, and both must stay separate.
 pub fn code_to_btn_paperplane(code: u16) -> Option<Btn> {
     Some(match code {
         0x220 => Btn::Up,
@@ -492,7 +463,7 @@ pub fn code_to_btn_paperplane(code: u16) -> Option<Btn> {
 ///
 /// The face buttons follow the Linux names: SOUTH=A, EAST=B, WEST=X, NORTH=Y;
 /// shoulders are TL/TR, select/start are SELECT/START, mode is MODE, and the
-/// analog triggers are TL2/TR2.  The built-in pad's vendor table above shifts
+/// analog triggers are TL2/TR2.  The built-in pad's table above shifts
 /// several of these, which is why the two maps cannot be shared.
 pub fn code_to_btn_standard(code: u16) -> Option<Btn> {
     Some(match code {
@@ -560,8 +531,8 @@ fn wanted_node(device: &Path) -> bool {
     }
     let external = is_external_pad(device);
     let external_gamepad = external && GAMEPAD_BITS.iter().any(|bit| has_bit(&keys, *bit));
-    // External HID pads are read with the standard mapping now; the vendor
-    // table stays for the built-in GPIO pad.
+    // External HID pads use the standard mapping; PaperPlane's built-in
+    // GPIO pad is handled below.
     if external_gamepad {
         return true;
     }
@@ -576,7 +547,7 @@ fn wanted_node(device: &Path) -> bool {
     // node's layout from its capability bits and accept it when at least one
     // real stick pair is present; touchscreens and motion sensors are still
     // rejected by the name/touch checks below.
-    let axis_count = AxisMap::for_node(PadMap::Vendor, &abs).available_axes(&abs);
+    let axis_count = AxisMap::for_node(PadMap::PaperPlane, &abs).available_axes(&abs);
     if axis_count >= 2 && !has_bit(&keys, BTN_TOUCH) {
         let name = std::fs::read_to_string(device.join("name"))
             .unwrap_or_default()
@@ -591,26 +562,23 @@ fn wanted_node(device: &Path) -> bool {
     WANTED.iter().any(|bit| has_bit(&keys, *bit))
 }
 
-/// Which key table the node needs, based on the transport that created it and
-/// the platform.  External HID pads always use the standard table; on
-/// PaperPlane the remaining nodes are the handheld's mainline built-in keys,
-/// while BaseOS keeps its vendor table.
-pub fn node_map_for(sys: &Path, node: &Path, paperplane: bool) -> PadMap {
+/// Which key table the node needs, based on the transport that created it.
+/// External HID pads use the standard table; built-in nodes use PaperPlane's
+/// mainline built-in table.
+pub fn node_map_for(sys: &Path, node: &Path) -> PadMap {
     let external = node
         .file_name()
         .map(|name| is_external_pad(&sys.join(name).join("device")))
         .unwrap_or(false);
     if external {
         PadMap::Standard
-    } else if paperplane {
-        PadMap::PaperPlane
     } else {
-        PadMap::Vendor
+        PadMap::PaperPlane
     }
 }
 
 pub fn node_map(sys: &Path, node: &Path) -> PadMap {
-    node_map_for(sys, node, slot_device::paperplane::is_paperplane())
+    node_map_for(sys, node)
 }
 
 /// Pick the stick-axis layout for one node from its sysfs capabilities.
@@ -625,7 +593,7 @@ pub fn node_axis_map(sys: &Path, node: &Path, pad_map: PadMap) -> AxisMap {
 }
 
 /// The standard Linux gamepad key codes. A node carrying them and an external
-/// transport is a controller that the built-in vendor mapping cannot read yet.
+/// transport is a controller read through the standard mapping.
 const GAMEPAD_BITS: [u16; 16] = [
     0x130, 0x131, 0x132, 0x133, 0x134, 0x135, 0x136, 0x137, 0x138, 0x139, 0x13a, 0x13b, 0x220,
     0x221, 0x222, 0x223,
@@ -666,7 +634,7 @@ pub struct NodeIdentity {
 }
 
 impl NodeIdentity {
-    /// The slot-input source this node feeds.  The built-in vendor nodes all
+    /// The slot-input source this node feeds.  The built-in nodes all
     /// share the single `builtin` source; every external node carries its
     /// stable key, so two nodes of one Bluetooth pad (or the pad reconnecting
     /// on a different event number) merge into one source.

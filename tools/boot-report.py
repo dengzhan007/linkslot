@@ -6,16 +6,12 @@ Usage:
     python3 tools/boot-report.py rg34xx_20261210235847_log.zip      # slot.log + startup trace
     python3 tools/boot-report.py slot.log --baseline old-slot.log    # deltas for shared phases
     python3 tools/boot-report.py rg34xx_log.zip --all                # both boots in the zip
-    python3 tools/boot-report.py rg34xx_log.zip --all --baseos       # plus BaseOS evidence
 
 The script is read-only and only understands the lines the boot code writes:
 `slot: boot: <phase> at <ms> ms (uptime <s>s)` plus a few scan/cache/font
 one-liners, and the launcher's `slot-startup-r2.log` (`uptime=<s> launcher: ...`).
 Times are app-internal (first column) and kernel uptime.
 
-Newer archives also carry optional `baseos/` entries captured at export:
-release, BaseOS boot log, handoff markers and the kernel ring buffer. Use
-`--baseos` to print a compact summary of those entries.
 """
 
 from __future__ import annotations
@@ -29,7 +25,6 @@ from pathlib import Path
 MARK = re.compile(r"slot: boot: (.+?) at ([0-9.]+) ms \(uptime ([0-9.]+)s\)")
 VERSION = re.compile(r"slot: version: (.+)")
 BOOT_ID = re.compile(r"slot: boot-id: (\S+)")
-BOOT_BASEOS = re.compile(r"slot: boot-baseos: (.+)")
 BOOT_NOTE = re.compile(r"slot: boot-info: (.+)")
 GL_CACHE = re.compile(r"slot: gl cache: (.+)")
 SCAN_HIT = re.compile(r"slot: scan: cache hit \((.+)\)")
@@ -39,7 +34,7 @@ AUDIO = re.compile(r"slot: audio: opened in (.+)")
 FONT_FULL = re.compile(r"slot: font: full face installed")
 LAUNCHER = re.compile(r"uptime=([0-9.]+) launcher: (.+)")
 ENV_LINE = re.compile(
-    r"^(root=|Linux |lrwxrwxrwx |-rwx|cpus=|boot_id=|baseos-release:|"
+    r"^(root=|Linux |lrwxrwxrwx |-rwx|cpus=|boot_id=|"
     r"boot-frontend-exec:|boot-clock-handoff:|cmdline:|marker-(present|absent):)"
 )
 
@@ -84,7 +79,6 @@ def parse(text: str):
         for regex, label in (
             (VERSION, "version"),
             (BOOT_ID, "boot id"),
-            (BOOT_BASEOS, "BaseOS"),
             (BOOT_NOTE, "boot info"),
             (GL_CACHE, "gl cache"),
             (SCAN_HIT, "scan hit"),
@@ -184,52 +178,12 @@ def print_startup(path: Path) -> None:
             print(line)
 
 
-def print_baseos(path: Path) -> None:
-    """Print the BaseOS evidence added to newer export zips, if present."""
-    if path.suffix.lower() != ".zip":
-        return
-    with zipfile.ZipFile(path) as archive:
-        names = set(archive.namelist())
-        wanted = [
-            "baseos/runtime.txt",
-            "baseos/baseos-release.txt",
-            "baseos/baseos-boot.log",
-            "baseos/baseos-boot.data.log",
-            "baseos/baseos-boot.tmp.log",
-        ]
-        present = [name for name in wanted if name in names]
-        if not present:
-            return
-        print("\n# BaseOS evidence")
-        for name in present:
-            print(f"## {name}")
-            text = archive.read(name).decode("utf-8", "replace")
-            if name == "baseos/baseos-boot.log":
-                lines = text.splitlines()
-                # Persistent logs accumulate across boots; the newest entry is
-                # at the tail. Keep the output bounded for quick inspection.
-                for line in lines[-40:]:
-                    print(line)
-            else:
-                print(text.rstrip())
-        if "baseos/dmesg.log" in names:
-            print("\n## baseos/dmesg.log (first 40 lines; full copy is in the zip)")
-            text = archive.read("baseos/dmesg.log").decode("utf-8", "replace")
-            for line in text.splitlines()[:40]:
-                print(line)
-
-
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Print a linkSlot boot timeline.")
     parser.add_argument("log", type=Path)
     parser.add_argument("--baseline", type=Path, default=None)
     parser.add_argument(
         "--all", action="store_true", help="also print slot.log.1 from a log zip"
-    )
-    parser.add_argument(
-        "--baseos",
-        action="store_true",
-        help="also print BaseOS evidence bundled in a newer log zip",
     )
     args = parser.parse_args(argv[1:])
     if not args.log.exists():
@@ -238,8 +192,6 @@ def main(argv: list[str]) -> int:
     if args.all and args.log.suffix.lower() == ".zip":
         print_timeline(args.log, None, "slot.log.1")
     print_startup(args.log)
-    if args.baseos:
-        print_baseos(args.log)
     return 0
 
 

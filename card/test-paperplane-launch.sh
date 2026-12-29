@@ -1,7 +1,7 @@
 #!/bin/sh
-# PaperPlane mode of the card-side launcher (System/linkSlot/shell/launch.sh):
-# one direct exec, exit status propagation, no BaseOS marker or helper loops,
-# bounded binary warm-up and the PaperPlane environment carried through.
+# PaperPlane launcher (card/System/linkSlot/shell/launch.sh):
+# direct exec, exit status propagation, 74 app-cartridge handoff (request file
+# preserved for --supervise-app), 75 TV host-mode handoff, and PaperPlane env.
 set -eu
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -18,6 +18,7 @@ fail() {
 
 [ -f "$START" ] || fail "start.sh missing"
 sh -n "$START" || fail "start.sh syntax"
+sh -n "$LAUNCH" || fail "launch.sh syntax"
 grep -q 'mount_games || cannot_start' "$START" || fail "start.sh must mount GAMES or exit 78 with a reason"
 grep -q 'exit 78' "$START" || fail "start.sh must exit 78 when it cannot start"
 grep -q 'frontend_reason' "$START" || fail "start.sh must write the cannot-start reason"
@@ -40,9 +41,6 @@ grep -q 'SLOT_QUICKBOOT_DIR' "$START" ||
 	fail "start.sh must export the tmpfs quickboot control directory"
 grep -q 'SLOT_QUICKBOOT:-1' "$START" ||
 	fail "start.sh must keep the environment rollback switch for quickboot"
-# Never apply the upstream static-software-menu Mesa workaround to linkSlot's
-# full GLES frontend: exporting cache-disable words preceded RG34XX black
-# frames.  The runtime is rolled back to the first v1.5.0 launch path.
 if grep -Eq '^[[:space:]]*(export[[:space:]].*)?MESA_(SHADER_CACHE_DISABLE|DISK_CACHE_MULTI_FILE)=' "$START"; then
 	fail "start.sh must not set Mesa cache-disable variables for the GLES frontend"
 fi
@@ -51,11 +49,15 @@ if grep -Eq '^[[:space:]]*uptime_now[[:space:]]*\(\)' "$START"; then
 fi
 [ -x "$START" ] || fail "start.sh is not executable"
 grep -q '"wifi_sleep_hook": true' "$SPEC" || fail "wifi_sleep_hook must be true"
+# Pure PaperPlane launcher: no BaseOS branch, no ARMHF loader wrapper, no marker loop.
+if grep -q -E 'launch_frontend|baseos-led|SLOT_BOOT_MARKER=|ld-linux-aarch64|linkdock\.active' "$LAUNCH"; then
+	fail "launch.sh still contains BaseOS launcher code"
+fi
 
 CARD="$TMP/games"
 RUN="$TMP/run"
 PP_RUN="$TMP/paperplane"
-mkdir -p "$CARD/System/linkSlot/bin" "$CARD/linkSlot/Logs" "$PP_RUN"
+mkdir -p "$CARD/System/linkSlot/bin" "$CARD/linkSlot/Logs" "$RUN" "$PP_RUN"
 cat > "$CARD/System/linkSlot/bin/linkslot" <<'BIN'
 #!/bin/sh
 echo "argv=$*"
@@ -63,6 +65,28 @@ echo "root=$SLOT_ROOT run=$AGS_RUN platform=$SLOT_PLATFORM"
 echo "marker=${SLOT_BOOT_MARKER:-unset}"
 echo "request=${PAPERPLANE_REQUEST:-unset} build=${PAPERPLANE_BUILD_ID:-unset}"
 echo "device=${SLOT_DEVICE:-unset}"
+
+# Fake --supervise-app: the handoff request file MUST still exist when we start;
+# we read and consume it ourselves, just like the real supervisor.
+if [ "${1:-}" = "--supervise-app" ]; then
+	req="$AGS_RUN/linkslot-app.request"
+	if [ ! -f "$req" ]; then
+		echo "SUPERVISOR_MISSING_REQUEST"
+		exit 1
+	fi
+	app="$(sed -n 's/^app=//p' "$req" | tail -n 1)"
+	echo "supervised app=$app"
+	echo "$app" > "${FAKE_APP_DIR}/supervised.txt"
+	rm -f "$req"
+	exit 0
+fi
+
+if [ "${FAKE_APPMODE:-0}" = 1 ] && [ ! -f "${FAKE_APP_DIR}/requested.flag" ]; then
+	: > "${FAKE_APP_DIR}/requested.flag"
+	printf 'schema=1\napp=poketool\nroot=%s\nrequest_id=fake-1\n' "$SLOT_ROOT" > "$AGS_RUN/linkslot-app.request"
+	exit 74
+fi
+
 if [ "${FAKE_HOSTMODE:-0}" = 1 ] && [ ! -f "$FAKE_HOST_FLAG" ]; then
 	: > "$FAKE_HOST_FLAG"
 	case " $* " in
@@ -85,16 +109,19 @@ run_launcher() {
 		PAPERPLANE_REQUEST="$PP_RUN/frontend_request" \
 		PAPERPLANE_BUILD_ID=testbuild \
 		SLOT_PLATFORM=paperplane \
-		FAKE_EXIT="${1:-0}" \
+		FAKE_EXIT="${FAKE_EXIT:-0}" \
 		FAKE_REQUEST="${FAKE_REQUEST:-}" \
+		FAKE_HOSTMODE="${FAKE_HOSTMODE:-0}" \
 		FAKE_HOST_FLAG="$TMP/host.flag" \
+		FAKE_APPMODE="${FAKE_APPMODE:-0}" \
+		FAKE_APP_DIR="$TMP/appfake" \
 		sh "$LAUNCH" --ui shelf
 }
 
 # A clean exit without a poweroff/reboot request is a bug: the launcher turns
 # it into 78 + frontend_reason instead of a bare "last rc=0" failure loop.
 set +e
-run_launcher 0
+run_launcher
 status=$?
 set -e
 [ "$status" -eq 78 ] || fail "exit 0 without a request gave $status (expected 78)"
@@ -107,50 +134,67 @@ echo "$out" | grep -q '^marker=unset$' || fail "SLOT_BOOT_MARKER must not be set
 echo "$out" | grep -q "request=$PP_RUN/frontend_request build=testbuild" || fail "PaperPlane variables not passed: $out"
 
 trace="$(cat "$CARD/linkSlot/Logs/slot-startup-r2.log")"
-echo "$trace" | grep -q 'paperplane=1' || fail "trace does not record PaperPlane mode: $trace"
-echo "$trace" | grep -q 'pre-read binary start' || fail "no bounded pre-read in trace"
-echo "$trace" | grep -q 'launcher (paperplane)' || fail "trace misses the PaperPlane launcher banner"
-if echo "$trace" | grep -q 'led start\|lid start'; then
+echo "$trace" | grep -q 'launcher (paperplane)' || fail "trace misses the PaperPlane launcher banner: $trace"
+if grep -q 'led start\|lid start' "$CARD/linkSlot/Logs/slot-session.log" 2>/dev/null; then
 	fail "BaseOS LED/lid helper loops must not start on PaperPlane"
 fi
-grep -q 'exec .* (paperplane)' "$CARD/linkSlot/Logs/slot-session.log" || fail "session log misses the PaperPlane exec line"
 
 # Exit 0 with a poweroff request is the normal shutdown handshake and stays 0.
 set +e
-FAKE_REQUEST=poweroff run_launcher 0
+FAKE_REQUEST=poweroff run_launcher
 status=$?
 set -e
-[ "$status" -eq 0 ] || fail "poweroff handshake gave $status (expected 0)"
+[ "$status" -eq 0 ] || fail "power handshake gave $status (expected 0)"
 [ "$(cat "$PP_RUN/frontend_request")" = "poweroff" ] || fail "request file lost"
 
 # The exit code must be linkSlot's own so PaperPlane's supervisor can react
 # (0 normal, 78 cannot run, anything else is a crash).
 set +e
-run_launcher 7
+FAKE_EXIT=7 run_launcher
 status=$?
 set -e
 [ "$status" -eq 7 ] || fail "launcher exit code $status (expected 7 from linkslot)"
 grep -q '^argv=--ui shelf$' "$CARD/linkSlot/Logs/slot.log" || fail "second run did not exec linkslot"
 
-# Log rotation still works without `wc` (PaperPlane's BusyBox has none).
-mkdir -p "$CARD/linkSlot/Logs"
-head -c 70000 /dev/zero | tr '\0' 'x' > "$CARD/linkSlot/Logs/slot-session.log"
-FAKE_REQUEST=poweroff run_launcher 0
-[ ! -e "$CARD/linkSlot/Logs/slot-session.log.1" ] && fail "large session log did not rotate"
-[ -s "$CARD/linkSlot/Logs/slot-session.log.1" ] || fail "rotated session log is empty"
-[ "$(grep -c . "$CARD/linkSlot/Logs/slot-session.log")" -ge 1 ] || fail "new session log not started"
+# Log rotation keeps slot.log.1..4 without needing `wc`.
+printf 'boot-marker-old\n' > "$CARD/linkSlot/Logs/slot.log"
+FAKE_REQUEST=poweroff run_launcher
+grep -q 'boot-marker-old' "$CARD/linkSlot/Logs/slot.log.1" || fail "slot.log was not rotated to slot.log.1"
+grep -q 'argv=--ui shelf' "$CARD/linkSlot/Logs/slot.log" || fail "new slot.log not written"
+
+# App-cartridge handoff (regression for launch.sh deleting $APP_REQUEST before
+# starting --supervise-app): request file must survive until the supervisor
+# consumes it, and the shelf must relaunch afterwards.
+rm -rf "$TMP/appfake" "$CARD/linkSlot/Logs/slot.log" "$CARD/linkSlot/Logs/slot.log.1"
+mkdir -p "$TMP/appfake"
+set +e
+FAKE_APPMODE=1 FAKE_REQUEST=menu run_launcher
+status=$?
+set -e
+[ "$status" -eq 0 ] || fail "app handoff final status $status (expected 0)"
+[ "$(cat "$TMP/appfake/supervised.txt" 2>/dev/null || true)" = "poketool" ] ||
+	fail "supervisor did not receive the app id (request file removed too early?)"
+[ ! -e "$RUN/linkslot-app.request" ] || fail "consumed app request file still present"
+grep -q 'app handoff app=poketool' "$CARD/linkSlot/Logs/slot-session.log" ||
+	fail "app handoff missing from session log"
+grep -q 'app session finished; relaunching handheld linkSlot (paperplane)' "$CARD/linkSlot/Logs/slot-session.log" ||
+	fail "app session finish line missing from session log"
+grep -q 'supervised app=poketool' "$CARD/linkSlot/Logs/slot.log.1" ||
+	fail "supervisor output missing from rotated slot.log.1"
+grep -q '^argv=--ui shelf$' "$CARD/linkSlot/Logs/slot.log" ||
+	fail "handheld shelf did not relaunch after app session"
+[ "$(grep -c 'argv=--ui shelf' "$CARD/linkSlot/Logs/slot.log")" -eq 1 ] ||
+	fail "shelf relaunch ran more than once after single app session"
 
 # TV host-mode handoff: exit 75 + request file -> --host run, then handheld
 # relaunch; the launcher's final exit status is the handheld run's own.
-rm -f "$TMP/host.flag" "$CARD/linkSlot/Logs/slot.log"
+rm -f "$TMP/host.flag" "$CARD/linkSlot/Logs/slot.log" "$CARD/linkSlot/Logs/slot.log.1"
 set +e
-FAKE_HOSTMODE=1 FAKE_REQUEST=poweroff run_launcher 0
+FAKE_HOSTMODE=1 FAKE_REQUEST=poweroff run_launcher
 status=$?
 set -e
 [ "$status" -eq 0 ] || fail "host handoff final status $status (expected 0)"
 [ -f "$TMP/host.flag" ] || fail "handoff never happened"
-# Rotation: slot.log.1 holds the first handheld run + the --host run; slot.log
-# holds the relaunched handheld run.
 grep -q '^argv=--ui shelf$' "$CARD/linkSlot/Logs/slot.log.1" || fail "first handheld run missing"
 grep -q "^argv=--host --ui auto --root $CARD --json$" "$CARD/linkSlot/Logs/slot.log.1" ||
 	fail "host run arguments wrong: $(cat "$CARD/linkSlot/Logs/slot.log.1")"

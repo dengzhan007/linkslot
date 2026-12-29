@@ -98,7 +98,7 @@ fn the_quick_menu_hangs_the_network_page_off_the_main_menu() {
             "WiFi 连接",
             "蓝牙",
             "启动网络服务器",
-            "连 WiFi 自动开 Web",
+            "网络服务器自启",
             "同步方式",
             "云同步内容",
             "联机与传输",

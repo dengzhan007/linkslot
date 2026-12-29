@@ -3,7 +3,7 @@ use std::path::Path;
 
 use slot::input::evdev::{
     analog_axis, analog_value, decode, has_bit, node_identity, normalize_analog, pick_devices,
-    to_raw, AbsInfo, EVENT_BYTES,
+    to_raw_map, AbsInfo, PadMap, EVENT_BYTES,
 };
 use slot_input::{Btn, RawEvent};
 
@@ -20,41 +20,45 @@ fn packet(kind: u16, code: u16, value: i32) -> [u8; EVENT_BYTES] {
 const EV_KEY: u16 = 0x01;
 const EV_SW: u16 = 0x05;
 const EV_SYN: u16 = 0x00;
-const CODE_R1: u16 = 0x135;
+const CODE_R1: u16 = 0x137;
 const KEY_VOLUMEUP: u16 = 115;
 const SW_LID: u16 = 0x00;
 
+fn to_raw_pp(ev: slot::input::evdev::Ev) -> Option<RawEvent> {
+    to_raw_map(ev, PadMap::PaperPlane)
+}
+
 #[test]
 fn a_key_press_decodes_from_the_evdev_byte_layout() {
-    let down = decode(&packet(EV_KEY, CODE_R1, 1)).and_then(to_raw);
+    let down = decode(&packet(EV_KEY, CODE_R1, 1)).and_then(to_raw_pp);
     assert_eq!(down, Some(RawEvent::Down(Btn::R1)));
-    let up = decode(&packet(EV_KEY, CODE_R1, 0)).and_then(to_raw);
+    let up = decode(&packet(EV_KEY, CODE_R1, 0)).and_then(to_raw_pp);
     assert_eq!(up, Some(RawEvent::Up(Btn::R1)));
-    let vol = decode(&packet(EV_KEY, KEY_VOLUMEUP, 1)).and_then(to_raw);
+    let vol = decode(&packet(EV_KEY, KEY_VOLUMEUP, 1)).and_then(to_raw_pp);
     assert_eq!(vol, Some(RawEvent::Down(Btn::VolUp)));
 }
 
 #[test]
 fn autorepeat_is_not_a_press() {
-    assert_eq!(decode(&packet(EV_KEY, CODE_R1, 2)).and_then(to_raw), None);
+    assert_eq!(decode(&packet(EV_KEY, CODE_R1, 2)).and_then(to_raw_pp), None);
 }
 
 #[test]
 fn the_lid_arrives_as_a_switch_rather_than_a_key() {
-    let shut = decode(&packet(EV_SW, SW_LID, 1)).and_then(to_raw);
+    let shut = decode(&packet(EV_SW, SW_LID, 1)).and_then(to_raw_pp);
     assert_eq!(shut, Some(RawEvent::Down(Btn::Lid)));
-    let open = decode(&packet(EV_SW, SW_LID, 0)).and_then(to_raw);
+    let open = decode(&packet(EV_SW, SW_LID, 0)).and_then(to_raw_pp);
     assert_eq!(open, Some(RawEvent::Up(Btn::Lid)));
     assert_ne!(
-        decode(&packet(EV_KEY, SW_LID, 1)).and_then(to_raw),
+        decode(&packet(EV_KEY, SW_LID, 1)).and_then(to_raw_pp),
         Some(RawEvent::Down(Btn::Lid))
     );
 }
 
 #[test]
 fn frame_markers_and_unmapped_codes_are_dropped() {
-    assert_eq!(decode(&packet(EV_SYN, 0, 0)).and_then(to_raw), None);
-    assert_eq!(decode(&packet(EV_KEY, 0x2ff, 1)).and_then(to_raw), None);
+    assert_eq!(decode(&packet(EV_SYN, 0, 0)).and_then(to_raw_pp), None);
+    assert_eq!(decode(&packet(EV_KEY, 0x2ff, 1)).and_then(to_raw_pp), None);
 }
 
 #[test]
@@ -287,24 +291,24 @@ fn a_pad_already_polled_faster_is_left_alone() {
 #[test]
 fn the_pad_maps_by_the_codes_the_device_sends() {
     let expected = [
-        (0x130, Btn::A),
-        (0x131, Btn::B),
-        (0x132, Btn::Y),
-        (0x133, Btn::X),
-        (0x134, Btn::L1),
-        (0x135, Btn::R1),
-        (0x136, Btn::Select),
-        (0x137, Btn::Start),
-        (0x138, Btn::Menu),
-        (0x13a, Btn::L2),
-        (0x13b, Btn::R2),
+        (0x131, Btn::A),
+        (0x130, Btn::B),
+        (0x134, Btn::X),
+        (0x133, Btn::Y),
+        (0x136, Btn::L1),
+        (0x137, Btn::R1),
+        (0x13a, Btn::Select),
+        (0x13b, Btn::Start),
+        (0x13c, Btn::Menu),
+        (0x138, Btn::L2),
+        (0x139, Btn::R2),
         (115, Btn::VolUp),
         (114, Btn::VolDown),
         (116, Btn::Power),
     ];
     for (code, want) in expected {
         assert_eq!(
-            slot::input::evdev::code_to_btn(code),
+            slot::input::evdev::code_to_btn_paperplane(code),
             Some(want),
             "code {code:#x}"
         );
@@ -313,7 +317,7 @@ fn the_pad_maps_by_the_codes_the_device_sends() {
 
 #[test]
 fn the_menu_buttons_second_code_is_swallowed() {
-    assert_eq!(slot::input::evdev::code_to_btn(0x162), None);
+    assert_eq!(slot::input::evdev::code_to_btn_paperplane(0x162), None);
 }
 
 #[test]
@@ -400,12 +404,9 @@ fn a_bluetooth_pad_and_the_internal_pad_are_both_opened() {
 
 #[test]
 fn the_standard_map_uses_linux_west_and_north_for_x_and_y() {
-    use slot::input::evdev::{code_to_btn, code_to_btn_standard, to_raw_map, Ev, PadMap};
+    use slot::input::evdev::{code_to_btn_standard, to_raw_map, Ev, PadMap};
     use slot_input::{Btn, RawEvent};
 
-    // Vendor layout: 0x132 is Y and 0x133 is X.
-    assert_eq!(code_to_btn(0x132), Some(Btn::Y));
-    assert_eq!(code_to_btn(0x133), Some(Btn::X));
     // Linux HID layout: WEST (0x134) is X and NORTH (0x133) is Y.
     assert_eq!(code_to_btn_standard(0x134), Some(Btn::X));
     assert_eq!(code_to_btn_standard(0x133), Some(Btn::Y));
@@ -436,7 +437,7 @@ fn the_paperplane_h700_builtin_map_follows_the_printed_labels() {
     use slot_input::{Btn, RawEvent};
 
     // PaperPlane's H700 mainline device tree and the official menu's
-    // PP_KEY_MAP: the printed labels, not the old vendor or Xbox positions.
+    // PP_KEY_MAP: the printed labels, the printed Anbernic labels, not the Xbox positions.
     let map = [
         (544, Btn::Up),
         (545, Btn::Down),
@@ -473,20 +474,7 @@ fn the_paperplane_h700_builtin_map_follows_the_printed_labels() {
         assert_eq!(raw(2), None, "code {code} autorepeat");
     }
 
-    // The old vendor layout has no direction keys at all and different
-    // meanings for most face/shoulder keys.  It must never be selected for
-    // PaperPlane's built-in gamepad.
-    assert_eq!(
-        to_raw_map(
-            Ev {
-                kind: EV_KEY,
-                code: 0x220,
-                value: 1,
-            },
-            PadMap::Vendor
-        ),
-        None
-    );
+
     assert_eq!(
         to_raw_map(
             Ev {
@@ -518,22 +506,15 @@ fn paperplane_builtin_nodes_use_the_new_map_but_external_pads_stay_standard() {
     let builtin = dev.join("event0");
     let external = dev.join("event1");
     assert_eq!(
-        node_map_for(&sys, &builtin, true),
+        node_map_for(&sys, &builtin),
         PadMap::PaperPlane,
-        "PaperPlane's mainline built-in gamepad still received the BaseOS vendor table"
+        "built-in gamepad must use PaperPlane's mainline table"
     );
     assert_eq!(
-        node_map_for(&sys, &builtin, false),
-        PadMap::Vendor,
-        "BaseOS's internal gamepad mapping changed"
+        node_map_for(&sys, &external),
+        PadMap::Standard,
+        "an external HID pad must keep the standard table"
     );
-    for paperplane in [false, true] {
-        assert_eq!(
-            node_map_for(&sys, &external, paperplane),
-            PadMap::Standard,
-            "an external HID pad must keep the standard table"
-        );
-    }
 }
 
 #[test]
@@ -688,7 +669,7 @@ fn h700_rotated_and_single_stick_layouts_are_resolved_from_capabilities() {
     use slot_input::AnalogAxis;
 
     // RG34XXSP / CubeXX-style rotated order: raw Z/RX/RY/RZ = left X/Y, right X/Y.
-    let rotated = AxisMap::for_node(PadMap::Vendor, "3c");
+    let rotated = AxisMap::for_node(PadMap::PaperPlane, "3c");
     assert_eq!(rotated.analog(ABS_Z), Some(AnalogAxis::LeftX));
     assert_eq!(rotated.analog(ABS_RX), Some(AnalogAxis::LeftY));
     assert_eq!(rotated.analog(ABS_RY), Some(AnalogAxis::RightX));
@@ -700,8 +681,8 @@ fn h700_rotated_and_single_stick_layouts_are_resolved_from_capabilities() {
     assert_eq!(rotated.raw_for(AnalogAxis::RightY), Some(ABS_RZ));
     assert_eq!(rotated.available_axes("3c"), 4);
 
-    // Another vendor order: raw Y/Z/RY/RZ.
-    let shifted = AxisMap::for_node(PadMap::Vendor, "36");
+    // Another ADC channel order: raw Y/Z/RY/RZ.
+    let shifted = AxisMap::for_node(PadMap::PaperPlane, "36");
     assert_eq!(shifted.analog(ABS_Y), Some(AnalogAxis::LeftX));
     assert_eq!(shifted.analog(ABS_Z), Some(AnalogAxis::LeftY));
     assert_eq!(shifted.analog(ABS_RY), Some(AnalogAxis::RightX));
@@ -709,7 +690,7 @@ fn h700_rotated_and_single_stick_layouts_are_resolved_from_capabilities() {
     assert_eq!(shifted.available_axes("36"), 4);
 
     // An ABS-only stick node that only advertises RX/RY is still the primary stick.
-    let single = AxisMap::for_node(PadMap::Vendor, "18");
+    let single = AxisMap::for_node(PadMap::PaperPlane, "18");
     assert_eq!(single.analog(ABS_RX), Some(AnalogAxis::LeftX));
     assert_eq!(single.analog(ABS_RY), Some(AnalogAxis::LeftY));
     assert_eq!(single.analog(ABS_X), None);
@@ -718,7 +699,7 @@ fn h700_rotated_and_single_stick_layouts_are_resolved_from_capabilities() {
     assert_eq!(single.available_axes("18"), 2);
 
     // Only Z/RX present: a left-stick pair, not two unpaired axes.
-    let pair = AxisMap::for_node(PadMap::Vendor, "c");
+    let pair = AxisMap::for_node(PadMap::PaperPlane, "c");
     assert_eq!(pair.analog(ABS_Z), Some(AnalogAxis::LeftX));
     assert_eq!(pair.analog(ABS_RX), Some(AnalogAxis::LeftY));
     assert_eq!(pair.available_axes("c"), 2);
@@ -733,7 +714,7 @@ fn h700_rotated_and_single_stick_layouts_are_resolved_from_capabilities() {
     assert_eq!(external.analog(ABS_RZ), None);
 
     // Conventional built-in sticks remain unchanged.
-    let standard = AxisMap::for_node(PadMap::Vendor, "1b");
+    let standard = AxisMap::for_node(PadMap::PaperPlane, "1b");
     assert_eq!(standard, AxisMap::STANDARD);
 }
 
