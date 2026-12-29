@@ -17,6 +17,15 @@
 # it the image still boots (start.sh falls back to the card-side development
 # copy), but the faster read-only-rootfs startup layer is unavailable.
 #
+# U-Boot: by default (SLOT_UBOOT_BIN unset) the green power-LED U-Boot shipped at
+# paperplane/prebuilt/uboot-green/u-boot-sunxi-with-spl.bin (PI12,
+# CONFIG_LED_STATUS_BIT=268) is injected at sector 16, and /etc/paperplane-loader
+# in SYSTEM-A is updated so PaperPlane's logger.sh loader hash check stays
+# match=yes.  Stock PaperPlane U-Boot lights the red PI11 LED from power-on.
+#   SLOT_UBOOT_BIN=<path>      inject a specific U-Boot binary instead
+#   SLOT_UBOOT_BIN="" or
+#   SLOT_KEEP_STOCK_UBOOT=1    explicitly keep the base image's U-Boot unchanged
+#
 # PAYLOAD_DIR's linkSlot/version.json is REGENERATED from the exact payload
 # copied to BOOT (never inherited from an older build).  Pass the same build
 # identity as the binaries through the environment:
@@ -69,6 +78,52 @@ UPSTREAM="${SLOT_UPSTREAM:-slot-1.6.0}"
 DEV="${SLOT_BUILD_DEV:-}"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
+
+PREBUILT_GREEN_UBOOT="$REPO/paperplane/prebuilt/uboot-green/u-boot-sunxi-with-spl.bin"
+case "${SLOT_KEEP_STOCK_UBOOT:-0}" in
+	1 | true | yes | on) SLOT_UBOOT_BIN="" ;;
+esac
+if [ "${SLOT_UBOOT_BIN+x}" = x ]; then
+	UBOOT=${SLOT_UBOOT_BIN}
+else
+	UBOOT=$PREBUILT_GREEN_UBOOT
+fi
+if [ -n "$UBOOT" ]; then
+	[ -f "$UBOOT" ] || {
+		echo "U-Boot binary missing: $UBOOT (build with paperplane/scripts/build-green-uboot.sh or set SLOT_UBOOT_BIN explicitly)" >&2
+		exit 2
+	}
+	UBOOT=$(cd "$(dirname "$UBOOT")" && pwd)/$(basename "$UBOOT")
+	python3 - "$UBOOT" "$TMP" <<'PY'
+import hashlib, os, struct, sys
+uboot, tmp = sys.argv[1], sys.argv[2]
+data = open(uboot, "rb").read()
+limit = (32768 - 16) * 512
+assert 0 < len(data) <= limit, f"U-Boot size out of range: {len(data)} (max {limit})"
+assert data[4:12] == b"eGON.BT0", f"bad eGON magic: {data[4:12]!r}"
+csum, length = struct.unpack_from("<II", data, 12)
+assert 0 < length <= len(data) and length % 512 == 0, f"bad eGON length: {length}"
+words = list(struct.unpack_from(f"<{length // 4}I", data, 0))
+words[3] = 0x5F0A6C39
+assert sum(words) & 0xFFFFFFFF == csum, "bad eGON checksum"
+digest = hashlib.sha256(data).hexdigest()
+sidecar = uboot + ".sha256"
+if os.path.isfile(sidecar):
+    expected = open(sidecar, encoding="utf-8").read().split()[0].lower()
+    assert expected == digest, f"U-Boot sha256 mismatch vs {sidecar}: {digest} != {expected}"
+sectors = (len(data) + 511) // 512
+logger_sha = hashlib.sha256(data + bytes(sectors * 512 - len(data))).hexdigest()
+conf = (
+    "# Written by paperplane/scripts/inject-official-image.sh: the loader on this card, for logger.sh.\n"
+    f"LOADER_FIRST_SECTOR=16\nLOADER_SECTORS={sectors}\nLOADER_SHA256={logger_sha}\n"
+)
+with open(os.path.join(tmp, "paperplane-loader"), "w", encoding="utf-8") as fh:
+    fh.write(conf)
+print(f"U-Boot validated: {len(data)} bytes, {sectors} sectors, sha256={digest}")
+PY
+else
+	echo "WARNING: keeping base image U-Boot unchanged (stock PaperPlane U-Boot lights the RED power LED during boot)" >&2
+fi
 
 # Never mutate the source payload and never trust its possibly stale manifest:
 # BOOT receives a metadata snapshot generated from the bytes actually injected.
@@ -158,6 +213,12 @@ fi
 debugfs -w -R "rm /boot/extlinux/extlinux.conf" "$TMP/system-a.ext4" >/dev/null 2>&1 || true
 debugfs -w -R "write $TMP/extlinux.conf /boot/extlinux/extlinux.conf" "$TMP/system-a.ext4" >/dev/null
 debugfs -w -R "sif /boot/extlinux/extlinux.conf mode 0100644" "$TMP/system-a.ext4" >/dev/null
+if [ -n "$UBOOT" ]; then
+	debugfs -w -R "rm /etc/paperplane-loader" "$TMP/system-a.ext4" >/dev/null 2>&1 || true
+	debugfs -w -R "write $TMP/paperplane-loader /etc/paperplane-loader" "$TMP/system-a.ext4" >/dev/null
+	debugfs -w -R "sif /etc/paperplane-loader mode 0100644" "$TMP/system-a.ext4" >/dev/null
+	echo "SYSTEM-A updated /etc/paperplane-loader for injected U-Boot"
+fi
 rc=0
 e2fsck -fy "$TMP/system-a.ext4" >/dev/null 2>&1 || rc=$?
 [ "$rc" -le 1 ] || { echo "e2fsck failed rc=$rc" >&2; exit 1; }
@@ -179,7 +240,7 @@ PY
 	echo "BOOT added /Open-GAMES.bat"
 fi
 
-python3 - "$IMG" "$TMP" "${SLOT_UBOOT_BIN:-}" <<'PY'
+python3 - "$IMG" "$TMP" "$UBOOT" <<'PY'
 import os, struct, sys
 img, tmp, uboot = sys.argv[1], sys.argv[2], sys.argv[3]
 with open(img, 'r+b') as f:
@@ -189,7 +250,7 @@ with open(img, 'r+b') as f:
         assert len(blob) <= limit, f"U-Boot too large: {len(blob)} > {limit}"
         assert blob[4:12] == b'eGON.BT0', f"bad eGON magic: {blob[4:12]!r}"
         csum, length = struct.unpack_from('<II', blob, 12)
-        assert 0 < length <= len(blob) and length % 4 == 0, f"bad eGON length: {length}"
+        assert 0 < length <= len(blob) and length % 512 == 0, f"bad eGON length: {length}"
         words = list(struct.unpack_from(f'<{length // 4}I', blob, 0))
         words[3] = 0x5F0A6C39
         calc = sum(words) & 0xFFFFFFFF

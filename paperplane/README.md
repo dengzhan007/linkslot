@@ -32,6 +32,16 @@ python3 -I tools/build_image.py --device rg34xx \
 或在 PaperPlane fork 的 `tools/make_image.sh` 里把 `linkslot` 映射到
 `paperplane/scripts/frontend.sh`（返回 `FRONTEND_DIR=...`）。
 
+### 本地基于官方 PaperPlane 底包注入（`scripts/inject-official-image.sh`）
+
+`inject-official-image.sh <官方底包.img.xz> <输出.img.xz> <start.sh> <payload目录> <slot-quickboot>`：
+- **默认注入绿灯 U-Boot**（`prebuilt/uboot-green/u-boot-sunxi-with-spl.bin`，`CONFIG_LED_STATUS_BIT=268` = PI12 绿灯），
+  避免官方原版 U-Boot（`267` = PI11 红灯）在上电到 `start.sh` 之间亮红灯。注入前会校验 eGON 魔数/长度/校验和、
+  体积上限及同名 `.sha256` 旁车文件，并同步重写 `SYSTEM-A` 里的 `/etc/paperplane-loader`
+  （`LOADER_SECTORS` / `LOADER_SHA256` 按 PaperPlane 官方 `loader_conf` 算法计算），保证系统日志 loader 自检 `match=yes`。
+- `SLOT_UBOOT_BIN=<路径>` 指定其它 U-Boot；显式 `SLOT_UBOOT_BIN=""` 或 `SLOT_KEEP_STOCK_UBOOT=1` 才保留底包原版 U-Boot（会打印醒目 WARNING）。
+- `build-green-uboot.sh` 支持可选 `SLOT_UBOOT_DL_CACHE=<目录>`：缓存中 sha256 匹配源码 tar 包直接复用，便于离线/弱网重编。
+
 设备识别：`/etc/paperplane-device` 的 `PP_DEVICE_NAME`（`Anbernic RG34XX` 等）由
 `slot-device` 读取并映射到 linkSlot 的 target；`start.sh` 也透传 `SLOT_DEVICE`。
 

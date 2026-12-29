@@ -15,6 +15,11 @@
   - 主机模式外接电源误判：`external_power_in` 跳过 `type=Battery` 的电池电源节点，不再把纯电池供电时电池自身的 `online=1`（或满电 `status=Full`）误判为已连接外接电源。
   - 主机模式进入 HDMI 瞬态误判：新增 `hdmi_connected_entry` 进入去抖（100 ms 间隔、最多 8 次重试，测到即提前返回，保留 `disconnected` 与 `unknown` 区分），`linkdock::probe` 与 `session::begin_host_drm` 统一使用，避免交接瞬间 `status` 单点采样瞬态翻转导致 `enter failed with code 2` 并中断正在玩的游戏退回书架；失败日志附带最终状态详情。
   - `menu-diag` 菜单调试日志默认关闭：新增 `SLOT_MENU_DIAG` 环境变量开关（`1`/`true`/`yes` 开启，默认关闭）；关闭时所有 `menu_diag::log` 调用点的字符串格式化、`menu_diag_state` 快照与菜单画面 RGBA FNV-1a64 像素哈希均短路跳过。
+- **开机亮红灯回归修复（本地注入未打绿灯 U-Boot）**：
+  - 根因：此前开机绿灯修复（`c0c291c`）把 U-Boot 绿灯补丁（`build-green-uboot.sh`，`CONFIG_LED_STATUS_BIT` 从 267/PI11 红灯改为 268/PI12 绿灯）只接到了 CI `release.yml` 的 `green_power_led` 分支；`inject-official-image.sh` 只有显式传入 `SLOT_UBOOT_BIN` 才替换 loader，本地出包未传该变量，镜像里的 U-Boot 仍是官方原版（与原版逐字节一致、真机 `record.txt` 中 `loader` 哈希与原版 `16+1090` 扇区哈希一致），导致上电后到 `start.sh` 把 `green:status` 写 0、`green:power` 写满之前的阶段红灯亮起。
+  - 预置并默认注入绿灯 U-Boot：新增 `paperplane/prebuilt/uboot-green/u-boot-sunxi-with-spl.bin`（按 PaperPlane `v0.1.0` 锁死 sha256 的源码用 `build-green-uboot.sh` 构建，通过官方 `build_loader_h700.sh check`，附 `.sha256` 旁车与 README）。`inject-official-image.sh` 在未设 `SLOT_UBOOT_BIN` 时默认注入该绿灯 U-Boot（不再静默退回原版），并在改动分区前提前校验体积、`eGON.BT0` 魔数、512 字节对齐长度、校验和及 `.sha256`。
+  - 同步 `/etc/paperplane-loader`：注入 U-Boot 时按 PaperPlane 官方 `loader_conf` 规则重写 `SYSTEM-A` 的 `/etc/paperplane-loader`（`LOADER_FIRST_SECTOR=16` / `LOADER_SECTORS` / 512B 补齐后 `LOADER_SHA256`），保证 `logger.sh` 的 loader 自检为 `match=yes`；显式传 `SLOT_UBOOT_BIN=""` 或 `SLOT_KEEP_STOCK_UBOOT=1` 才保留底包原版（带 WARNING）。`build-green-uboot.sh` 增加 `SLOT_UBOOT_DL_CACHE` 离线源码 tar 包缓存复用。
+  - `slot-power` Mono 指示灯加固：`DevicePlatform` 选单颗电源灯时排除 `status`/`lowpwr`/`red` 名称（兼容 RG34XX 主线 DTB 把红灯 PI11 错标为 `green:status` 的情况），并支持 `power` 名称匹配；新增双节点（`green:power` + `green:status`）与纯 `status` 节点不选红灯的单测。
 - 版本号保持 `1.5.1` 不变。
 
 ## v1.5.1（2026-12-28 构建）

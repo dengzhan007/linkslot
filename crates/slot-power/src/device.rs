@@ -122,16 +122,21 @@ impl DevicePlatform {
                         .file_name()
                         .map(|n| n.to_string_lossy().to_ascii_lowercase())
                         .unwrap_or_default();
+                    // Never bind a status/low-power/red LED as the mono power LED:
+                    // RG34XX's mainline DTB labels PI11 (red) "green:status".
                     if name.contains("mmc")
                         || name.contains("kbd")
                         || name.contains("rfkill")
                         || name.contains("phy")
                         || name.contains("wlan")
                         || name.contains("bt")
+                        || name.contains("status")
+                        || name.contains("lowpwr")
+                        || name.contains("red")
                     {
                         return false;
                     }
-                    name.contains("work") || name.contains("green")
+                    name.contains("work") || name.contains("power") || name.contains("green")
                 })
                 .map(|dir| {
                     let max = read_number(&dir.join("max_brightness")).unwrap_or(255);

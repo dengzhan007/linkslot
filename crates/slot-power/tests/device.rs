@@ -305,6 +305,38 @@ fn a_mono_led_is_on_except_when_the_battery_is_low() {
 }
 
 #[test]
+fn a_mislabelled_green_status_red_led_is_never_driven_as_the_mono_led() {
+    // RG34XX mainline DTS names PI11 (red) "green:status" and PI12 (green) "green:power".
+    // Windows NTFS forbids ':' in filenames, so use '_' there to exercise the same filter.
+    let sep = if cfg!(windows) { '_' } else { ':' };
+    let work = format!("green{sep}power");
+    let red = format!("green{sep}status");
+    let d = sysfs("255", "87");
+    leds(&d, &red, &[("brightness", "0"), ("max_brightness", "1")]);
+    leds(&d, &work, &[("brightness", "1"), ("max_brightness", "1")]);
+    let mut p = platform(&d);
+    p.set_led(LedState::Running);
+    assert_eq!(read(&d, &format!("{work}/brightness")), "1");
+    assert_eq!(read(&d, &format!("{red}/brightness")), "0");
+    p.set_led(LedState::Charging);
+    assert_eq!(read(&d, &format!("{red}/brightness")), "0");
+    p.set_led(LedState::Low);
+    assert_eq!(read(&d, &format!("{work}/brightness")), "0");
+    assert_eq!(read(&d, &format!("{red}/brightness")), "0");
+}
+
+#[test]
+fn a_status_only_led_is_not_selected_as_the_mono_power_led() {
+    let sep = if cfg!(windows) { '_' } else { ':' };
+    let red = format!("green{sep}status");
+    let d = sysfs("255", "87");
+    leds(&d, &red, &[("brightness", "0"), ("max_brightness", "1")]);
+    let mut p = platform(&d);
+    p.set_led(LedState::Running);
+    assert_eq!(read(&d, &format!("{red}/brightness")), "0");
+}
+
+#[test]
 fn a_tree_with_no_led_is_a_silent_no_op() {
     let d = sysfs("255", "87");
     let mut p = platform(&d);

@@ -20,6 +20,10 @@ OUT_BIN=$(mkdir -p "$(dirname "$2")" && cd "$(dirname "$2")" && pwd)/$(basename 
 JOBS="${JOBS:-$(nproc)}"
 CROSS="${CROSS_COMPILE:-aarch64-linux-gnu-}"
 LED_GPIO="${SLOT_UBOOT_LED_BIT:-268}"
+# Optional directory of pre-downloaded source tarballs (verified by sha256 before
+# use; newly fetched tarballs are saved here). Useful where github.com downloads
+# are blocked or offline rebuilds are desired.
+CACHE_DIR="${SLOT_UBOOT_DL_CACHE:-}"
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
@@ -44,9 +48,21 @@ PY
 
 fetch_verified() {
 	local url="$1" file="$2" sha="$3"
+	if [ -n "$CACHE_DIR" ] && [ -f "$CACHE_DIR/$file" ]; then
+		if echo "$sha  $CACHE_DIR/$file" | sha256sum -c - >/dev/null 2>&1; then
+			echo "== using cached $file (sha256 ok)"
+			cp "$CACHE_DIR/$file" "$WORK/$file"
+			return 0
+		fi
+		echo "== cached $file sha256 mismatch, refetching"
+	fi
 	echo "== fetching $file"
 	curl -fSL --retry 3 -o "$WORK/$file" "$url"
 	echo "$sha  $WORK/$file" | sha256sum -c -
+	if [ -n "$CACHE_DIR" ]; then
+		mkdir -p "$CACHE_DIR"
+		cp "$WORK/$file" "$CACHE_DIR/$file"
+	fi
 }
 
 fetch_verified "$UBOOT_URL" "$UBOOT_FILE" "$UBOOT_SHA256"

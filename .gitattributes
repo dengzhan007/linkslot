@@ -29,3 +29,6 @@ crates/slot/src/app.rs -text
 *.html text eol=lf
 *.js text eol=lf
 *.css text eol=lf
+
+# Prebuilt loader binaries are byte-exact; never apply text/CRLF conversions
+paperplane/prebuilt/** -text
