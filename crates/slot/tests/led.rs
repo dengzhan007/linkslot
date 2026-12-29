@@ -3,10 +3,12 @@ mod common;
 use std::sync::atomic::Ordering;
 
 use common::{
-    app_playing_in, app_playing_with_charge, app_playing_with_led, led_code, tmp_root_with_carts,
+    app_playing_in, app_playing_with_charge, app_playing_with_led, app_playing_with_led_state,
+    led_code, tmp_root_with_carts,
 };
 use slot_input::{Action, Btn};
 use slot_power::LedState;
+use slot_store::SlotState;
 
 #[test]
 fn the_fast_tick_actually_reaches_the_platforms_set_led() {
@@ -97,7 +99,13 @@ fn the_led_is_written_once_per_change_not_once_per_tick() {
 #[test]
 fn power_off_leaves_the_led_off_rather_than_lit_through_shutdown() {
     let d = tmp_root_with_carts(&["Emerald"]);
-    let (mut a, charge, percent, led, _writes) = app_playing_with_led(d.path(), "Emerald");
+    // Keep the long-press menu path: the default direct power-off bypasses it.
+    let state = SlotState {
+        power_hold_off: false,
+        ..Default::default()
+    };
+    let (mut a, charge, percent, led, _writes) =
+        app_playing_with_led_state(d.path(), "Emerald", state);
     charge.store(1, Ordering::Relaxed);
     percent.store(50, Ordering::Relaxed);
     a.tick_ms(2_000);

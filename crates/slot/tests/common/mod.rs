@@ -586,7 +586,21 @@ pub fn app_playing_with_led(
     Arc<AtomicU8>,
     Arc<AtomicUsize>,
 ) {
-    let mut a = app_playing_with(root, stem, StubSnapshot::boxed());
+    app_playing_with_led_state(root, stem, SlotState::default())
+}
+
+pub fn app_playing_with_led_state(
+    root: &Path,
+    stem: &str,
+    state: SlotState,
+) -> (
+    App,
+    Arc<AtomicU8>,
+    Arc<AtomicU8>,
+    Arc<AtomicU8>,
+    Arc<AtomicUsize>,
+) {
+    let mut a = app_playing_with_state(root, stem, StubSnapshot::boxed(), state);
     let (power, _backlight, _clock, charge, percent, led, led_writes) =
         rig_with_led(root, Duration::from_secs(60), 0, 1, 50);
     a.set_power(power);

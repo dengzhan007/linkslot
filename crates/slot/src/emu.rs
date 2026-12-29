@@ -1504,6 +1504,10 @@ impl Worker {
         let mut ff = (0u32, 0u32, Duration::ZERO, Instant::now());
         let mut cheevos = cheevos.and_then(CheevoRuntime::new);
         while !self.shared.stop.load(Ordering::Relaxed) {
+            // Requests are satisfied by draining the queue below. Clear the
+            // wake flag first so a paused free-running worker (driven == false)
+            // cannot keep seeing a stale request and spin without sleeping.
+            self.shared.requested.store(false, Ordering::Release);
             for cmd in self.cmds.try_iter() {
                 self.apply(cmd, core.as_mut(), &mut transport, &mut cable, &mut room, &link);
             }
@@ -2231,6 +2235,10 @@ impl Worker {
                     {
                         let _ = self.shared.clocked.wait_timeout(clock, wait);
                     }
+                    // Waking early for a request must not leave the pacing
+                    // deadline ahead of the real clock, or every skipped sleep
+                    // would compound into a multi-minute stall later.
+                    deadline = Instant::now();
                 }
                 Some(wait) => std::thread::sleep(wait),
                 None => deadline = now,

@@ -227,7 +227,7 @@ fn the_hotspot_band_page_writes_the_compatible_choice() {
     let (d, mut a, _) = on_carousel();
     open_at(&mut a, QuickRow::Network);
     press(&mut a, Btn::A);
-    for _ in 0..5 {
+    for _ in 0..6 {
         press(&mut a, Btn::Down);
     }
     assert_eq!(a.quick_menu(), Some(QuickRow::LinkTransfer));
@@ -1782,7 +1782,7 @@ fn the_network_page_opens_a_second_page_of_wifi_and_web() {
 }
 
 #[test]
-fn the_network_page_has_sync_content_as_its_fifth_row() {
+fn the_network_page_lists_every_row_and_wraps() {
     let (_d, mut a, _) = on_carousel();
     open_at(&mut a, QuickRow::Network);
     press(&mut a, Btn::A);
@@ -1790,6 +1790,7 @@ fn the_network_page_has_sync_content_as_its_fifth_row() {
     for expected in [
         QuickRow::Bluetooth,
         QuickRow::Web,
+        QuickRow::WebAutoStart,
         QuickRow::SyncStorage,
         QuickRow::SyncContent,
         QuickRow::LinkTransfer,
@@ -1801,7 +1802,7 @@ fn the_network_page_has_sync_content_as_its_fifth_row() {
     assert_eq!(
         a.quick_menu(),
         Some(QuickRow::Wifi),
-        "the six network rows should wrap"
+        "the seven network rows should wrap"
     );
     // 联机与传输 sits one level below 网络 and holds 卡带传输模式 + 热点频段.
     press(&mut a, Btn::Up);

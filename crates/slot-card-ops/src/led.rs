@@ -2339,6 +2339,7 @@ mod tests {
         assert_eq!(sysfs_bgm_brightness(1.0, 0), 0);
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn discover_sysfs_leds_skips_mmc_and_matches_amber_and_status() {
         let dir = tempfile::tempdir().unwrap();
@@ -2353,6 +2354,7 @@ mod tests {
         assert_eq!(leds.chg.as_deref(), Some(dir.path().join("amber:charging").as_path()));
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn discover_sysfs_leds_maps_rg34xx_green_power_and_green_status() {
         let dir = tempfile::tempdir().unwrap();
@@ -2367,6 +2369,7 @@ mod tests {
         assert_eq!(leds.chg, None);
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn sysfs_pwm_saves_and_restores_kernel_trigger() {
         let dir = tempfile::tempdir().unwrap();

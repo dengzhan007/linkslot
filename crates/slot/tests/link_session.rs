@@ -5,7 +5,8 @@ use std::net::{TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
 use common::{
-    app_playing_in, app_playing_with, panel_with_battery, tmp_root_with_carts, StubSnapshot,
+    app_playing_in, app_playing_with, app_playing_with_state, panel_with_battery,
+    tmp_root_with_carts, StubSnapshot,
 };
 use slot::app::Phase;
 use slot::emu::Speed;
@@ -296,7 +297,16 @@ fn a_live_session_refuses_to_open_the_switcher() {
 #[test]
 fn a_live_session_refuses_to_open_the_power_menu() {
     let d = tmp_root_with_carts(&["Emerald"]);
-    let mut a = app_playing_in(d.path(), "Emerald");
+    // Exercise the long-press menu path rather than the direct power-off default.
+    let mut a = app_playing_with_state(
+        d.path(),
+        "Emerald",
+        StubSnapshot::boxed(),
+        SlotState {
+            power_hold_off: false,
+            ..Default::default()
+        },
+    );
     a.begin_link(0);
 
     a.apply(Action::PowerHold);

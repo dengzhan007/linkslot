@@ -151,7 +151,9 @@ fn the_game_does_not_draw_during_the_insert() {
 
 #[test]
 fn the_reveal_waits_for_the_power_on_to_finish() {
-    let d = common::tmp_root_with_carts(&["Emerald"]);
+    // Two carts so boot stays on the shelf (a single-cart library boots
+    // straight in and skips the insert reveal this test exercises).
+    let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
     let mut a = App::boot(d.path());
     a.apply(Action::Insert);
     a.on_core_ready();
@@ -162,7 +164,9 @@ fn the_reveal_waits_for_the_power_on_to_finish() {
         a.screen_power() < 1.0,
         "the screen was already on when the cart landed"
     );
-    for _ in 0..20 {
+    // The cart still has to finish the rest of the insert beat after seating,
+    // then the screen fades on; 20 frames only covered the fade itself.
+    for _ in 0..45 {
         a.update(1.0 / 60.0);
     }
     assert!((a.screen_power() - 1.0).abs() < 0.01);
@@ -4534,7 +4538,7 @@ fn shortcut_capture_records_plain_l2_and_select_r2_through_the_session() {
     slot_store::write_shortcuts(d.path(), &initial).expect("write initial shortcuts");
     let mut s = common::boot_session(d.path().to_path_buf());
     let mut t = 100u64;
-    let mut press = |s: &mut Session, btn: Btn, t: &mut u64| {
+    let press = |s: &mut Session, btn: Btn, t: &mut u64| {
         s.feed([RawEvent::Down(btn)], *t);
         *t += 20;
         s.feed([RawEvent::Up(btn)], *t);
