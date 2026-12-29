@@ -13,7 +13,7 @@
 //! 5. 写 `/run/linkslot-app.result.json`（[`SessionResult`]）并清理会话状态，
 //!    `launch.sh` 随即重新拉起 `slot` 读结果、弹卡回架。
 //!
-//! v1 的监督进程不抢显示/输入：`slot` 退出后 fb0 保持最后一帧，应用拿到
+//! v1 的监督进程不抢显示/输入：`slot` 退出后 DRM/KMS 保留最后一帧，应用拿到
 //! `grant` 后自行初始化显示；长按 M 强弹由 `slot` 在运行期间监听（见设计稿），
 //! 这里保留 `SIGUSR1` 作为统一的"强弹"入口。
 
@@ -43,9 +43,16 @@ const TERM_GRACE: Duration = Duration::from_millis(500);
 const FORCE_GRACE: Duration = Duration::from_millis(2000);
 /// 轮询间隔。
 const POLL: Duration = Duration::from_millis(20);
-/// 提供给应用的画布尺寸（与 H700 面板一致；应用按 `grant` 里的字段取）。
-const CANVAS_W: u32 = 1280;
-const CANVAS_H: u32 = 720;
+/// 面板尺寸探测（设计稿 §4.5，PaperPlane / linkSlot OS）：只读 DRM/KMS 面板信息，
+/// 不打开显示/EGL；仅接受横屏且至少 640×480 的结果，否则回退 720×480。
+fn probed_canvas() -> (u32, u32) {
+    let p = slot_gfx::KmsSurface::probe_panel_size();
+    if p.0 > p.1 && p.0 >= 640 && p.1 >= 480 {
+        p
+    } else {
+        (720, 480)
+    }
+}
 
 /// 动态链接应用的 ELF 解释器（aarch64）。
 const LOADERS: [&str; 2] = ["/lib/ld-linux-aarch64.so.1", "/lib64/ld-linux-aarch64.so.1"];
@@ -182,6 +189,7 @@ fn run_session(
     session_path: &Path,
 ) -> Result<SessionResult, SessionFailure> {
     let started = Instant::now();
+    let canvas = probed_canvas();
 
     // 1. 清单与入口复核（与安装端同一套规则）。
     let entry = match catalog::load(root, app_id, env!("CARGO_PKG_VERSION")) {
@@ -296,7 +304,7 @@ fn run_session(
                             let line: Vec<u8> = pending.drain(..=pos).collect();
                             let text = String::from_utf8_lossy(&line);
                             let stream = connector.as_mut().expect("connector still open");
-                            match handle_app_line(&text, stream, app_id, &data_dir, &mut granted) {
+                            match handle_app_line(&text, stream, app_id, &data_dir, canvas, &mut granted) {
                                 LineAction::Continue => {}
                                 LineAction::FirstFrame => {
                                     first_frame_ms = Some(started.elapsed().as_millis() as u64);
@@ -486,13 +494,18 @@ fn append_log(path: &Path, text: &str) {
     }
 }
 
-fn send_grant(stream: &mut UnixStream, app_id: &str, data_dir: &Path) -> std::io::Result<()> {
+fn send_grant(
+    stream: &mut UnixStream,
+    app_id: &str,
+    data_dir: &Path,
+    canvas: (u32, u32),
+) -> std::io::Result<()> {
     let message = encode_line(&SupervisorToApp::Grant {
         v: slot_apps::protocol::MESSAGE_VERSION,
         app_id: app_id.to_string(),
         data_dir: data_dir.display().to_string(),
-        canvas_w: CANVAS_W,
-        canvas_h: CANVAS_H,
+        canvas_w: canvas.0,
+        canvas_h: canvas.1,
     });
     write_nonblocking(stream, message.as_bytes(), Duration::from_millis(300))
 }
@@ -629,6 +642,7 @@ fn handle_app_line(
     stream: &mut UnixStream,
     app_id: &str,
     data_dir: &Path,
+    canvas: (u32, u32),
     granted: &mut bool,
 ) -> LineAction {
     let message = match parse_app_line(&text) {
@@ -652,7 +666,7 @@ fn handle_app_line(
         AppToSupervisor::Hello { .. } => {
             // 监督进程不占用显示/输入，校验通过即可 grant。
             if !*granted {
-                match send_grant(stream, app_id, data_dir) {
+                match send_grant(stream, app_id, data_dir, canvas) {
                     Ok(()) => *granted = true,
                     Err(error) => return LineAction::Reject(format!("发送 grant 失败：{error}")),
                 }
@@ -670,7 +684,7 @@ fn handle_app_line(
         AppToSupervisor::Ready { .. } => {
             // 本实现不占用显示设备，hello 时已 grant；ready 仅确保已授权。
             if !*granted {
-                match send_grant(stream, app_id, data_dir) {
+                match send_grant(stream, app_id, data_dir, canvas) {
                     Ok(()) => *granted = true,
                     Err(error) => return LineAction::Reject(format!("发送 grant 失败：{error}")),
                 }
