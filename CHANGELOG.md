@@ -10,6 +10,11 @@
   - 输入只保留 `PadMap::PaperPlane`（内置）与 `PadMap::Standard`（外置），删除 BaseOS `Vendor` 按键表；电源休眠钩子固定执行 `ppwifi`/`ppbt` suspend/resume 序列；移除 BaseOS 开机 Logo/证据与存储卡修复 UI/脚本路径。
   - 卡根默认路径统一为 PaperPlane GAMES 挂载点 `/mnt/games`；构建与升级校验 glibc 上限更新为 2.41（PaperPlane Debian 13），升级必需文件改为 `System/linkSlot/shell/launch.sh`。
   - 精简卡上 shell：`launch.sh`、`linkslot.sh`、`linkslot-net.sh`、`slot-wifi.sh`、`slot-bt.sh`、`linkslot-link.sh` 只保留 `ppwifi`/`ppbt` 路径并删除死函数与不再使用的辅助脚本（`led.sh`/`lid.sh`/`coresave.sh`/`repair.sh`、`System/launch_frontend.sh`、`bin/fsck.exfat`、旧 `build/aarch64-linux.sh/.ps1` 及对应 BaseOS 专属测试）；同步更新 CI、`taskfile.yml`、Go 卡升级工具、PaperPlane 文档与脚本默认值。
+- **真机日志排查修复（2026-12-29 日志包）**：
+  - LinkSave 日志报错与并发写撕裂：未配置存储 `webdav.url` 时同步页 `read_caches` 直接读本地缓存文件视图，不再拉起必报「`webdav.url` 不能为空」的 `linksave cache query`；`engine_caches` 增加 single-flight 互斥（查缓存与跑子进程全程互斥）与失败结果缓存（TTL 内不重复拉起子进程），消除并发 HTTP 请求同时启动多个 `linksave` 子进程并发写坏 `linksave.log` 日志行的问题。
+  - 主机模式外接电源误判：`external_power_in` 跳过 `type=Battery` 的电池电源节点，不再把纯电池供电时电池自身的 `online=1`（或满电 `status=Full`）误判为已连接外接电源。
+  - 主机模式进入 HDMI 瞬态误判：新增 `hdmi_connected_entry` 进入去抖（100 ms 间隔、最多 8 次重试，测到即提前返回，保留 `disconnected` 与 `unknown` 区分），`linkdock::probe` 与 `session::begin_host_drm` 统一使用，避免交接瞬间 `status` 单点采样瞬态翻转导致 `enter failed with code 2` 并中断正在玩的游戏退回书架；失败日志附带最终状态详情。
+  - `menu-diag` 菜单调试日志默认关闭：新增 `SLOT_MENU_DIAG` 环境变量开关（`1`/`true`/`yes` 开启，默认关闭）；关闭时所有 `menu_diag::log` 调用点的字符串格式化、`menu_diag_state` 快照与菜单画面 RGBA FNV-1a64 像素哈希均短路跳过。
 - 版本号保持 `1.5.1` 不变。
 
 ## v1.5.1（2026-12-28 构建）

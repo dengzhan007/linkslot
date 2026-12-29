@@ -577,7 +577,7 @@ impl Session {
                                 )
                             })
                             .collect();
-                        if !dropped.is_empty() {
+                        if crate::menu_diag::enabled() && !dropped.is_empty() {
                             crate::menu_diag::log(
                                 "session-filter",
                                 format!(
@@ -648,7 +648,9 @@ impl Session {
             state.gestures.set_select_passthrough(ctx.ons_mouse);
             let mut ticked = state.gestures.tick(now);
             if menu_holders.len() > 1 && menu_holders.iter().next() != Some(id) {
-                if ticked.iter().any(|a| crate::menu_diag::is_menu_action(*a)) {
+                if crate::menu_diag::enabled()
+                    && ticked.iter().any(|a| crate::menu_diag::is_menu_action(*a))
+                {
                     crate::menu_diag::log(
                         "session-tick-filter",
                         format!(
@@ -658,7 +660,9 @@ impl Session {
                 }
                 ticked.retain(|action| !matches!(action, Action::Eject));
             }
-            if ticked.iter().any(|a| crate::menu_diag::is_menu_action(*a)) {
+            if crate::menu_diag::enabled()
+                && ticked.iter().any(|a| crate::menu_diag::is_menu_action(*a))
+            {
                 crate::menu_diag::log(
                     "session-tick",
                     format!("source={id} now={now} -> {ticked:?}"),
@@ -838,7 +842,7 @@ impl Session {
                     )
                 })
                 .collect();
-            if !dropped.is_empty() {
+            if crate::menu_diag::enabled() && !dropped.is_empty() {
                 crate::menu_diag::log(
                     "session-release-filter",
                     format!(
@@ -952,7 +956,7 @@ impl Session {
         );
         state.gestures.set_select_passthrough(ctx.ons_mouse);
         let slot = state.slot;
-        let raw_menu = crate::menu_diag::is_menu_raw(ev);
+        let raw_menu = crate::menu_diag::enabled() && crate::menu_diag::is_menu_raw(ev);
         if raw_menu {
             crate::menu_diag::log(
                 "session-in",
@@ -1087,12 +1091,14 @@ impl Session {
                         // A MENU+key custom shortcut owns that press: drop the
                         // still-queued QuickMenu intent and cancel any pending
                         // or already-open in-game menu from the press.
-                        crate::menu_diag::log(
-                            "session-custom",
-                            format!(
-                                "source={source} slot={slot:?} physical={btn:?} shortcut={action:?} -> consume MENU press and drop QuickMenu"
-                            ),
-                        );
+                        if crate::menu_diag::enabled() {
+                            crate::menu_diag::log(
+                                "session-custom",
+                                format!(
+                                    "source={source} slot={slot:?} physical={btn:?} shortcut={action:?} -> consume MENU press and drop QuickMenu"
+                                ),
+                            );
+                        }
                         actions.retain(|queued| !matches!(queued, Action::QuickMenu));
                         self.app.dismiss_in_game_menu();
                     }
@@ -1119,7 +1125,9 @@ impl Session {
             }
             if let Some(ev) = mapped {
                 let emitted = state.gestures.feed(ev, ctx.now);
-                if p1_menu || emitted.iter().any(|a| crate::menu_diag::is_menu_action(*a)) {
+                if crate::menu_diag::enabled()
+                    && (p1_menu || emitted.iter().any(|a| crate::menu_diag::is_menu_action(*a)))
+                {
                     crate::menu_diag::log(
                         "session-gesture",
                         format!(
@@ -1266,7 +1274,7 @@ impl Session {
         if trace() {
             eprintln!("slot: {action:?} in {:?}", self.app.phase());
         }
-        if crate::menu_diag::is_menu_action(action) {
+        if crate::menu_diag::enabled() && crate::menu_diag::is_menu_action(action) {
             crate::menu_diag::log(
                 "session-act",
                 format!(

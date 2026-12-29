@@ -117,10 +117,17 @@ pub fn begin_host_drm(
         drop(lock);
         return Err(EXIT_PRECONDITION);
     };
-    if crate::hw::drm::hdmi_connected() != Some(true) {
-        reporter.log("host: no HDMI output connected (DRM)");
-        drop(lock);
-        return Err(EXIT_PRECONDITION);
+    match crate::hw::drm::hdmi_connected_entry() {
+        Some(true) => {}
+        last @ (Some(false) | None) => {
+            let detail = match last {
+                Some(false) => "status=disconnected after entry debounce",
+                _ => "status=unknown after entry debounce",
+            };
+            reporter.log(&format!("host: no HDMI output connected (DRM, {detail})"));
+            drop(lock);
+            return Err(EXIT_PRECONDITION);
+        }
     }
     if !dev.external_power() {
         reporter.log("host: external power is required for host mode");

@@ -4170,7 +4170,7 @@ fn status_reads_and_caches_the_link_slot_cli_version() {
     // Cached: a second request still reports the version even after removal.
     std::fs::remove_file(root.join("System/linkSlot/bin/linksave")).unwrap();
     let value = body_json(&get(&shared, "/api/status", ""));
-    assert_eq!(value["linkslot"], "0.0.2");
+    assert_eq!(value["linkslot"], "0.4.0");
 }
 
 #[test]
@@ -5840,7 +5840,7 @@ exit 0
     assert_eq!(value["ok"], true);
     assert_eq!(value["code"], 0);
     assert!(value["detail"].as_str().unwrap().contains("命令成功"));
-    let args = std::fs::read_to_string(root.join("System/args.log")).unwrap();
+    let args = std::fs::read_to_string(root.join("System/linkSlot/shell/args.log")).unwrap();
     let lines: Vec<&str> = args.lines().collect();
     assert_eq!(
         &lines[0..6],
@@ -5863,7 +5863,7 @@ exit 0
         true,
     );
     assert_eq!(response.status, 200, "{}", body_text(&response));
-    let args = std::fs::read_to_string(root.join("System/args.log")).unwrap();
+    let args = std::fs::read_to_string(root.join("System/linkSlot/shell/args.log")).unwrap();
     let lines: Vec<&str> = args.lines().collect();
     assert_eq!(&lines[0..4], &["mods", "check", "--id", id.as_str()]);
     assert_eq!(lines[4], format!("SLOT_ROOT={}", root.display()));
@@ -5878,7 +5878,7 @@ exit 0
     let value = body_json(&response);
     assert_eq!(value["ok"], true);
     assert_eq!(value["code"], 0);
-    let args = std::fs::read_to_string(root.join("System/args.log")).unwrap();
+    let args = std::fs::read_to_string(root.join("System/linkSlot/shell/args.log")).unwrap();
     let lines: Vec<&str> = args.lines().collect();
     assert_eq!(&lines[0..4], &["mods", "test", "--profile", "default"]);
     assert_eq!(lines[4], format!("SLOT_ROOT={}", root.display()));

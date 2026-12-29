@@ -11986,9 +11986,10 @@ impl App {
     /// Drop only the seven-row in-game menu, leaving link/dialog state alone.
     /// Used when a MENU+key custom shortcut takes over the MENU press.
     pub fn dismiss_in_game_menu(&mut self) {
-        let had_menu_state = self.pending_game_menu
-            || self.hold_exit.is_some()
-            || matches!(self.utility, Some((0, 0)));
+        let had_menu_state = crate::menu_diag::enabled()
+            && (self.pending_game_menu
+                || self.hold_exit.is_some()
+                || matches!(self.utility, Some((0, 0))));
         if had_menu_state {
             crate::menu_diag::log(
                 "app-dismiss-before",
@@ -13515,6 +13516,9 @@ impl App {
     /// Compact App-side state for the MENU diagnostic chain. Only called when
     /// a MENU-related action arrives or that state is about to be discarded.
     fn menu_diag_state(&self) -> String {
+        if !crate::menu_diag::enabled() {
+            return String::new();
+        }
         let hold_age = self
             .hold_exit
             .map(|since| self.now().saturating_sub(since));
@@ -13554,12 +13558,13 @@ impl App {
     /// menu, while a completed hold clears it and exits without opening any
     /// menu page. The SELECT+MENU chord emits `GameMenu`, never these actions.
     fn track_hold_exit(&mut self, action: Action) {
-        let diag = crate::menu_diag::is_menu_action(action)
-            || (self.pending_game_menu
-                && matches!(
-                    action,
-                    Action::LidClose | Action::PowerPress | Action::PowerHold
-                ));
+        let diag = crate::menu_diag::enabled()
+            && (crate::menu_diag::is_menu_action(action)
+                || (self.pending_game_menu
+                    && matches!(
+                        action,
+                        Action::LidClose | Action::PowerPress | Action::PowerHold
+                    )));
         if diag {
             crate::menu_diag::log(
                 "app-track-before",
@@ -13575,7 +13580,7 @@ impl App {
         let menu_live = self.pending_game_menu
             || self.hold_exit.is_some()
             || matches!(self.utility, Some((0, _)));
-        if !diag && menu_live {
+        if crate::menu_diag::enabled() && !diag && menu_live {
             crate::menu_diag::log(
                 "app-input-open",
                 format!("action={action:?} {}", self.menu_diag_state()),
@@ -14320,16 +14325,18 @@ impl App {
             Action::GbaDown(Btn::B) | Action::QuickMenu | Action::Polaroids
         ) {
             if kind == 0 && matches!(self.utility, Some((0, _))) {
-                let reason = match action {
-                    Action::GbaDown(Btn::B) => "B",
-                    Action::QuickMenu => "MENU-again",
-                    Action::Polaroids => "Polaroids",
-                    _ => "other",
-                };
-                crate::menu_diag::log(
-                    "app-close-menu",
-                    format!("reason={reason} action={action:?} {}", self.menu_diag_state()),
-                );
+                if crate::menu_diag::enabled() {
+                    let reason = match action {
+                        Action::GbaDown(Btn::B) => "B",
+                        Action::QuickMenu => "MENU-again",
+                        Action::Polaroids => "Polaroids",
+                        _ => "other",
+                    };
+                    crate::menu_diag::log(
+                        "app-close-menu",
+                        format!("reason={reason} action={action:?} {}", self.menu_diag_state()),
+                    );
+                }
             }
             // Leaving the join question with B is a "no", not a dismissal:
             // the session is waiting for an answer either way.
@@ -15528,7 +15535,7 @@ impl App {
                     // clears it on Eject) before phase dispatch.
                     let was_pending = self.pending_game_menu;
                     self.pending_game_menu = true;
-                    if !was_pending {
+                    if !was_pending && crate::menu_diag::enabled() {
                         crate::menu_diag::log(
                             "app-buffer",
                             format!("armed deferred menu {}", self.menu_diag_state()),
@@ -20831,9 +20838,10 @@ impl App {
     }
 
     fn close_shader_panel(&mut self) {
-        let had_menu_state = self.pending_game_menu
-            || self.hold_exit.is_some()
-            || self.exit_hold_committed;
+        let had_menu_state = crate::menu_diag::enabled()
+            && (self.pending_game_menu
+                || self.hold_exit.is_some()
+                || self.exit_hold_committed);
         if had_menu_state {
             crate::menu_diag::log(
                 "app-overlay-close-before",
@@ -21631,9 +21639,10 @@ impl App {
             self.phase,
             Phase::Playing { .. } | Phase::Ejecting { .. }
         ) {
-            if self.pending_game_menu
-                || self.hold_exit.is_some()
-                || self.exit_hold_committed
+            if crate::menu_diag::enabled()
+                && (self.pending_game_menu
+                    || self.hold_exit.is_some()
+                    || self.exit_hold_committed)
             {
                 crate::menu_diag::log(
                     "app-timers-clear",

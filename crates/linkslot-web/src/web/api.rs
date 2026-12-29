@@ -1126,12 +1126,27 @@ fn sync_info(shared: &Shared) -> Response {
 }
 
 fn read_caches(root: &Path, config: &crate::linkcfg::LinkConfig) -> Vec<Value> {
+    read_caches_with_engine(root, config, || engine_caches(root))
+}
+
+fn read_caches_with_engine(
+    root: &Path,
+    config: &crate::linkcfg::LinkConfig,
+    query_engine: impl FnOnce() -> Option<Vec<Value>>,
+) -> Vec<Value> {
     // The engine owns the cache format; asking it keeps this page working when
     // the on-disk shape changes.  A card without a loadable config (or with an
     // engine from before `cache query`) falls back to reading the files, so the
     // list never goes blank just because the probe failed.
     let files = cache_files(root, config);
-    if let Some(mut units) = engine_caches(root) {
+    // When no storage URL is configured, LinkSave rejects `cache query` with
+    // `webdav.url 不能为空` and appends an error to `linksave.log` on every page
+    // poll.  The local file view already handles unconfigured/mismatched
+    // remotes, so do not spawn the engine in that case.
+    if config.webdav.url.trim().is_empty() {
+        return files;
+    }
+    if let Some(mut units) = query_engine() {
         // LinkSave 0.0.4 added a `kind` field to the cache's remote reference
         // but `cache query` compares the raw struct, so every entry written by
         // 0.0.3 (no `kind`) reports `remote_match: false` even though the sync
@@ -1236,38 +1251,57 @@ fn normalized_remote_kind(kind: &str) -> &str {
 /// `None` means "use the files": the probe is an optimisation, never a
 /// requirement (missing config, engine too old, timeout, bad JSON).
 fn engine_caches(root: &Path) -> Option<Vec<Value>> {
-    static CACHE: OnceLock<Mutex<Option<(Instant, std::path::PathBuf, Vec<Value>)>>> =
+    engine_caches_with(root, || {
+        let args = vec![
+            "cache".to_string(),
+            "query".to_string(),
+            "--json".to_string(),
+        ];
+        let output = util::run_with_timeout(
+            crate::sync_job::engine_command(root, &args),
+            Duration::from_secs(CACHE_QUERY_TIMEOUT_SECS),
+        )
+        .ok()?;
+        if output.timed_out {
+            return None;
+        }
+        let value = last_json_line(&output.combined())?;
+        if value["ok"] != true {
+            return None;
+        }
+        value["data"]["units"].as_array().map(|units| cache_view(units))
+    })
+}
+
+/// Shared cache + single-flight runner for `engine_caches`.
+///
+/// Both `Some` (success) and `None` (failure) are cached for [`CACHE_QUERY_TTL`]
+/// and the single-flight lock is held across cache check and query so
+/// concurrent HTTP threads cannot spawn overlapping `linksave` processes that
+/// interleave writes to `linksave.log`.
+fn engine_caches_with(
+    root: &Path,
+    query: impl FnOnce() -> Option<Vec<Value>>,
+) -> Option<Vec<Value>> {
+    type Entry = (Instant, Option<Vec<Value>>);
+    static CACHE: OnceLock<Mutex<std::collections::HashMap<std::path::PathBuf, Entry>>> =
         OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    static QUERY_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    let _flight = QUERY_LOCK.get_or_init(|| Mutex::new(())).lock().ok()?;
     if let Ok(guard) = cache.lock() {
-        if let Some((at, cached_root, units)) = guard.as_ref() {
-            if cached_root == root && at.elapsed() < CACHE_QUERY_TTL {
-                return Some(units.clone());
+        if let Some((at, units)) = guard.get(root) {
+            if at.elapsed() < CACHE_QUERY_TTL {
+                return units.clone();
             }
         }
     }
-    let args = vec![
-        "cache".to_string(),
-        "query".to_string(),
-        "--json".to_string(),
-    ];
-    let output = util::run_with_timeout(
-        crate::sync_job::engine_command(root, &args),
-        Duration::from_secs(CACHE_QUERY_TIMEOUT_SECS),
-    )
-    .ok()?;
-    if output.timed_out {
-        return None;
-    }
-    let value = last_json_line(&output.combined())?;
-    if value["ok"] != true {
-        return None;
-    }
-    let view = cache_view(value["data"]["units"].as_array()?);
+    let result = query();
     if let Ok(mut guard) = cache.lock() {
-        *guard = Some((Instant::now(), root.to_path_buf(), view.clone()));
+        guard.retain(|_, (at, _)| at.elapsed() < CACHE_QUERY_TTL);
+        guard.insert(root.to_path_buf(), (Instant::now(), result.clone()));
     }
-    Some(view)
+    result
 }
 
 /// Map the engine's unit list to the shape the page already renders.
@@ -2291,6 +2325,107 @@ mod tests {
         config.webdav.url = "https://other/dav".to_string();
         let caches = read_caches(root, &config);
         assert_eq!(caches[0]["remote_match"], false);
+    }
+
+    #[test]
+    fn unconfigured_storage_uses_local_cache_files_without_probing_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let cache_dir = root.join("linkSlot/Config/cache");
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        std::fs::write(
+            cache_dir.join("good.json"),
+            r#"{"unit":{"platform":"GBA","emulator":"mgba","game":"宝可梦"},
+                 "version":3,"synced_at":"2026-12-29T03:00:00Z",
+                 "remote":{"url":"https://nas/dav","remote_root":"/linkSlot"}}"#
+                .as_bytes(),
+        )
+        .unwrap();
+
+        for url in ["", "   "] {
+            let mut config = crate::linkcfg::LinkConfig::default();
+            config.webdav.url = url.to_string();
+            let caches = read_caches_with_engine(root, &config, || {
+                panic!("engine cache query must not run without a storage URL")
+            });
+            assert_eq!(caches.len(), 1);
+            assert_eq!(caches[0]["game"], "宝可梦");
+        }
+
+        // With a configured storage URL the engine probe is still used.
+        let mut config = crate::linkcfg::LinkConfig::default();
+        config.webdav.url = "https://nas/dav".to_string();
+        let caches = read_caches_with_engine(root, &config, || {
+            Some(vec![json!({ "game": "from-engine" })])
+        });
+        assert_eq!(caches[0]["game"], "from-engine");
+    }
+
+    #[test]
+    fn engine_cache_query_caches_negative_results_and_isolates_roots() {
+        let base = std::env::temp_dir().join(format!(
+            "linksave-cache-neg-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let root_a = base.join("a");
+        let root_b = base.join("b");
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+
+        for _ in 0..3 {
+            let got = engine_caches_with(&root_a, || {
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                None
+            });
+            assert!(got.is_none());
+        }
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "cached failure must suppress repeated engine spawns within TTL"
+        );
+
+        // A different root has its own cache entry and can still succeed.
+        let got = engine_caches_with(&root_b, || Some(vec![json!({ "game": "ok" })]));
+        assert_eq!(got.map(|u| u.len()), Some(1));
+    }
+
+    #[test]
+    fn engine_cache_query_single_flight_coalesces_concurrent_callers() {
+        let root = std::env::temp_dir().join(format!(
+            "linksave-cache-flight-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let root = root.clone();
+                let calls = calls.clone();
+                std::thread::spawn(move || {
+                    engine_caches_with(&root, || {
+                        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(30));
+                        Some(vec![json!({ "game": "shared" })])
+                    })
+                })
+            })
+            .collect();
+        for handle in handles {
+            let got = handle.join().unwrap().expect("all callers get cached result");
+            assert_eq!(got[0]["game"], "shared");
+        }
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "concurrent callers must share one engine invocation"
+        );
     }
 
     #[test]

@@ -140,7 +140,7 @@ pub fn probe(_root: &Path) -> HostModeProbe {
     use slot_host::hw::Device as _;
     let paths = slot_host::state::Paths::new(run_dir());
     let mut dev = slot_host::hw::sys::SystemDevice::new(paths);
-    match slot_host::hw::drm::hdmi_connected() {
+    match slot_host::hw::drm::hdmi_connected_entry() {
         Some(true) => {}
         Some(false) => {
             return HostModeProbe::NotReady {

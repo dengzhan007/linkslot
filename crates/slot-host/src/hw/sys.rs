@@ -45,6 +45,12 @@ pub fn merge_extcon_states<I: IntoIterator<Item = Option<bool>>>(states: I) -> O
 }
 
 /// Scan `/sys/class/power_supply/<supply>/` for `online` or `status` attributes.
+///
+/// Battery supplies (`type` = `Battery`) are skipped: Linux reports `online=1`
+/// (and `status=Full` when charged) on the battery itself even while discharging
+/// with no charger attached, so reading a battery's `online`/`status` makes
+/// external-power detection always succeed. Only non-battery supplies (USB,
+/// mains, AC adapter, etc.) can prove external power is present.
 pub fn external_power_in(dir: &Path) -> bool {
     let Ok(read_dir) = std::fs::read_dir(dir) else {
         return false;
@@ -54,6 +60,10 @@ pub fn external_power_in(dir: &Path) -> bool {
     for entry in entries.into_iter().take(32) {
         // /sys/class/power_supply/<supply> entries are symlinks to directories.
         if entry.is_dir() {
+            let supply_type = std::fs::read_to_string(entry.join("type")).unwrap_or_default();
+            if supply_type.trim().eq_ignore_ascii_case("battery") {
+                continue;
+            }
             if let Ok(sub) = std::fs::read_dir(&entry) {
                 let mut files: Vec<_> =
                     sub.filter_map(|e| e.ok()).map(|e| e.path()).collect();
@@ -164,5 +174,33 @@ mod tests {
         std::fs::write(supply.join("online"), "1\n").unwrap();
         assert!(external_power_in(&dir));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn battery_online_and_full_never_count_as_external_power() {
+        let dir = tempfile::tempdir().unwrap();
+        let battery = dir.path().join("battery");
+        std::fs::create_dir_all(&battery).unwrap();
+        std::fs::write(battery.join("type"), "Battery\n").unwrap();
+        std::fs::write(battery.join("online"), "1\n").unwrap();
+        std::fs::write(battery.join("status"), "Discharging\n").unwrap();
+
+        let usb = dir.path().join("usb");
+        std::fs::create_dir_all(&usb).unwrap();
+        std::fs::write(usb.join("type"), "USB\n").unwrap();
+        std::fs::write(usb.join("online"), "0\n").unwrap();
+        std::fs::write(usb.join("status"), "Discharging\n").unwrap();
+
+        // On battery alone (matches RG34XX axp20x uevent: battery online=1 while usb online=0).
+        assert!(!external_power_in(dir.path()));
+        // A full battery still must not be mistaken for an external power supply.
+        std::fs::write(battery.join("status"), "Full\n").unwrap();
+        assert!(!external_power_in(dir.path()));
+        // Plugging in USB is what proves external power.
+        std::fs::write(usb.join("online"), "1\n").unwrap();
+        assert!(external_power_in(dir.path()));
+        std::fs::write(usb.join("online"), "0\n").unwrap();
+        std::fs::write(usb.join("status"), "Charging\n").unwrap();
+        assert!(external_power_in(dir.path()));
     }
 }

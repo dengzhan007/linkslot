@@ -1615,7 +1615,7 @@ impl Frontend {
         let presented = self.game_menu_presented;
         self.game_menu_presented = false;
         self.pending_menu_present = None;
-        if presented {
+        if presented && crate::menu_diag::enabled() {
             crate::menu_diag::log(
                 "render-menu-clear",
                 format!(
@@ -1661,10 +1661,7 @@ impl Frontend {
     fn upload_utility_overlay(&mut self, compositor: &mut Compositor, face: &slot_ui::UndoFace) {
         // Only the in-game menu is the subject of the GL trace; notices and
         // other utility panels retain the low-overhead update path.
-        let digest = self
-            .session
-            .app()
-            .utility_is_game_menu()
+        let digest = (self.session.app().utility_is_game_menu() && crate::menu_diag::enabled())
             .then(|| face_digest(&face.rgba));
         let (w, h) = (face.w, face.h);
         match self.utility_tex {
@@ -2672,10 +2669,12 @@ impl Frontend {
             if menu_priority {
                 if !self.ui_faces_deferred_logged {
                     self.ui_faces_deferred_logged = true;
-                    crate::menu_diag::log(
-                        "ui-faces-deferred",
-                        format!("reason=menu-priority phase={:?}", self.session.app().phase()),
-                    );
+                    if crate::menu_diag::enabled() {
+                        crate::menu_diag::log(
+                            "ui-faces-deferred",
+                            format!("reason=menu-priority phase={:?}", self.session.app().phase()),
+                        );
+                    }
                 }
                 self.ui_faces_ready = Some((lang, faces));
             } else {
@@ -5608,7 +5607,7 @@ impl Frontend {
                     .utility_tex
                     .and_then(|id| compositor.texture_name(id))
                     .is_some_and(|name| name != 0);
-                if self.session.app().utility_is_game_menu() {
+                if crate::menu_diag::enabled() && self.session.app().utility_is_game_menu() {
                     crate::menu_diag::log(
                         "render-menu",
                         format!(
@@ -5637,7 +5636,7 @@ impl Frontend {
                 });
                 if self.session.app().utility_is_game_menu() && !self.game_menu_presented {
                     self.game_menu_presented = true;
-                    self.pending_menu_present = Some(format!(
+                    self.pending_menu_present = crate::menu_diag::enabled().then(|| format!(
                         "overlay=game-menu queue=utility alpha=1 cursor={} page_rows={} texture_ready={} phase={:?}",
                         content.2,
                         self.session.app().utility_rows_per_page(),
@@ -6807,7 +6806,7 @@ impl Frontend {
                     .utility_tex
                     .and_then(|id| compositor.texture_name(id))
                     .is_some_and(|name| name != 0);
-                if self.session.app().utility_is_game_menu() {
+                if crate::menu_diag::enabled() && self.session.app().utility_is_game_menu() {
                     crate::menu_diag::log(
                         "render-menu-rebuild",
                         format!(
@@ -6834,7 +6833,7 @@ impl Frontend {
                 });
                 if self.session.app().utility_is_game_menu() && !self.game_menu_presented {
                     self.game_menu_presented = true;
-                    self.pending_menu_present = Some(format!(
+                    self.pending_menu_present = crate::menu_diag::enabled().then(|| format!(
                         "overlay=game-menu queue=utility-rebuild alpha=1 cursor={} page_rows={} texture_ready={} phase={:?}",
                         content.2,
                         self.session.app().utility_rows_per_page(),
@@ -6860,27 +6859,29 @@ impl Frontend {
         let now = self.now();
         let events = input.poll_events(now);
         if self.rebuild.is_some() {
-            let dropped: Vec<String> = events
-                .iter()
-                .filter_map(|event| match event {
-                    SourceEvent::Event(sourced)
-                        if crate::menu_diag::is_menu_raw(sourced.event) =>
-                    {
-                        Some(format!("{:?}/{:?}", sourced.source, sourced.event))
-                    }
-                    _ => None,
-                })
-                .collect();
-            if !dropped.is_empty() {
-                crate::menu_diag::log(
-                    "frontend-drop-events",
-                    format!(
-                        "label rebuild active: dropped {} MENU event(s) {:?} of {} polled",
-                        dropped.len(),
-                        dropped,
-                        events.len()
-                    ),
-                );
+            if crate::menu_diag::enabled() {
+                let dropped: Vec<String> = events
+                    .iter()
+                    .filter_map(|event| match event {
+                        SourceEvent::Event(sourced)
+                            if crate::menu_diag::is_menu_raw(sourced.event) =>
+                        {
+                            Some(format!("{:?}/{:?}", sourced.source, sourced.event))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                if !dropped.is_empty() {
+                    crate::menu_diag::log(
+                        "frontend-drop-events",
+                        format!(
+                            "label rebuild active: dropped {} MENU event(s) {:?} of {} polled",
+                            dropped.len(),
+                            dropped,
+                            events.len()
+                        ),
+                    );
+                }
             }
             return;
         }
@@ -8996,6 +8997,9 @@ fn log_utility_upload(
     after: Option<u32>,
     errors: &[u32],
 ) {
+    if !crate::menu_diag::enabled() {
+        return;
+    }
     let expected_bytes = (w as usize)
         .saturating_mul(h as usize)
         .saturating_mul(4);

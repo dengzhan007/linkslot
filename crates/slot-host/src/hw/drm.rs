@@ -51,6 +51,48 @@ pub fn hdmi_connected() -> Option<bool> {
     hdmi_connected_in(Path::new(DRM_CLASS))
 }
 
+/// Retry budget for entry-time HDMI detection (100 ms interval, up to 0.8 s).
+pub const ENTRY_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
+pub const ENTRY_MAX_RETRIES: u32 = 8;
+
+/// Sample `read` until HDMI reports connected, retrying up to `max_retries`
+/// times with `sleep` before each retry.
+///
+/// Returns `Some(true)` immediately once connected. When it never connects,
+/// preserves the distinction between "at least one definite `disconnected`"
+/// (`Some(false)`) and "status never readable" (`None`).
+pub fn hdmi_connected_with_retry(
+    mut read: impl FnMut() -> Option<bool>,
+    max_retries: u32,
+    mut sleep: impl FnMut(),
+) -> Option<bool> {
+    let mut saw_disconnected = false;
+    for attempt in 0..=max_retries {
+        if attempt > 0 {
+            sleep();
+        }
+        match read() {
+            Some(true) => return Some(true),
+            Some(false) => saw_disconnected = true,
+            None => {}
+        }
+    }
+    if saw_disconnected { Some(false) } else { None }
+}
+
+/// Entry-time HDMI check with bounded debounce for transient status flicker.
+///
+/// Both `linkdock::probe` (before exiting 75) and `session::begin_host_drm`
+/// (after `--host` starts) use this. When the handheld DRM fd closes during
+/// handoff, or with `video=HDMI-A-1:d` and no HPD IRQ on PaperPlane, a single
+/// instantaneous `status` read can catch a transient `disconnected`/`unknown`
+/// even while the cable is plugged in.
+pub fn hdmi_connected_entry() -> Option<bool> {
+    hdmi_connected_with_retry(hdmi_connected, ENTRY_MAX_RETRIES, || {
+        std::thread::sleep(ENTRY_RETRY_INTERVAL);
+    })
+}
+
 /// Parse a connector's `modes` file (one `WxH` per line, extra tokens
 /// ignored) into `(w, h)` pairs in file order.
 pub fn parse_modes(text: &str) -> Vec<(u32, u32)> {
@@ -144,6 +186,44 @@ mod tests {
         assert_eq!(hdmi_connected_in(dir.path()), Some(false));
         std::fs::write(hdmi.join("status"), "connected\n").unwrap();
         assert_eq!(hdmi_connected_in(dir.path()), Some(true));
+    }
+
+    #[test]
+    fn hdmi_entry_retry_tolerates_flicker_and_keeps_unknown_distinct() {
+        let mut sleeps = 0;
+        // Connected on the first sample: no sleep at all.
+        assert_eq!(
+            hdmi_connected_with_retry(|| Some(true), 8, || sleeps += 1),
+            Some(true)
+        );
+        assert_eq!(sleeps, 0);
+
+        // Flickers disconnected/unknown then settles connected: returns early.
+        let mut seq = [Some(false), None, Some(true)].into_iter();
+        sleeps = 0;
+        assert_eq!(
+            hdmi_connected_with_retry(|| seq.next().unwrap_or(Some(false)), 8, || sleeps += 1),
+            Some(true)
+        );
+        assert_eq!(sleeps, 2);
+
+        // Never connects, sees disconnected at least once: Some(false) with full retries.
+        sleeps = 0;
+        assert_eq!(
+            hdmi_connected_with_retry(|| Some(false), 4, || sleeps += 1),
+            Some(false)
+        );
+        assert_eq!(sleeps, 4);
+
+        // Disconnected once among unknowns still reports disconnected (not unknown).
+        let mut seq2 = [None, Some(false)].into_iter();
+        assert_eq!(
+            hdmi_connected_with_retry(|| seq2.next().unwrap_or(None), 1, || {}),
+            Some(false)
+        );
+
+        // Never readable: stays None (unknown).
+        assert_eq!(hdmi_connected_with_retry(|| None, 2, || {}), None);
     }
 
     #[test]

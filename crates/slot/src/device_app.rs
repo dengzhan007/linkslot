@@ -1091,7 +1091,10 @@ pub fn run() {
             let report = first_probe.report(Instant::now());
             slot::boot_time::note("first-frame-probe", report);
         }
-        if let Some(detail) = frontend.take_pending_menu_present() {
+        if let Some(detail) = frontend
+            .take_pending_menu_present()
+            .filter(|_| slot::menu_diag::enabled())
+        {
             slot::menu_diag::log(
                 "render-menu-presented",
                 format!("frame={frame_no} swap_ok=true {detail}"),

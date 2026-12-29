@@ -26,6 +26,9 @@ pub fn parse_extcon_state(text: &str) -> Option<bool> {
 /// Sysfs attribute files hold raw values: `status` is `Charging` / `Full` /
 /// `Discharging`, and `online` is `1` or `0`.  External power is present on
 /// `online == 1` or `status` in {`Charging`, `Full`}.
+///
+/// Callers must only pass non-battery supplies (`type` != `Battery`); the
+/// battery node itself exposes `online=1` and `Full` while on battery power.
 pub fn parse_supply_file(name: &str, text: &str) -> bool {
     let value = text.trim();
     match name {

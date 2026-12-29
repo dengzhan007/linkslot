@@ -490,7 +490,7 @@ fn read_node(
         let mut events = Vec::new();
         let mut analog = Vec::new();
         for ev in buf[..read].chunks_exact(EVENT_BYTES).filter_map(decode) {
-            if ev.kind == EV_KEY && is_menu_code(ev.code, map) {
+            if crate::menu_diag::enabled() && ev.kind == EV_KEY && is_menu_code(ev.code, map) {
                 crate::menu_diag::log(
                     "raw-evdev",
                     format!(
