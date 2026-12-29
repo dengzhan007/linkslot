@@ -31,6 +31,7 @@ import importlib.util
 import json
 import mmap
 import os
+import re
 import shutil
 import struct
 import sys
@@ -219,6 +220,31 @@ def write_outer_zip(out_zip: Path, manifest_bytes: bytes, l1_src: Path, l1_zip_n
             tmp.unlink()
 
 
+FILE_TAG_RE = re.compile(r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}-dev-([0-9]{3})")
+
+
+def validate_file_tag(file_tag: str, version: str) -> None:
+    """Outer filename dev tag (e.g. 1.5.2-dev-001) maps 1:1 to internal development VERSION 0.0.N.
+
+    Only outer .img.xz / -update.zip filenames and BUILD_ID carry the -dev-NNN label; internal
+    rootfs VERSION / SEQUENCE / version.json / L1 .update always stay strict numeric X.Y.Z
+    (0.0.N for development keys, as enforced by make_update.check_role and ppupdate).
+    """
+    if not file_tag:
+        return
+    m = FILE_TAG_RE.fullmatch(file_tag)
+    if not m:
+        raise SystemExit(f"error: --file-tag must look like 1.5.2-dev-001 (NNN 001..999), got {file_tag!r}")
+    n = int(m.group(1))
+    if not 1 <= n <= 999:
+        raise SystemExit(f"error: --file-tag dev number NNN must be 001..999, got {file_tag!r}")
+    expected_version = f"0.0.{n}"
+    if version != expected_version:
+        raise SystemExit(
+            f"error: --file-tag {file_tag} maps to internal development version {expected_version}, got {version}"
+        )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--image", required=True)
@@ -229,6 +255,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--device", default="rg34xx")
     parser.add_argument("--chip", default="h700")
     parser.add_argument("--min-baseline", default=os.environ.get("SLOT_OS_MIN_BASELINE", "1.5.2"))
+    parser.add_argument("--file-tag", default=os.environ.get("SLOT_OS_FILE_TAG", ""))
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--export-l1", action="store_true")
     args = parser.parse_args(argv)
@@ -254,6 +281,8 @@ def main(argv: list[str] | None = None) -> int:
     kv = make_update.key_values(facts["release_text"])
     rel_version = kv.get("VERSION", "")
     version = args.version or rel_version
+    file_tag = args.file_tag.strip()
+    validate_file_tag(file_tag, version)
     seq = make_update.version_sequence(version)
     if rel_version != version or kv.get("SEQUENCE") != str(seq):
         raise SystemExit(
@@ -426,7 +455,8 @@ def main(argv: list[str] | None = None) -> int:
         if total_uncompressed > MAX_TOTAL_UNCOMPRESSED:
             raise SystemExit(f"error: outer zip uncompressed bytes {total_uncompressed} > {MAX_TOTAL_UNCOMPRESSED}")
 
-        out_zip = out_dir / f"linkslotOS-{args.device}-{version}-update.zip"
+        outer_label = file_tag if file_tag else version
+        out_zip = out_dir / f"linkslotOS-{args.device}-{outer_label}-update.zip"
         write_outer_zip(out_zip, manifest_bytes, l1_built, l1_zip_path, app_entries_sorted)
         # Post-build contract check against os_upgrade::stage_file_in requirements.
         with zipfile.ZipFile(out_zip, "r") as zf:

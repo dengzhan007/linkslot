@@ -63,6 +63,13 @@
 #   SLOT_OS_APP_OS_MAX=<ver>        (optional version.json os_max)
 #   SLOT_OS_VERSION_OVERRIDE=<ver>  (override OS_VERSION for dev images/packages like 0.0.1, 0.0.2
 #                                    WITHOUT bumping Cargo.toml; must be MAJOR.MINOR.PATCH, not 0.0.0)
+#   SLOT_OS_FILE_TAG=<X.Y.Z-dev-NNN>  (dev-only outer filename label, e.g. 1.5.2-dev-001.
+#                                    Maps 1:1 to internal development VERSION 0.0.N (dev-001 -> 0.0.1);
+#                                    auto-sets OS_VERSION to 0.0.N unless SLOT_OS_VERSION_OVERRIDE already
+#                                    equals it (mismatch is an error). Outer -update.zip is named
+#                                    linkslotOS-<device>-<tag>-update.zip; pass $OUT named with the tag too.
+#                                    BUILD_ID becomes linkslot-<tag>-<commit>; rootfs VERSION/version.json
+#                                    and inner L1 .update keep strict numeric X.Y.Z.)
 #
 # Needs xz, e2fsprogs (debugfs, e2fsck), mtools, python3, libzstd.so.1, sed.  Run on Linux
 # (e.g. a debian:trixie-slim --platform linux/arm64 container).
@@ -87,6 +94,24 @@ VERSION_JSON="$REPO/build/version_json.py"
 PROJECT_VERSION=$(awk -F'"' '/^version = /{print $2; exit}' "$REPO/Cargo.toml")
 [ -n "$PROJECT_VERSION" ] || { echo "cannot read workspace version from Cargo.toml" >&2; exit 2; }
 OS_VERSION="${SLOT_OS_VERSION_OVERRIDE:-$PROJECT_VERSION}"
+FILE_TAG="${SLOT_OS_FILE_TAG:-}"
+if [ -n "$FILE_TAG" ]; then
+	if ! printf '%s\n' "$FILE_TAG" | grep -Eq '^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}-dev-[0-9]{3}$'; then
+		echo "SLOT_OS_FILE_TAG must look like 1.5.2-dev-001 (NNN 001..999), got: $FILE_TAG" >&2
+		exit 2
+	fi
+	DEV_N=$(printf '%s' "${FILE_TAG##*-dev-}" | sed 's/^0*//')
+	if [ -z "$DEV_N" ] || [ "$DEV_N" -lt 1 ] || [ "$DEV_N" -gt 999 ]; then
+		echo "SLOT_OS_FILE_TAG dev number NNN must be 001..999, got: $FILE_TAG" >&2
+		exit 2
+	fi
+	EXPECTED_DEV_OS_VERSION="0.0.$DEV_N"
+	if [ -n "${SLOT_OS_VERSION_OVERRIDE:-}" ] && [ "$SLOT_OS_VERSION_OVERRIDE" != "$EXPECTED_DEV_OS_VERSION" ]; then
+		echo "SLOT_OS_FILE_TAG=$FILE_TAG maps to internal OS version $EXPECTED_DEV_OS_VERSION, conflicts with SLOT_OS_VERSION_OVERRIDE=$SLOT_OS_VERSION_OVERRIDE" >&2
+		exit 2
+	fi
+	OS_VERSION="$EXPECTED_DEV_OS_VERSION"
+fi
 SIGN_KEY="${SLOT_OS_SIGN_KEY:-}"
 MIN_BASELINE="${SLOT_OS_MIN_BASELINE:-1.5.2}"
 APP_OS_MIN="${SLOT_OS_APP_OS_MIN:-$MIN_BASELINE}"
@@ -282,11 +307,11 @@ fi
 # with guaranteed-non-resolving https://updates.linkslot.invalid URLs; Web and
 # handheld online download are disabled anyway, and official keys are removed.
 debugfs -R "cat /etc/paperplane-release" "$TMP/system-a.ext4" 2>/dev/null > "$TMP/paperplane-release.orig" || true
-python3 - "$TMP" "$REPO" "$OS_VERSION" "$COMMIT" "$APP_OS_MIN" "$SIGN_KEY" "${SLOT_OS_KEYS_JSON:-}" "${SLOT_OS_EXTRA_TRUST_PUBKEY:-}" <<'PY'
+python3 - "$TMP" "$REPO" "$OS_VERSION" "$COMMIT" "$APP_OS_MIN" "$SIGN_KEY" "${SLOT_OS_KEYS_JSON:-}" "${SLOT_OS_EXTRA_TRUST_PUBKEY:-}" "$FILE_TAG" <<'PY'
 import os, sys
 from pathlib import Path
 
-tmp, repo, os_version, commit, app_os_min, sign_key, keys_json_env, extra_pub = sys.argv[1:]
+tmp, repo, os_version, commit, app_os_min, sign_key, keys_json_env, extra_pub, file_tag = sys.argv[1:]
 tmp_p, repo_p = Path(tmp), Path(repo)
 sys.path.insert(0, str(repo_p / "paperplane" / "vendor" / "ppupdate"))
 import make_update  # noqa: E402
@@ -317,7 +342,7 @@ release_lines = [
     "UPDATE_FILES=https://updates.linkslot.invalid/files/",
 ]
 (tmp_p / "paperplane-release").write_text("\n".join(release_lines) + "\n", encoding="utf-8", newline="\n")
-build_id = f"linkslot-{version}-{commit}"
+build_id = f"linkslot-{file_tag}-{commit}" if file_tag else f"linkslot-{version}-{commit}"
 (tmp_p / "paperplane-build-id").write_text(build_id + "\n", encoding="utf-8", newline="\n")
 
 if sign_key:
@@ -450,6 +475,7 @@ if [ -f "$TMP/sign-enabled" ]; then
 		--keys-json "$KEYS_JSON_RESOLVED" \
 		--version "$OS_VERSION" \
 		--min-baseline "$MIN_BASELINE" \
+		--file-tag "$FILE_TAG" \
 		--out-dir "$OUT_DIR" \
 		--export-l1
 fi

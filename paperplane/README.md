@@ -88,6 +88,72 @@ python3 -I tools/build_image.py --device rg34xx \
 | `SLOT_OS_APP_OS_MIN` | `SLOT_OS_MIN_BASELINE` | 新前端/L2 兼容运行的最低 OS 版本（必须 `<=` 包版本，同时写入 L2 `version.json` 的 `os_min` 和 rootfs `MIN_APP`）。若当前 OS 低于 `app.os_min`，允许上传暂存但返回 `compatible=false` 和 `compat_error` 原因；掌机进 `Blocked` 不显示开始按钮，`apply` 也会拒绝执行 |
 | `SLOT_OS_APP_OS_MAX` | 空 | 可选 `os_max`（当前 OS 高于它时不兼容） |
 | `SLOT_OS_EXTRA_TRUST_PUBKEY` | 空 | 额外追加进 `/etc/paperplane-update-keys` 的 64-hex 公钥（空格分隔），用于开发期同时信任 dev key 等场景 |
+| `SLOT_OS_FILE_TAG` | 空 | 开发包外层文件名标签（格式 `X.Y.Z-dev-NNN`，如 `1.5.2-dev-001`）；详见下一节「开发自测包命名规则」。正式包不要设置 |
+
+### 开发自测包命名规则（`dev-NNN` 标签，项目固定约定）
+
+**开发自测包统一用 `linkslotOS-<机型>-<目标版本>-dev-<NNN>` 作为外层文件名**（例如
+`linkslotOS-rg34xx-1.5.2-dev-001.img.xz`、`linkslotOS-rg34xx-1.5.2-dev-001-update.zip`），
+下一包递增为 `-dev-002`、`-dev-003`…… 这条规则把「人看的文件名标签」和「机器校验的内部版本号」分开：
+
+1. **外层文件名带 `-dev-NNN`**：完整镜像叫 `linkslotOS-<机型>-<目标版本>-dev-<NNN>.img.xz`（含同名 `.sha256`），
+   升级包叫 `linkslotOS-<机型>-<目标版本>-dev-<NNN>-update.zip`（含同名 `.sha256`）。这里的 `<目标版本>`
+   表示这批开发包基于/面向的目标版本（如 `1.5.2`），不表示 Cargo 版本号已升级。
+2. **内部 `VERSION` 必须是严格纯数字 `X.Y.Z`**：PaperPlane 打包器 `make_update.py`、设备端 `ppupdate`
+   和前端 `version_sequence` 都只接受三段纯数字（每段 `0–999`、无前导零），**带 `-dev-` 后缀的内部版本号一律会被拒**。
+   - `SLOT_OS_FILE_TAG` 与内部版本 **1 对 1 绑定**：`dev-NNN` ↔ 内部 `VERSION = 0.0.N`（如 `dev-001` ↔ `0.0.1`、
+     `dev-002` ↔ `0.0.2`、…、`dev-999` ↔ `0.0.999`）。
+   - 设置 `SLOT_OS_FILE_TAG` 后脚本自动把内部 `OS_VERSION` 设为对应的 `0.0.N`（无需手填
+     `SLOT_OS_VERSION_OVERRIDE`；若显式填了不一致的值会直接报错拒绝）。
+   - rootfs `/etc/paperplane-release`、外层清单 `version`/`sequence`、L2 `version.json` 的 `version`、zip 内 L1 文件名
+     全部使用内部 `0.0.N`；`BUILD_ID`（`/etc/paperplane-build-id`）写成 `linkslot-<FILE_TAG>-<commit>`（如
+     `linkslot-1.5.2-dev-001-16e80b3`），方便在系统内查到对应的开发编号。
+3. **必须用开发私钥 `linkslot-dev-1.key` 签**：内部 `0.0.N` 属于开发版本，`make_update.check_role` 只允许
+   `development` 角色的 key 签名，镜像 `/etc/paperplane-update-keys` 只写 dev 公钥。正式私钥与 dev 私钥完全隔离。
+4. **刷一次 `dev-001` 基线，后续连续 OTA 不重刷**：`dev-001`（内部 `0.0.1`）用读卡器整刷一次作为基线；之后每次改代码
+   递增 `NNN`（`dev-002` → 内部 `0.0.2`，`dev-003` → 内部 `0.0.3`…），把对应的 `-update.zip` 传到 Web
+   「设置 → 维护 → 上传系统更新」，再到掌机「M → 系统 → 维护与更新 → 安装更新」确认即可，**不需要重新整刷**。
+   序号上限 `dev-999`（`0.0.N` 最大 999，序号 999 仍远小于正式版 `1.5.2` 的序号 1005002，绝不污染正式版本序列）。
+5. **不要手动改名而不改 `.sha256`**：`.sha256` 文件内容里包含文件名（`<hash>  <filename>`）。统一用
+   `SLOT_OS_FILE_TAG` 生成（`OUT` 参数也传带 tag 的同名路径），脚本会自动写出匹配的 `.sha256`；若手动重命名文件，
+   必须同步重新生成 `.sha256`。
+6. **正式包不受此规则影响**：正式版仍命名为 `linkslotOS-<机型>-<版本>.img.xz` 与 `linkslotOS-<机型>-<版本>-update.zip`
+   （如 `linkslotOS-rg34xx-1.5.2.img.xz`），不设置 `SLOT_OS_FILE_TAG`，使用 `linkslot-release-1.key` 签名。
+
+开发自测包出包示例（以 `1.5.2-dev-001` 基线和 `1.5.2-dev-002` 升级包为例）：
+
+```sh
+# 第 1 个开发包：dev-001（内部自动为 0.0.1）——整刷基线
+SLOT_OS_SIGN_KEY=/keys/linkslot-dev-1.key \
+SLOT_OS_KEYS_JSON=/keys/update-keys.dev.json \
+SLOT_OS_FILE_TAG=1.5.2-dev-001 \
+SLOT_OS_MIN_BASELINE=0.0.1 \
+SLOT_OS_APP_OS_MIN=0.0.1 \
+SLOT_GIT_HASH=$(git rev-parse --short HEAD) SLOT_GIT_DIRTY=0 SLOT_BUILD_DATE=$(date +%F) \
+sh /src/paperplane/scripts/inject-official-image.sh \
+    /src/target/pp-img/paperplane-rg34xx-0.1.0.img.xz \
+    /out/dev-001/linkslotOS-rg34xx-1.5.2-dev-001.img.xz \
+    /src/paperplane/frontend/overlay/frontend/linkslot/start.sh \
+    /src/artifacts/dist-linkslot \
+    /src/artifacts/dist-linkslot/System/linkSlot/bin/slot-quickboot
+
+# 第 2 个开发包：dev-002（内部自动为 0.0.2）——只需把它的 -update.zip 上传到 dev-001 机器做 OTA
+SLOT_OS_SIGN_KEY=/keys/linkslot-dev-1.key \
+SLOT_OS_KEYS_JSON=/keys/update-keys.dev.json \
+SLOT_OS_FILE_TAG=1.5.2-dev-002 \
+SLOT_OS_MIN_BASELINE=0.0.1 \
+SLOT_OS_APP_OS_MIN=0.0.1 \
+SLOT_GIT_HASH=$(git rev-parse --short HEAD) SLOT_GIT_DIRTY=0 SLOT_BUILD_DATE=$(date +%F) \
+sh /src/paperplane/scripts/inject-official-image.sh \
+    /src/target/pp-img/paperplane-rg34xx-0.1.0.img.xz \
+    /out/dev-002/linkslotOS-rg34xx-1.5.2-dev-002.img.xz \
+    /src/paperplane/frontend/overlay/frontend/linkslot/start.sh \
+    /src/artifacts/dist-linkslot \
+    /src/artifacts/dist-linkslot/System/linkSlot/bin/slot-quickboot
+```
+
+> 注意：若改了前端代码（L2 `System/linkSlot/**` 有变化），重新出包前应先用新代码重新编译 arm64 payload
+> （`build/dist.sh`），否则不同 `dev-NNN` 只是内部 OS 版本号递增、前端内容相同，验不出前端改动的升级效果。
 
 ### 正式 1.5.2 出包示例（Linux/容器内）
 
