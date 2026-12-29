@@ -26,6 +26,12 @@
 #   SLOT_UBOOT_BIN="" or
 #   SLOT_KEEP_STOCK_UBOOT=1    explicitly keep the base image's U-Boot unchanged
 #
+# Kernel boot logo: SLOT_DISABLE_BOOTLOGO defaults to 1 (adds logo.nologo to the
+# kernel command line, matching CI disable_bootlogo=true).  Without it PaperPlane's
+# built-in paper-plane logo is drawn by fbcon at ~0.49s and stays on screen until
+# slot-quickboot overwrites fb0, so cold boot briefly shows the PaperPlane logo
+# instead of only linkSlot OS's splash.  Set SLOT_DISABLE_BOOTLOGO=0 to keep it.
+#
 # PAYLOAD_DIR's linkSlot/version.json is REGENERATED from the exact payload
 # copied to BOOT (never inherited from an older build).  Pass the same build
 # identity as the binaries through the environment:
@@ -190,13 +196,25 @@ PY
 debugfs -R "cat /boot/extlinux/extlinux.conf" "$TMP/system-a.ext4" 2>/dev/null > "$TMP/extlinux.conf"
 sed -i 's/frontend=paperplane/frontend=linkslot/' "$TMP/extlinux.conf"
 grep -q 'frontend=linkslot' "$TMP/extlinux.conf"
-case "${SLOT_DISABLE_BOOTLOGO:-0}" in
+case "${SLOT_DISABLE_BOOTLOGO:-1}" in
 	1 | true | yes | on)
 		if ! grep -q 'logo\.nologo' "$TMP/extlinux.conf"; then
 			sed -i '/^[[:space:]]*APPEND /s/$/ logo.nologo/' "$TMP/extlinux.conf"
 		fi
 		grep -q 'logo\.nologo' "$TMP/extlinux.conf"
 		echo "SYSTEM-A extlinux.conf: kernel bootlogo disabled (logo.nologo)"
+		;;
+	0 | false | no | off)
+		sed -i '/^[[:space:]]*APPEND /s/[[:space:]]logo\.nologo//g' "$TMP/extlinux.conf"
+		if grep -q 'logo\.nologo' "$TMP/extlinux.conf"; then
+			echo "failed to remove logo.nologo from extlinux.conf" >&2
+			exit 1
+		fi
+		echo "SYSTEM-A extlinux.conf: PaperPlane kernel bootlogo kept (SLOT_DISABLE_BOOTLOGO=0)"
+		;;
+	*)
+		echo "invalid SLOT_DISABLE_BOOTLOGO='${SLOT_DISABLE_BOOTLOGO}' (expected 1/true/yes/on or 0/false/no/off)" >&2
+		exit 1
 		;;
 esac
 debugfs -w -R "mkdir /frontend/linkslot" "$TMP/system-a.ext4" >/dev/null 2>&1 || true

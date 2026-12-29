@@ -41,6 +41,17 @@ grep -q 'SLOT_QUICKBOOT_DIR' "$START" ||
 	fail "start.sh must export the tmpfs quickboot control directory"
 grep -q 'SLOT_QUICKBOOT:-1' "$START" ||
 	fail "start.sh must keep the environment rollback switch for quickboot"
+qb_line="$(grep -n '^[[:space:]]*"\$QUICKBOOT" --root' "$START" | head -n 1 | cut -d: -f1)"
+tar_line="$(grep -n 'tar -xof "\$BOOT_MNT/linkslot.tar"' "$START" | head -n 1 | cut -d: -f1)"
+if [ -z "$qb_line" ] || [ -z "$tar_line" ] || [ "$qb_line" -ge "$tar_line" ]; then
+	fail "start.sh must launch slot-quickboot (line ${qb_line:-none}) before extracting linkslot.tar (line ${tar_line:-none})"
+fi
+if grep -q 'Installing linkSlot' "$START"; then
+	fail "start.sh must not print Installing linkSlot text to the console (fbcon would draw over the splash)"
+fi
+INJECT="$HERE/../paperplane/scripts/inject-official-image.sh"
+grep -q 'SLOT_DISABLE_BOOTLOGO:-1' "$INJECT" ||
+	fail "inject-official-image.sh must default SLOT_DISABLE_BOOTLOGO to 1 (logo.nologo)"
 if grep -Eq '^[[:space:]]*(export[[:space:]].*)?MESA_(SHADER_CACHE_DISABLE|DISK_CACHE_MULTI_FILE)=' "$START"; then
 	fail "start.sh must not set Mesa cache-disable variables for the GLES frontend"
 fi

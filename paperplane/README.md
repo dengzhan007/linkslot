@@ -87,10 +87,17 @@ python3 -I tools/build_image.py --device rg34xx \
 - **系统更新**：`system_update.rs` 封装 `/usr/sbin/ppupdate`（`check/online/download/install`）并解析行协议；
   Web 端提供 `GET /api/system-update`、`POST /api/system-update/{check,download,install}`（install 只接受
   `GAMES/Update/*.update`）。应用层 zip 升级（`/api/upgrade`）不变。
-- **开机画面**：`scripts/make-kernel-logo.py` 把 `bootlogo.bmp` 转成内核 CLUT224 PPM（6×6×6 调色板 ≤224 色）并可
-  改写 PaperPlane 的 logo 补丁；**GBA BIOS 开机动画**由独立播放器 `System/linkSlot/bin/slot-bootanim`
-  （`crates/slot-bootanim`）在 `start.sh` 里先于前端播放（SBAN 帧写 DRM fbdev 模拟的 /dev/fb0 + WAV 走 ALSA，遵守 `fast_resume_only`/音量），
-  禁用或缺文件时立即返回、不阻塞启动。
+- **开机画面**：`inject-official-image.sh` 默认 `SLOT_DISABLE_BOOTLOGO=1`（内核 cmdline 加 `logo.nologo`，与 CI
+  `disable_bootlogo: true` 一致），关闭 PaperPlane 官方内核内置的像素纸飞机 logo；`start.sh` 在 `mount_games` 之后、
+  首启 `linkslot.tar` 解包与前端启动之前立即后台启动 `slot-quickboot`（向 `/dev/tty0` 不打印文字以免 fbcon 覆盖画面）。
+  `slot-quickboot` 内嵌原生 640×480 `bootlogo.bmp`（RGB565 RLE，无 320×240 降采样模糊），按 `cover` 等比裁切 +
+  双线性插值满屏绘制到 `/dev/fb0`（720×480 面板无左右黑边，上下仅裁背景安全边距），一直保留到 `slot` 首帧 KMS
+  提交后写 `committed` 无缝退出。设 `SLOT_DISABLE_BOOTLOGO=0` 可保留 PaperPlane 内核 logo；`SLOT_QUICKBOOT=0` 或
+  `linkSlot/Config/fastboot.off` 可关闭 quickboot。`scripts/make-kernel-logo.py` 仍可用于改写 PaperPlane 源码树的
+  内核 logo 补丁（仅重编内核时生效，不影响官方底包）。**GBA BIOS 开机动画**由前端内的 `PaperPlaneIntroPlayer` 播放
+  （卡上 `linkSlot/Metadata/gba_boot.anim` 且 `linkSlot/Config/boot_intro.conf` 为 `mode = gba_bios` 时），此时 `start.sh`
+  写 `bootanim.played` 抑制静态 `slot-quickboot`；若该配置在首启解包 `linkslot.tar` 后才出现，解包后会立即写 `committed`
+  让已启动的 quickboot 退出，避免遮挡 BIOS 动画。
 
 ## 校验
 

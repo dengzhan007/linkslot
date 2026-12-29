@@ -1,4 +1,5 @@
-//! Bake the existing 640x480 boot logo into a compact RGB565 RLE asset.
+//! Bake the existing 640x480 boot logo at native resolution into a compact
+//! RGB565 RLE asset (no 320x240 downsample / nearest-neighbour upscale blur).
 //! The device helper only decodes bytes already in its binary: no PNG/BMP
 //! decoder, font engine or card read is put in front of its first frame.
 
@@ -8,8 +9,6 @@ use std::path::PathBuf;
 
 const SRC_W: usize = 640;
 const SRC_H: usize = 480;
-const OUT_W: usize = 320;
-const OUT_H: usize = 240;
 
 fn read_bmp(data: &[u8]) -> Result<Vec<u8>, String> {
     if data.len() < 54 || &data[0..2] != b"BM" {
@@ -65,27 +64,11 @@ fn rgb565(r: u8, g: u8, b: u8) -> u16 {
     (r5 << 11) | (g6 << 5) | b5
 }
 
-fn downsample_rgb565(rgb: &[u8]) -> Vec<u16> {
-    let mut out = Vec::with_capacity(OUT_W * OUT_H);
-    for y in 0..OUT_H {
-        for x in 0..OUT_W {
-            let mut sum = [0u32; 3];
-            for dy in 0..2 {
-                for dx in 0..2 {
-                    let at = ((y * 2 + dy) * SRC_W + x * 2 + dx) * 3;
-                    for c in 0..3 {
-                        sum[c] += u32::from(rgb[at + c]);
-                    }
-                }
-            }
-            out.push(rgb565(
-                (sum[0] / 4) as u8,
-                (sum[1] / 4) as u8,
-                (sum[2] / 4) as u8,
-            ));
-        }
-    }
-    out
+fn to_rgb565_native(rgb: &[u8]) -> Vec<u16> {
+    assert_eq!(rgb.len(), SRC_W * SRC_H * 3, "unexpected source BMP size");
+    rgb.chunks_exact(3)
+        .map(|px| rgb565(px[0], px[1], px[2]))
+        .collect()
 }
 
 /// Same byte-oriented RLE as SBAN: high bit = run of `(ctrl&0x7f)+1` copies
@@ -132,7 +115,7 @@ fn main() {
     println!("cargo:rerun-if-changed={}", source.display());
     let data = fs::read(&source).unwrap_or_else(|e| panic!("read {}: {e}", source.display()));
     let rgb = read_bmp(&data).unwrap_or_else(|e| panic!("{}: {e}", source.display()));
-    let pixels = downsample_rgb565(&rgb);
+    let pixels = to_rgb565_native(&rgb);
     let rle = rle_encode(&pixels);
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     fs::write(out.join("boot_frame.rle"), &rle).expect("write baked boot frame");

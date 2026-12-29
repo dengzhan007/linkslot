@@ -117,13 +117,39 @@ if [ -n "${PAPERPLANE_RUN:-}" ]; then
 	fi
 fi
 
+# GBA BIOS boot animation is rendered directly inside `slot` (PaperPlaneIntroPlayer)
+# with full shader, color-correction, mask, aspect-fit fill, and ALSA support.
+# Suppress the static quickboot splash when GBA BIOS mode is enabled and baked
+# so the static logo never flashes ahead of the BIOS animation.
+if [ -f "$SLOT_ROOT/linkSlot/Metadata/gba_boot.anim" ] &&
+	grep -Eq '^[[:space:]]*mode[[:space:]]*=[[:space:]]*gba_bios([[:space:]]|$)' \
+		"$SLOT_ROOT/linkSlot/Config/boot_intro.conf" 2>/dev/null; then
+	[ -d "$QB_RUN" ] && : > "$QB_RUN/bootanim.played" 2>/dev/null || true
+fi
+
+# M1 display-only fast splash: prefer the tiny binary on the read-only rootfs;
+# the card-side path is a development/older-image fallback.  Launch it here --
+# before first-boot payload extraction and well ahead of launch.sh -- so the
+# linkSlot OS splash (not PaperPlane's kernel logo or fbcon text) is on screen
+# for the entire boot.  Never wait for it to paint.
+QUICKBOOT=/frontend/linkslot/bin/slot-quickboot
+[ -x "$QUICKBOOT" ] || QUICKBOOT="$SLOT_ROOT/System/linkSlot/bin/slot-quickboot"
+if [ -n "${PAPERPLANE_RUN:-}" ] &&
+	[ "${SLOT_QUICKBOOT:-1}" != 0 ] &&
+	[ ! -e "$SLOT_ROOT/linkSlot/Config/fastboot.off" ] &&
+	[ ! -e "$QB_RUN/bootanim.played" ] &&
+	[ -d "$QB_RUN" ] &&
+	[ -x "$QUICKBOOT" ]; then
+	"$QUICKBOOT" --root "$SLOT_ROOT" --run-dir "$QB_RUN" --protocol 1 \
+		</dev/null >/dev/null 2>&1 &
+fi
+
 # First boot on an image whose BOOT partition carries the linkSlot card
 # payload (linkslot/System, linkslot/linkSlot): GAMES is new and empty, so
 # copy the payload over once.  Normal builds already have launch.sh on GAMES
-# and skip this.
+# and skip this.  Keep the screen free of fbcon text (quickboot owns it).
 if [ ! -f "$SLOT_ROOT/System/linkSlot/shell/launch.sh" ]; then
 	log "first boot on this card: installing payload from BOOT"
-	printf '\n Installing linkSlot...\n' >> "${TTY:-/dev/tty0}" 2>/dev/null || true
 	BOOT_MNT=/tmp/linkslot-boot
 	if ! mkdir -p "$BOOT_MNT" 2>/dev/null; then
 		log "cannot create $BOOT_MNT"
@@ -160,31 +186,15 @@ fi
 [ -f "$SLOT_ROOT/System/linkSlot/shell/launch.sh" ] ||
 	cannot_start "linkSlot payload missing on GAMES (BOOT:/linkslot copy failed?)"
 
-# GBA BIOS boot animation is rendered directly inside `slot` (PaperPlaneIntroPlayer)
-# with full shader, color-correction, mask, aspect-fit fill, and ALSA support.
-# Suppress the static quickboot splash when GBA BIOS mode is enabled and baked
-# so the static logo never flashes ahead of the BIOS animation.
-if [ -f "$SLOT_ROOT/linkSlot/Metadata/gba_boot.anim" ] &&
+# First-boot payload extraction may have installed the GBA BIOS animation
+# after quickboot already started; hand off immediately so quickboot's frame
+# never overlaps the BIOS animation.
+if [ -d "$QB_RUN" ] && [ ! -e "$QB_RUN/bootanim.played" ] &&
+	[ -f "$SLOT_ROOT/linkSlot/Metadata/gba_boot.anim" ] &&
 	grep -Eq '^[[:space:]]*mode[[:space:]]*=[[:space:]]*gba_bios([[:space:]]|$)' \
 		"$SLOT_ROOT/linkSlot/Config/boot_intro.conf" 2>/dev/null; then
-	[ -d "$QB_RUN" ] && : > "$QB_RUN/bootanim.played" 2>/dev/null || true
-fi
-
-# M1 display-only fast splash: prefer the tiny binary on the read-only rootfs;
-# the card-side path is a development/older-image fallback.  Launch it beside
-# the binary warm-up and full frontend, never wait for it to paint.  Missing or
-# unsupported fb0 is harmless: linkslot simply starts without a helper.
-# Keep the GBA BIOS tail intact and honor both runtime rollback switches.
-QUICKBOOT=/frontend/linkslot/bin/slot-quickboot
-[ -x "$QUICKBOOT" ] || QUICKBOOT="$SLOT_ROOT/System/linkSlot/bin/slot-quickboot"
-if [ -n "${PAPERPLANE_RUN:-}" ] &&
-	[ "${SLOT_QUICKBOOT:-1}" != 0 ] &&
-	[ ! -e "$SLOT_ROOT/linkSlot/Config/fastboot.off" ] &&
-	[ ! -e "$QB_RUN/bootanim.played" ] &&
-	[ -d "$QB_RUN" ] &&
-	[ -x "$QUICKBOOT" ]; then
-	"$QUICKBOOT" --root "$SLOT_ROOT" --run-dir "$QB_RUN" --protocol 1 \
-		</dev/null >/dev/null 2>&1 &
+	: > "$QB_RUN/bootanim.played" 2>/dev/null || true
+	: > "$QB_RUN/committed" 2>/dev/null || true
 fi
 
 log "handing over to launch.sh"

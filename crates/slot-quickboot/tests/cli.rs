@@ -9,7 +9,7 @@ fn info_advertises_protocol_and_baked_frame_without_touching_display() {
     assert!(out.status.success());
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("protocol=1"), "{text}");
-    assert!(text.contains("frame=320x240"), "{text}");
+    assert!(text.contains("frame=640x480"), "{text}");
     assert!(text.contains("static_baked=1"), "{text}");
 }
 

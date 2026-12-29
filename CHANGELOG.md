@@ -20,6 +20,10 @@
   - 预置并默认注入绿灯 U-Boot：新增 `paperplane/prebuilt/uboot-green/u-boot-sunxi-with-spl.bin`（按 PaperPlane `v0.1.0` 锁死 sha256 的源码用 `build-green-uboot.sh` 构建，通过官方 `build_loader_h700.sh check`，附 `.sha256` 旁车与 README）。`inject-official-image.sh` 在未设 `SLOT_UBOOT_BIN` 时默认注入该绿灯 U-Boot（不再静默退回原版），并在改动分区前提前校验体积、`eGON.BT0` 魔数、512 字节对齐长度、校验和及 `.sha256`。
   - 同步 `/etc/paperplane-loader`：注入 U-Boot 时按 PaperPlane 官方 `loader_conf` 规则重写 `SYSTEM-A` 的 `/etc/paperplane-loader`（`LOADER_FIRST_SECTOR=16` / `LOADER_SECTORS` / 512B 补齐后 `LOADER_SHA256`），保证 `logger.sh` 的 loader 自检为 `match=yes`；显式传 `SLOT_UBOOT_BIN=""` 或 `SLOT_KEEP_STOCK_UBOOT=1` 才保留底包原版（带 WARNING）。`build-green-uboot.sh` 增加 `SLOT_UBOOT_DL_CACHE` 离线源码 tar 包缓存复用。
   - `slot-power` Mono 指示灯加固：`DevicePlatform` 选单颗电源灯时排除 `status`/`lowpwr`/`red` 名称（兼容 RG34XX 主线 DTB 把红灯 PI11 错标为 `green:status` 的情况），并支持 `power` 名称匹配；新增双节点（`green:power` + `green:status`）与纯 `status` 节点不选红灯的单测。
+- **PaperPlane 开机未全程显示 linkSlot OS 开机图修复**：
+  - 根因一（PaperPlane 纸飞机 logo 抢屏）：PaperPlane 官方底包内核内置了 171×153 的像素纸飞机 logo（由 `fbcon` 在约 0.49s 画到 fb0，`boot.sh` 首次启动前端时特意保留不清屏），CI 默认 `disable_bootlogo: true` 会加 `logo.nologo` 关掉它，但本地 `inject-official-image.sh` 的 `SLOT_DISABLE_BOOTLOGO` 默认是 `0`（不追加 `logo.nologo`），导致开机从约 0.49s 先显示 PaperPlane 纸飞机 logo，直到 quickboot 覆盖（首启解包时更久）。
+  - 根因二（quickboot 画质与左右黑边、启动偏晚）：`slot-quickboot` 把 640×480 `bootlogo.bmp` 先降采样到 320×240 再整数倍最近邻放大，且按 `aspect-fit` 放在 640×480 居中框内（720×480 面板左右各留 40px 黑边/缝隙）；同时 `start.sh` 把 quickboot 启动放在首启 `linkslot.tar` 解压之后，首启时屏幕会先亮内核 logo 且向 `/dev/tty0` 打印 `Installing linkSlot...` 文字（fbcon 叠字）。
+  - 修复：本地注入 `SLOT_DISABLE_BOOTLOGO` 默认改为 `1`（与 CI 一致加 `logo.nologo`，显式传 `0/false/no/off` 可保留 PaperPlane 内核 logo）；`slot-quickboot` 改为内嵌原生 640×480 RGB565 RLE（约 40KB），渲染改为 `cover` 等比源裁切 + 双线性插值全屏铺满（720×480 左右 0 黑边、上下各只裁 27px 纯背景边距，`OS` 徽章与 `PLEASE WAIT` 完整保留）；`start.sh` 把 GBA BIOS 判断与 `slot-quickboot` 启动前移到 `mount_games` 后、首启 `linkslot.tar` 解压之前，删除往 TTY 打印 `Installing linkSlot...` 的语句，并在解包后补检 GBA BIOS 配置（若刚解出的配置启用 GBA 开机动画，立即写 `committed` 让 quickboot 退出以免遮挡）；补充 `test-paperplane-launch.sh` 顺序/默认值回归断言。
 - 版本号保持 `1.5.1` 不变。
 
 ## v1.5.1（2026-12-28 构建）
