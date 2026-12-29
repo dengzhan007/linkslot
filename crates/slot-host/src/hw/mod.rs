@@ -1,6 +1,7 @@
 //! Hardware abstraction for PaperPlane DRM host mode.
 
 pub mod drm;
+pub mod hdmi_audio;
 pub mod power;
 pub mod sys;
 

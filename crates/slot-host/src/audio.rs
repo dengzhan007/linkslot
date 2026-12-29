@@ -295,7 +295,27 @@ mod alsa_out {
                 }
             };
             let mut last = "no audio device".to_string();
+            // HDMI card ids differ between kernels: PaperPlane's sunxi_v2
+            // machine driver registers `HDMI` (soundcard-mach,name), while
+            // older images shipped `ahubhdmi`.  Prefer whatever
+            // /proc/asound/cards actually lists as HDMI, then the fallbacks.
+            let mut candidates: Vec<String> = Vec::new();
+            let proc_text = std::fs::read_to_string("/proc/asound/cards").unwrap_or_default();
+            for id in crate::hw::hdmi_audio::hdmi_card_ids_from_proc(&proc_text) {
+                for name in [format!("plughw:CARD={id},DEV=0"), format!("plughw:{id}")] {
+                    if !candidates.contains(&name) {
+                        candidates.push(name);
+                    }
+                }
+            }
             for name in DEVICES {
+                let name = name.to_string();
+                if !candidates.contains(&name) {
+                    candidates.push(name);
+                }
+            }
+            for name in &candidates {
+                let name = name.as_str();
                 let Ok(cname) = CString::new(name) else {
                     continue;
                 };

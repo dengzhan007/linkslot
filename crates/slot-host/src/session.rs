@@ -137,6 +137,11 @@ pub fn begin_host_drm(
     if let Some(mode) = crate::hw::drm::hdmi_host_mode() {
         reporter.log(&format!("host: HDMI mode {}x{}", mode.0, mode.1));
     }
+    // PaperPlane boots only the analog codec; load the sunxi_v2 HDMI audio
+    // modules so host-mode sound can leave through the TV instead of the
+    // handheld speaker.
+    let mut audio_log = |line: &str| reporter.log(line);
+    crate::hw::hdmi_audio::ensure_hdmi_audio(&mut audio_log);
     let state = State {
         schema: crate::PROTOCOL_SCHEMA,
         phase: Phase::Host,
