@@ -4,7 +4,8 @@
 # 设计目标：
 #   - 只做“设备侧动作”，前端（Rust）负责 UI/状态机/音频路由；
 #   - stdout 是机器可读契约，进度/错误只写 stderr（中文）和蓝牙日志；
-#   - PaperPlane 由 ppbt 提供 bluetoothctl / bluealsad，脚本只通过 ppbt 与其私有 D-Bus 编排；
+#   - PaperPlane 由 ppbt 提供 bluetoothd / bluealsad 与私有系统 D-Bus，bluetoothctl
+#     优先用 rootfs 自带，缺失时用随卡 System/linkSlot/bluez 包；脚本只通过 ppbt 编排；
 #   - 与 slot-wifi.sh 共用 /run/slot-wireless.lock，避免两边同时 reload 8821cs。
 #
 # 用法：
@@ -86,13 +87,19 @@ case "$CONNECT_TIMEOUT" in '' | *[!0-9]*) CONNECT_TIMEOUT=10 ;; esac
 # script keeps its stdout contract; power on/off go through ppbt and the
 # control tools come from PaperPlane's Debian userland on ppbt's bus.
 . "$SCRIPT_DIR/slot-paperplane.sh"
-	slot_pp_bt_env
-	BTCTL="${AGS_BTCTL:-/usr/bin/bluetoothctl}"
-	HCICONFIG="${AGS_HCICONFIG:-/usr/bin/hciconfig}"
-	BLUEALSA="${AGS_BLUEALSA:-/usr/bin/bluealsa}"
-	BLUEALSAD="${AGS_BLUEALSAD:-/usr/bin/bluealsad}"
-	VENDOR_BT="${AGS_VENDOR_BT:-/nonexistent/paperplane-setBluetooth.sh}"
-	SYSTEMCTL="${AGS_SYSTEMCTL:-/bin/false}"
+slot_pp_bt_env
+# PaperPlane 的 rootfs 只带 bluetoothd/bluealsad（由 ppbt-agent 驱动），不带
+# bluetoothctl；随卡 System/linkSlot/bluez/bin/bluetoothctl 与 rootfs 的 bluez
+# 同版本，仅在 rootfs 没有 /usr/bin/bluetoothctl 时使用。
+BTCTL="${AGS_BTCTL:-/usr/bin/bluetoothctl}"
+if [ -z "${AGS_BTCTL:-}" ] && [ ! -x "$BTCTL" ] && [ -x "$ROOT/System/linkSlot/bluez/bin/bluetoothctl" ]; then
+	BTCTL="$ROOT/System/linkSlot/bluez/bin/bluetoothctl"
+fi
+HCICONFIG="${AGS_HCICONFIG:-/usr/bin/hciconfig}"
+BLUEALSA="${AGS_BLUEALSA:-/usr/bin/bluealsa}"
+BLUEALSAD="${AGS_BLUEALSAD:-/usr/bin/bluealsad}"
+VENDOR_BT="${AGS_VENDOR_BT:-/nonexistent/paperplane-setBluetooth.sh}"
+SYSTEMCTL="${AGS_SYSTEMCTL:-/bin/false}"
 
 MAC_PATTERN='^\([0-9A-Fa-f][0-9A-Fa-f]:\)\{5\}[0-9A-Fa-f][0-9A-Fa-f]$'
 
@@ -337,7 +344,7 @@ bluealsa_running() {
 
 probe_supported() {
 	if ! have "$BTCTL"; then
-		PROBE_REASON="缺少 $BTCTL"
+		PROBE_REASON="缺少 bluetoothctl（$BTCTL）"
 		return 1
 	fi
 	if [ -x "$SLOT_PPBT" ] && [ "$(slot_pp_bt_field available)" = 1 ]; then

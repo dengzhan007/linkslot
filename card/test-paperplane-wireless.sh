@@ -189,4 +189,18 @@ out=$(bt_env sh "$CARD/System/linkSlot/shell/slot-bt.sh" stop)
 [ "$out" = "state=off" ] || fail "bt stop: $out"
 [ "$(cat "$TMP/bt/state")" = off ] || fail "bt stop did not delegate to ppbt off"
 
+# PaperPlane rootfs has no /usr/bin/bluetoothctl: without AGS_BTCTL the
+# script must fall back to the card's bundled System/linkSlot/bluez copy.
+mkdir -p "$CARD/System/linkSlot/bluez/bin"
+cp "$TMP/bin/bluetoothctl" "$CARD/System/linkSlot/bluez/bin/bluetoothctl"
+chmod +x "$CARD/System/linkSlot/bluez/bin/bluetoothctl"
+out=$(bt_env AGS_BTCTL= sh "$CARD/System/linkSlot/shell/slot-bt.sh" probe)
+printf '%s\n' "$out" | grep -q '^supported=yes$' ||
+	fail "bt probe should fall back to bundled bluetoothctl: $out"
+out=$(bt_env AGS_BTCTL= sh "$CARD/System/linkSlot/shell/slot-bt.sh" start)
+printf '%s\n' "$out" | grep -q '^state=on$' || fail "bt start with bundled bluetoothctl: $out"
+out=$(bt_env AGS_BTCTL= sh "$CARD/System/linkSlot/shell/slot-bt.sh" status)
+printf '%s\n' "$out" | grep -q '^dev=AA:BB:CC:DD:EE:FF|Test Pad|pad|1|1|1$' ||
+	fail "bt status with bundled bluetoothctl: $out"
+
 echo "paperplane-wireless: all passed"

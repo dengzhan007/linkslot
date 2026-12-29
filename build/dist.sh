@@ -310,6 +310,12 @@ if [ -d "$ROOT/paperplane/hostapd" ]; then
 	run cp -R "$ROOT/paperplane/hostapd/." "$OUT/System/linkSlot/hostapd/"
 	run chmod +x "$OUT/System/linkSlot/hostapd/sbin/hostapd"
 fi
+# Bundled bluetoothctl for PaperPlane Bluetooth (card-side; rootfs has no bluetoothctl).
+if [ -d "$ROOT/paperplane/bluez" ]; then
+	run mkdir -p "$OUT/System/linkSlot/bluez"
+	run cp -R "$ROOT/paperplane/bluez/." "$OUT/System/linkSlot/bluez/"
+	run chmod +x "$OUT/System/linkSlot/bluez/bin/bluetoothctl"
+fi
 # 完整字体只在首帧之后由前端从卡上按需解析，开机只解析内嵌的 0.37 MB 子集。
 run mkdir -p "$OUT/System/linkSlot/assets/fonts"
 run cp "$ROOT/crates/slot-ui/assets/SlotSimplifiedChinese.ttf" \

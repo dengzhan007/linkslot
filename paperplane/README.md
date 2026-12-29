@@ -267,8 +267,11 @@ sh /src/paperplane/scripts/inject-official-image.sh \
 - **休眠（§4.4）**：`POST /api/suspend`（或 `linkslot --suspend`）写 `$AGS_RUN/suspend.request`，主循环 flush 存档后
   执行 `ppwifi suspend` → `ppbt suspend` → 写 `/sys/power/state` 的 `mem`（阻塞到唤醒）→ `ppbt resume` → `ppwifi resume`，
   再重新 `make_current` 继续渲染；`frontend.json` 的 `wifi_sleep_hook: true` 对应这套真实钩子。
-- **蓝牙**：`slot-bt.sh` 通过 `slot-paperplane.sh` 调 `ppbt` 开关/等待状态，`bluetoothctl`/`hciconfig` 用
-  PaperPlane rootfs 的 Debian 版并走 ppbt 的私有系统总线（`DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/dbus/system_bus_socket`）；
+- **蓝牙**：`slot-bt.sh` 通过 `slot-paperplane.sh` 调 `ppbt` 开关/等待状态，控制走 ppbt 的私有系统总线
+  （`DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/dbus/system_bus_socket`）。PaperPlane rootfs 只带 `bluetoothd` /
+  `bluealsad`（由 `ppbt-agent` 驱动），**不带 `bluetoothctl`**；卡上随附同版本 `bluez 5.82-1.1` 的 Debian arm64
+  `bluetoothctl`（`paperplane/bluez/`，构建时复制到 `System/linkSlot/bluez/bin/bluetoothctl`，不改 rootfs；rootfs 自带的
+  `/usr/bin/bluetoothctl` 仍优先，见 `bluez/NOTICE.md`），其依赖的 libglib/libdbus/libreadline/glibc 均在 rootfs 内。
   A2DP 路由写 ppbt 的 relay 回环卡（`run/ppbt/summary` 的 `audio_card=N`）。
 - **LED**：`led.rs` 只使用 sysfs LED 类（`led_available()` 检查是否存在可用的 sysfs 指示灯，按名字 `work/green`、
   `lowpwr/red`、`chg/charge/orange` 发现），`SysfsPwm` 以 10 ms 软件 PWM 实现 BlinkSlow/BlinkFast/Breathe 与 BGM 律动亮度
