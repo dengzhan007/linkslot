@@ -11,7 +11,10 @@
 //! * `PaperPlane/run/**` — PaperPlane's per-boot runtime files from
 //!   `$PAPERPLANE_RUN` (`/run/paperplane`: `frontend.log`, `frontend_reason`,
 //!   `*.err`, ...), which live in tmpfs and would otherwise be lost on power
-//!   off.
+//!   off;
+//! * `linkSlot/apps-data/<id>/logs/**` — the app cartridges' own logs
+//!   (`app.log`: supervisor session header, app stdout/stderr), so a cartridge
+//!   that hangs or fails at launch brings its evidence along.
 
 use std::path::{Path, PathBuf};
 
@@ -65,6 +68,21 @@ fn export_with(shared: &Shared, paperplane_run: Option<&Path>) -> Response {
     // PaperPlane's per-boot runtime logs in tmpfs (`/run/paperplane`).
     if let Some(run) = paperplane_run {
         collect(run, "PaperPlane/run", &mut files, &mut total);
+    }
+    // 应用卡带自己的日志（`linkSlot/apps-data/<id>/logs/`，如 app.log）。
+    let apps_data = shared.root.join("linkSlot/apps-data");
+    if let Ok(entries) = std::fs::read_dir(&apps_data) {
+        let mut entries: Vec<_> = entries.flatten().collect();
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let id = entry.file_name().to_string_lossy().to_string();
+            collect(
+                &entry.path().join("logs"),
+                &format!("linkSlot/apps-data/{id}/logs"),
+                &mut files,
+                &mut total,
+            );
+        }
     }
     if files.is_empty() {
         return Response::error(404, "没有可导出的日志");
@@ -402,6 +420,45 @@ mod tests {
             .read_to_string(&mut reason)
             .unwrap();
         assert_eq!(reason, "display: failed\n");
+    }
+
+    #[test]
+    fn the_export_includes_app_cartridge_logs() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("linkSlot/Logs")).unwrap();
+        std::fs::write(dir.path().join("linkSlot/Logs/slot.log"), b"slot line\n").unwrap();
+        let app_logs = dir.path().join("linkSlot/apps-data/poketool/logs");
+        std::fs::create_dir_all(&app_logs).unwrap();
+        std::fs::write(app_logs.join("app.log"), b"--- poketool ---\nstart 0.2.0\n").unwrap();
+        // 应用数据目录里除 logs 以外的文件（存档、银行数据）不进日志包
+        let bank = dir.path().join("linkSlot/apps-data/poketool/bank");
+        std::fs::create_dir_all(&bank).unwrap();
+        std::fs::write(bank.join("boxes.json"), b"{\"names\":[\"secret\"]}").unwrap();
+        let shared = test_shared(dir.path().to_path_buf());
+
+        let response = super::export_with(&shared, None);
+        assert_eq!(response.status, 200);
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(response.body))
+            .expect("the log archive is not a valid zip");
+        let mut names: Vec<String> = (0..archive.len())
+            .map(|index| archive.by_index(index).unwrap().name().to_string())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            vec![
+                "linkSlot/Logs/slot.log".to_string(),
+                "linkSlot/apps-data/poketool/logs/app.log".to_string(),
+            ]
+        );
+        let mut text = String::new();
+        use std::io::Read;
+        archive
+            .by_name("linkSlot/apps-data/poketool/logs/app.log")
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        assert_eq!(text, "--- poketool ---\nstart 0.2.0\n");
     }
 
     #[test]
