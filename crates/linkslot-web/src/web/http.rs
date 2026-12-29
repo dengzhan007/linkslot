@@ -135,7 +135,7 @@ pub fn read_request<R: Read>(reader: &mut R) -> Result<Request, HttpError> {
 }
 
 /// Parse one complete in-memory request. Kept for unit tests and small-body
-/// callers; production uses [`read_request_with_spool`].
+/// callers; production uses [`read_request_with_spools`].
 #[cfg(test)]
 pub fn read_request_with_limit<R: Read>(
     reader: &mut R,
@@ -162,6 +162,7 @@ struct SpoolPlan<'a> {
 /// `spool_limit`, capped at [`MAX_APP_SPOOL_BYTES`]) into a temporary file below
 /// `spool_dir`. The file is owned by the returned [`Request`] and removed on
 /// drop. All other routes keep the in-memory [`MAX_BODY_BYTES`] ceiling.
+#[cfg(test)]
 pub fn read_request_with_spool<R: Read>(
     reader: &mut R,
     memory_limit: usize,
@@ -562,9 +563,9 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err.status, 413);
-        assert!(err.message.contains("512MB"), "{}", err.message);
+        assert!(err.message.contains("1024MB"), "{}", err.message);
 
-        // Exactly 512 MiB passes the size gate; this empty reader then fails
+        // Exactly 1024 MiB passes the size gate; this empty reader then fails
         // as an incomplete body (400), not as oversized (413).
         let at_cap =
             format!("POST /api/upgrade HTTP/1.1\r\nContent-Length: {MAX_SPOOL_BYTES}\r\n\r\n");
@@ -631,8 +632,9 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.status, 400, "{}", err.message);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
-        // The upgrade route keeps its own 512 MiB cap.
-        assert_eq!(MAX_APP_SPOOL_BYTES, 4 * MAX_SPOOL_BYTES);
+        // The upgrade route keeps its own independent 1 GiB hard cap.
+        assert_eq!(MAX_SPOOL_BYTES, 1024 * 1024 * 1024);
+        assert_eq!(MAX_APP_SPOOL_BYTES, 2 * 1024 * 1024 * 1024);
     }
 
     #[test]

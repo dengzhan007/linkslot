@@ -29,7 +29,16 @@ def sha256_of(path: Path) -> str:
     return digest.hexdigest()
 
 
-def build(root: Path, version: str, commit: str, upstream: str, build_date: str, dev: str | None) -> dict:
+def build(
+    root: Path,
+    version: str,
+    commit: str,
+    upstream: str,
+    build_date: str,
+    dev: str | None,
+    os_min: str | None = None,
+    os_max: str | None = None,
+) -> dict:
     files = {}
     for path in sorted(root.rglob("*")):
         if not path.is_file():
@@ -50,6 +59,10 @@ def build(root: Path, version: str, commit: str, upstream: str, build_date: str,
     # separately (dev-001, dev-002, ...); release packages omit the field.
     if dev:
         payload["dev"] = dev
+    if os_min:
+        payload["os_min"] = os_min
+    if os_max:
+        payload["os_max"] = os_max
     payload["files"] = files
     return payload
 
@@ -62,13 +75,24 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--upstream", default="slot-1.6.0")
     parser.add_argument("--build-date", required=True)
     parser.add_argument("--dev", default="")
+    parser.add_argument("--os-min", default="")
+    parser.add_argument("--os-max", default="")
     args = parser.parse_args(argv[1:])
 
     root = Path(args.dir)
     if not root.is_dir():
         raise SystemExit(f"error: not a directory: {root}")
 
-    payload = build(root, args.version, args.commit, args.upstream, args.build_date, args.dev or None)
+    payload = build(
+        root,
+        args.version,
+        args.commit,
+        args.upstream,
+        args.build_date,
+        args.dev or None,
+        args.os_min or None,
+        args.os_max or None,
+    )
     out = root / "linkSlot" / "version.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(

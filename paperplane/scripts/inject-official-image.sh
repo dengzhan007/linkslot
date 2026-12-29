@@ -39,7 +39,32 @@
 #   SLOT_BUILD_DATE=YYYY-MM-DD     (default: today UTC)
 #   SLOT_BUILD_DEV=dev-NNN         (optional; omit for an integrated DEV image)
 #   SLOT_UPSTREAM=slot-1.6.0       (optional schema compatibility value)
-# Needs xz, e2fsprogs (debugfs, e2fsck), mtools, python3, sed.  Run on Linux
+#
+# linkSlot OS self-signed A/B OTA identity and OS update package (design v2 §3-§4):
+#   SLOT_OS_SIGN_KEY=<64-hex seed file>  (e.g. /keys/linkslot-release-1.key)
+#       When set:
+#         - rootfs /etc/paperplane-update-keys holds ONLY our derived public key
+#           (plus optional SLOT_OS_EXTRA_TRUST_PUBKEY lines); PaperPlane's official
+#           keys are removed so official .update files can never replace linkSlot.
+#         - rootfs /etc/linkslot-os-release is written (is_linkslot_os() == true).
+#         - version.json gets os_min (and optional SLOT_OS_APP_OS_MAX).
+#         - Besides $OUT (.img.xz) + .sha256, builds the same-source L1 .update from
+#           the final image's SYSTEM-A and packs linkslotOS-<device>-<version>-update.zip
+#           (+ .sha256) into the SAME directory as $OUT.
+#       When unset/empty: /etc/paperplane-update-keys is written EMPTY (fail-closed),
+#       /etc/linkslot-os-release is removed (is_linkslot_os() == false, OTA upload is
+#       refused cleanly), and only the flashable .img.xz is produced.
+#   SLOT_OS_KEYS_JSON=<path>        (override update-keys.json for role lookup;
+#                                    defaults to sibling update-keys.json or
+#                                    update-keys.release.json / update-keys.dev.json)
+#   SLOT_OS_MIN_BASELINE=<ver>      (outer min_baseline and default app os_min; default 1.5.2.
+#                                    Dev 0.0.1 -> 0.0.2 self-test chain sets 0.0.1 here)
+#   SLOT_OS_APP_OS_MIN=<ver>        (override version.json os_min and MIN_APP; default = SLOT_OS_MIN_BASELINE)
+#   SLOT_OS_APP_OS_MAX=<ver>        (optional version.json os_max)
+#   SLOT_OS_VERSION_OVERRIDE=<ver>  (override OS_VERSION for dev images/packages like 0.0.1, 0.0.2
+#                                    WITHOUT bumping Cargo.toml; must be MAJOR.MINOR.PATCH, not 0.0.0)
+#
+# Needs xz, e2fsprogs (debugfs, e2fsck), mtools, python3, libzstd.so.1, sed.  Run on Linux
 # (e.g. a debian:trixie-slim --platform linux/arm64 container).
 set -eu
 [ $# -eq 4 ] || [ $# -eq 5 ] || {
@@ -61,6 +86,15 @@ VERSION_JSON="$REPO/build/version_json.py"
 [ -f "$VERSION_JSON" ] || { echo "version manifest generator missing: $VERSION_JSON" >&2; exit 2; }
 PROJECT_VERSION=$(awk -F'"' '/^version = /{print $2; exit}' "$REPO/Cargo.toml")
 [ -n "$PROJECT_VERSION" ] || { echo "cannot read workspace version from Cargo.toml" >&2; exit 2; }
+OS_VERSION="${SLOT_OS_VERSION_OVERRIDE:-$PROJECT_VERSION}"
+SIGN_KEY="${SLOT_OS_SIGN_KEY:-}"
+MIN_BASELINE="${SLOT_OS_MIN_BASELINE:-1.5.2}"
+APP_OS_MIN="${SLOT_OS_APP_OS_MIN:-$MIN_BASELINE}"
+APP_OS_MAX="${SLOT_OS_APP_OS_MAX:-}"
+if [ -n "$SIGN_KEY" ]; then
+	[ -f "$SIGN_KEY" ] || { echo "SLOT_OS_SIGN_KEY not found: $SIGN_KEY" >&2; exit 2; }
+	SIGN_KEY=$(cd "$(dirname "$SIGN_KEY")" && pwd)/$(basename "$SIGN_KEY")
+fi
 COMMIT="${SLOT_GIT_HASH:-}"
 DIRTY="${SLOT_GIT_DIRTY:-}"
 if [ -z "$COMMIT" ] && command -v git >/dev/null 2>&1 &&
@@ -147,18 +181,24 @@ if [ -n "$QUICKBOOT" ]; then
 	}
 fi
 if [ -n "$DEV" ]; then
-	python3 "$VERSION_JSON" --dir "$PAYLOAD" --version "$PROJECT_VERSION" \
-		--commit "$COMMIT" --upstream "$UPSTREAM" --build-date "$BUILD_DATE" --dev "$DEV"
+	python3 "$VERSION_JSON" --dir "$PAYLOAD" --version "$OS_VERSION" \
+		--commit "$COMMIT" --upstream "$UPSTREAM" --build-date "$BUILD_DATE" --dev "$DEV" \
+		--os-min "$APP_OS_MIN" --os-max "$APP_OS_MAX"
 else
-	python3 "$VERSION_JSON" --dir "$PAYLOAD" --version "$PROJECT_VERSION" \
-		--commit "$COMMIT" --upstream "$UPSTREAM" --build-date "$BUILD_DATE"
+	python3 "$VERSION_JSON" --dir "$PAYLOAD" --version "$OS_VERSION" \
+		--commit "$COMMIT" --upstream "$UPSTREAM" --build-date "$BUILD_DATE" \
+		--os-min "$APP_OS_MIN" --os-max "$APP_OS_MAX"
 fi
-python3 - "$PAYLOAD" "$PROJECT_VERSION" "$COMMIT" "$QUICKBOOT" <<'PY'
+python3 - "$PAYLOAD" "$OS_VERSION" "$COMMIT" "$QUICKBOOT" "$APP_OS_MIN" "$APP_OS_MAX" <<'PY'
 import hashlib, json, os, sys
-root, version, commit, quickboot = sys.argv[1:]
+root, version, commit, quickboot, os_min, os_max = sys.argv[1:]
 manifest = json.load(open(os.path.join(root, "linkSlot", "version.json"), encoding="utf-8"))
 assert manifest["version"] == version, (manifest["version"], version)
 assert manifest["commit"] == commit, (manifest["commit"], commit)
+if os_min:
+    assert manifest.get("os_min") == os_min, (manifest.get("os_min"), os_min)
+if os_max:
+    assert manifest.get("os_max") == os_max, (manifest.get("os_max"), os_max)
 files = manifest["files"]
 required = ["System/linkSlot/bin/linkslot"]
 if quickboot:
@@ -237,6 +277,107 @@ if [ -n "$UBOOT" ]; then
 	debugfs -w -R "sif /etc/paperplane-loader mode 0100644" "$TMP/system-a.ext4" >/dev/null
 	echo "SYSTEM-A updated /etc/paperplane-loader for injected U-Boot"
 fi
+
+# linkSlot OS identity files (design v2 §3).  Official online update URLs are replaced
+# with guaranteed-non-resolving https://updates.linkslot.invalid URLs; Web and
+# handheld online download are disabled anyway, and official keys are removed.
+debugfs -R "cat /etc/paperplane-release" "$TMP/system-a.ext4" 2>/dev/null > "$TMP/paperplane-release.orig" || true
+python3 - "$TMP" "$REPO" "$OS_VERSION" "$COMMIT" "$APP_OS_MIN" "$SIGN_KEY" "${SLOT_OS_KEYS_JSON:-}" "${SLOT_OS_EXTRA_TRUST_PUBKEY:-}" <<'PY'
+import os, sys
+from pathlib import Path
+
+tmp, repo, os_version, commit, app_os_min, sign_key, keys_json_env, extra_pub = sys.argv[1:]
+tmp_p, repo_p = Path(tmp), Path(repo)
+sys.path.insert(0, str(repo_p / "paperplane" / "vendor" / "ppupdate"))
+import make_update  # noqa: E402
+
+orig_lines = (tmp_p / "paperplane-release.orig").read_text(encoding="utf-8", errors="replace").splitlines()
+orig = {}
+for line in orig_lines:
+    k, sep, v = line.partition("=")
+    if sep and k.strip():
+        orig[k.strip()] = v.strip().strip('"').strip("'")
+
+version = os_version
+seq = make_update.version_sequence(version)
+device = orig.get("DEVICE", "rg34xx")
+chip = orig.get("CHIP", "h700")
+layout = orig.get("LAYOUT", "1")
+loader = orig.get("LOADER", "ppslot")
+
+release_lines = [
+    f"VERSION={version}",
+    f"SEQUENCE={seq}",
+    f"DEVICE={device}",
+    f"CHIP={chip}",
+    f"LAYOUT={layout}",
+    f"LOADER={loader}",
+    "UPDATE_STABLE=https://updates.linkslot.invalid/stable/paperplane.index",
+    "UPDATE_BETA=https://updates.linkslot.invalid/beta/paperplane.index",
+    "UPDATE_FILES=https://updates.linkslot.invalid/files/",
+]
+(tmp_p / "paperplane-release").write_text("\n".join(release_lines) + "\n", encoding="utf-8", newline="\n")
+build_id = f"linkslot-{version}-{commit}"
+(tmp_p / "paperplane-build-id").write_text(build_id + "\n", encoding="utf-8", newline="\n")
+
+if sign_key:
+    seed = make_update.read_seed(sign_key)
+    pub = make_update.public_key(seed).hex()
+    key_dir = Path(sign_key).resolve().parent
+    if keys_json_env:
+        keys_json = Path(keys_json_env).resolve()
+    else:
+        candidates = [
+            key_dir / "update-keys.json",
+            key_dir / ("update-keys.dev.json" if "dev" in Path(sign_key).name.lower() else "update-keys.release.json"),
+        ]
+        keys_json = next((p for p in candidates if p.is_file()), candidates[0])
+    if not keys_json.is_file():
+        raise SystemExit(f"SLOT_OS_SIGN_KEY set but keys_json not found (pass SLOT_OS_KEYS_JSON): {keys_json}")
+    roles = make_update.key_roles(str(keys_json))
+    if pub not in roles:
+        raise SystemExit(f"public key {pub} derived from SLOT_OS_SIGN_KEY is not in {keys_json}")
+    key_name, role = roles[pub]
+    make_update.check_role(version, role, key_name)  # enforces 0.0.N=development, >=0.1.0=release
+    lines = [f"{pub} {key_name}"]
+    for extra in extra_pub.replace("\n", " ").split():
+        el = extra.lower()
+        if len(el) != 64 or any(c not in "0123456789abcdef" for c in el):
+            raise SystemExit(f"invalid SLOT_OS_EXTRA_TRUST_PUBKEY entry: {extra!r}")
+        lines.append(f"{el} extra-trust")
+    (tmp_p / "paperplane-update-keys").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    lslot_rel = (
+        "OS=linkslot\n"
+        f"VERSION={version}\n"
+        f"SEQUENCE={seq}\n"
+        f"DEVICE={device}\n"
+        "FRONTEND_PROTOCOL=1\n"
+        f"MIN_APP={app_os_min}\n"
+    )
+    (tmp_p / "linkslot-os-release").write_text(lslot_rel, encoding="utf-8", newline="\n")
+    (tmp_p / "sign-enabled").write_text("1", encoding="utf-8")
+    (tmp_p / "sign-key-path").write_text(sign_key + "\n", encoding="utf-8")
+    (tmp_p / "sign-keys-json").write_text(str(keys_json) + "\n", encoding="utf-8")
+    print(f"self-signed baseline: VERSION={version} SEQUENCE={seq} key={key_name} ({role}) pub={pub[:16]}... trusted_keys_lines={len(lines)}")
+else:
+    # fail-closed: no trusted update keys, no linkslot-os-release marker, no OTA zip.
+    (tmp_p / "paperplane-update-keys").write_text("", encoding="utf-8")
+    print("WARNING: SLOT_OS_SIGN_KEY not set -> /etc/paperplane-update-keys is EMPTY (fail-closed), no OS update zip emitted")
+PY
+
+for name in paperplane-release paperplane-build-id paperplane-update-keys; do
+	debugfs -w -R "rm /etc/$name" "$TMP/system-a.ext4" >/dev/null 2>&1 || true
+	debugfs -w -R "write $TMP/$name /etc/$name" "$TMP/system-a.ext4" >/dev/null
+	debugfs -w -R "sif /etc/$name mode 0100644" "$TMP/system-a.ext4" >/dev/null
+done
+debugfs -w -R "rm /etc/linkslot-os-release" "$TMP/system-a.ext4" >/dev/null 2>&1 || true
+if [ -f "$TMP/sign-enabled" ]; then
+	debugfs -w -R "write $TMP/linkslot-os-release /etc/linkslot-os-release" "$TMP/system-a.ext4" >/dev/null
+	debugfs -w -R "sif /etc/linkslot-os-release mode 0100644" "$TMP/system-a.ext4" >/dev/null
+	echo "SYSTEM-A wrote /etc/linkslot-os-release (self-signed OTA baseline enabled)"
+else
+	echo "SYSTEM-A ensured /etc/linkslot-os-release is absent (unsigned build)"
+fi
 rc=0
 e2fsck -fy "$TMP/system-a.ext4" >/dev/null 2>&1 || rc=$?
 [ "$rc" -le 1 ] || { echo "e2fsck failed rc=$rc" >&2; exit 1; }
@@ -291,6 +432,24 @@ with open(img, 'r+b') as f:
 PY
 
 mkdir -p "$(dirname "$OUT")"
+OUT=$(cd "$(dirname "$OUT")" && pwd)/$(basename "$OUT")
+OUT_DIR=$(dirname "$OUT")
 xz -T0 -3 -c "$IMG" > "$OUT"
-sha256sum "$OUT" > "$OUT.sha256"
+(cd "$OUT_DIR" && sha256sum "$(basename "$OUT")" > "$(basename "$OUT").sha256")
 cat "$OUT.sha256"
+
+# Same-source OS update package: built from the exact final $IMG (SYSTEM-A after all
+# identity files, e2fsck and partition writeback) plus the exact $PAYLOAD tree.
+if [ -f "$TMP/sign-enabled" ]; then
+	SIGN_KEY_RESOLVED=$(cat "$TMP/sign-key-path")
+	KEYS_JSON_RESOLVED=$(cat "$TMP/sign-keys-json")
+	python3 "$SCRIPT_DIR/build-os-update.py" \
+		--image "$IMG" \
+		--payload "$PAYLOAD" \
+		--key "$SIGN_KEY_RESOLVED" \
+		--keys-json "$KEYS_JSON_RESOLVED" \
+		--version "$OS_VERSION" \
+		--min-baseline "$MIN_BASELINE" \
+		--out-dir "$OUT_DIR" \
+		--export-l1
+fi

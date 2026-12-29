@@ -23,6 +23,8 @@ pub const ENV_DEVICE: &str = "SLOT_DEVICE";
 
 pub const PLATFORM_WORD: &str = "paperplane";
 pub const DEVICE_FACTS_PATH: &str = "/etc/paperplane-device";
+pub const PAPERPLANE_RELEASE_PATH: &str = "/etc/paperplane-release";
+pub const LINKSLOT_OS_RELEASE_PATH: &str = "/etc/linkslot-os-release";
 
 /// True when this process runs inside a PaperPlane frontend session.
 ///
@@ -184,6 +186,156 @@ pub fn mark_menu_first_draw() {
         .unwrap_or_else(|| "0".into());
     let _ = std::fs::write(run_dir.join("menu_first_draw"), format!("{uptime}\n"));
 }
+/// Root prefix for on-device OS metadata files: `/` on the handheld,
+/// or `$PPUPDATE_ROOT` when set (the sandbox prefix honoured by `ppupdate`).
+pub fn os_root_prefix() -> PathBuf {
+    std::env::var_os("PPUPDATE_ROOT")
+        .map(PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+/// `MAJOR.MINOR.PATCH` (each 0..=999) -> `MAJOR*1_000_000 + MINOR*1_000 + PATCH`,
+/// matching PaperPlane `make_update.version_sequence` and `ppupdate`. `0.0.0`
+/// is rejected (returns `None`).
+pub fn version_sequence(version: &str) -> Option<u64> {
+    let mut parts = version.trim().split('.');
+    let mut nums = [0u64; 3];
+    for slot in &mut nums {
+        let part = parts.next()?;
+        if part.is_empty()
+            || !part.bytes().all(|b| b.is_ascii_digit())
+            || (part.len() > 1 && part.starts_with('0'))
+        {
+            return None;
+        }
+        let value: u64 = part.parse().ok()?;
+        if value > 999 {
+            return None;
+        }
+        *slot = value;
+    }
+    if parts.next().is_some() {
+        return None;
+    }
+    let seq = nums[0] * 1_000_000 + nums[1] * 1_000 + nums[2];
+    (seq != 0).then_some(seq)
+}
+
+fn version_tuple(version: &str) -> Option<(u64, u64, u64)> {
+    version_sequence(version)?;
+    let mut it = version.trim().split('.').filter_map(|p| p.parse::<u64>().ok());
+    Some((it.next()?, it.next()?, it.next()?))
+}
+
+/// Compare two `MAJOR.MINOR.PATCH` versions numerically (`None` if either is
+/// malformed). `None` for pre-release suffixes like `1.5.2-dev` is deliberate:
+/// callers only apply strict gates to validated numeric OS versions.
+pub fn version_cmp(left: &str, right: &str) -> Option<std::cmp::Ordering> {
+    Some(version_tuple(left)?.cmp(&version_tuple(right)?))
+}
+
+fn kv_lines(text: &str) -> Vec<(&str, &str)> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            out.push((k.trim(), v.trim()));
+        }
+    }
+    out
+}
+
+fn kv_lookup<'a>(pairs: &'a [(&str, &str)], key: &str) -> Option<&'a str> {
+    pairs
+        .iter()
+        .rev()
+        .find(|(k, _)| *k == key)
+        .map(|(_, v)| *v)
+}
+
+/// Running system facts from `/etc/paperplane-release` (plus `MIN_APP` and
+/// `FRONTEND_PROTOCOL` from `/etc/linkslot-os-release` when present).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OsRelease {
+    pub version: String,
+    pub sequence: u64,
+    pub device: String,
+    pub chip: String,
+    pub layout: String,
+    pub loader: String,
+    pub min_app: String,
+    pub frontend_protocol: u32,
+}
+
+/// True only on a linkSlot OS self-signed baseline image (not stock PaperPlane
+/// and not our pre-OTA injected images, which carry no `linkslot-os-release`).
+pub fn is_linkslot_os() -> bool {
+    is_linkslot_os_in(&os_root_prefix())
+}
+
+pub fn is_linkslot_os_in(rootfs: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(rootfs.join("etc/linkslot-os-release")) else {
+        return false;
+    };
+    let pairs = kv_lines(&text);
+    kv_lookup(&pairs, "OS") == Some("linkslot")
+        && kv_lookup(&pairs, "VERSION")
+            .and_then(version_sequence)
+            .is_some()
+}
+
+/// Read `/etc/paperplane-release` from `rootfs` (`None` when missing or the
+/// embedded `VERSION`/`SEQUENCE` pair is invalid, like PaperPlane's own check).
+pub fn os_release_in(rootfs: &Path) -> Option<OsRelease> {
+    let text = std::fs::read_to_string(rootfs.join("etc/paperplane-release")).ok()?;
+    let pairs = kv_lines(&text);
+    let version = kv_lookup(&pairs, "VERSION")?.to_string();
+    let derived = version_sequence(&version)?;
+    if let Some(seq_text) = kv_lookup(&pairs, "SEQUENCE") {
+        if seq_text.parse::<u64>().ok() != Some(derived) {
+            return None;
+        }
+    }
+    let linkslot_extra: Vec<(String, String)> = std::fs::read_to_string(
+        rootfs.join("etc/linkslot-os-release"),
+    )
+    .ok()
+    .map(|s| {
+        kv_lines(&s)
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    })
+    .unwrap_or_default();
+    let min_app = linkslot_extra
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "MIN_APP")
+        .map(|(_, v)| v.clone())
+        .filter(|v| version_sequence(v).is_some())
+        .unwrap_or_else(|| version.clone());
+    let frontend_protocol = linkslot_extra
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "FRONTEND_PROTOCOL")
+        .and_then(|(_, v)| v.parse().ok())
+        .unwrap_or(1);
+    Some(OsRelease {
+        version,
+        sequence: derived,
+        device: kv_lookup(&pairs, "DEVICE").unwrap_or("").to_string(),
+        chip: kv_lookup(&pairs, "CHIP").unwrap_or("").to_string(),
+        layout: kv_lookup(&pairs, "LAYOUT").unwrap_or("").to_string(),
+        loader: kv_lookup(&pairs, "LOADER").unwrap_or("").to_string(),
+        min_app,
+        frontend_protocol,
+    })
+}
+
 /// Map a PaperPlane `PP_DEVICE_NAME` to linkSlot's target-style
 /// target ("rg34xx", "rg34xxsp", "rgsp", ...).
 ///
@@ -396,4 +548,56 @@ PP_INPUT_JOYPAD='gpio-keys-gamepad'
         assert!(std::fs::read_to_string(fresh).unwrap().contains("again"));
     }
 
+    #[test]
+    fn version_sequences_and_cmp_follow_upstream_rules() {
+        assert_eq!(version_sequence("0.1.0"), Some(1000));
+        assert_eq!(version_sequence("1.5.2"), Some(1_005_002));
+        assert_eq!(version_sequence("0.0.1"), Some(1));
+        assert_eq!(version_sequence("0.0.0"), None);
+        assert_eq!(version_sequence("1.5"), None);
+        assert_eq!(version_sequence("01.5.2"), None);
+        assert_eq!(version_sequence("1.5.1000"), None);
+        assert_eq!(version_sequence("1.5.2-dev"), None);
+        assert_eq!(
+            version_cmp("1.5.10", "1.5.2"),
+            Some(std::cmp::Ordering::Greater)
+        );
+        assert_eq!(
+            version_cmp("1.5.2", "1.5.2"),
+            Some(std::cmp::Ordering::Equal)
+        );
+    }
+
+    #[test]
+    fn signed_baseline_requires_linkslot_marker_not_just_paperplane_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let etc = dir.path().join("etc");
+        std::fs::create_dir_all(&etc).unwrap();
+        std::fs::write(
+            etc.join("paperplane-release"),
+            "VERSION=1.5.1\nSEQUENCE=1005001\nDEVICE=rg34xx\nCHIP=h700\nLAYOUT=1\nLOADER=ppslot\n",
+        )
+        .unwrap();
+        assert!(!is_linkslot_os_in(dir.path()), "plain PaperPlane release file is not our signed baseline");
+        assert!(os_release_in(dir.path()).is_some());
+
+        std::fs::write(
+            etc.join("linkslot-os-release"),
+            "OS=linkslot\nVERSION=1.5.1\nSEQUENCE=1005001\nMIN_APP=1.5.0\nFRONTEND_PROTOCOL=1\n",
+        )
+        .unwrap();
+        assert!(is_linkslot_os_in(dir.path()));
+        let facts = os_release_in(dir.path()).unwrap();
+        assert_eq!(facts.version, "1.5.1");
+        assert_eq!(facts.sequence, 1005001);
+        assert_eq!(facts.device, "rg34xx");
+        assert_eq!(facts.min_app, "1.5.0");
+
+        // A corrupt SEQUENCE mismatch in paperplane-release is rejected.
+        std::fs::write(etc.join("paperplane-release"), "VERSION=1.5.1\nSEQUENCE=999\n").unwrap();
+        assert!(os_release_in(dir.path()).is_none());
+        // A bogus marker without linkslot OS is rejected.
+        std::fs::write(etc.join("linkslot-os-release"), "OS=other\nVERSION=1.5.1\n").unwrap();
+        assert!(!is_linkslot_os_in(dir.path()));
+    }
 }

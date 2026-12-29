@@ -11,8 +11,8 @@ PaperPlane 底座接入配置。设计见 [`doc/paperplane-port-design.md`](../d
 | `scripts/frontend.sh` | PaperPlane 前端仓库入口（`build quick\|full\|none`、`verify FOLDER`、`check IMAGE ROOTFS`） |
 | `tests/check_frontend.py` | 校验前端目录；给了 PaperPlane checkout 时直接跑它的 `load_frontend` / `check_game_dirs` |
 
-应用本体仍在 GAMES 卡上（`System/linkSlot/**`、`Games/**`、`linkSlot/**`），首期不搬进只读 rootfs，
-现有 zip 覆盖升级继续可用。
+应用本体仍在 GAMES 卡上（`System/linkSlot/**`、`Games/**`、`linkSlot/**`），首期不搬进只读 rootfs。
+前端包 zip 覆盖升级与完整系统自签 A/B OTA 见下文「自签 A/B 系统升级（linkSlot OS OTA）」。
 
 > 提交到 git 时保留 `paperplane/frontend/overlay/frontend/linkslot/start.sh` 的可执行位
 > （`git update-index --chmod=+x paperplane/frontend/overlay/frontend/linkslot/start.sh`），
@@ -44,6 +44,129 @@ python3 -I tools/build_image.py --device rg34xx \
 
 设备识别：`/etc/paperplane-device` 的 `PP_DEVICE_NAME`（`Anbernic RG34XX` 等）由
 `slot-device` 读取并映射到 linkSlot 的 target；`start.sh` 也透传 `SLOT_DEVICE`。
+
+## 自签 A/B 系统升级（linkSlot OS OTA）
+
+方案 1（用户已批准设计）：**首次刷机必须重刷一次带自签基线的完整镜像**，之后用户直接在网页上传升级包，
+再到掌机菜单用实体按键确认即可完成系统底层 + 前端一起升级（A/B 双分区切换，断电不砖，失败自动回退）。
+
+### 双产物与信任模型
+
+传入 `SLOT_OS_SIGN_KEY` 后，`scripts/inject-official-image.sh` 在一次注入里产出同源的：
+
+- 完整可刷写镜像：`linkslotOS-<机型>-<版本>.img.xz` + `.img.xz.sha256`
+- 系统升级包：`linkslotOS-<机型>-<版本>-update.zip` + `.sha256`（同时 `--export-l1` 导出内部 L1 文件
+  `paperplane-<机型>-<版本>.update`，仅供排查/工具链使用，用户上传的是 `-update.zip`）
+
+签名与密钥约定：
+
+- 使用 vendored 的上游 `paperplane/vendor/ppupdate/make_update.py`（Ed25519 签名 + zstd 22 压缩；
+  Python 侧经 `scripts/zstd_compat.py` 用 ctypes 调用系统 `libzstd.so.1`，无需编译扩展模块）。
+  **私钥只是 64 个十六进制字符的种子文件**，放在仓库外的目录（如开发机 `D:\keys\linkslot-os\` 或容器 `/keys/`），
+  绝不提交进 git、绝不写入镜像或 GAMES 卡；写入镜像 `/etc/paperplane-update-keys` 的只有公钥 hex 和名称。
+- **密钥角色隔离**：`development` key 只能签 `0.0.x` 开发测试版本，`release` key 只能签 `>=0.1.0` 正式版本
+  （`make_update.check_role` 强校验，不匹配直接中止构建）。正式与开发密钥分离、各自独立 `update-keys.release.json`
+  与 `update-keys.dev.json`。
+- **替换官方信任根**：签名模式下 `/etc/paperplane-update-keys` **只写我方签名公钥**（外加可选
+  `SLOT_OS_EXTRA_TRUST_PUBKEY`），不再保留 PaperPlane 官方公钥——PaperPlane 官方 `.update` 包在设备上
+  `ppupdate install` 会因公钥不受信直接报 `error invalid` 拒绝。同时写入 `/etc/linkslot-os-release`
+  （`OS=linkslot`、`VERSION`、`SEQUENCE`、`DEVICE`、`FRONTEND_PROTOCOL`、`MIN_APP`）作为自签基线身份标记，
+  `/etc/paperplane-release` 的 `VERSION`/`SEQUENCE` 同步为该 OS 版本。
+- **未传 `SLOT_OS_SIGN_KEY` 时 fail-closed**：`/etc/paperplane-update-keys` 写空文件、不写
+  `/etc/linkslot-os-release`、不产出 `-update.zip`（打印 WARNING），该镜像不具备 OTA 基线能力，也不会被
+  Web「系统更新」误判为可 OTA 设备。
+- `version.json`（L2）写入 `os_min`（取 `app.os_min`）及可选 `os_max`。
+
+### 出包参数（环境变量）
+
+| 变量 | 默认 | 含义 |
+|---|---|---|
+| `SLOT_OS_SIGN_KEY` | 空（不签） | 64-hex Ed25519 私钥种子文件路径；设置后要求存在且公钥出现在 `SLOT_OS_KEYS_JSON` 中 |
+| `SLOT_OS_KEYS_JSON` | 私钥同目录 `update-keys.json` 或按文件名推 `update-keys.dev.json` / `update-keys.release.json` | `[{ "name", "role", "public" }]` 列表，用于校验 key 角色与公钥名 |
+| `SLOT_OS_VERSION_OVERRIDE` | `Cargo.toml` 的 `version` | 覆盖本次 OS 版本（开发自测常用 `0.0.1`、`0.0.2`，注意 `0.0.x` 必须配 `development` key） |
+| `SLOT_OS_MIN_BASELINE` | `1.5.2` | 外层 `min_baseline`：**最低允许 OTA 的当前基线 OS 版本**。低于它的当前系统上传暂存直接返回 400（旧暂存包保持不变）。同时默认作为 `app.os_min` |
+| `SLOT_OS_APP_OS_MIN` | `SLOT_OS_MIN_BASELINE` | 新前端/L2 兼容运行的最低 OS 版本（必须 `<=` 包版本，同时写入 L2 `version.json` 的 `os_min` 和 rootfs `MIN_APP`）。若当前 OS 低于 `app.os_min`，允许上传暂存但返回 `compatible=false` 和 `compat_error` 原因；掌机进 `Blocked` 不显示开始按钮，`apply` 也会拒绝执行 |
+| `SLOT_OS_APP_OS_MAX` | 空 | 可选 `os_max`（当前 OS 高于它时不兼容） |
+| `SLOT_OS_EXTRA_TRUST_PUBKEY` | 空 | 额外追加进 `/etc/paperplane-update-keys` 的 64-hex 公钥（空格分隔），用于开发期同时信任 dev key 等场景 |
+
+### 正式 1.5.2 出包示例（Linux/容器内）
+
+```sh
+# 在带 e2fsprogs / dosfstools / mtools / xz / python3 / zstd 的构建容器内运行；
+# 第 1 个参数必须是官方底包 .img.xz（脚本内部会 xz -dk 解压）。
+# 每次 zstd 22 压缩 512 MiB rootfs 约 2–4 分钟、峰值 RSS 约 1.6 GB，属正常耗时。
+SLOT_OS_SIGN_KEY=/keys/linkslot-release-1.key \
+SLOT_OS_KEYS_JSON=/keys/update-keys.release.json \
+SLOT_OS_MIN_BASELINE=1.5.2 \
+sh /src/paperplane/scripts/inject-official-image.sh \
+    /src/target/pp-img/paperplane-rg34xx-0.1.0.img.xz \
+    /out/linkslotOS-rg34xx-1.5.2.img.xz \
+    /src/paperplane/frontend/overlay/frontend/linkslot/start.sh \
+    /src/artifacts/dist-linkslot \
+    /src/artifacts/dist-linkslot/System/linkSlot/bin/slot-quickboot
+```
+
+参数 4 `PAYLOAD_DIR` 必须已按目标版本编好 arm64 前端二进制并含 `System/linkSlot/bin/{linkslot,linkslot-web,linksave,linksave_ext,slot-quickboot}`
+及 `linkSlot/version.json`（`slot-quickboot` 与参数 5 必须逐字节一致）。脚本会先跑上游 `make_update.verify`
+校验 `.update` 签名与压缩流，再核对升级包里的 L1 `system_sha256` 与最终输出镜像 `SYSTEM-A` 原始字节哈希同源，
+并生成同名 `.sha256`。
+
+### 用户升级流程与安全边界
+
+1. **Web 上传**：掌机连 Wi-Fi 后，浏览器打开 linkSlot Web → **设置 → 维护 → 上传系统更新**，选择
+   `linkslotOS-<机型>-<版本>-update.zip`（上限 1024 MiB，流式暂存到 GAMES）。
+   - 含 `linkslot-os-update.json` 的 zip 识别为 `kind="os"`（L1+L2 完整升级）；不含它的普通 zip 仍是旧 `kind="app"`
+     前端包流程（行为不变）。
+   - 上传接口 `/api/upgrade` 只做校验和暂存；`/api/upgrade/apply` 不存在（404）。
+     旧接口 `/api/system-update/check`、`download`、`install` 全部硬 **409**（`system_update_web_disabled`），
+     不会联网下载 PaperPlane 官方包，也不会从网页直接调用 `ppupdate`。
+   - `applying` / `rebooting` 期间重复上传返回 **409**；低版本、`min_baseline` 不满足、错设备/芯片、坏签名包返回
+     **400** 且不会覆盖之前已暂存好的包。
+2. **掌机确认**：掌机模式书架按 **M → 系统 → 维护与更新 → 安装更新**（不是主机模式菜单，也不是游戏内菜单）：
+   - 显示 `当前 OS → 目标 OS` 确认页；不满足 `os_min`/`os_max`/基线版本条件的包显示 `Blocked` 原因且不显示开始按钮。
+   - 按 A 前做电源硬门槛：电量 `<30%` 且未接充电器（非 `Charging`/`Full`）时弹「电量不足」，接电后按 A 直接开始。
+   - `Applying` 期间所有按键忽略，按 `stage_step`（`app`/`system`/`finalize`）与 `progress` 刷新阶段文字和百分比；
+     Web 页面同步每 1.5s 轮询显示进度。
+3. **脚本执行与断电安全（`os_upgrade.rs` 的 `os_apply.sh`）**：
+   - 阶段 0–1（L2，`stage_step="app"`，progress 0→39）：把现有 `System/linkSlot` 和 `linkSlot/version.json` 备份到
+     `linkSlot/Config/upgrade/backup-os/`；L2 已是目标版本时幂等跳过，否则把 `System/linkSlot` 目录整体换入并用
+     `/lib/ld-linux-aarch64.so.1` 运行 `linksave version` 自检，最后原子替换 `version.json`。L2 任一步失败自动从备份
+     恢复并写 `state=failed, stage_step="app"`，**系统分区和启动记录完全未动**。
+   - 阶段 2（L1，`stage_step="system"`，progress 40→98）：把 `.update` 移入 `GAMES/Update/`，后台调真
+     `/usr/sbin/ppupdate install` 并解析行协议（`progress N` / `ready` / `error <code>`）。
+     `ppupdate` 先验签、核对设备/芯片/`card.txt` 布局与版本严格大于当前 `SEQUENCE`，再用 `O_DIRECT` 写空闲系统槽、
+     分段 `syncfs`、整槽回读 sha256、写目标槽 ext4 label，**直到最后一步才调用 `ppbootctl trial` 写启动记录**
+     （上游 `TRIAL_TRIES=1`）。在此之前任何断电、`SIGKILL` 或写失败，启动记录仍指向当前运行槽（`good=2 trial=0`），
+     重新上电照旧进原系统；脚本会把 `.update` 放回 `os-stage`、恢复 L2 备份并写 `state=failed`，下次按 A 免重传重试。
+   - 阶段 3（`rebooting`）：只有 `ppupdate` 退出码 0 且 stdout 含 `ready` 才写 `state=rebooting` 退出 0。
+     **脚本从不执行重启**；前端 `poll_upgrade` 读到 `rebooting` 后走既有 `self.restarting = true` 干净关机重启流程
+     （熄背光/指示灯、停 Wi-Fi、释放日志等）。
+4. **重启转正与回退核对**：
+   - PaperPlane 自带 `boot.sh` 在菜单画出首帧（`/run/paperplane/menu_first_draw`）后执行 `ppbootctl boot` 把 trial
+     标记为 good，成功后执行 `ppupdate done` 删除 `GAMES/Update/` 里 `SEQUENCE` 等于当前系统的 `.update` 文件。
+   - 前端进入书架空闲后调用 `os_upgrade::reconcile` 读取**真实 rootfs**（`/etc/paperplane-release` 的 `VERSION` 与
+     `SEQUENCE`）与 `status.target`/`target_os_sequence` 比对（不用 GAMES 上的 `PROJECT_VERSION` 判断）：
+     - 一致 → 清理暂存目录，写 `state=done`、`notice_pending=true`；
+     - 不一致（U-Boot trial 失败自动退回原槽、或 `trial` 提交前掉电导致未进新槽）→ 从 `backup-os` 恢复旧
+       `System/linkSlot` 和 `version.json`，写 `state=rolled_back`、`notice_pending=true`。
+   - 书架空闲（启动满 4 秒、无其它弹窗）检测到 `notice_pending` 时弹一次性「系统更新完成」或「系统已回退」提示，
+     展示前调用 `mark_notice_shown` 清除 `notice_pending`，不会每次开机反复弹；Web 状态页同步显示 `done`/`rolled_back` 结果。
+
+### 已完成的自动化验证
+
+- `slot-card-ops` Linux x64 全量 lib 测试（含真实 `/bin/sh` 执行 `os_apply.sh` 成功、L2 失败回滚、L1 失败回滚与
+  `reconcile` 用例）。
+- Windows Web 全量 lib 测试（OS 包暂存、跨级 `compatible=false`、坏包 400 不覆盖旧暂存、`applying` 上传 409、
+  L2 分流、旧 `system-update` 三接口硬 409 不拉起 `ppupdate`）、`slot-i18n` parity 测试与 `assets` 动态/静态 key 测试、
+  掌机 `app.rs` 升级状态机单测。
+- 打包冒烟：`0.0.1` 基线、`0.0.2` 目标、`0.0.3` 无签名三组真实注入，校验 `make_update.verify`、升级包 P2 sha256
+  与最终镜像 P2 sha256 完全一致，以及未传 key 时 fail-closed 不出升级 zip。
+- arm64 QEMU chroot 真机二进制沙箱（用自签基线 rootfs 里的真 `/usr/sbin/ppupdate` 与 `/usr/sbin/ppbootctl`，写稀疏
+  合成整盘文件）验证了：`check`/`install` 成功输出 `ready` 且写入备用槽内容与目标镜像 P2 逐字节一致（仅 label 改为
+  `SYSTEM-B`）、`good=2 trial=4`、`done` 只删对应 `SEQUENCE` 包并输出 `removed 1`、写盘 3% 时 `kill -9` 断电后
+  启动记录不变且不删包、重试成功；dev 包在只信 release key 设备上拒装（0 字节改动）、伪造签名拒装、同版本 `error none`
+  拒装、错 `DEVICE`/`CHIP` 报 `error device`、目标分区已挂载拒装、已有 `trial` 拒绝重复安装、截断与位翻转包拒装且
+  `trial` 保持 0；以及真 `os_apply.sh` 端到端 L2+L1 成功与 L1 签名损坏自动回滚 L2。
 
 ## 运行时行为（PaperPlane 契约）
 

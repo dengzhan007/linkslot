@@ -80,7 +80,7 @@ pub mod web;
 pub use slot_card_ops::{
     build_info, cheevos, collection, common_achievements, diag,
     epub, gbastation, host_settings, led, link_log, link_trust, linkcfg, media_helper, media_probe,
-    packs, paths, picture_aspect, playtime, rom_id, root, settings, shot, storage_test, suspend,
+    os_upgrade, packs, paths, picture_aspect, playtime, rom_id, root, settings, shot, storage_test, suspend,
     sync_engine, sync_job, system_update, tianma, upgrade, util, wifi_job,
 };
 pub mod wifi;

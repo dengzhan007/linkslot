@@ -1345,15 +1345,74 @@ pub struct ModChoiceUi {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpgradeUiState {
     Confirm,
+    Blocked(String),
+    PowerLow,
     Applying,
     Rebooting,
     Failed(String),
+    Notice { title: String, body: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpgradeUi {
     pub target: String,
     pub state: UpgradeUiState,
+    pub kind: String,
+    pub from_os_version: String,
+    pub stage_step: String,
+    pub progress: u8,
+    pub can_retry: bool,
+}
+
+const OS_UPGRADE_MIN_BATTERY_PERCENT: u8 = 30;
+const OS_UPGRADE_NOTICE_DELAY_MS: Millis = 4_000;
+
+fn upgrade_power_low(battery: Option<Battery>) -> bool {
+    battery.is_some_and(|b| {
+        b.percent < OS_UPGRADE_MIN_BATTERY_PERCENT && !b.on_charger()
+    })
+}
+
+fn os_staged_retryable(root: &std::path::Path) -> bool {
+    matches!(
+        crate::upgrade::staged(root),
+        Ok(Some(s)) if s.kind == crate::upgrade::KIND_OS
+    )
+}
+
+fn truncate_upgrade_detail(raw: &str, max_chars: usize) -> String {
+    raw.replace(['\n', '\r'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(max_chars)
+        .collect()
+}
+
+fn upgrade_stage_text(lang: Language, step: &str) -> String {
+    match step {
+        "system" => slot_i18n::t(lang, "device.app.upgrade.stage_step_l1").to_string(),
+        "finalize" => slot_i18n::t(lang, "device.app.upgrade.stage_step_finalize").to_string(),
+        _ => slot_i18n::t(lang, "device.app.upgrade.stage_step_l2").to_string(),
+    }
+}
+
+fn make_upgrade_ui(
+    target: String,
+    kind: String,
+    from_os_version: String,
+    state: UpgradeUiState,
+) -> UpgradeUi {
+    UpgradeUi {
+        target,
+        state,
+        kind,
+        from_os_version,
+        stage_step: "app".into(),
+        progress: 0,
+        can_retry: false,
+    }
 }
 
 /// What one card of the long-press Y chooser starts.
@@ -2572,6 +2631,7 @@ pub struct App {
     audio_control: Option<crate::audio::AudioControl>,
     pub sync_ui: Option<SyncUi>,
     upgrade_ui: Option<UpgradeUi>,
+    os_notice_checked: bool,
     ons_install: Option<OnsInstallUi>,
     sync_refresh_at: Millis,
     pub mods_ui: Option<ModsUi>,
@@ -3869,6 +3929,7 @@ impl App {
             audio_control: None,
             sync_ui: None,
             upgrade_ui: None,
+            os_notice_checked: false,
             ons_install: None,
             sync_refresh_at: 0,
             mods_ui: None,
@@ -15613,64 +15674,178 @@ impl App {
     }
 
     fn open_system_upgrade(&mut self) {
+        let lang = self.language;
+        let title = slot_i18n::t(lang, "device.app.upgrade.title").to_string();
         let Some(root) = self.root.clone() else {
-            self.hud.toast(Toast::UpgradeFailed, self.now());
+            self.upgrade_ui = Some(make_upgrade_ui(
+                String::new(),
+                crate::upgrade::KIND_APP.into(),
+                String::new(),
+                UpgradeUiState::Notice {
+                    title,
+                    body: slot_i18n::t(lang, "device.app.upgrade.empty_body").to_string(),
+                },
+            ));
             return;
         };
         if self.card_read_only
             || self.power.as_ref().is_some_and(|power| power.card_read_only())
         {
-            self.hud.toast(Toast::UpgradeFailed, self.now());
+            self.upgrade_ui = Some(make_upgrade_ui(
+                String::new(),
+                crate::upgrade::KIND_APP.into(),
+                String::new(),
+                UpgradeUiState::Notice {
+                    title,
+                    body: slot_i18n::t(lang, "device.app.upgrade.read_only_body").to_string(),
+                },
+            ));
             return;
         }
         match crate::upgrade::staged(&root) {
             Ok(Some(status)) => {
-                self.upgrade_ui = Some(UpgradeUi {
-                    target: status.target,
-                    state: UpgradeUiState::Confirm,
-                });
+                let is_os = status.kind == crate::upgrade::KIND_OS;
+                let from_os = if status.from_os_version.is_empty() {
+                    slot_ui::PROJECT_VERSION.to_string()
+                } else {
+                    status.from_os_version.clone()
+                };
+                let state = if is_os {
+                    match crate::os_upgrade::compat_error(&status) {
+                        Some(reason) => UpgradeUiState::Blocked(reason),
+                        None => UpgradeUiState::Confirm,
+                    }
+                } else {
+                    UpgradeUiState::Confirm
+                };
+                self.upgrade_ui = Some(make_upgrade_ui(
+                    status.target,
+                    status.kind,
+                    from_os,
+                    state,
+                ));
             }
-            Ok(None) => self.hud.toast(Toast::UpgradeNoPackage, self.now()),
+            Ok(None) => {
+                self.upgrade_ui = Some(make_upgrade_ui(
+                    String::new(),
+                    crate::upgrade::KIND_APP.into(),
+                    String::new(),
+                    UpgradeUiState::Notice {
+                        title,
+                        body: slot_i18n::t(lang, "device.app.upgrade.empty_body").to_string(),
+                    },
+                ));
+            }
             Err(error) => {
                 eprintln!("slot: system upgrade: {error}");
-                self.hud.toast(Toast::UpgradeFailed, self.now());
+                self.upgrade_ui = Some(make_upgrade_ui(
+                    String::new(),
+                    crate::upgrade::KIND_APP.into(),
+                    String::new(),
+                    UpgradeUiState::Failed(error),
+                ));
+            }
+        }
+    }
+
+    fn try_start_upgrade(&mut self) {
+        let Some(root) = self.root.clone() else {
+            self.upgrade_ui = None;
+            return;
+        };
+        let lang = self.language;
+        let kind = self
+            .upgrade_ui
+            .as_ref()
+            .map(|u| u.kind.clone())
+            .unwrap_or_else(|| crate::upgrade::KIND_APP.to_string());
+        if kind == crate::upgrade::KIND_OS {
+            match crate::upgrade::staged(&root) {
+                Ok(Some(st)) => {
+                    if let Some(reason) = crate::os_upgrade::compat_error(&st) {
+                        if let Some(ui) = self.upgrade_ui.as_mut() {
+                            ui.state = UpgradeUiState::Blocked(reason);
+                        }
+                        return;
+                    }
+                }
+                Ok(None) => {
+                    self.upgrade_ui = Some(make_upgrade_ui(
+                        String::new(),
+                        kind,
+                        String::new(),
+                        UpgradeUiState::Notice {
+                            title: slot_i18n::t(lang, "device.app.upgrade.title").to_string(),
+                            body: slot_i18n::t(lang, "device.app.upgrade.empty_body").to_string(),
+                        },
+                    ));
+                    return;
+                }
+                Err(error) => {
+                    if let Some(ui) = self.upgrade_ui.as_mut() {
+                        ui.can_retry = false;
+                        ui.state = UpgradeUiState::Failed(error);
+                    }
+                    return;
+                }
+            }
+            if upgrade_power_low(self.battery) {
+                if let Some(ui) = self.upgrade_ui.as_mut() {
+                    ui.state = UpgradeUiState::PowerLow;
+                }
+                return;
+            }
+        }
+        match crate::upgrade::apply(&root) {
+            Ok(()) => {
+                if let Some(ui) = self.upgrade_ui.as_mut() {
+                    ui.state = UpgradeUiState::Applying;
+                    ui.progress = 1;
+                    ui.stage_step = "app".into();
+                    ui.can_retry = false;
+                }
+            }
+            Err(error) => {
+                eprintln!("slot: system upgrade: {error}");
+                let can_retry = kind == crate::upgrade::KIND_OS && os_staged_retryable(&root);
+                if let Some(ui) = self.upgrade_ui.as_mut() {
+                    ui.can_retry = can_retry;
+                    ui.state = UpgradeUiState::Failed(error);
+                }
             }
         }
     }
 
     fn upgrade_input(&mut self, action: Action) {
-        let Some(ui) = self.upgrade_ui.as_mut() else {
+        let Some(ui) = self.upgrade_ui.as_ref() else {
             return;
         };
-        match &ui.state {
-            UpgradeUiState::Confirm => match action {
-                Action::GbaDown(Btn::A) | Action::Insert => {
-                    let Some(root) = self.root.clone() else {
-                        return;
-                    };
-                    match crate::upgrade::apply(&root) {
-                        Ok(()) => {
-                            ui.state = UpgradeUiState::Applying;
-                        }
-                        Err(error) => {
-                            eprintln!("slot: system upgrade: {error}");
-                            ui.state = UpgradeUiState::Failed(error);
-                        }
-                    }
-                }
-                Action::GbaDown(Btn::B) | Action::QuickMenu => {
+        let state = ui.state.clone();
+        let can_retry = ui.can_retry;
+        let is_os = ui.kind == crate::upgrade::KIND_OS;
+        let is_confirm = matches!(action, Action::GbaDown(Btn::A) | Action::Insert);
+        let is_back = matches!(action, Action::GbaDown(Btn::B) | Action::QuickMenu);
+        match state {
+            UpgradeUiState::Confirm | UpgradeUiState::PowerLow => {
+                if is_confirm {
+                    self.try_start_upgrade();
+                } else if is_back {
                     self.upgrade_ui = None;
                 }
-                _ => {}
-            },
+            }
+            UpgradeUiState::Blocked(_) | UpgradeUiState::Notice { .. } => {
+                if is_confirm || is_back {
+                    self.upgrade_ui = None;
+                }
+            }
             UpgradeUiState::Applying | UpgradeUiState::Rebooting => {}
-            UpgradeUiState::Failed(_) => match action {
-                Action::GbaDown(Btn::A)
-                | Action::GbaDown(Btn::B)
-                | Action::Insert
-                | Action::QuickMenu => self.upgrade_ui = None,
-                _ => {}
-            },
+            UpgradeUiState::Failed(_) => {
+                if is_confirm && can_retry && is_os {
+                    self.try_start_upgrade();
+                } else if is_confirm || is_back {
+                    self.upgrade_ui = None;
+                }
+            }
         }
     }
 
@@ -15678,35 +15853,91 @@ impl App {
         let lang = self.language;
         let ui = self.upgrade_ui.as_ref()?;
         let (kind, title, body, options) = match &ui.state {
-            UpgradeUiState::Confirm => (
-                // One action pill plus B to cancel: the same skin as a confirm.
-                slot_mods::ChoiceKind::Confirm,
-                slot_i18n::t(lang, "device.app.upgrade.title"),
-                if ui.target == slot_ui::PROJECT_VERSION {
-                    slot_i18n::t_args(
-                        lang,
-                        "device.app.upgrade.confirm_same",
-                        &[("version", slot_ui::PROJECT_VERSION)],
+            UpgradeUiState::Confirm => {
+                if ui.kind == crate::upgrade::KIND_OS {
+                    (
+                        slot_mods::ChoiceKind::Confirm,
+                        slot_i18n::t(lang, "device.app.upgrade.title"),
+                        slot_i18n::t_args(
+                            lang,
+                            "device.app.upgrade.confirm_os",
+                            &[
+                                ("from", ui.from_os_version.as_str()),
+                                ("to", ui.target.as_str()),
+                            ],
+                        ),
+                        vec![slot_i18n::t(lang, "device.app.upgrade.start").to_string()],
                     )
                 } else {
+                    (
+                        // One action pill plus B to cancel: the same skin as a confirm.
+                        slot_mods::ChoiceKind::Confirm,
+                        slot_i18n::t(lang, "device.app.upgrade.title"),
+                        if ui.target == slot_ui::PROJECT_VERSION {
+                            slot_i18n::t_args(
+                                lang,
+                                "device.app.upgrade.confirm_same",
+                                &[("version", slot_ui::PROJECT_VERSION)],
+                            )
+                        } else {
+                            slot_i18n::t_args(
+                                lang,
+                                "device.app.upgrade.confirm",
+                                &[
+                                    ("from", slot_ui::PROJECT_VERSION),
+                                    ("to", ui.target.to_string().as_str()),
+                                ],
+                            )
+                        },
+                        vec![slot_i18n::t(lang, "device.app.upgrade.start").to_string()],
+                    )
+                }
+            }
+            UpgradeUiState::Blocked(reason) => {
+                let reason_text = truncate_upgrade_detail(reason, 180);
+                (
+                    slot_mods::ChoiceKind::Message,
+                    slot_i18n::t(lang, "device.app.upgrade.title"),
                     slot_i18n::t_args(
                         lang,
-                        "device.app.upgrade.confirm",
-                        &[
-                            ("from", slot_ui::PROJECT_VERSION),
-                            ("to", ui.target.to_string().as_str()),
-                        ],
-                    )
-                },
-                vec![slot_i18n::t(lang, "device.app.upgrade.start").to_string()],
-            ),
-            UpgradeUiState::Applying => (
-                // Progress: no key works, so the modal shows no pill and no hints.
+                        "device.app.upgrade.blocked_body",
+                        &[("reason", reason_text.as_str())],
+                    ),
+                    vec![slot_i18n::t(lang, "device.app.common.back").to_string()],
+                )
+            }
+            UpgradeUiState::PowerLow => (
                 slot_mods::ChoiceKind::Message,
-                slot_i18n::t(lang, "device.app.upgrade.running_title"),
-                slot_i18n::t(lang, "device.app.upgrade.running_body").to_string(),
-                Vec::new(),
+                slot_i18n::t(lang, "device.app.upgrade.power_low_title"),
+                slot_i18n::t(lang, "device.app.upgrade.power_low_body").to_string(),
+                vec![slot_i18n::t(lang, "device.app.common.back").to_string()],
             ),
+            UpgradeUiState::Applying => {
+                if ui.kind == crate::upgrade::KIND_OS {
+                    let step_text = upgrade_stage_text(lang, &ui.stage_step);
+                    let progress_text = ui.progress.to_string();
+                    (
+                        slot_mods::ChoiceKind::Message,
+                        slot_i18n::t(lang, "device.app.upgrade.running_title"),
+                        slot_i18n::t_args(
+                            lang,
+                            "device.app.upgrade.running_os_body",
+                            &[
+                                ("step", step_text.as_str()),
+                                ("progress", progress_text.as_str()),
+                            ],
+                        ),
+                        Vec::new(),
+                    )
+                } else {
+                    (
+                        slot_mods::ChoiceKind::Message,
+                        slot_i18n::t(lang, "device.app.upgrade.running_title"),
+                        slot_i18n::t(lang, "device.app.upgrade.running_body").to_string(),
+                        Vec::new(),
+                    )
+                }
+            }
             UpgradeUiState::Rebooting => (
                 slot_mods::ChoiceKind::Message,
                 slot_i18n::t(lang, "device.app.upgrade.done_title"),
@@ -15714,23 +15945,37 @@ impl App {
                 Vec::new(),
             ),
             UpgradeUiState::Failed(error) => {
-                let detail: String = error
-                    .replace(['\n', '\r'], " ")
-                    .chars()
-                    .take(240)
-                    .collect();
-                (
-                    // One "back" pill; A and B both close it.
-                    slot_mods::ChoiceKind::Message,
-                    slot_i18n::t(lang, "device.app.upgrade.failed_title"),
-                    slot_i18n::t_args(
-                        lang,
-                        "device.app.upgrade.failed_body",
-                        &[("detail", detail.as_str())],
-                    ),
-                    vec![slot_i18n::t(lang, "device.app.common.back").to_string()],
-                )
+                let detail = truncate_upgrade_detail(error, 160);
+                if ui.kind == crate::upgrade::KIND_OS && ui.can_retry {
+                    (
+                        slot_mods::ChoiceKind::Confirm,
+                        slot_i18n::t(lang, "device.app.upgrade.failed_title"),
+                        slot_i18n::t_args(
+                            lang,
+                            "device.app.upgrade.failed_body",
+                            &[("detail", detail.as_str())],
+                        ),
+                        vec![slot_i18n::t(lang, "device.app.upgrade.retry").to_string()],
+                    )
+                } else {
+                    (
+                        slot_mods::ChoiceKind::Message,
+                        slot_i18n::t(lang, "device.app.upgrade.failed_title"),
+                        slot_i18n::t_args(
+                            lang,
+                            "device.app.upgrade.failed_body",
+                            &[("detail", detail.as_str())],
+                        ),
+                        vec![slot_i18n::t(lang, "device.app.common.back").to_string()],
+                    )
+                }
             }
+            UpgradeUiState::Notice { title, body } => (
+                slot_mods::ChoiceKind::Message,
+                title.as_str(),
+                body.clone(),
+                vec![slot_i18n::t(lang, "device.app.common.back").to_string()],
+            ),
         };
         Some(ModChoiceUi {
             kind,
@@ -21604,20 +21849,31 @@ impl App {
         if !matches!(ui.state, UpgradeUiState::Applying | UpgradeUiState::Rebooting) {
             return;
         }
+        let is_os = ui.kind == crate::upgrade::KIND_OS;
         let Some(root) = self.root.as_deref() else {
             return;
         };
         let status = crate::upgrade::read_status(root);
         if status.state == "failed" {
+            let can_retry = is_os && os_staged_retryable(root);
             let message = if status.message.is_empty() {
                 slot_i18n::t(lang, "device.app.upgrade.write_failed").to_string()
             } else {
                 status.message
             };
             if let Some(ui) = self.upgrade_ui.as_mut() {
+                ui.can_retry = can_retry;
                 ui.state = UpgradeUiState::Failed(message);
             }
             return;
+        }
+        if status.state == "applying" && is_os {
+            if let Some(ui) = self.upgrade_ui.as_mut() {
+                ui.progress = status.progress;
+                if !status.stage_step.is_empty() {
+                    ui.stage_step = status.stage_step;
+                }
+            }
         }
         // The helper only stages files; the clean restart (stop web, unload
         // WiFi, settle saves, release logs, reboot) belongs to this process.
@@ -21628,6 +21884,81 @@ impl App {
             self.restarting = true;
             self.act_at = self.now() + SHUTDOWN_SHOW_MS;
             self.set_led(LedState::Off);
+        }
+    }
+
+    fn poll_os_upgrade_notice(&mut self) {
+        self.poll_os_upgrade_notice_at(self.now());
+    }
+
+    fn poll_os_upgrade_notice_at(&mut self, now: Millis) {
+        if self.os_notice_checked
+            || now < OS_UPGRADE_NOTICE_DELAY_MS
+            || self.upgrade_ui.is_some()
+            || !matches!(self.phase, Phase::Shelf)
+            || self.utility.is_some()
+            || self.power_menu.is_some()
+            || self.sync_ui.is_some()
+            || self.restarting
+            || self.powering_off
+            || self.shutting_down()
+        {
+            return;
+        }
+        let Some(root) = self.root.clone() else {
+            self.os_notice_checked = true;
+            return;
+        };
+        self.os_notice_checked = true;
+        let mut st = crate::upgrade::read_status(&root);
+        if st.kind != crate::upgrade::KIND_OS {
+            return;
+        }
+        crate::os_upgrade::reconcile(&root, &mut st);
+        if !st.notice_pending {
+            return;
+        }
+        crate::os_upgrade::mark_notice_shown(&root);
+        let lang = self.language;
+        if st.state == "done" {
+            let title = slot_i18n::t(lang, "device.app.upgrade.notice_done_title").to_string();
+            let ver_label = format!("linkSlot OS {}", st.target);
+            let body = slot_i18n::t_args(
+                lang,
+                "device.app.upgrade.notice_done_body",
+                &[("version", ver_label.as_str())],
+            );
+            let mut ui = make_upgrade_ui(
+                st.target,
+                st.kind,
+                st.from_os_version,
+                UpgradeUiState::Notice { title, body },
+            );
+            ui.progress = 100;
+            ui.stage_step = "finalize".into();
+            self.upgrade_ui = Some(ui);
+        } else if st.state == "rolled_back" {
+            let cur_ver = if st.from_os_version.is_empty() {
+                slot_ui::PROJECT_VERSION.to_string()
+            } else {
+                st.from_os_version.clone()
+            };
+            let ver_label = format!("linkSlot OS {cur_ver}");
+            let title = slot_i18n::t(lang, "device.app.upgrade.notice_rollback_title").to_string();
+            let raw_body = slot_i18n::t_args(
+                lang,
+                "device.app.upgrade.notice_rollback_body",
+                &[("version", ver_label.as_str()), ("detail", "")],
+            );
+            let body = raw_body.trim_end().to_string();
+            let mut ui = make_upgrade_ui(
+                st.target,
+                st.kind,
+                st.from_os_version,
+                UpgradeUiState::Notice { title, body },
+            );
+            ui.progress = st.progress;
+            self.upgrade_ui = Some(ui);
         }
     }
 
@@ -21667,6 +21998,7 @@ impl App {
             self.refresh_sync_storage_from_disk();
         }
         self.poll_upgrade();
+        self.poll_os_upgrade_notice();
         self.poll_import_packs();
         self.poll_web_start();
         if self.web.is_some() {
@@ -43762,5 +44094,224 @@ mod ons_regression_tests {
         assert!(view.notice.is_some());
         assert_eq!(view.selected, 0);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod os_upgrade_ui_tests {
+    use super::*;
+
+    fn temp_root(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "slot-os-upgrade-ui-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn os_upgrade_power_gate_respects_charger_and_battery_threshold() {
+        assert!(!upgrade_power_low(None));
+        assert!(!upgrade_power_low(Some(Battery {
+            percent: 10,
+            charge: Charge::Charging,
+        })));
+        assert!(!upgrade_power_low(Some(Battery {
+            percent: 10,
+            charge: Charge::Full,
+        })));
+        assert!(!upgrade_power_low(Some(Battery {
+            percent: 30,
+            charge: Charge::Discharging,
+        })));
+        assert!(upgrade_power_low(Some(Battery {
+            percent: 29,
+            charge: Charge::Discharging,
+        })));
+        assert!(!upgrade_power_low(Some(Battery {
+            percent: 80,
+            charge: Charge::Discharging,
+        })));
+    }
+
+    #[test]
+    fn open_system_upgrade_empty_and_read_only_show_clear_modal_not_toast() {
+        let lang = Language::ZhCn;
+        let root = temp_root("empty");
+        let mut app = App::new(vec![]);
+        app.root = Some(root.clone());
+        app.card_read_only = false;
+
+        app.open_system_upgrade();
+        let view = app.upgrade_ui().expect("empty package modal");
+        assert!(matches!(view.kind, slot_mods::ChoiceKind::Message));
+        assert_eq!(view.body, slot_i18n::t(lang, "device.app.upgrade.empty_body"));
+        assert_eq!(
+            view.options,
+            vec![slot_i18n::t(lang, "device.app.common.back").to_string()]
+        );
+        app.upgrade_input(Action::GbaDown(Btn::A));
+        assert!(app.upgrade_ui().is_none());
+
+        app.card_read_only = true;
+        app.open_system_upgrade();
+        let ro = app.upgrade_ui().expect("read-only modal");
+        assert_eq!(ro.body, slot_i18n::t(lang, "device.app.upgrade.read_only_body"));
+        app.upgrade_input(Action::GbaDown(Btn::B));
+        assert!(app.upgrade_ui().is_none());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn os_upgrade_views_blocked_powerlow_applying_failed_and_notice() {
+        let lang = Language::ZhCn;
+        let mut app = App::new(vec![]);
+
+        app.upgrade_ui = Some(make_upgrade_ui(
+            "1.5.3".into(),
+            crate::upgrade::KIND_OS.into(),
+            "1.5.2".into(),
+            UpgradeUiState::Confirm,
+        ));
+        let v = app.upgrade_ui().unwrap();
+        assert_eq!(
+            v.body,
+            slot_i18n::t_args(
+                lang,
+                "device.app.upgrade.confirm_os",
+                &[("from", "1.5.2"), ("to", "1.5.3")]
+            )
+        );
+        assert_eq!(
+            v.options,
+            vec![slot_i18n::t(lang, "device.app.upgrade.start").to_string()]
+        );
+
+        app.upgrade_ui = Some(make_upgrade_ui(
+            "1.5.3".into(),
+            crate::upgrade::KIND_OS.into(),
+            "1.5.2".into(),
+            UpgradeUiState::Blocked("requires higher OS".into()),
+        ));
+        let b = app.upgrade_ui().unwrap();
+        assert!(b.body.contains("requires higher OS"));
+        assert_eq!(
+            b.options,
+            vec![slot_i18n::t(lang, "device.app.common.back").to_string()]
+        );
+        app.upgrade_input(Action::GbaDown(Btn::A));
+        assert!(app.upgrade_ui().is_none());
+
+        app.upgrade_ui = Some(make_upgrade_ui(
+            "0.0.2".into(),
+            crate::upgrade::KIND_OS.into(),
+            "0.0.1".into(),
+            UpgradeUiState::PowerLow,
+        ));
+        let pl = app.upgrade_ui().unwrap();
+        assert_eq!(
+            pl.title,
+            slot_i18n::t(lang, "device.app.upgrade.power_low_title")
+        );
+        assert_eq!(pl.options.len(), 1);
+
+        let mut u = make_upgrade_ui(
+            "0.0.2".into(),
+            crate::upgrade::KIND_OS.into(),
+            "0.0.1".into(),
+            UpgradeUiState::Applying,
+        );
+        u.progress = 68;
+        u.stage_step = "system".into();
+        app.upgrade_ui = Some(u);
+        let ap = app.upgrade_ui().unwrap();
+        assert!(ap.body.contains("68"));
+        assert!(ap
+            .body
+            .contains(&slot_i18n::t(lang, "device.app.upgrade.stage_step_l1")));
+        assert!(ap.options.is_empty());
+        app.upgrade_input(Action::GbaDown(Btn::B));
+        assert_eq!(
+            app.upgrade_ui.as_ref().unwrap().state,
+            UpgradeUiState::Applying
+        );
+
+        let mut f = make_upgrade_ui(
+            "0.0.2".into(),
+            crate::upgrade::KIND_OS.into(),
+            "0.0.1".into(),
+            UpgradeUiState::Failed("write failed".into()),
+        );
+        f.can_retry = true;
+        app.upgrade_ui = Some(f);
+        let fv = app.upgrade_ui().unwrap();
+        assert_eq!(
+            fv.options,
+            vec![slot_i18n::t(lang, "device.app.upgrade.retry").to_string()]
+        );
+        app.upgrade_input(Action::GbaDown(Btn::B));
+        assert!(app.upgrade_ui().is_none());
+    }
+
+    #[test]
+    fn poll_upgrade_updates_os_progress_step_and_failure_retryability() {
+        let root = temp_root("poll");
+        let up_dir = root.join(crate::upgrade::UPGRADE_REL);
+        std::fs::create_dir_all(&up_dir).unwrap();
+        let status_file = up_dir.join(crate::upgrade::STATUS_FILE);
+        std::fs::write(
+            &status_file,
+            br#"{"state":"applying","target":"0.0.2","kind":"os","stage_step":"system","progress":67}"#,
+        )
+        .unwrap();
+
+        let mut app = App::new(vec![]);
+        app.root = Some(root.clone());
+        app.upgrade_ui = Some(make_upgrade_ui(
+            "0.0.2".into(),
+            crate::upgrade::KIND_OS.into(),
+            "0.0.1".into(),
+            UpgradeUiState::Applying,
+        ));
+        app.poll_upgrade();
+        let ui = app.upgrade_ui.as_ref().unwrap();
+        assert_eq!(ui.progress, 67);
+        assert_eq!(ui.stage_step, "system");
+        assert!(app.upgrade_ui().unwrap().body.contains("67"));
+
+        let stage = up_dir.join("os-stage");
+        std::fs::create_dir_all(stage.join("app/System/linkSlot/bin")).unwrap();
+        std::fs::create_dir_all(stage.join("app/linkSlot")).unwrap();
+        std::fs::write(stage.join("linkslot-os-update.json"), br#"{"schema":1}"#).unwrap();
+        std::fs::write(stage.join("app/System/linkSlot/bin/linkslot"), b"elf").unwrap();
+        std::fs::write(
+            stage.join("app/linkSlot/version.json"),
+            br#"{"version":"0.0.2"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &status_file,
+            br#"{"state":"failed","target":"0.0.2","kind":"os","stage_step":"system","progress":0,"message":"stage write failed"}"#,
+        )
+        .unwrap();
+        app.poll_upgrade();
+        assert!(matches!(
+            app.upgrade_ui.as_ref().unwrap().state,
+            UpgradeUiState::Failed(_)
+        ));
+        let v = app.upgrade_ui().unwrap();
+        assert_eq!(
+            v.options,
+            vec![slot_i18n::t(Language::ZhCn, "device.app.upgrade.retry").to_string()]
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

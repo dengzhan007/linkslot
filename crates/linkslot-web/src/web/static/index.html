@@ -1235,14 +1235,16 @@
     <div id="settingsMaintenance" data-settings-panel="maintenance" role="tabpanel" hidden>
     <section class="card">
       <h2 data-i18n="web.about.upgrade">上传系统更新</h2>
-      <p class="hint"><span data-i18n="web.about.upgradeHintPrefix">先在这里上传新的版本包；上传成功后，请在掌机上打开</span> <b data-i18n="web.about.upgradePath">系统设置 → 安装更新</b> <span data-i18n="web.about.upgradeHintTail">确认安装。安装会重启设备，但保留游戏、存档、配置和插件。</span></p>
+      <p class="hint"><span data-i18n="web.about.upgradeHintPrefix">先在这里上传升级包；上传成功后，请在掌机上打开</span> <b data-i18n="web.about.upgradePath">M → 系统 → 维护与更新 → 安装更新</b> <span data-i18n="web.about.upgradeHintTail">确认安装。安装会重启设备，但保留游戏、存档、配置、插件和应用卡带。</span></p>
+      <p class="hint" data-i18n="web.about.upgradeFormats">支持两类包：完整 OS 升级包（linkslotOS-*-update.zip，更新系统与前端）和版本包（linkslot-v*.zip，仅更新前端文件）。</p>
+      <p class="hint warn" data-i18n="web.about.upgradePowerWarn">安装前请连接充电器或保证电量不低于 30%。安装过程中请勿关机或断电。</p>
       <div class="field">
-        <label for="upgradeFile" data-i18n="web.about.upgradeFile">版本包（linkslot-v*.zip）</label>
+        <label for="upgradeFile" data-i18n="web.about.upgradeFile">升级包（linkslotOS-*-update.zip 或 linkslot-v*.zip）</label>
         <input id="upgradeFile" type="file" accept=".zip,application/zip">
-        <p class="hint" data-i18n="web.about.upgradeLimitHint">升级包 ZIP 与解压总量上限均为 512 MiB（单文件 64 MiB），且不能超过 Web“上传限制”中设置的更低上限；大包需要约 1 GiB 临时存储空间。</p>
+        <p class="hint" data-i18n="web.about.upgradeLimitHint">升级包 ZIP 上限为 1024 MiB（受下方“上传限制”中的更低上限约束），并需预留足够存储空间。</p>
       </div>
       <div class="actions">
-        <button id="upgradeUpload" class="btn primary" type="button" data-i18n="web.about.upgradeUpload">上传版本包</button>
+        <button id="upgradeUpload" class="btn primary" type="button" data-i18n="web.about.upgradeUpload">上传升级包</button>
       </div>
       <div
         id="upgradeProgress"
@@ -1258,9 +1260,9 @@
         </div>
         <p class="upload-progress-text" id="upgradeProgressText">0%</p>
       </div>
-      <p id="upgradeStatus" class="hint" role="status" data-i18n="web.about.upgradeEmpty">尚未上传版本包。</p>
+      <p id="upgradeStatus" class="hint" role="status" data-i18n="web.about.upgradeEmpty">尚未上传升级包。</p>
       <p class="hint" data-i18n="web.about.upgradeTrust">
-        只上传可信来源的版本包。网页没有执行升级或重启的按钮；安装必须在掌机上确认。
+        只上传可信来源的升级包。网页没有执行升级或重启的按钮；安装必须在掌机上用实体按键确认。
       </p>
     </section>
       <div class="grid cols-2">

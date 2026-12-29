@@ -804,6 +804,22 @@
     "device.app.app_cart.launch": "A 启动",
     "device.app.shelf.empty": "还没有安装应用",
     "device.app.app_cart.no_description": "这个应用没有写简介",
-    "device.app.app_cart.hints": "方向键 选择   L1/R1 换架"
+    "device.app.app_cart.hints": "方向键 选择   L1/R1 换架",
+    "device.app.upgrade.empty_body": "暂无已上传的升级包。\n请在电脑或手机浏览器打开 linkSlot Web，进入「设置 → 维护 → 上传系统更新」上传升级包后，再回来这里安装。\n\n按 A 或 B 返回。",
+    "device.app.upgrade.confirm_os": "将从系统 {from} 升级到 {to}（完整系统 + 前端更新）。\n游戏、存档、设置、插件和应用卡带都会保留。\n安装时请连接充电器或保证电量 ≥30%，切勿关机或断电。",
+    "device.app.upgrade.running_os_body": "正在安装系统更新，请勿关机或断电。\n{step}\n进度：{progress}%",
+    "device.app.upgrade.stage_step_l2": "正在更新前端文件",
+    "device.app.upgrade.stage_step_l1": "正在写入系统分区",
+    "device.app.upgrade.stage_step_finalize": "正在完成收尾与校验",
+    "device.app.upgrade.failed_os_body": "更新未完成，当前仍在原系统。\n按 A 重试（无需重新上传），按 B 返回。\n\n{detail}",
+    "device.app.upgrade.retry": "重试",
+    "device.app.upgrade.blocked_body": "此升级包暂不能安装：\n{reason}\n\n按 A 或 B 返回。",
+    "device.app.upgrade.power_low_title": "电量不足",
+    "device.app.upgrade.power_low_body": "当前未连接充电器且电量低于 30%，无法开始系统升级。\n请连接充电器后再按 A 开始。\n\n按 A 或 B 返回。",
+    "device.app.upgrade.notice_done_title": "系统更新完成",
+    "device.app.upgrade.notice_done_body": "系统已成功升级到 {version}。\n游戏、存档、设置和应用卡带均已保留。\n\n按 A 或 B 关闭。",
+    "device.app.upgrade.notice_rollback_title": "系统已回退",
+    "device.app.upgrade.notice_rollback_body": "上次系统更新未生效，设备已安全退回原系统（{version}）。\n游戏、存档和设置不受影响，可稍后重新上传升级包再试。\n\n{detail}",
+    "device.app.upgrade.read_only_body": "存储卡当前为只读状态，无法安装更新。请检查存储卡后重试。\n\n按 A 或 B 返回。"
   }
 }

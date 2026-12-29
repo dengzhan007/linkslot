@@ -2013,8 +2013,8 @@ fn web_upload_limit_defaults_to_512_and_is_saved_per_game_card() {
     assert_eq!(value["max_limit_mb"], 4096);
     // 单次请求的内存硬顶：分块上传（游戏包 / 整合包）不受它限制。
     assert_eq!(value["max_body_mb"], 256);
-    // 升级包走独立磁盘流式通道，上限 512 MiB，普通整包仍受 256 MiB 限制。
-    assert_eq!(value["upgrade_max_mb"], 512);
+    // 升级包走独立磁盘流式通道，硬上限 1024 MiB（仍受普通上传设置约束），普通整包仍受 256 MiB 限制。
+    assert_eq!(value["upgrade_max_mb"], 1024);
     assert_eq!(shared.upload_limit(), 512 * 1024 * 1024);
 
     let refused = post(
@@ -2031,7 +2031,7 @@ fn web_upload_limit_defaults_to_512_and_is_saved_per_game_card() {
         true,
     );
     assert_eq!(saved.status, 200, "{}", body_text(&saved));
-    assert_eq!(body_json(&saved)["upgrade_max_mb"], 512);
+    assert_eq!(body_json(&saved)["upgrade_max_mb"], 1024);
     assert!(dir.path().join("linkSlot/Config/web.toml").is_file());
     assert_eq!(shared.upload_limit(), 48 * 1024 * 1024);
     assert_eq!(
@@ -6056,6 +6056,105 @@ fn upgrade_upload_over_tcp_is_spooled_staged_and_cleans_temporary_files() {
         .collect();
     assert!(leftovers.is_empty(), "temporary upload files left: {leftovers:?}");
     server.stop();
+}
+
+#[test]
+fn os_upgrade_upload_stages_kind_os_checks_compat_and_blocks_during_apply() {
+    static PPUPDATE_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _env_guard = PPUPDATE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let previous = std::env::var_os("PPUPDATE_ROOT");
+    let rootfs_dir = tempfile::tempdir().unwrap();
+    slot_card_ops::test_support::write_test_rootfs(rootfs_dir.path(), "1.5.2");
+    unsafe {
+        std::env::set_var("PPUPDATE_ROOT", rootfs_dir.path());
+    }
+    struct EnvRestore(Option<std::ffi::OsString>);
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            unsafe {
+                match &self.0 {
+                    Some(value) => std::env::set_var("PPUPDATE_ROOT", value),
+                    None => std::env::remove_var("PPUPDATE_ROOT"),
+                }
+            }
+        }
+    }
+    let _restore = EnvRestore(previous);
+
+    let dir = temp_root();
+    let shared = test_support::test_shared(dir.path().to_path_buf());
+
+    // 1. Valid OS package: staged as kind="os", compatible against OS 1.5.2.
+    let pkg_ok = slot_card_ops::test_support::valid_os_zip("1.5.3", "1.5.2", "1.5.2", "rg34xx", "h700");
+    let response = post_bytes(&shared, "/api/upgrade", "", &pkg_ok, true);
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    let value = body_json(&response);
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["kind"], "os");
+    assert_eq!(value["state"], "staged");
+    assert_eq!(value["target"], "1.5.3");
+    assert_eq!(value["compatible"], true);
+    assert_eq!(value["current_os_version"], "1.5.2");
+    assert!(dir.path().join("linkSlot/Config/upgrade/os-stage").is_dir());
+
+    let status = body_json(&get(&shared, "/api/upgrade/status", ""));
+    assert_eq!(status["kind"], "os");
+    assert_eq!(status["state"], "staged");
+    assert_eq!(status["compatible"], true);
+    assert_eq!(status["current_os_version"], "1.5.2");
+
+    // 2. app.os_min above current OS: allowed to stage, marked incompatible with reason.
+    let pkg_incompat =
+        slot_card_ops::test_support::valid_os_zip("1.5.4", "1.5.2", "1.5.3", "rg34xx", "h700");
+    let response = post_bytes(&shared, "/api/upgrade", "", &pkg_incompat, true);
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    let value = body_json(&response);
+    assert_eq!(value["kind"], "os");
+    assert_eq!(value["target"], "1.5.4");
+    assert_eq!(value["compatible"], false);
+    assert!(value["compat_error"].as_str().unwrap().contains("1.5.3"));
+
+    // 3. min_baseline above current OS: hard rejected with 400 and previous stage kept.
+    let pkg_too_low_base =
+        slot_card_ops::test_support::valid_os_zip("1.5.5", "1.6.0", "1.5.2", "rg34xx", "h700");
+    let response = post_bytes(&shared, "/api/upgrade", "", &pkg_too_low_base, true);
+    assert_eq!(response.status, 400, "{}", body_text(&response));
+    let status = body_json(&get(&shared, "/api/upgrade/status", ""));
+    assert_eq!(status["target"], "1.5.4", "failed upload must not clobber staged package");
+    assert_eq!(status["state"], "staged");
+
+    // 4. Old/same OS version and wrong device are rejected with 400.
+    let pkg_same = slot_card_ops::test_support::valid_os_zip("1.5.2", "1.5.2", "1.5.2", "rg34xx", "h700");
+    assert_eq!(post_bytes(&shared, "/api/upgrade", "", &pkg_same, true).status, 400);
+    let pkg_device = slot_card_ops::test_support::valid_os_zip("1.5.6", "1.5.2", "1.5.2", "rg40xx", "h700");
+    assert_eq!(post_bytes(&shared, "/api/upgrade", "", &pkg_device, true).status, 400);
+
+    // 5. While state is applying/rebooting: POST /api/upgrade -> 409 Conflict (not 400).
+    let status_path = dir.path().join("linkSlot/Config/upgrade/status.json");
+    for busy in ["applying", "rebooting"] {
+        let busy_json = serde_json::json!({
+            "state": busy,
+            "target": "1.5.4",
+            "kind": "os",
+            "message": "busy",
+        });
+        std::fs::write(&status_path, serde_json::to_vec(&busy_json).unwrap()).unwrap();
+        let response = post_bytes(&shared, "/api/upgrade", "", &pkg_ok, true);
+        assert_eq!(response.status, 409, "state={busy}: {}", body_text(&response));
+    }
+
+    // L2 package upload is still unaffected by kind=os fields (when not applying).
+    let l2_pkg = slot_card_ops::test_support::valid_package("99.0.1");
+    let response = post_bytes(&shared, "/api/upgrade", "", &l2_pkg, true);
+    // state is still 'rebooting' from the loop above -> must be rejected 409 too.
+    assert_eq!(response.status, 409, "{}", body_text(&response));
+    let clean_status = serde_json::json!({"state": "staged", "target": "1.5.4", "kind": "os"});
+    std::fs::write(&status_path, serde_json::to_vec(&clean_status).unwrap()).unwrap();
+    let response = post_bytes(&shared, "/api/upgrade", "", &l2_pkg, true);
+    assert_eq!(response.status, 200, "{}", body_text(&response));
+    let value = body_json(&response);
+    assert_eq!(value["kind"], "app");
+    assert_eq!(value["target"], "99.0.1");
 }
 
 #[test]

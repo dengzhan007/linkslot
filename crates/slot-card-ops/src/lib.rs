@@ -39,6 +39,7 @@ pub mod settings;
 pub mod shot;
 pub mod storage_test;
 pub mod suspend;
+pub mod os_upgrade;
 pub mod system_update;
 pub mod switch_sfx;
 pub mod sync_engine;

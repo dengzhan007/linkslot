@@ -9,8 +9,10 @@
 //! newest update of a channel.  This module runs ppupdate and parses its line
 //! protocol so the Web layer can expose the result.
 
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 
 pub const PPUPDATE_BIN: &str = "/usr/sbin/ppupdate";
 pub const UPDATE_DIR: &str = "Update";
@@ -90,7 +92,9 @@ pub fn executable(path: &Path) -> bool {
 /// PaperPlane system updates are available inside a PaperPlane session whose
 /// image ships ppupdate.
 pub fn available() -> bool {
-    slot_device::paperplane::is_paperplane() && executable(&ppupdate_path())
+    slot_device::paperplane::is_paperplane()
+        && slot_device::paperplane::is_linkslot_os()
+        && executable(&ppupdate_path())
 }
 
 pub fn parse_check_output(text: &str) -> CheckOutcome {
@@ -200,8 +204,108 @@ pub fn download(channel: Channel, root: &Path) -> Result<DownloadOutcome, String
 /// Run `ppupdate install <path>`: write the idle system slot and put it on
 /// trial.  The caller then requests `reboot` through `$PAPERPLANE_REQUEST`.
 pub fn install(path: &Path) -> Result<InstallOutcome, String> {
-    let path = path.to_string_lossy();
-    Ok(parse_install_output(&run_ppupdate(&["install", &path])?))
+    Ok(install_with_progress(path, |_| {}))
+}
+
+/// Stream `ppupdate install <path>` stdout line by line so `progress N`
+/// callbacks fire *while* the flash is running (not after `wait()` returns).
+/// stderr is drained concurrently on a helper thread so a chatty binary never
+/// fills its stderr pipe buffer and deadlocks. Only exit status 0 together with
+/// the `ready` line counts as `InstallOutcome::Ready`.
+pub fn install_with_progress<F>(path: &Path, on_progress: F) -> InstallOutcome
+where
+    F: FnMut(u32),
+{
+    install_with_bin_and_progress(&ppupdate_path(), path, on_progress)
+}
+
+pub fn install_with_bin_and_progress<F>(
+    bin: &Path,
+    path: &Path,
+    mut on_progress: F,
+) -> InstallOutcome
+where
+    F: FnMut(u32),
+{
+    let mut child = match Command::new(bin)
+        .arg("install")
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(error) => {
+            return InstallOutcome::Error(format!("无法运行 {}：{error}", bin.display()));
+        }
+    };
+
+    let stderr_tail = Arc::new(Mutex::new(String::new()));
+    if let Some(mut stderr) = child.stderr.take() {
+        let sink = Arc::clone(&stderr_tail);
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            loop {
+                match stderr.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let mut guard = sink.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.push_str(&String::from_utf8_lossy(&buf[..n]));
+                        let len = guard.len();
+                        if len > 4096 {
+                            let drop_to = len - 2048;
+                            guard.drain(..drop_to);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    let mut saw_ready = false;
+    let mut error_reason: Option<String> = None;
+    if let Some(stdout) = child.stdout.take() {
+        let reader = BufReader::new(stdout);
+        for line in reader.lines() {
+            let Ok(line) = line else { break };
+            let trimmed = line.trim();
+            if trimmed == "ready" {
+                saw_ready = true;
+            } else if let Some(rest) = trimmed.strip_prefix("progress ") {
+                if let Ok(value) = rest.trim().parse::<u32>() {
+                    on_progress(value.min(100));
+                }
+            } else if let Some(rest) = trimmed.strip_prefix("error") {
+                let reason = rest.trim();
+                error_reason = Some(if reason.is_empty() {
+                    "unknown".to_string()
+                } else {
+                    reason.to_string()
+                });
+            }
+        }
+    }
+
+    let status = child.wait();
+    let stderr_text = stderr_tail
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .trim()
+        .to_string();
+    match status {
+        Ok(status) if status.success() && saw_ready => InstallOutcome::Ready,
+        Ok(status) => {
+            let reason = error_reason
+                .or_else(|| (!stderr_text.is_empty()).then_some(stderr_text))
+                .unwrap_or_else(|| match status.code() {
+                    Some(code) => format!("ppupdate exit {code}"),
+                    None => "ppupdate terminated by signal".to_string(),
+                });
+            InstallOutcome::Error(reason)
+        }
+        Err(error) => InstallOutcome::Error(format!("等待 ppupdate 结束失败：{error}")),
+    }
 }
 
 /// Resolve an update file requested from the Web UI: it must be a real file
@@ -329,5 +433,74 @@ mod tests {
         assert!(installable_path(root, "Update/../evil.update").is_err());
         assert!(installable_path(root, "").is_err());
         assert!(installable_path(root, "Update/missing.update").is_err());
+    }
+
+    #[cfg(unix)]
+    fn write_fake_ppupdate(script: &str) -> (tempfile::TempDir, PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("fake-ppupdate");
+        let pkg = dir.path().join("paperplane-rg34xx-1.5.2.update");
+        std::fs::write(&pkg, b"PPUPDATE 1\n").unwrap();
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (dir, bin, pkg)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn streaming_install_reports_progress_before_process_exits() {
+        let (_dir, bin, pkg) = write_fake_ppupdate(
+            "#!/bin/sh\n\
+             printf 'progress 0\\n'\n\
+             sleep 0.3\n\
+             printf 'progress 45\\n'\n\
+             sleep 0.3\n\
+             printf 'progress 100\\nready\\n'\n\
+             sleep 0.3\n\
+             exit 0\n",
+        );
+        let events = Arc::new(Mutex::new(Vec::<(u32, std::time::Instant)>::new()));
+        let start = std::time::Instant::now();
+        let events_writer = Arc::clone(&events);
+        let outcome = install_with_bin_and_progress(&bin, &pkg, move |pct| {
+            events_writer
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((pct, std::time::Instant::now()));
+        });
+        let elapsed = start.elapsed();
+        assert_eq!(outcome, InstallOutcome::Ready);
+        let events = events.lock().unwrap_or_else(|e| e.into_inner());
+        let pcts: Vec<u32> = events.iter().map(|(p, _)| *p).collect();
+        assert_eq!(pcts, vec![0, 45, 100], "progress stream lost or reordered");
+        assert!(elapsed.as_millis() >= 850);
+        assert!(
+            events[1].1.duration_since(start).as_millis() < 550,
+            "progress 45 was delivered only after the process exited (elapsed {elapsed:?})"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn streaming_install_rejects_ready_without_zero_exit_and_drains_stderr() {
+        let (_dir, bin, pkg) = write_fake_ppupdate(
+            "#!/bin/sh\n\
+             i=0; while [ $i -lt 200 ]; do echo 'stderr noise line to fill pipe buffer' >&2; i=$((i+1)); done\n\
+             printf 'progress 10\\nerror invalid\\nready\\n'\n\
+             exit 3\n",
+        );
+        let outcome = install_with_bin_and_progress(&bin, &pkg, |_| {});
+        match outcome {
+            InstallOutcome::Error(reason) => assert_eq!(reason, "invalid"),
+            InstallOutcome::Ready => panic!("non-zero exit with 'ready' line must not be Ready"),
+        }
+
+        let (_dir2, bin2, pkg2) =
+            write_fake_ppupdate("#!/bin/sh\nprintf 'progress 100\\n'\nexit 0\n");
+        assert!(matches!(
+            install_with_bin_and_progress(&bin2, &pkg2, |_| {}),
+            InstallOutcome::Error(_)
+        ));
     }
 }

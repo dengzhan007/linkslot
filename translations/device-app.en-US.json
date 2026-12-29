@@ -804,6 +804,22 @@
     "device.app.app_cart.launch": "A Start",
     "device.app.shelf.empty": "No apps installed",
     "device.app.app_cart.no_description": "No description provided",
-    "device.app.app_cart.hints": "D-Pad Select   L1/R1 Change shelf"
+    "device.app.app_cart.hints": "D-Pad Select   L1/R1 Change shelf",
+    "device.app.upgrade.empty_body": "No update package has been uploaded yet.\nOpen linkSlot Web in a browser, go to Settings → Maintenance → Upload System Update, upload an update package, then return here to install.\n\nPress A or B to go back.",
+    "device.app.upgrade.confirm_os": "Upgrade from system {from} to {to} (full OS and frontend).\nGames, saves, settings, plugins and app cartridges are kept.\nConnect the charger or keep battery above 30%. Do not power off during installation.",
+    "device.app.upgrade.running_os_body": "Installing system update. Do not power off or cut power.\n{step}\nProgress: {progress}%",
+    "device.app.upgrade.stage_step_l2": "Updating frontend files",
+    "device.app.upgrade.stage_step_l1": "Writing system partition",
+    "device.app.upgrade.stage_step_finalize": "Finalizing and verifying",
+    "device.app.upgrade.failed_os_body": "The update did not finish. You are still on the original system.\nPress A to retry (no re-upload needed), or B to go back.\n\n{detail}",
+    "device.app.upgrade.retry": "Retry",
+    "device.app.upgrade.blocked_body": "This update package cannot be installed yet:\n{reason}\n\nPress A or B to go back.",
+    "device.app.upgrade.power_low_title": "Low Battery",
+    "device.app.upgrade.power_low_body": "Battery is below 30% and the charger is not connected. System update cannot start.\nConnect the charger first, then press A to start.\n\nPress A or B to go back.",
+    "device.app.upgrade.notice_done_title": "System Update Complete",
+    "device.app.upgrade.notice_done_body": "System updated to {version} successfully.\nGames, saves, settings and app cartridges are kept.\n\nPress A or B to close.",
+    "device.app.upgrade.notice_rollback_title": "System Rolled Back",
+    "device.app.upgrade.notice_rollback_body": "The last system update did not take effect. The device safely rolled back to {version}.\nGames, saves and settings are unaffected. You can upload the update package again later.\n\n{detail}",
+    "device.app.upgrade.read_only_body": "The storage card is read-only and cannot install updates. Check the card and try again.\n\nPress A or B to go back."
   }
 }

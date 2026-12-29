@@ -890,7 +890,7 @@ fn serve_connection(mut stream: std::net::TcpStream, shared: &Arc<Shared>) {
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_nodelay(true);
     // Ordinary whole-body requests keep the in-memory ceiling. Only the
-    // upgrade route streams to card storage, where it may use up to 512 MiB
+    // upgrade route streams to card storage, where its hard cap is 1024 MiB
     // (still bounded by the user's upload limit). Each handler continues to
     // enforce its own limit too.
     let body_limit = shared.upload_limit().max(http::PACK_BODY_BYTES);

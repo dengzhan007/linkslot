@@ -11,7 +11,7 @@
   var MAX_UPLOAD_BYTES = 512 * 1024 * 1024;
   var MAX_UPLOAD_MB = 512;
   var UPGRADE_MAX_BYTES = 512 * 1024 * 1024;
-  var UPGRADE_MAX_MB = 512;
+  var UPGRADE_MAX_MB = 1024;
   var STATUS_POLL_MS = 30000;
   var TABS = ['overview', 'roms', 'saves', 'shots', 'sync', 'mods', 'files', 'settings'];
   // Old bookmarks keep working after the menu merge: #achievements opens the
@@ -1444,26 +1444,152 @@
     if (!element) return;
     var upgrade = state.upgrade || {};
     var stateName = upgrade.state || 'idle';
+    var kind = upgrade.kind || 'app';
+    var target = upgrade.target || '?';
+    var current = upgrade.current_os_version || upgrade.current || '?';
+    var isOs = kind === 'os';
+    var button = $('upgradeUpload');
+    if (button) {
+      button.disabled = !isWritable() || !!state.upgradeBusy || stateName === 'applying' || stateName === 'rebooting';
+    }
+    if (!state.upgradeBusy) {
+      if (stateName === 'applying') {
+        showApplyProgress(upgrade.progress || 0);
+      } else {
+        hideUpgradeProgress();
+      }
+    }
     if (stateName === 'staged') {
-      element.className = 'hint ok';
-      element.textContent = upgrade.same_version
-        ? t('web.upgrade.staged_same', { version: upgrade.target || '?' })
-        : t('web.upgrade.staged', {
-            version: upgrade.target || '?',
-            files: upgrade.files || 0
-          });
+      if (isOs && upgrade.compatible === false) {
+        element.className = 'hint warn';
+        element.textContent = t('web.upgrade.staged_os_incompat', {
+          version: target,
+          reason: upgrade.compat_error || ''
+        });
+      } else if (isOs) {
+        element.className = 'hint ok';
+        element.textContent = t('web.upgrade.staged_os', {
+          version: target,
+          current: current
+        });
+      } else {
+        element.className = 'hint ok';
+        element.textContent = upgrade.same_version
+          ? t('web.upgrade.staged_same', { version: target })
+          : t('web.upgrade.staged', {
+              version: target,
+              files: upgrade.files || 0
+            });
+      }
     } else if (stateName === 'failed') {
       element.className = 'hint error';
-      element.textContent = t('web.upgrade.failed', {
-        message: upgrade.message || t('web.error.unknown')
-      });
-    } else if (stateName === 'applying' || stateName === 'rebooting') {
+      element.textContent = isOs
+        ? t('web.upgrade.failed_os', {
+            current: current,
+            message: upgrade.message || t('web.error.unknown')
+          })
+        : t('web.upgrade.failed', {
+            message: upgrade.message || t('web.error.unknown')
+          });
+    } else if (stateName === 'applying') {
       element.className = 'hint warn';
-      element.textContent = t('web.upgrade.applying');
+      element.textContent = isOs
+        ? t('web.upgrade.applying_os', {
+            version: target,
+            from: upgrade.from_os_version || current,
+            step: upgradeStageText(upgrade.stage_step),
+            progress: upgrade.progress || 0
+          })
+        : t('web.upgrade.applying');
+    } else if (stateName === 'rebooting') {
+      element.className = 'hint warn';
+      element.textContent = isOs
+        ? t('web.upgrade.rebooting_os', { version: target })
+        : t('web.upgrade.applying');
+    } else if (stateName === 'done') {
+      element.className = 'hint ok';
+      element.textContent = isOs
+        ? t('web.upgrade.done_os', { version: target })
+        : t('web.upgrade.done', { version: target });
+    } else if (stateName === 'rolled_back') {
+      element.className = 'hint warn';
+      element.textContent = t('web.upgrade.rolled_back', {
+        current: upgrade.current_os_version || '?',
+        message: upgrade.message || ''
+      });
     } else {
       element.className = 'hint';
       element.textContent = t('web.upgrade.empty');
     }
+  }
+
+  function upgradeStageText(code) {
+    if (code === 'app') return t('web.upgrade.step_l2');
+    if (code === 'system') return t('web.upgrade.step_l1');
+    if (code === 'finalize') return t('web.upgrade.step_finalize');
+    return t('web.upgrade.step_l2');
+  }
+
+  function showApplyProgress(percent) {
+    var box = $('upgradeProgress');
+    var bar = $('upgradeProgressBar');
+    var text = $('upgradeProgressText');
+    if (!box || !bar || !text) return;
+    var p = Math.max(0, Math.min(100, Math.floor(Number(percent) || 0)));
+    box.classList.remove('hidden');
+    box.classList.remove('is-verifying');
+    box.setAttribute('aria-valuenow', String(p));
+    bar.style.width = p + '%';
+    text.textContent = p + '%';
+  }
+
+  function scheduleUpgradePoll() {
+    if (state.upgradeTimer) {
+      clearTimeout(state.upgradeTimer);
+      state.upgradeTimer = null;
+    }
+    var upgrade = state.upgrade || {};
+    if (upgrade.state !== 'applying' && upgrade.state !== 'rebooting') {
+      state.upgradePollDeadline = 0;
+      return;
+    }
+    if (!state.upgradePollDeadline) {
+      state.upgradePollDeadline = Date.now() + 10 * 60 * 1000;
+    }
+    if (Date.now() > state.upgradePollDeadline) return;
+    state.upgradeTimer = setTimeout(function () {
+      state.upgradeTimer = null;
+      pollUpgradeTick();
+    }, 1500);
+  }
+
+  function pollUpgradeTick() {
+    var prevState = (state.upgrade && state.upgrade.state) || '';
+    api('/api/upgrade/status')
+      .then(function (upgrade) {
+        state.upgrade = upgrade || {};
+        var nextState = state.upgrade.state || '';
+        renderUpgradeStatus();
+        if (nextState === 'done' && (prevState === 'applying' || prevState === 'rebooting')) {
+          toast(t('web.upgrade.done_os', { version: state.upgrade.target || '?' }), 'ok', 10000);
+          refreshStatus().catch(function () {});
+        } else if (nextState === 'rolled_back' && (prevState === 'applying' || prevState === 'rebooting')) {
+          toast(t('web.upgrade.rolled_back_short', { current: state.upgrade.current_os_version || '?' }), 'warn', 10000);
+          refreshStatus().catch(function () {});
+        } else if (nextState === 'failed' && (prevState === 'applying' || prevState === 'rebooting')) {
+          toast(t('web.upgrade.upload_failed'), 'error', 8000);
+        }
+        scheduleUpgradePoll();
+      })
+      .catch(function () {
+        // Device is rebooting (or web daemon is restarting): keep the
+        // rebooting indicator and keep polling until it comes back.
+        if (state.upgrade && (state.upgrade.state === 'applying' || state.upgrade.state === 'rebooting')) {
+          state.upgrade.state = 'rebooting';
+          renderUpgradeStatus();
+        }
+        scheduleUpgradePoll();
+      });
   }
 
   function loadUpgradeStatus() {
@@ -1471,6 +1597,7 @@
       .then(function (upgrade) {
         state.upgrade = upgrade;
         renderUpgradeStatus();
+        scheduleUpgradePoll();
       })
       .catch(function (error) {
         var element = $('upgradeStatus');
@@ -1491,6 +1618,11 @@
     }
     if (!isWritable()) {
       toast(t('web.upgrade.readonly'), 'warn');
+      return;
+    }
+    var curUpgrade = state.upgrade || {};
+    if (curUpgrade.state === 'applying' || curUpgrade.state === 'rebooting') {
+      toast(t('web.upgrade.busy_install'), 'warn', 6000);
       return;
     }
     var input = $('upgradeFile');
@@ -1523,16 +1655,20 @@
       showUpgradeProgress(loaded, total);
     })
       .then(function (result) {
-        state.upgrade = {
-          state: 'staged',
-          target: result.target,
-          files: result.files,
-          bytes: result.bytes,
-          build: result.build,
-          message: result.message
-        };
+        state.upgrade = Object.assign({}, result, {
+          state: result.state || 'staged'
+        });
         renderUpgradeStatus();
-        toast(t('web.upgrade.uploaded', { version: result.target || '?' }), 'ok', 7000);
+        if (result.kind === 'os' && result.compatible === false) {
+          toast(t('web.upgrade.staged_os_incompat', {
+            version: result.target || '?',
+            reason: result.compat_error || ''
+          }), 'warn', 10000);
+        } else if (result.kind === 'os') {
+          toast(t('web.upgrade.uploaded_os', { version: result.target || '?' }), 'ok', 8000);
+        } else {
+          toast(t('web.upgrade.uploaded', { version: result.target || '?' }), 'ok', 7000);
+        }
       })
       .catch(function (error) {
         showError(error, t('web.upgrade.upload_failed'));

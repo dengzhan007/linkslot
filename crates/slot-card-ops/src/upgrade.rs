@@ -13,14 +13,16 @@ use flate2::read::DeflateDecoder;
 pub const UPGRADE_REL: &str = "linkSlot/Config/upgrade";
 pub const STAGE_DIR: &str = "stage";
 pub const STATUS_FILE: &str = "status.json";
-pub const MAX_ZIP_BYTES: usize = 512 * 1024 * 1024;
+pub const MAX_ZIP_BYTES: usize = 1024 * 1024 * 1024;
+pub const KIND_APP: &str = "app";
+pub const KIND_OS: &str = "os";
 const MAX_UNCOMPRESSED: usize = 512 * 1024 * 1024;
 const MAX_ENTRIES: usize = 512;
 const MAX_ENTRY: usize = 64 * 1024 * 1024;
 const MAX_CENTRAL_DIRECTORY: u64 = 16 * 1024 * 1024;
 /// 开发/测试期允许重装同版本；v1.0.0 正式发布时改为 false，只接受更高版本。
 pub const ALLOW_SAME_VERSION_REINSTALL: bool = true;
-const REQUIRED_FILES: [&str; 5] = [
+pub(crate) const REQUIRED_FILES: [&str; 5] = [
     "System/linkSlot/bin/linkslot",
     "System/linkSlot/bin/linksave",
     "System/linkSlot/bin/linksave_ext",
@@ -45,6 +47,37 @@ pub struct Status {
     /// 目标版本与当前版本相同（开发期允许的重装）。
     #[serde(default)]
     pub same_version: bool,
+    /// `"app"` (default, L2 System/linkSlot zip) or `"os"` (full L1+L2 OS update).
+    #[serde(default = "default_kind")]
+    pub kind: String,
+    /// OS upgrade phase: `""` | `"app"` | `"system"` | `"finalize"`.
+    #[serde(default)]
+    pub stage_step: String,
+    /// 0..=100 coarse progress shown on Web and the handheld dialog.
+    #[serde(default)]
+    pub progress: u8,
+    /// Rootfs OS VERSION at staging time.
+    #[serde(default)]
+    pub from_os_version: String,
+    /// Target L1 PaperPlane sequence (e.g. 1005002 for 1.5.2).
+    #[serde(default)]
+    pub target_os_sequence: u64,
+    /// Minimum rootfs OS VERSION required before applying this staged update.
+    #[serde(default)]
+    pub os_min: String,
+    /// Maximum rootfs OS VERSION compatible with this staged update (empty = unlimited).
+    #[serde(default)]
+    pub os_max: String,
+    /// One-shot flag for showing the post-upgrade result on the handheld.
+    #[serde(default)]
+    pub notice_pending: bool,
+    /// Path of the L1 `.update` relative to `os-stage`.
+    #[serde(default)]
+    pub l1_path: String,
+}
+
+fn default_kind() -> String {
+    KIND_APP.to_string()
 }
 
 impl Default for Status {
@@ -57,6 +90,15 @@ impl Default for Status {
             build: String::new(),
             message: String::new(),
             same_version: false,
+            kind: KIND_APP.to_string(),
+            stage_step: String::new(),
+            progress: 0,
+            from_os_version: String::new(),
+            target_os_sequence: 0,
+            os_min: String::new(),
+            os_max: String::new(),
+            notice_pending: false,
+            l1_path: String::new(),
         }
     }
 }
@@ -68,7 +110,30 @@ struct Manifest {
     version: String,
     #[serde(default)]
     build: String,
+    #[serde(default)]
+    os_min: Option<String>,
+    #[serde(default)]
+    os_max: Option<String>,
     files: BTreeMap<String, String>,
+}
+
+fn check_l2_os_compat(manifest: &Manifest, cur_os: Option<&str>) -> Result<(), String> {
+    let Some(cur_os) = cur_os else { return Ok(()) };
+    if let Some(min) = manifest.os_min.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if slot_device::paperplane::version_cmp(min, cur_os) == Some(std::cmp::Ordering::Greater) {
+            return Err(format!(
+                "此应用升级包要求系统版本不低于 {min}（当前系统 {cur_os}），请先升级系统或刷入完整镜像"
+            ));
+        }
+    }
+    if let Some(max) = manifest.os_max.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if slot_device::paperplane::version_cmp(max, cur_os) == Some(std::cmp::Ordering::Less) {
+            return Err(format!(
+                "此应用升级包最高支持系统版本 {max}（当前系统 {cur_os}），请使用完整镜像刷机"
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -89,6 +154,10 @@ fn status_path(root: &Path) -> PathBuf {
 /// status is returned as an error so the device can tell the user why.
 pub fn staged(root: &Path) -> Result<Option<Status>, String> {
     let mut status = read_status(root);
+    if status.kind == KIND_OS {
+        crate::os_upgrade::reconcile(root, &mut status);
+        return crate::os_upgrade::staged(root);
+    }
     reconcile_installed(root, &mut status);
     if status.state == "staged" {
         let slot = upgrade_dir(root).join(STAGE_DIR).join("System/linkSlot/bin/linkslot");
@@ -118,6 +187,9 @@ pub fn read_status(root: &Path) -> Status {
 /// stale "rebooting" marker and staging tree so About shows an idle state and
 /// the next upload starts clean.  The old-System backup is intentionally kept.
 fn reconcile_installed(root: &Path, status: &mut Status) {
+    if status.kind == KIND_OS {
+        return;
+    }
     if (status.state == "applying" || status.state == "rebooting")
         && version_is_installed_or_older(&status.target, crate::PROJECT_VERSION)
     {
@@ -132,12 +204,12 @@ fn reconcile_installed(root: &Path, status: &mut Status) {
     }
 }
 
-fn write_status(root: &Path, status: &Status) -> Result<(), String> {
+pub(crate) fn write_status(root: &Path, status: &Status) -> Result<(), String> {
     let dir = upgrade_dir(root);
     std::fs::create_dir_all(&dir).map_err(|e| format!("创建升级目录失败：{e}"))?;
     let bytes = serde_json::to_vec_pretty(status).map_err(|e| format!("状态序列化失败：{e}"))?;
     let path = status_path(root);
-    let tmp = dir.join("status.json.tmp");
+    let tmp = dir.join(format!("status.json.{}.tmp", unique_temp_tag()));
     std::fs::write(&tmp, bytes).map_err(|e| format!("写入升级状态失败：{e}"))?;
     std::fs::rename(&tmp, &path).map_err(|e| format!("提交升级状态失败：{e}"))?;
     Ok(())
@@ -145,7 +217,21 @@ fn write_status(root: &Path, status: &Status) -> Result<(), String> {
 
 pub fn status_value(root: &Path) -> Value {
     let mut status = read_status(root);
-    reconcile_installed(root, &mut status);
+    if status.kind == KIND_OS {
+        crate::os_upgrade::reconcile(root, &mut status);
+    } else {
+        reconcile_installed(root, &mut status);
+    }
+    let current_os = slot_device::paperplane::os_release_in(&slot_device::paperplane::os_root_prefix())
+        .map(|r| r.version);
+    let (compatible, compat_error_msg) = if status.kind == KIND_OS && status.state == "staged" {
+        match crate::os_upgrade::compat_error(&status) {
+            Some(reason) => (false, reason),
+            None => (true, String::new()),
+        }
+    } else {
+        (true, String::new())
+    };
     json!({
         "state": status.state,
         "target": status.target,
@@ -155,6 +241,18 @@ pub fn status_value(root: &Path) -> Value {
         "message": status.message,
         "same_version": status.same_version,
         "current": crate::PROJECT_VERSION,
+        "kind": status.kind,
+        "stage_step": status.stage_step,
+        "progress": status.progress,
+        "from_os_version": status.from_os_version,
+        "target_os_sequence": status.target_os_sequence,
+        "os_min": status.os_min,
+        "os_max": status.os_max,
+        "notice_pending": status.notice_pending,
+        "l1_path": status.l1_path,
+        "current_os_version": current_os,
+        "compatible": compatible,
+        "compat_error": compat_error_msg,
     })
 }
 
@@ -186,7 +284,7 @@ fn check_zip_len(len: u64) -> Result<(), String> {
     Ok(())
 }
 
-fn unique_temp_tag() -> String {
+pub(crate) fn unique_temp_tag() -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
@@ -206,7 +304,9 @@ pub fn cleanup_stale_temps(root: &Path) {
         let name = name.to_string_lossy();
         if !(name.starts_with(".upgrade-upload-")
             || name.starts_with(".stage-build-")
-            || name.starts_with(".memory-upload-"))
+            || name.starts_with(".memory-upload-")
+            || name.starts_with(".os-upload-")
+            || name.starts_with(".os-stage-build-"))
         {
             continue;
         }
@@ -248,13 +348,14 @@ impl Drop for TempStage {
 }
 
 /// One ZIP entry described by the central directory of an archive on disk.
-struct FileZipEntry {
-    name: String,
-    method: u16,
-    crc: u32,
-    compressed_size: u64,
-    uncompressed_size: u64,
-    data_start: u64,
+#[derive(Clone, Debug)]
+pub(crate) struct FileZipEntry {
+    pub name: String,
+    pub method: u16,
+    pub crc: u32,
+    pub compressed_size: u64,
+    pub uncompressed_size: u64,
+    pub data_start: u64,
 }
 
 fn read_exact_at(
@@ -298,6 +399,22 @@ fn local_data_start_file(
 /// Read only the tail/central directory from disk. Entry payloads stay on
 /// disk until [`stream_file_entry`] extracts them one at a time.
 fn parse_file_entries(file: &mut File, file_len: u64) -> Result<Vec<FileZipEntry>, String> {
+    parse_file_entries_limited(
+        file,
+        file_len,
+        MAX_ENTRIES,
+        MAX_ENTRY as u64,
+        MAX_UNCOMPRESSED as u64,
+    )
+}
+
+pub(crate) fn parse_file_entries_limited(
+    file: &mut File,
+    file_len: u64,
+    max_entries: usize,
+    max_entry: u64,
+    max_total: u64,
+) -> Result<Vec<FileZipEntry>, String> {
     if file_len < 22 {
         return Err("不是完整的 ZIP 文件".into());
     }
@@ -315,8 +432,8 @@ fn parse_file_entries(file: &mut File, file_len: u64) -> Result<Vec<FileZipEntry
     if disk != 0 || cd_disk != 0 || entries_this_disk != total {
         return Err("不支持分卷 ZIP".into());
     }
-    if total > MAX_ENTRIES {
-        return Err(format!("ZIP 条目超过 {MAX_ENTRIES} 个"));
+    if total > max_entries {
+        return Err(format!("ZIP 条目超过 {max_entries} 个"));
     }
     let cd_size = u32_at(eocd, 12)? as u64;
     let cd_offset = u32_at(eocd, 16)? as u64;
@@ -368,16 +485,19 @@ fn parse_file_entries(file: &mut File, file_len: u64) -> Result<Vec<FileZipEntry
                 return Err("ZIP 目录条目包含数据".into());
             }
         } else {
-            if uncompressed_size > MAX_ENTRY as u64 {
-                return Err(format!("ZIP 单文件超过 {} MiB", MAX_ENTRY / (1024 * 1024)));
+            if uncompressed_size > max_entry {
+                return Err(format!(
+                    "ZIP 单文件超过 {} MiB",
+                    max_entry / (1024 * 1024)
+                ));
             }
             total_uncompressed = total_uncompressed
                 .checked_add(uncompressed_size)
                 .ok_or_else(|| "ZIP 解压总量越界".to_string())?;
-            if total_uncompressed > MAX_UNCOMPRESSED as u64 {
+            if total_uncompressed > max_total {
                 return Err(format!(
                     "ZIP 解压超过 {} MiB",
-                    MAX_UNCOMPRESSED / (1024 * 1024)
+                    max_total / (1024 * 1024)
                 ));
             }
         }
@@ -401,7 +521,7 @@ fn parse_file_entries(file: &mut File, file_len: u64) -> Result<Vec<FileZipEntry
 /// The callback normally writes the chunk to a staging file and updates its
 /// SHA-256; ignored archive members pass a no-op callback so they are still
 /// checked for corrupt data without being allocated in memory.
-fn stream_file_entry<F>(
+pub(crate) fn stream_file_entry<F>(
     file: &mut File,
     entry: &FileZipEntry,
     max_entry: usize,
@@ -462,7 +582,70 @@ where
     Ok(written)
 }
 
-fn digest_text_matches(expected: &str, actual: &str) -> bool {
+/// Lightweight central-directory filename probe that does not apply per-entry
+/// size limits (used to distinguish a large OS update zip from an L2-only zip
+/// before enforcing the L2 64 MiB single-file cap).
+pub(crate) fn zip_has_root_entry(file: &mut File, target_name: &str) -> bool {
+    let Ok(file_len) = file.metadata().map(|m| m.len()) else {
+        return false;
+    };
+    if file_len < 22 {
+        return false;
+    }
+    let tail_len = file_len.min((22 + 0xffff) as u64) as usize;
+    let tail_start = file_len - tail_len as u64;
+    let mut tail = vec![0u8; tail_len];
+    if read_exact_at(file, tail_start, &mut tail, "ZIP 结束目录损坏").is_err() {
+        return false;
+    }
+    let Some(eocd_rel) = find_eocd(&tail) else {
+        return false;
+    };
+    let eocd_abs = tail_start + eocd_rel as u64;
+    let eocd = &tail[eocd_rel..];
+    let (Ok(disk), Ok(cd_disk), Ok(total_u16)) = (u16_at(eocd, 4), u16_at(eocd, 6), u16_at(eocd, 10)) else {
+        return false;
+    };
+    if disk != 0 || cd_disk != 0 {
+        return false;
+    }
+    let (Ok(cd_size), Ok(cd_offset)) = (u32_at(eocd, 12), u32_at(eocd, 16)) else {
+        return false;
+    };
+    let cd_size = cd_size as u64;
+    let cd_offset = cd_offset as u64;
+    if cd_size > MAX_CENTRAL_DIRECTORY || cd_offset.saturating_add(cd_size) > eocd_abs.min(file_len) {
+        return false;
+    }
+    let mut directory = vec![0u8; cd_size as usize];
+    if read_exact_at(file, cd_offset, &mut directory, "ZIP 中央目录损坏").is_err() {
+        return false;
+    }
+    let data = directory.as_slice();
+    let mut pos = 0usize;
+    for _ in 0..(total_u16 as usize) {
+        if pos + 46 > data.len() || &data[pos..pos + 4] != b"PK\x01\x02" {
+            return false;
+        }
+        let Ok(name_len) = u16_at(data, pos + 28).map(|v| v as usize) else {
+            return false;
+        };
+        let (Ok(extra_len), Ok(comment_len)) = (u16_at(data, pos + 30), u16_at(data, pos + 32)) else {
+            return false;
+        };
+        let name_end = pos + 46 + name_len;
+        if name_end > data.len() {
+            return false;
+        }
+        if std::str::from_utf8(&data[pos + 46..name_end]).ok() == Some(target_name) {
+            return true;
+        }
+        pos = name_end + extra_len as usize + comment_len as usize;
+    }
+    false
+}
+
+pub(crate) fn digest_text_matches(expected: &str, actual: &str) -> bool {
     expected.len() == 64
         && expected.bytes().all(|b| b.is_ascii_hexdigit())
         && actual.eq_ignore_ascii_case(expected)
@@ -479,6 +662,9 @@ pub fn stage_file(root: &Path, archive: &Path) -> Result<Status, String> {
         .len();
     check_zip_len(file_len)?;
     let mut file = File::open(archive).map_err(|e| format!("打开升级包失败：{e}"))?;
+    if zip_has_root_entry(&mut file, crate::os_upgrade::MANIFEST_NAME) {
+        return crate::os_upgrade::stage_file(root, archive);
+    }
     let entries = parse_file_entries(&mut file, file_len)?;
     let mut manifest_entry: Option<&FileZipEntry> = None;
     let mut system_entries: BTreeMap<String, &FileZipEntry> = BTreeMap::new();
@@ -528,6 +714,9 @@ pub fn stage_file(root: &Path, archive: &Path) -> Result<Status, String> {
     if manifest.files.is_empty() {
         return Err("version.json 没有文件清单".into());
     }
+    let cur_os = slot_device::paperplane::os_release_in(&slot_device::paperplane::os_root_prefix())
+        .map(|r| r.version);
+    check_l2_os_compat(&manifest, cur_os.as_deref())?;
     for required in REQUIRED_FILES {
         if !system_entries.contains_key(required) {
             return Err(format!("升级包缺少必需文件：{required}"));
@@ -615,12 +804,15 @@ pub fn stage_file(root: &Path, archive: &Path) -> Result<Status, String> {
         files: system_entries.len(),
         bytes: total,
         build: manifest.build,
+        os_min: manifest.os_min.unwrap_or_default(),
+        os_max: manifest.os_max.unwrap_or_default(),
         message: if same_version {
-            "已上传同版本安装包，可在掌机 系统设置 → 安装更新 重装".into()
+            "已上传同版本安装包，可在掌机 M → 系统 → 维护与更新 → 安装更新 重装".into()
         } else {
-            "已上传，请在掌机 系统设置 → 安装更新 确认安装".into()
+            "已上传，请在掌机 M → 系统 → 维护与更新 → 安装更新 确认安装".into()
         },
         same_version,
+        ..Status::default()
     };
     write_status(root, &status)?;
     Ok(status)
@@ -687,6 +879,9 @@ fn stage_in_memory_reference(root: &Path, bytes: &[u8]) -> Result<Status, String
     if manifest.files.is_empty() {
         return Err("version.json 没有文件清单".into());
     }
+    let cur_os = slot_device::paperplane::os_release_in(&slot_device::paperplane::os_root_prefix())
+        .map(|r| r.version);
+    check_l2_os_compat(&manifest, cur_os.as_deref())?;
     for required in REQUIRED_FILES {
         if !files.contains_key(required) {
             return Err(format!("升级包缺少必需文件：{required}"));
@@ -752,18 +947,24 @@ fn stage_in_memory_reference(root: &Path, bytes: &[u8]) -> Result<Status, String
         files: files.len(),
         bytes: total,
         build: manifest.build,
+        os_min: manifest.os_min.unwrap_or_default(),
+        os_max: manifest.os_max.unwrap_or_default(),
         message: if same_version {
-            "已上传同版本安装包，可在掌机 系统设置 → 安装更新 重装".into()
+            "已上传同版本安装包，可在掌机 M → 系统 → 维护与更新 → 安装更新 重装".into()
         } else {
-            "已上传，请在掌机 系统设置 → 安装更新 确认安装".into()
+            "已上传，请在掌机 M → 系统 → 维护与更新 → 安装更新 确认安装".into()
         },
         same_version,
+        ..Status::default()
     };
     write_status(root, &status)?;
     Ok(status)
 }
 
 pub fn apply(root: &Path) -> Result<(), String> {
+    if read_status(root).kind == KIND_OS {
+        return crate::os_upgrade::apply(root);
+    }
     let status = staged(root)?.ok_or_else(|| "没有已上传的版本包".to_string())?;
     if !cfg!(unix) {
         return Err("当前平台不支持设备升级".into());
@@ -1422,24 +1623,24 @@ pub mod tests {
     }
 
     #[test]
-    fn the_512_mib_ceiling_is_shared_by_upgrade_validation_and_http_spool() {
-        assert_eq!(MAX_ZIP_BYTES, 512 * 1024 * 1024);
+    fn the_1gib_zip_ceiling_is_shared_with_http_spool_while_l2_uncompressed_stays_512mib() {
+        assert_eq!(MAX_ZIP_BYTES, 1024 * 1024 * 1024);
         assert_eq!(MAX_UNCOMPRESSED, 512 * 1024 * 1024);
         assert_eq!(MAX_ZIP_BYTES, crate::limits::MAX_SPOOL_BYTES);
         assert!(crate::limits::MAX_BODY_BYTES < MAX_ZIP_BYTES);
         assert!(check_zip_len(MAX_ZIP_BYTES as u64).is_ok());
         let error = check_zip_len(MAX_ZIP_BYTES as u64 + 1).unwrap_err();
-        assert!(error.contains("512 MiB"), "{error}");
+        assert!(error.contains("1024 MiB"), "{error}");
 
         // A sparse oversized file is rejected from metadata alone; stage_file
-        // never reads or allocates the advertised 512 MiB + 1 bytes.
+        // never reads or allocates the advertised 1024 MiB + 1 bytes.
         let card = tempfile::tempdir().unwrap();
         let archive = card.path().join("too-large.zip");
         let file = File::create(&archive).unwrap();
         file.set_len(MAX_ZIP_BYTES as u64 + 1).unwrap();
         drop(file);
         let error = stage_file(card.path(), &archive).unwrap_err();
-        assert!(error.contains("512 MiB"), "{error}");
+        assert!(error.contains("1024 MiB"), "{error}");
         assert!(!upgrade_dir(card.path()).join("stage").exists());
     }
 
