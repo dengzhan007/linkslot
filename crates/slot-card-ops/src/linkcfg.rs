@@ -147,6 +147,39 @@ pub fn clear_last_run(root: &Path) {
     let _ = std::fs::remove_file(root.join(LAST_RUN_REL));
 }
 
+/// Consecutive automatic resumes attempted after an unexpected exit.  A
+/// crashing core leaves `last-run.txt` behind on every boot, so without a
+/// limit BaseOS keeps respawning the frontend into the same crash forever and
+/// the card looks stuck at boot.  The counter is cleared on every clean boot
+/// and clean exit; it only survives a run of crashes that never reached a
+/// clean shutdown.
+pub const BOOT_FAIL_REL: &str = "linkSlot/Config/boot-fail.txt";
+
+/// How many times boot may automatically re-enter the crashed cart before the
+/// recovery path gives up and returns to the shelf.
+pub const MAX_BOOT_RESUME_RETRIES: u32 = 2;
+
+pub fn boot_fail_count(root: &Path) -> u32 {
+    std::fs::read_to_string(root.join(BOOT_FAIL_REL))
+        .ok()
+        .and_then(|text| text.trim().parse::<u32>().ok())
+        .unwrap_or(0)
+}
+
+pub fn write_boot_fail_count(root: &Path, count: u32) {
+    let path = root.join(BOOT_FAIL_REL);
+    if let Some(dir) = path.parent() {
+        if std::fs::create_dir_all(dir).is_err() {
+            return;
+        }
+    }
+    let _ = atomic_write(&path, format!("{count}\n").as_bytes());
+}
+
+pub fn clear_boot_fail_count(root: &Path) {
+    let _ = std::fs::remove_file(root.join(BOOT_FAIL_REL));
+}
+
 /// The hotspot band chosen in Network → Hotspot band.  A small sidecar file
 /// rather than `config.toml`: the device UI owns it, and an interrupted write
 /// must not affect WebDAV settings.
