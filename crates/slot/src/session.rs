@@ -88,6 +88,10 @@ struct InputContext {
     /// Inside an ONS game SELECT is the core's mouse modifier, so it must
     /// bypass the P1 shortcut/chord layer (including custom shortcuts).
     ons_mouse: bool,
+    /// The shortcut-mapping popup is waiting for a physical key or SELECT
+    /// chord. Capturable presses go straight to it as raw GbaDown/GbaUp so
+    /// L2/R2 (normally rewind/fast-forward) and SELECT chords can be recorded.
+    shortcut_capture: bool,
 }
 
 pub struct Session {
@@ -505,6 +509,7 @@ impl Session {
             display_chord_phase: matches!(self.app.platform(), Platform::Md | Platform::Sfc)
                 && matches!(self.app.phase(), Phase::Playing { .. }),
             ons_mouse: self.app.platform() == Platform::Ons && self.app.in_game(),
+            shortcut_capture: self.app.shortcut_capturing(),
         };
         self.ensure_builtin_source();
         self.app.set_select_held(self.p1_select_held());
@@ -968,6 +973,38 @@ impl Session {
         let event_btn = match ev {
             RawEvent::Down(btn) | RawEvent::Up(btn) => btn,
         };
+        // While the shortcut-mapping popup asks for a key, deliver raw game
+        // buttons to it instead of running the shortcut/gesture layers:
+        // - plain L2/R2 would otherwise become RewindStart/FfStart and never
+        //   reach the popup;
+        // - SELECT+button would fire an existing shortcut instead of being
+        //   recorded, and SELECT itself would not be seen as the chord modifier.
+        // MENU (finish capture), volume, power and lid keep their normal path.
+        if slot == PlayerSlot::P1 && ctx.shortcut_capture && is_capture_button(event_btn) {
+            match ev {
+                RawEvent::Down(btn) => {
+                    let already = state.pressed.contains(&btn);
+                    if !already {
+                        state.pressed.push(btn);
+                    }
+                    if btn == Btn::Select {
+                        state.select_down = true;
+                    }
+                    if !already {
+                        actions.push(Action::GbaDown(btn));
+                    }
+                    return actions;
+                }
+                RawEvent::Up(btn) => {
+                    state.pressed.retain(|held| *held != btn);
+                    if btn == Btn::Select {
+                        state.select_down = false;
+                    }
+                    actions.push(Action::GbaUp(btn));
+                    return actions;
+                }
+            }
+        }
         let custom_display_chord = matches!(event_btn, Btn::L2 | Btn::R2)
             && shortcuts.is_some_and(|keys| {
                 custom_shortcut_entry(
@@ -3966,6 +4003,28 @@ fn device_btn(device: slot_store::Device) -> Btn {
         slot_store::Device::Select => Btn::Select,
         slot_store::Device::Start => Btn::Start,
     }
+}
+
+/// Physical buttons the shortcut-mapping popup can record. MENU finishes the
+/// capture; volume/power/lid remain system controls.
+fn is_capture_button(button: Btn) -> bool {
+    matches!(
+        button,
+        Btn::Up
+            | Btn::Down
+            | Btn::Left
+            | Btn::Right
+            | Btn::A
+            | Btn::B
+            | Btn::X
+            | Btn::Y
+            | Btn::L1
+            | Btn::R1
+            | Btn::L2
+            | Btn::R2
+            | Btn::Start
+            | Btn::Select
+    )
 }
 
 /// Map a backend source onto the stable controller identity stored in profiles.
