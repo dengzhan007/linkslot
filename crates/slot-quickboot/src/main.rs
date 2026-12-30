@@ -23,6 +23,10 @@ struct Args {
     lease: Duration,
     protocol: u32,
     info: bool,
+    /// Optional OS-badge liquid wave (20 fps) while waiting for linkSlot's
+    /// first committed frame.  Off by default; enabled by `start.sh` only
+    /// when the Web setting `wave_anim=1` is stored on the card.
+    wave: bool,
 }
 
 fn parse_args() -> Args {
@@ -35,6 +39,7 @@ fn parse_args() -> Args {
         lease: Duration::from_millis(DEFAULT_LEASE_MS),
         protocol: PROTOCOL,
         info: false,
+        wave: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -65,6 +70,7 @@ fn parse_args() -> Args {
                 }
             }
             "--info" => args.info = true,
+            "--wave" => args.wave = true,
             _ => {}
         }
     }
@@ -84,7 +90,7 @@ fn main() {
     let args = parse_args();
     if args.info {
         println!(
-            "slot-quickboot {} protocol={} frame={}x{} rle_bytes={} lease_ms={} static_baked=1",
+            "slot-quickboot {} protocol={} frame={}x{} rle_bytes={} lease_ms={} static_baked=1 wave=1",
             env!("CARGO_PKG_VERSION"),
             PROTOCOL,
             FRAME_W,
@@ -110,7 +116,9 @@ fn main() {
 #[cfg(unix)]
 mod unix {
     use super::*;
-    use slot_quickboot::{decision, embedded_frame, wait_for_decision};
+    use slot_quickboot::{
+        decision, embedded_frame, wait_for_decision, wave_ramp_q8, WAVE_FRAME_MS, WAVE_PHASES,
+    };
     use std::ffi::CString;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Instant;
@@ -196,11 +204,60 @@ mod unix {
             started_uptime
         );
         let _ = write_atomic(&args.run_dir, "ready", &ready);
-
-        let reason = wait_for_decision(&args.run_dir, args.lease, POLL, &|| {
-            TERMINATED.load(Ordering::Relaxed)
-        });
+        let wave_started = Instant::now();
+        if args.wave {
+            // Let linkSlot's scan / font / upload work win any CPU contention:
+            // with the lower priority a late wave frame is simply skipped.
+            unsafe {
+                libc::setpriority(libc::PRIO_PROCESS, 0, 5);
+            }
+        }
+        let reason = if args.wave {
+            wait_with_wave(&mut fb, &frame, args, wave_started)
+        } else {
+            wait_for_decision(&args.run_dir, args.lease, POLL, &|| {
+                TERMINATED.load(Ordering::Relaxed)
+            })
+        };
         write_exit(&args.run_dir, reason);
+    }
+
+    /// Interleave the 20 fps OS-badge wave with the same 20 ms decision poll
+    /// used by `wait_for_decision`.  Every phase is derived from wall-clock
+    /// time since the first frame was presented, so a delayed wake skips
+    /// straight to the current phase instead of replaying missed frames.
+    fn wait_with_wave(
+        fb: &mut Framebuffer,
+        frame: &[u16],
+        args: &Args,
+        wave_started: Instant,
+    ) -> StopReason {
+        let lease_end = Instant::now() + args.lease;
+        let mut next_tick_ms = WAVE_FRAME_MS;
+        loop {
+            if TERMINATED.load(Ordering::Relaxed) {
+                return StopReason::Parent;
+            }
+            if let Some(reason) = decision(&args.run_dir) {
+                return reason;
+            }
+            let now = Instant::now();
+            if now >= lease_end {
+                return StopReason::Timeout;
+            }
+            let elapsed_ms = wave_started.elapsed().as_millis() as u64;
+            if elapsed_ms >= next_tick_ms {
+                let phase = ((elapsed_ms / WAVE_FRAME_MS) % WAVE_PHASES as u64) as usize;
+                let _ = fb.render_wave(frame, phase, wave_ramp_q8(elapsed_ms));
+                next_tick_ms = (elapsed_ms / WAVE_FRAME_MS + 1) * WAVE_FRAME_MS;
+            }
+            let until_tick = Duration::from_millis(next_tick_ms.saturating_sub(elapsed_ms));
+            let lease_left = lease_end.saturating_duration_since(Instant::now());
+            let nap = POLL.min(until_tick).min(lease_left);
+            if !nap.is_zero() {
+                std::thread::sleep(nap.max(Duration::from_millis(1)));
+            }
+        }
     }
 
     // Recent libc exposes `Ioctl` as c_ulong on glibc and c_int on musl.
@@ -319,6 +376,20 @@ mod unix {
                 frame,
             )
             .map(|_| ())
+        }
+
+        fn render_wave(&mut self, frame: &[u16], phase: usize, ramp_q8: i32) -> Result<(), String> {
+            let base = unsafe { std::slice::from_raw_parts_mut(self.base, self.len) };
+            slot_quickboot::render_wave_patch(
+                base,
+                self.width,
+                self.height,
+                self.bpp,
+                self.stride,
+                frame,
+                phase,
+                ramp_q8,
+            )
         }
     }
 

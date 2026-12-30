@@ -1,4 +1,6 @@
-use slot_ui::network::{signal_bars, web_dialog, wifi_panel, WifiEntry, WifiPanelView};
+use slot_ui::network::{
+    signal_bars, web_dialog, web_exit_confirm, wifi_panel, WifiEntry, WifiPanelView,
+};
 use slot_ui::{Language, QuickRow};
 
 const W: u32 = 720;
@@ -637,6 +639,32 @@ fn a_web_dialog_is_a_dark_card_on_a_translucent_mask() {
         success.rgba,
         "the address is not drawn"
     );
+}
+
+#[test]
+fn web_exit_confirmation_lists_close_and_background_choices() {
+    let close = web_exit_confirm(0, Language::ZhCn);
+    let background = web_exit_confirm(1, Language::ZhCn);
+    assert_eq!((close.w, close.h), (W, H));
+    assert!(has_ink(&close), "the confirmation is empty");
+    let mask = pixel(&close, 0, 0);
+    assert!(
+        (1..255).contains(&mask[3]),
+        "the confirmation mask is not semi-transparent: {mask:?}"
+    );
+    assert_eq!(
+        pixel(&close, W / 2, 378),
+        SURFACE,
+        "the rounded confirmation card is not an opaque surface"
+    );
+    assert_ne!(
+        close.rgba, background.rgba,
+        "moving between the two choices did not move the selection highlight"
+    );
+    let en = web_exit_confirm(0, Language::EnUs);
+    assert_ne!(close.rgba, en.rgba, "English labels were not drawn");
+    assert_eq!((en.w, en.h), (W, H));
+    assert!(has_ink(&en));
 }
 
 /// 已保存网络的管理弹窗：压在面板上（整页压暗）、写着网络名、三个选项都在。

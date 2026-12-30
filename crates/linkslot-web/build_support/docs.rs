@@ -117,6 +117,80 @@ pub fn generate() {
         .replace("{{EN_QUICK}}", &en_quick);
     fs::write(&out_path, page)
         .unwrap_or_else(|error| panic!("cannot write {}: {error}", out_path.display()));
+
+    generate_app_docs(&manifest_dir);
+}
+
+/// Render the app-cartridge developer guide from the tracked `doc/` Markdown
+/// into the same standalone shell as the mod docs.  Keeping the Markdown as
+/// the single source lets the Web page and the downloadable file never drift.
+fn generate_app_docs(manifest_dir: &Path) {
+    let source = manifest_dir.join("../../doc/app-cart-developer-guide.md");
+    let shell_path = manifest_dir.join("src/web/doc_page/app-docs.shell.html");
+    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
+    let html_path = out_dir.join("app-docs.html");
+    let markdown_path = out_dir.join("app-docs.md");
+
+    println!("cargo:rerun-if-changed={}", source.display());
+    println!("cargo:rerun-if-changed={}", shell_path.display());
+
+    let markdown = fs::read_to_string(&source)
+        .unwrap_or_else(|error| panic!("cannot read {}: {error}", source.display()));
+    fs::write(&markdown_path, &markdown)
+        .unwrap_or_else(|error| panic!("cannot write {}: {error}", markdown_path.display()));
+
+    let body = render_markdown(&strip_first_h1(&markdown));
+    let toc = app_doc_toc(&markdown);
+    let shell = fs::read_to_string(&shell_path)
+        .unwrap_or_else(|error| panic!("cannot read {}: {error}", shell_path.display()));
+    let version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "1.x".to_string());
+    let page = shell
+        .replace("{{DOC_TOC}}", &toc)
+        .replace("{{DOC_BODY}}", &body)
+        .replace("{{VERSION}}", &escape_html(&version));
+    fs::write(&html_path, page)
+        .unwrap_or_else(|error| panic!("cannot write {}: {error}", html_path.display()));
+}
+
+/// Table of contents for the app guide: only H2 headings, using the same slug
+/// function as [`render_markdown`] so anchors land on the rendered headings.
+fn app_doc_toc(markdown: &str) -> String {
+    let normalized = markdown.replace("\r\n", "\n").replace('\r', "\n");
+    let mut html = String::from("<nav class=\"docs-toc\" aria-label=\"应用卡带开发文档目录\">\n");
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut in_fence = false;
+    for line in normalized.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        let Some(text) = trimmed.strip_prefix("## ") else {
+            continue;
+        };
+        let raw = text.trim();
+        if raw.is_empty() {
+            continue;
+        }
+        let base = slug(raw);
+        let count = seen.entry(base.clone()).or_insert(0);
+        let id = if *count == 0 {
+            base
+        } else {
+            format!("{base}-{}", *count)
+        };
+        *count += 1;
+        html.push_str(&format!(
+            "  <a href=\"#{}\">{}</a>\n",
+            escape_attr(&id),
+            inline(raw)
+        ));
+    }
+    html.push_str("</nav>");
+    html
 }
 
 fn read_sections(path: &Path) -> Vec<Section> {

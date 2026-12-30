@@ -23,6 +23,9 @@ fn status_json(shared: &Shared, cfg: &BootIntroConfig, baked: bool) -> serde_jso
         "volume_mode": cfg.volume_mode.as_str(),
         "volume": cfg.volume,
         "mask": cfg.mask,
+        // Effective value: `gba_bios` mode always wins over the OS wave.
+        "wave_anim": cfg.wave_anim && cfg.mode != BootIntroMode::GbaBios,
+        "wave_supported": true,
         "custom_mask_present": boot_intro::custom_mask_present(&shared.root),
         "custom_mask_path": CUSTOM_MASK_REL,
         "gba_masks": boot_intro::list_gba_masks(&shared.root),
@@ -101,6 +104,16 @@ pub(crate) fn save(shared: &Shared, request: &Request) -> Response {
             next.mask = boot_intro::normalize_mask_spec(s)
                 .ok_or_else(|| Response::error(400, "不支持的开机动画遮罩选项"))?;
         }
+        let mut wave_anim = prev.wave_anim;
+        if let Some(raw) = value.get("wave_anim") {
+            wave_anim = raw
+                .as_bool()
+                .ok_or_else(|| Response::error(400, "开机动画开关格式错误"))?;
+        }
+        // GBA BIOS animation and the OS-badge wave are mutually exclusive:
+        // `gba_bios` always wins even if a client sends both.  Toggling the
+        // wave never invalidates the baked GBA cache (`need_bake` unchanged).
+        next.wave_anim = wave_anim && next.mode != BootIntroMode::GbaBios;
 
         let mut baked = false;
         if next.mode == BootIntroMode::GbaBios {
@@ -216,5 +229,67 @@ mod tests {
         mask_req.body = b"not-a-png".to_vec();
         assert_eq!(super::upload_mask(&shared, &mask_req).status, 400);
         assert!(!root.join(boot_intro::CUSTOM_MASK_REL).exists());
+    }
+
+    #[test]
+    fn wave_anim_defaults_off_round_trips_and_gives_way_to_gba_bios() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let shared = test_shared(root.clone());
+
+        let info: serde_json::Value = serde_json::from_slice(
+            &super::info(&shared, &request(Method::Get, "/api/boot-intro", "")).body,
+        )
+        .unwrap();
+        assert_eq!(info["wave_anim"], false, "wave must default off");
+        assert_eq!(info["wave_supported"], true);
+
+        let save = super::save(
+            &shared,
+            &with_slot_header(json_request(
+                Method::Post,
+                "/api/boot-intro",
+                serde_json::json!({ "mode": "static", "wave_anim": true }),
+            )),
+        );
+        assert_eq!(save.status, 200, "{}", String::from_utf8_lossy(&save.body));
+        let saved: serde_json::Value = serde_json::from_slice(&save.body).unwrap();
+        assert_eq!(saved["wave_anim"], true);
+        assert!(boot_intro::read_config(&root).wave_anim);
+
+        // Omitting `wave_anim` keeps the stored value.
+        let keep = super::save(
+            &shared,
+            &with_slot_header(json_request(
+                Method::Post,
+                "/api/boot-intro",
+                serde_json::json!({ "mode": "static", "nintendo": true }),
+            )),
+        );
+        assert_eq!(keep.status, 200, "{}", String::from_utf8_lossy(&keep.body));
+        assert!(boot_intro::read_config(&root).wave_anim);
+
+        let bad = super::save(
+            &shared,
+            &with_slot_header(json_request(
+                Method::Post,
+                "/api/boot-intro",
+                serde_json::json!({ "mode": "static", "wave_anim": "yes" }),
+            )),
+        );
+        assert_eq!(bad.status, 400);
+
+        // A config hand-edited to `gba_bios` + `wave_anim=1` reports wave off.
+        std::fs::write(
+            root.join(boot_intro::CONF_REL),
+            "mode=gba_bios\nwave_anim=1\n",
+        )
+        .unwrap();
+        let info: serde_json::Value = serde_json::from_slice(
+            &super::info(&shared, &request(Method::Get, "/api/boot-intro", "")).body,
+        )
+        .unwrap();
+        assert_eq!(info["mode"], "gba_bios");
+        assert_eq!(info["wave_anim"], false);
     }
 }

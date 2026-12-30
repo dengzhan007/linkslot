@@ -526,6 +526,39 @@ pub fn toast_face(toast: Toast, lang: Language) -> CartFace {
     }
 }
 
+/// 动态文案的通知条：与内置 Toast 共用同一块底板、左侧色条与徽章，
+/// 用于应用启动失败等运行时拼出来的错误提示（不扩 `Toast` 枚举）。
+pub fn notice_face(text: &str, tone: ToastTone) -> CartFace {
+    let Some(font) = text::label_font() else {
+        return CartFace {
+            rgba: Vec::new(),
+            w: 0,
+            h: 0,
+        };
+    };
+    let s = setting(Toast::StateSaved);
+    let (w, h) = toast_box(Toast::StateSaved);
+    let mut face = tone_plate(w, h, tone);
+    draw_rule(&mut face, tone, h);
+    draw_badge(&mut face, tone);
+    let text_x = 38.0;
+    let text_w = w.saturating_sub(50);
+    let layout = text::fit(font, text, text_w as f32, 1, s.px, s.min_px);
+    let mut title = UndoFace {
+        rgba: vec![0u8; (text_w * s.h * 4) as usize],
+        w: text_w,
+        h: s.h,
+    };
+    text::draw_left(&mut title.rgba, text_w, s.h, &layout, HUD_INK, 0.0);
+    blit_face(&mut face, &title, text_x as u32, TOAST_PAD);
+    let (face_w, face_h) = (face.w, face.h);
+    CartFace {
+        rgba: face.rgba,
+        w: face_w,
+        h: face_h,
+    }
+}
+
 /// Top-stack notification shown while MENU is held in a running game. It uses
 /// the ordinary notification plate, but carries only one centered status line:
 /// no rule, badge, title or hint. The slim progress track is baked in; the

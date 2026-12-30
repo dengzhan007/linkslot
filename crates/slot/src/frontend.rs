@@ -764,7 +764,7 @@ pub struct Frontend {
     mods_tex: Option<TexId>,
     mods_shown: Option<String>,
     web_tex: Option<TexId>,
-    web_shown: Option<(Option<String>, Option<String>)>,
+    web_shown: Option<(u8, String, usize)>,
     keyboard_panel_tex: Option<TexId>,
     keyboard_panel_size: (u32, u32),
     keyboard_panel_shown: Option<(usize, String, crate::app::KeyboardBar, Language)>,
@@ -792,6 +792,12 @@ pub struct Frontend {
     ons_install_shown: Option<slot_ui::ons_install::OnsInstallView>,
     apps_tex: Option<TexId>,
     apps_shown: Option<slot_ui::app_cart::AppShelfView>,
+    /// 应用架专用键帽图例（随换架键位 / 空货架 / 语言变化重新上传）。
+    app_legend_texs: Vec<TexId>,
+    app_legend_shown: Option<slot_ui::app_cart::AppLegendKey>,
+    /// 应用架顶部动态通知条（启动失败等）的贴图与文案缓存键。
+    app_notice_tex: Option<TexId>,
+    app_notice_shown: Option<String>,
     intro_video: Option<IntroVideoJob>,
     /// Every GL texture owned by the current intro card.  Deleted together
     /// when the card closes, so opening videos repeatedly cannot grow the
@@ -1106,6 +1112,10 @@ impl Frontend {
             ons_install_shown: None,
             apps_tex: None,
             apps_shown: None,
+            app_legend_texs: Vec::new(),
+            app_legend_shown: None,
+            app_notice_tex: None,
+            app_notice_shown: None,
             intro_video: None,
             intro_texs: Vec::new(),
             arcade_video: None,
@@ -5176,6 +5186,7 @@ impl Frontend {
         }
         self.sync_service(compositor);
         self.sync_transfer(compositor);
+        self.sync_app_legend(compositor);
         if probe {
             crate::boot_time::mark("render: sync_misc");
         }
@@ -5201,6 +5212,9 @@ impl Frontend {
             }
             return;
         }
+        // 应用架的卡带 / 简介叠加层只画在原生书架之上，必须排在顶部通知、
+        // Toast 与其它浮层之前，不能像旧版那样最后盖住整屏。
+        self.draw_app_shelf(compositor);
         // The whole top notification stack (alarm, notice, toast, control bar)
         // owns the strip under the clock/battery bar, so the headings step
         // aside for it instead of painting over or peeking around it.
@@ -5701,6 +5715,7 @@ impl Frontend {
         self.draw_notice(compositor);
         self.draw_sync_small();
         self.draw_toast();
+        self.draw_app_notice(compositor);
         self.session.app().draw_top_hud(&mut self.draws);
         self.draw_network_overlays(compositor);
         // The conflict pages are opaque; draw them last so the shelf and every
@@ -5709,7 +5724,6 @@ impl Frontend {
         self.draw_mod_choice(compositor);
         self.draw_upgrade(compositor);
         self.draw_ons_install(compositor);
-        self.draw_app_shelf(compositor);
         if probe {
             crate::boot_time::mark("render: overlays");
         }
@@ -5753,9 +5767,90 @@ impl Frontend {
         }
     }
 
-    /// 掌机书架停在「应用」架时，用一张缓存整屏贴图覆盖卡带架画面（应用卡带
-    /// 不进 `Cart`/`Platform` 体系，不参与 3D 货架绘制）。视图（应用清单、光标、
-    /// 提示、语言）不变时直接复用贴图。
+    /// 应用架停留期间，按 carousel 当前绑定与是否空货架生成专用键帽图例：
+    /// 左侧 `换架` + `←→ 选择`，右侧 `A 启动`（空货架时隐藏）。键位或语言
+    /// 变化时释放旧贴图并重传，图例贴图数量固定（<=3 张）。
+    fn sync_app_legend(&mut self, compositor: &mut Compositor) {
+        let Some(key) = self.session.app().app_shelf_legend_key() else {
+            return;
+        };
+        if self.app_legend_shown.as_ref() == Some(&key) {
+            return;
+        }
+        let upload_one = |compositor: &mut Compositor, face: slot_ui::UndoFace| {
+            let tex = compositor.create_texture(face.w, face.h, &face.rgba);
+            (tex, face.w)
+        };
+        let lang = key.language;
+        let mut left: Vec<(TexId, u32)> = Vec::new();
+        let mut right: Vec<(TexId, u32)> = Vec::new();
+        if let Some(keys) = key.switch_key.as_deref() {
+            let face = slot_ui::hint_face(keys, slot_ui::app_cart::switch_rack_label(lang));
+            left.push(upload_one(&mut *compositor, face));
+        }
+        let select = slot_ui::arrows_hint_face(slot_i18n::t(lang, "device.app.common.select"));
+        left.push(upload_one(&mut *compositor, select));
+        if !key.empty {
+            let start = slot_ui::hint_face("A", slot_i18n::t(lang, "device.app.shelf.start"));
+            right.push(upload_one(&mut *compositor, start));
+        }
+        for tex in self.app_legend_texs.drain(..) {
+            compositor.delete_texture(tex);
+        }
+        self.app_legend_texs = left
+            .iter()
+            .chain(right.iter())
+            .map(|(tex, _)| *tex)
+            .collect();
+        self.session.app_mut().set_app_legend_faces(left, right);
+        self.app_legend_shown = Some(key);
+    }
+
+    /// 应用架的动态通知（启动失败 / 回架结果）：沿用原生 Warning 通知条的
+    /// 底板、色条与徽章，位置取自顶部通知栈，和 Toast 共享让位逻辑。
+    fn draw_app_notice(&mut self, compositor: &mut Compositor) {
+        let Some((text, alpha)) = self
+            .session
+            .app()
+            .app_notice_view()
+            .map(|(text, alpha)| (text.to_string(), alpha))
+        else {
+            return;
+        };
+        let Some(top) = self.session.app().app_notice_top() else {
+            return;
+        };
+        if self.app_notice_shown.as_deref() != Some(text.as_str()) {
+            let face = slot_ui::notice_face(&text, slot_ui::ToastTone::Warning);
+            if face.w == 0 || face.h == 0 {
+                return;
+            }
+            match self.app_notice_tex {
+                Some(id) => compositor.update_texture(id, face.w, face.h, &face.rgba),
+                None => {
+                    self.app_notice_tex =
+                        Some(compositor.create_texture(face.w, face.h, &face.rgba));
+                }
+            }
+            self.app_notice_shown = Some(text);
+        }
+        if let Some(tex) = self.app_notice_tex {
+            let (w, h) = slot_ui::toast_box(slot_ui::Toast::StateSaved);
+            self.draws.push(Draw::Tex {
+                x: (slot_ui::out_w() as f32 - w as f32) / 2.0,
+                y: top,
+                w: w as f32,
+                h: h as f32,
+                tex,
+                alpha,
+            });
+        }
+    }
+
+    /// 掌机书架停在「应用」架时，用一张缓存**透明底**贴图叠在原生书架
+    /// （柜机背景、实体卡槽、状态栏、键帽图例）之上；它只包含标题带、应用
+    /// 卡带列与简介铭牌。视图（应用清单、光标、顶部让位、语言）不变时直接
+    /// 复用贴图，顶部通知 / Toast 另外画在它上面。
     fn draw_app_shelf(&mut self, compositor: &mut Compositor) {
         let Some(view) = self.session.app().app_shelf_view() else {
             self.apps_shown = None;
@@ -6396,18 +6491,24 @@ impl Frontend {
         }
 
         let web = self.session.app().web_popup.as_ref().map(|popup| match popup {
-            crate::app::WebPopup::Starting => (None, None),
-            crate::app::WebPopup::Started { url } => (Some(url.clone()), None),
-            crate::app::WebPopup::Failed { message } => (None, Some(message.clone())),
+            crate::app::WebPopup::Starting => (0u8, String::new(), 0usize),
+            crate::app::WebPopup::Started { url } => (1, url.clone(), 0),
+            crate::app::WebPopup::ConfirmExit { selected, .. } => {
+                (2, String::new(), selected.index())
+            }
+            crate::app::WebPopup::Failed { message } => (3, message.clone(), 0),
         });
-        if let Some((url, error)) = web {
-            if self.web_shown.as_ref() != Some(&(url.clone(), error.clone())) {
-                upload(
-                    compositor,
-                    &mut self.web_tex,
-                    slot_ui::network::web_dialog(url.as_deref(), error.as_deref(), lang),
-                );
-                self.web_shown = Some((url, error));
+        if let Some((kind, text, selected)) = web {
+            let key = (kind, text.clone(), selected);
+            if self.web_shown.as_ref() != Some(&key) {
+                let face = match kind {
+                    0 => slot_ui::network::web_dialog(None, None, lang),
+                    1 => slot_ui::network::web_dialog(Some(text.as_str()), None, lang),
+                    2 => slot_ui::network::web_exit_confirm(selected, lang),
+                    _ => slot_ui::network::web_dialog(None, Some(text.as_str()), lang),
+                };
+                upload(compositor, &mut self.web_tex, face);
+                self.web_shown = Some(key);
             }
             if let Some(tex) = self.web_tex {
                 self.draws.push(Draw::Tex {

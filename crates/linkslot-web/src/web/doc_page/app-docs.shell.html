@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#1a1a2e">
+<title>应用卡带开发与配置指南 · linkSlot</title>
+<link rel="icon" type="image/svg+xml" href="/icon.svg">
+<link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/app-docs/app.css">
+</head>
+<body class="docs-page">
+<header class="docs-top">
+  <a class="docs-back" href="/apps" title="返回应用卡带页">← 应用卡带</a>
+  <span class="pill">应用清单 schema 1</span>
+  <span class="muted small">linkSlot OS <b>{{VERSION}}</b></span>
+  <span class="spacer"></span>
+  <a class="docs-back" href="/mod-docs" title="查看插件开发文档">插件开发文档</a>
+  <a class="btn ghost small" href="/app-docs/guide.md" download="linkslot-app-dev-guide.md" title="下载 Markdown 版本，交给应用开发者或 AI">下载 Markdown</a>
+</header>
+<main class="container">
+<section class="card docs-card">
+  <div class="docs-head">
+    <h2>应用卡带开发与配置指南</h2>
+    <span class="pill">.lsa / app.json / LinkSlotApp</span>
+  </div>
+  <p class="hint">面向制作或移植 linkSlot OS 应用卡带的开发者。包含 <code>app.json</code>、<code>.lsa</code> 打包限制、运行时控制协议、<code>SLOT_APP_*</code> 环境变量、PaperPlane 显示/输入适配，以及内置 Web 配置页和文件桥接 API。本页离线可用，也可点击右上角下载 Markdown。</p>
+  {{DOC_TOC}}
+  <article class="doc-section app-doc-body" id="app-doc">
+    {{DOC_BODY}}
+  </article>
+</section>
+</main>
+</body>
+</html>

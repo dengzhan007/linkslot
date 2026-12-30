@@ -1,0 +1,54 @@
+/* App cartridge developer guide: reuses the shared dark docs theme. */
+@import url("/mod-docs/app.css");
+
+.app-doc-body {
+  margin-top: 12px;
+  padding: 16px 20px;
+}
+
+.app-doc-body h2 {
+  margin: 26px 0 10px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+  scroll-margin-top: 72px;
+}
+
+.app-doc-body h2:first-child {
+  margin-top: 0;
+}
+
+.app-doc-body h3 {
+  margin: 18px 0 8px;
+  scroll-margin-top: 72px;
+}
+
+.app-doc-body p,
+.app-doc-body li {
+  line-height: 1.75;
+}
+
+.app-doc-body blockquote {
+  margin: 10px 0;
+  padding: 8px 12px;
+  border-left: 3px solid var(--accent);
+  background: var(--wash-strong);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
+
+.app-doc-body code {
+  word-break: break-word;
+}
+
+.app-doc-body pre code {
+  word-break: normal;
+}
+
+.app-doc-body a {
+  color: var(--accent);
+}
+
+@media (max-width: 720px) {
+  .app-doc-body {
+    padding: 10px;
+  }
+}

@@ -50,6 +50,12 @@ pub const PLAY_FCEUMM_DATA: &[u8] = include_bytes!("play_data/cores/fceumm-legac
 pub const MOD_DOCS_HTML: &str = include_str!(concat!(env!("OUT_DIR"), "/mod-docs.html"));
 pub const MOD_DOCS_CSS: &str = include_str!("doc_page/mod-docs.css");
 pub const MOD_DOCS_JS: &str = include_str!("doc_page/mod-docs.js");
+/// App cartridge developer guide.  The canonical Markdown lives in
+/// `doc/app-cart-developer-guide.md`; the build script embeds both its rendered
+/// HTML page and the Markdown download.
+pub const APP_DOCS_HTML: &str = include_str!(concat!(env!("OUT_DIR"), "/app-docs.html"));
+pub const APP_DOCS_MD: &str = include_str!(concat!(env!("OUT_DIR"), "/app-docs.md"));
+pub const APP_DOCS_CSS: &str = include_str!("doc_page/app-docs.css");
 
 #[cfg(not(feature = "external-assets"))]
 const CACHE_CONTROL: &str = "no-store";
@@ -118,6 +124,19 @@ pub fn route(path: &str) -> Response {
         }
         "/mod-docs/app.css" => text("text/css; charset=utf-8", MOD_DOCS_CSS),
         "/mod-docs/app.js" => text("application/javascript; charset=utf-8", MOD_DOCS_JS),
+        "/app-docs" | "/app-docs/" | "/app-docs/index.html" => {
+            text("text/html; charset=utf-8", APP_DOCS_HTML)
+        }
+        "/app-docs/app.css" => text("text/css; charset=utf-8", APP_DOCS_CSS),
+        "/app-docs/guide.md" => Response::new(
+            200,
+            "text/markdown; charset=utf-8",
+            APP_DOCS_MD.as_bytes().to_vec(),
+        )
+        .with_header(
+            "Content-Disposition",
+            crate::web::http::content_disposition("attachment", "linkslot-app-dev-guide.md"),
+        ),
         "/play/data/loader.js" => text("application/javascript; charset=utf-8", PLAY_LOADER_JS),
         "/play/data/emulator.min.js" => {
             text("application/javascript; charset=utf-8", PLAY_EMULATOR_JS)
@@ -825,6 +844,29 @@ mod tests {
         assert!(INDEX_HTML.contains("<span>LinkSave</span><b id=\"aboutLinkSlot\">"));
         assert!(!INDEX_HTML.contains("<span>linkSlot CLI</span>"));
         assert!(APP_JS.contains("'LinkSave ' + (status.linkslot"));
+        // Web About page carries the same author / thanks credits as the
+        // handheld About screen, including the project link and build stamp.
+        assert!(INDEX_HTML.contains("id=\"aboutAuthorCard\""));
+        assert!(INDEX_HTML.contains("data-i18n=\"web.about.authorFreeUse\""));
+        assert!(INDEX_HTML.contains("data-i18n=\"web.about.authorThanksList\""));
+        assert!(INDEX_HTML.contains("href=\"https://github.com/luguiyi/linkslot\""));
+        for credit in [
+            "@bilibili 泡面loading",
+            "@Bilibili 仲冬临沧的十一月",
+            "@bilibili CrazySix",
+            "@QQ 林中一滴水",
+            "@QQ 无聊的乌贼",
+        ] {
+            assert!(INDEX_HTML.contains(credit), "Web About is missing {credit}");
+        }
+        for id in ["aboutAuthorVersion", "aboutAuthorDevice", "aboutAuthorBuild"] {
+            assert!(
+                INDEX_HTML.contains(&format!("id=\"{id}\"")),
+                "index.html is missing {id}"
+            );
+            assert!(APP_JS.contains(id), "app.js does not update {id}");
+        }
+        assert!(APP_JS.contains("status.build"));
         assert!(INDEX_HTML.contains(
             "<a class=\"mono small\" href=\"https://github.com/luguiyi/LinkSave\" target=\"_blank\" rel=\"noopener noreferrer\">"
         ));
@@ -928,6 +970,53 @@ mod tests {
         let style = route("/mod-docs/app.css");
         assert_eq!(style.status, 200);
         assert_eq!(style.content_type, "text/css; charset=utf-8");
+    }
+
+    #[test]
+    fn the_app_docs_page_is_served_from_the_binary() {
+        assert!(APP_DOCS_HTML.contains("/app-docs/app.css"));
+        assert!(APP_DOCS_HTML.contains("href=\"/apps\""));
+        assert!(APP_DOCS_HTML.contains("应用卡带开发与配置指南"));
+        assert!(APP_DOCS_HTML.contains("doc-section app-doc-body"));
+        assert!(APP_DOCS_HTML.contains("docs-toc"));
+        assert!(APP_DOCS_HTML.contains("app-docs/guide.md"));
+        assert!(!APP_DOCS_HTML.contains("{{DOC_TOC}}"));
+        assert!(!APP_DOCS_HTML.contains("{{DOC_BODY}}"));
+        assert!(!APP_DOCS_HTML.contains("{{VERSION}}"));
+        for needle in [
+            "app.json",
+            "config_page",
+            "LinkSlotApp.files.read",
+            "LinkSlotApp.files.write",
+            "SLOT_APP_CTL",
+            "first_frame",
+            "app_file_max_mb",
+            "encoding: 'base64'",
+        ] {
+            assert!(
+                APP_DOCS_HTML.contains(needle),
+                "app docs page is missing {needle}"
+            );
+        }
+        assert!(APP_DOCS_MD.contains("# linkSlot OS 应用卡带开发与配置指南"));
+        assert!(APP_DOCS_MD.contains("LinkSlotApp.files.list"));
+        assert!(APP_DOCS_CSS.contains("@import url(\"/mod-docs/app.css\")"));
+
+        let page = route("/app-docs");
+        assert_eq!(page.status, 200);
+        assert_eq!(page.content_type, "text/html; charset=utf-8");
+        assert_eq!(route("/app-docs/").status, 200);
+        let style = route("/app-docs/app.css");
+        assert_eq!(style.status, 200);
+        assert_eq!(style.content_type, "text/css; charset=utf-8");
+        let markdown = route("/app-docs/guide.md");
+        assert_eq!(markdown.status, 200);
+        assert_eq!(markdown.content_type, "text/markdown; charset=utf-8");
+        assert_eq!(markdown.body, APP_DOCS_MD.as_bytes());
+        assert!(markdown.headers.iter().any(|(name, value)| {
+            name.eq_ignore_ascii_case("content-disposition")
+                && value.contains("linkslot-app-dev-guide.md")
+        }));
     }
 
     #[test]

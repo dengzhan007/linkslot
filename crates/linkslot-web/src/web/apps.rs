@@ -1112,6 +1112,8 @@ mod tests {
         let html = String::from_utf8_lossy(&page.body);
         assert!(html.contains("/apps/app.js"));
         assert!(html.contains("第三方应用以系统权限运行"));
+        assert!(html.contains("href=\"/app-docs\""));
+        assert!(html.contains("应用卡带开发与配置指南"));
         assert!(PAGE_JS.contains("/api/apps/install"));
         assert!(PAGE_JS.contains("X-Slot-Web"));
         assert!(PAGE_JS.contains("/api/apps/uninstall"));

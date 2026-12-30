@@ -140,8 +140,20 @@ if [ -n "${PAPERPLANE_RUN:-}" ] &&
 	[ ! -e "$QB_RUN/bootanim.played" ] &&
 	[ -d "$QB_RUN" ] &&
 	[ -x "$QUICKBOOT" ]; then
+	# Optional OS-badge liquid wave (Web "OS 波浪开机动画", default off).
+	# Only checked when this boot really shows the quick splash: GBA BIOS
+	# mode with a baked cache already set bootanim.played above, so the two
+	# animations never stack (the explicit `mode=gba_bios` guard also covers
+	# a hand-edited config whose cache is missing).  The flag goes last;
+	# older rootfs helpers ignore unknown flags and keep the static logo.
+	QB_WAVE=
+	QB_CONF="$SLOT_ROOT/linkSlot/Config/boot_intro.conf"
+	if grep -Eq '^[[:space:]]*wave_anim[[:space:]]*=[[:space:]]*1([[:space:]]|$)' "$QB_CONF" 2>/dev/null &&
+		! grep -Eq '^[[:space:]]*mode[[:space:]]*=[[:space:]]*gba_bios([[:space:]]|$)' "$QB_CONF" 2>/dev/null; then
+		QB_WAVE=--wave
+	fi
 	"$QUICKBOOT" --root "$SLOT_ROOT" --run-dir "$QB_RUN" --protocol 1 \
-		</dev/null >/dev/null 2>&1 &
+		${QB_WAVE:+"$QB_WAVE"} </dev/null >/dev/null 2>&1 &
 fi
 
 # First boot on an image whose BOOT partition carries the linkSlot card

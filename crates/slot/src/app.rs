@@ -360,6 +360,8 @@ struct TopStack {
     alarm: Option<f32>,
     notice: Option<f32>,
     exit_status: Option<f32>,
+    /// 应用架上的启动失败 / 回架结果提示（动态文案，走同一条 Warning 通知条）。
+    app_notice: Option<f32>,
     toast: Option<f32>,
     bar: Option<f32>,
 }
@@ -2443,8 +2445,40 @@ impl Default for WifiPrompt {
 
 pub enum WebPopup {
     Starting,
-    Started { url: String },
-    Failed { message: String },
+    Started {
+        url: String,
+    },
+    ConfirmExit {
+        url: String,
+        selected: WebExitChoice,
+    },
+    Failed {
+        message: String,
+    },
+}
+
+/// Choices in the Web-service exit confirmation.  This dialog is shared by
+/// manual and auto-started servers; it must not depend on `wifi_auto_web`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum WebExitChoice {
+    Close,
+    Background,
+}
+
+impl WebExitChoice {
+    pub fn toggled(self) -> Self {
+        match self {
+            WebExitChoice::Close => WebExitChoice::Background,
+            WebExitChoice::Background => WebExitChoice::Close,
+        }
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            WebExitChoice::Close => 0,
+            WebExitChoice::Background => 1,
+        }
+    }
 }
 
 /// A modal on top of a live link session: `EndLink` asks before a long M ends
@@ -2648,6 +2682,10 @@ pub struct App {
     wifi_auto_web: bool,
     web_auto_started: bool,
     web_auto_retry_at: Millis,
+    /// Set when the user explicitly chooses 「直接关闭」 on the Web dialog so
+    /// Wi-Fi auto-start does not immediately bring the server back until the
+    /// next Wi-Fi connection, manual open, or toggle of the auto-start option.
+    web_auto_suppressed: bool,
     wifi_pending: Option<(String, String)>,
     playtime_dir: Option<PathBuf>,
     playtime_ms: u64,
@@ -3133,6 +3171,8 @@ pub struct App {
     wifi_off_job: Option<WifiJob>,
     wifi_off_retry_at: Millis,
     shelf_legend: (Vec<(TexId, u32)>, Vec<(TexId, u32)>),
+    /// 「应用」架的专用键帽图例（换架键跟随 carousel 绑定；空货架隐藏 A 启动）。
+    app_legend: (Vec<(TexId, u32)>, Vec<(TexId, u32)>),
     /// 已激活的平台包机种（Arcade / NeoGeo）；空 = 没装包，书架只有 8 架。
     hosted: Vec<Platform>,
     /// 扫描到的**全部** cart（含 Arcade / NeoGeo）。
@@ -3948,6 +3988,7 @@ impl App {
             wifi_auto_web: false,
             web_auto_started: false,
             web_auto_retry_at: 0,
+            web_auto_suppressed: false,
             wifi_pending: None,
             playtime_dir: None,
             playtime_ms: 0,
@@ -4276,6 +4317,7 @@ impl App {
             wifi_off_job: None,
             wifi_off_retry_at: 0,
             shelf_legend: (Vec::new(), Vec::new()),
+            app_legend: (Vec::new(), Vec::new()),
             hosted: Vec::new(),
             arcade_catalog: None,
             arcade_systems: Vec::new(),
@@ -7250,16 +7292,24 @@ impl App {
                 .is_some_and(|(rack, _)| rack.is_apps())
     }
 
-    /// 供 `frontend::draw_app_shelf` 缓存与光栅化的整屏视图。
+    /// 应用架被浮层覆盖时不画应用层（浮层有自己的完整界面）。
+    fn apps_shelf_covered(&self) -> bool {
+        self.core_picker_shown().is_some()
+            || self.game_menu.is_some()
+            || self.utility.is_some()
+            || self.keyboard.is_some()
+            || self.search_results.is_some()
+            || self.sync_insert.is_some()
+            || self.transfer_view().is_some()
+            || !matches!(self.shelf_sync, ShelfSync::Idle)
+    }
+
+    /// 供 `frontend::draw_app_shelf` 缓存与光栅化的应用架叠加层视图。
+    /// 只包含标题带、卡带列与简介铭牌；原生外壳、卡槽、键帽由书架层画。
     pub fn app_shelf_view(&self) -> Option<slot_ui::app_cart::AppShelfView> {
-        if !self.apps_shelf_active() {
+        if !self.apps_shelf_active() || self.apps_shelf_covered() {
             return None;
         }
-        let notice = self
-            .app_notice
-            .as_ref()
-            .filter(|(_, expires)| self.now() < *expires)
-            .map(|(text, _)| text.clone());
         Some(slot_ui::app_cart::AppShelfView {
             apps: self
                 .apps
@@ -7275,9 +7325,57 @@ impl App {
                 })
                 .collect(),
             selected: self.app_index,
-            notice,
+            top_up: self.top_notification_up(),
             language: self.language,
         })
+    }
+
+    /// 应用架键帽图例的缓存键（换架键随 carousel 当前绑定变化）。
+    pub fn app_shelf_legend_key(&self) -> Option<slot_ui::app_cart::AppLegendKey> {
+        if !self.apps_shelf_active() {
+            return None;
+        }
+        Some(slot_ui::app_cart::AppLegendKey {
+            switch_key: self.carousel_switch_label(),
+            empty: self.apps.is_empty(),
+            language: self.language,
+        })
+    }
+
+    fn carousel_switch_label(&self) -> Option<String> {
+        let mut labels: Vec<String> = Vec::new();
+        for action in [CarouselAction::PreviousShelf, CarouselAction::NextShelf] {
+            let Some(binding) = self.carousel.get(action) else {
+                continue;
+            };
+            if binding.modifier.is_some() {
+                continue;
+            }
+            let text = Binding::text(Some(binding));
+            if !labels.contains(&text) {
+                labels.push(text);
+            }
+        }
+        (!labels.is_empty()).then(|| labels.join("/"))
+    }
+
+    /// 应用架上的动态提示（启动失败 / 回架结果），超时前最后 250ms 淡出。
+    pub fn app_notice_view(&self) -> Option<(&str, f32)> {
+        if !self.apps_shelf_active() || self.apps_shelf_covered() {
+            return None;
+        }
+        let (text, expires) = self.app_notice.as_ref()?;
+        let now = self.now();
+        if now >= *expires {
+            return None;
+        }
+        let fade = ((*expires - now) as f32 / 250.0).clamp(0.0, 1.0);
+        Some((text.as_str(), fade))
+    }
+
+    /// 应用架提示在顶部通知栈里的上沿。
+    pub fn app_notice_top(&self) -> Option<f32> {
+        self.top_stack().app_notice
     }
 
     fn app_step(&mut self, by: i32) {
@@ -9243,6 +9341,10 @@ impl App {
 
     pub fn set_shelf_legend_faces(&mut self, left: Vec<(TexId, u32)>, right: Vec<(TexId, u32)>) {
         self.shelf_legend = (left, right);
+    }
+
+    pub fn set_app_legend_faces(&mut self, left: Vec<(TexId, u32)>, right: Vec<(TexId, u32)>) {
+        self.app_legend = (left, right);
     }
 
     /// 停在柜子上时的底栏：A 进入 / ←→ 选柜。
@@ -15431,6 +15533,20 @@ impl App {
             };
             if let Some(button) = physical {
                 if let Some(carousel) = self.carousel_action_for(button) {
+                    if self
+                        .shelves
+                        .get(self.shelf_at)
+                        .is_some_and(|(rack, _)| rack.is_apps())
+                    {
+                        // 应用架只认「换架」：Y/L2 等收藏相关绑定不要抢走或吞掉
+                        // 本来属于应用架的按键，直接忽略即可。
+                        match carousel {
+                            CarouselAction::PreviousShelf => self.switch_shelf(-1),
+                            CarouselAction::NextShelf => self.switch_shelf(1),
+                            CarouselAction::Favorite | CarouselAction::Favorites => {}
+                        }
+                        return;
+                    }
                     match carousel {
                         CarouselAction::PreviousShelf => {
                             if self.folder_mode {
@@ -19864,6 +19980,10 @@ impl App {
 
     fn open_web(&mut self) {
         let lang = self.language;
+        // Explicitly opening the page is a new user request: allow auto-start
+        // again on a later Wi-Fi connection / re-enable, and show the address
+        // page even when the server is already running in the background.
+        self.web_auto_suppressed = false;
         if let Some(url) = self.web.as_ref().map(|web| web.url().to_string()) {
             self.wifi_activity_started();
             self.web_popup = Some(WebPopup::Started { url });
@@ -19914,6 +20034,7 @@ impl App {
             || !self.wifi_connected
             || self.web.is_some()
             || self.web_starting.is_some()
+            || self.web_auto_suppressed
             || self.shutting_down()
             || matches!(self.phase, Phase::Doze { .. })
             || self.now() < self.web_auto_retry_at
@@ -20196,45 +20317,91 @@ impl App {
     }
 
     fn web_popup_input(&mut self, action: Action) {
-        if matches!(&self.web_popup, Some(WebPopup::Starting)) {
-            if matches!(
-                action,
-                Action::GbaDown(Btn::B) | Action::GbaDown(Btn::A) | Action::QuickMenu
-            ) {
-                if self.wifi_auto_web && self.wifi_connected && self.web_auto_started {
-                    self.web_popup = None;
-                } else {
-                    self.web_cancel = true;
-                    self.web_popup = None;
+        match &self.web_popup {
+            Some(WebPopup::Starting) => {
+                if matches!(
+                    action,
+                    Action::GbaDown(Btn::B) | Action::GbaDown(Btn::A) | Action::QuickMenu
+                ) {
+                    if self.wifi_auto_web && self.wifi_connected && self.web_auto_started {
+                        self.web_popup = None;
+                    } else {
+                        self.web_cancel = true;
+                        self.web_popup = None;
+                    }
                 }
             }
-            return;
+            Some(WebPopup::Started { url }) => {
+                // Pressing B (or A / M) no longer closes the server directly:
+                // always ask whether to stop it or keep it in the background.
+                // This confirmation is independent of `wifi_auto_web`.
+                if matches!(
+                    action,
+                    Action::GbaDown(Btn::B) | Action::GbaDown(Btn::A) | Action::QuickMenu
+                ) {
+                    let url = url.clone();
+                    self.web_popup = Some(WebPopup::ConfirmExit {
+                        url,
+                        selected: WebExitChoice::Close,
+                    });
+                }
+            }
+            Some(WebPopup::ConfirmExit { url, selected }) => {
+                let url = url.clone();
+                let selected = *selected;
+                match action {
+                    Action::GbaDown(Btn::Up) | Action::GbaDown(Btn::Down) => {
+                        self.web_popup = Some(WebPopup::ConfirmExit {
+                            url,
+                            selected: selected.toggled(),
+                        });
+                    }
+                    Action::GbaDown(Btn::B) | Action::QuickMenu => {
+                        // Cancel the confirmation: go back to the address page.
+                        self.web_popup = Some(WebPopup::Started { url });
+                    }
+                    Action::GbaDown(Btn::A) => match selected {
+                        WebExitChoice::Close => {
+                            self.stop_web();
+                            self.web_auto_suppressed = true;
+                        }
+                        WebExitChoice::Background => {
+                            self.hide_web_popup_background();
+                        }
+                    },
+                    _ => {}
+                }
+            }
+            Some(WebPopup::Failed { .. }) => {
+                if matches!(
+                    action,
+                    Action::GbaDown(Btn::B) | Action::GbaDown(Btn::A) | Action::QuickMenu
+                ) {
+                    self.stop_web();
+                }
+            }
+            None => {}
         }
-        if matches!(
-            action,
-            Action::GbaDown(Btn::B) | Action::GbaDown(Btn::A) | Action::QuickMenu
-        ) {
-            if self.wifi_auto_web
-                && self.wifi_connected
-                && matches!(&self.web_popup, Some(WebPopup::Started { .. }))
-            {
-                self.poll_web_clock();
-                self.poll_web_bgm();
-                self.poll_web_wallpaper_effects();
-                let library_changed = self
-                    .web
-                    .as_ref()
-                    .is_some_and(|web| web.take_library_changed());
-                self.web_popup = None;
-                self.web_auto_started = true;
-                self.wifi_activity_finished();
-                self.invalidate_shelf_playtime();
-                if library_changed {
-                    self.refresh_library_after_web();
-                }
-            } else {
-                self.stop_web();
-            }
+    }
+
+    /// Clear the address popup while keeping the Web server running.  The
+    /// existing start mode is left untouched: a manually started server stays
+    /// manual (so it is not torn down when Wi-Fi is absent, e.g. desktop test
+    /// hosts), while an auto-started one keeps its Wi-Fi background policy.
+    fn hide_web_popup_background(&mut self) {
+        self.poll_web_ipc();
+        self.poll_web_clock();
+        self.poll_web_bgm();
+        self.poll_web_wallpaper_effects();
+        let library_changed = self
+            .web
+            .as_ref()
+            .is_some_and(|web| web.take_library_changed());
+        self.web_popup = None;
+        self.wifi_activity_finished();
+        self.invalidate_shelf_playtime();
+        if library_changed {
+            self.refresh_library_after_web();
         }
     }
 
@@ -20555,6 +20722,9 @@ impl App {
                         self.wifi_radio_on = Some(on);
                         self.wifi_idle.reset();
                         self.wifi_off_retry_at = 0;
+                        // Toggling the radio is an explicit fresh start: allow
+                        // Wi-Fi auto-start to run again once connected.
+                        self.web_auto_suppressed = false;
                         if on {
                             ui.status = slot_i18n::t(lang, "device.app.wifi.scanning").into();
                             if let Some(root) = root.clone() {
@@ -20649,6 +20819,7 @@ impl App {
                             persist = Some((ssid, psk));
                         }
                         self.wifi_connected = true;
+                        self.web_auto_suppressed = false;
                         self.begin_clock_sync();
                         self.maybe_auto_start_web(Some(ip));
                     }
@@ -20753,6 +20924,7 @@ impl App {
         }
         self.wifi_auto_web = next;
         self.web_auto_retry_at = 0;
+        self.web_auto_suppressed = false;
         if next {
             if self.wifi_connected {
                 self.maybe_auto_start_web(None);
@@ -22159,12 +22331,16 @@ impl App {
             let connected = crate::wifi::connected();
             if connected && !self.wifi_connected {
                 self.begin_clock_sync();
+                self.web_auto_suppressed = false;
             }
             self.wifi_connected = connected;
             if connected {
                 self.maybe_auto_start_web(None);
-            } else if self.web_auto_started && self.web_popup.is_none() {
-                self.stop_web();
+            } else {
+                self.web_auto_suppressed = false;
+                if self.web_auto_started && self.web_popup.is_none() {
+                    self.stop_web();
+                }
             }
         }
         if let Some(GameMenu::Linked {
@@ -23162,15 +23338,23 @@ impl App {
                     || self.transfer_view().is_some()
                     || !matches!(self.shelf_sync, ShelfSync::Idle);
                 if !covered {
+                    let is_apps = self
+                        .shelves
+                        .get(self.shelf_at)
+                        .is_some_and(|(rack, _)| rack.is_apps());
                     // In the transfer room the row sits low enough to meet the
                     // slot; its playtime plate would land on the cartridge.
-                    if self.transfer.is_none() {
+                    // 应用架没有卡带，也没有时长可算。
+                    if self.transfer.is_none() && !is_apps {
                         self.draw_shelf_playtime(out);
                     }
                     // The room has its own keys: A sends the selected cart and
                     // M leaves.  The shelf's Y/X/B hints would be dead there.
+                    // 应用架同理：只画真实生效的换架 / 选择 / 启动。
                     let legend = if self.transfer.is_some() {
                         &self.transfer_legend
+                    } else if is_apps {
+                        &self.app_legend
                     } else {
                         &self.shelf_legend
                     };
@@ -30582,6 +30766,10 @@ impl App {
             stack.exit_status = Some(y);
             y += slot_ui::EXIT_STATUS_H as f32 + TOP_STACK_GAP;
         }
+        if self.app_notice_view().is_some() {
+            stack.app_notice = Some(y);
+            y += slot_ui::toast_box(Toast::StateSaved).1 as f32 + TOP_STACK_GAP;
+        }
         if self.hud.toast_view(now).is_some() || self.sync_small_active() {
             stack.toast = Some(y);
             y += slot_ui::toast_box(Toast::StateSaved).1 as f32 + TOP_STACK_GAP;
@@ -30615,6 +30803,7 @@ impl App {
         stack.alarm.is_some()
             || stack.notice.is_some()
             || stack.exit_status.is_some()
+            || stack.app_notice.is_some()
             || stack.toast.is_some()
             || stack.bar.is_some()
     }
@@ -44166,7 +44355,9 @@ mod ons_regression_tests {
         assert!(!app.take_app_handoff());
         assert!(app.app_notice.is_some(), "unsupported notice is shown");
         let view = app.app_shelf_view().unwrap();
-        assert!(view.notice.is_some());
+        assert!(app.app_notice_view().is_some());
+        assert!(app.app_notice_top().is_some(), "notice rides the top stack");
+        assert!(view.top_up, "top-stack notice makes the title band yield");
         assert_eq!(view.selected, 0);
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -44388,5 +44579,84 @@ mod os_upgrade_ui_tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod web_exit_confirmation_tests {
+    use super::*;
+
+    #[test]
+    fn exit_confirmation_is_independent_of_auto_start_and_direct_close_suppresses_restart() {
+        let mut app = App::new(Vec::new());
+        app.wifi_auto_web = true;
+        app.wifi_connected = true;
+        app.web_auto_started = true;
+        let url = "http://192.168.1.5:8080/".to_string();
+        app.web_popup = Some(WebPopup::Started { url: url.clone() });
+
+        app.web_popup_input(Action::GbaDown(Btn::B));
+        assert!(matches!(
+            &app.web_popup,
+            Some(WebPopup::ConfirmExit {
+                url: shown,
+                selected: WebExitChoice::Close,
+            }) if shown == &url
+        ));
+
+        app.web_popup_input(Action::GbaDown(Btn::Up));
+        assert!(matches!(
+            &app.web_popup,
+            Some(WebPopup::ConfirmExit {
+                selected: WebExitChoice::Background,
+                ..
+            })
+        ));
+        app.web_popup_input(Action::GbaDown(Btn::Down));
+        assert!(matches!(
+            &app.web_popup,
+            Some(WebPopup::ConfirmExit {
+                selected: WebExitChoice::Close,
+                ..
+            })
+        ));
+        app.web_popup_input(Action::GbaDown(Btn::B));
+        assert!(matches!(
+            &app.web_popup,
+            Some(WebPopup::Started { url: shown }) if shown == &url
+        ));
+
+        // 「后台运行，只关闭弹窗」 hides the popup and leaves the service flag set.
+        app.web_popup_input(Action::GbaDown(Btn::B));
+        app.web_popup_input(Action::GbaDown(Btn::Down));
+        app.web_popup_input(Action::GbaDown(Btn::A));
+        assert!(app.web_popup.is_none());
+        assert!(app.web_auto_started);
+        assert!(!app.web_auto_suppressed);
+
+        // A manual server (auto_web off or desktop test hosts where Wi-Fi is
+        // disconnected) keeps its manual flag when hidden in the background.
+        app.web_auto_started = false;
+        app.web_popup = Some(WebPopup::Started {
+            url: "http://127.0.0.1:8080/".into(),
+        });
+        app.web_popup_input(Action::GbaDown(Btn::B));
+        app.web_popup_input(Action::GbaDown(Btn::Down));
+        app.web_popup_input(Action::GbaDown(Btn::A));
+        assert!(app.web_popup.is_none());
+        assert!(!app.web_auto_started);
+
+        // 「直接关闭」 stops the service and suppresses auto-start until the
+        // next Wi-Fi connection / manual open / auto-start toggle.
+        app.web_popup = Some(WebPopup::Started { url });
+        app.web_popup_input(Action::GbaDown(Btn::B));
+        app.web_popup_input(Action::GbaDown(Btn::A));
+        assert!(app.web_popup.is_none());
+        assert!(app.web_auto_suppressed);
+        app.maybe_auto_start_web(None);
+        assert!(
+            app.web_starting.is_none(),
+            "auto-start must not immediately resurrect a server closed by the user"
+        );
     }
 }

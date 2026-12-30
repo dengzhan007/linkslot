@@ -126,6 +126,14 @@ pub(super) fn route(root: &Path, path: &str) -> Response {
             )
             .with_header("Cache-Control", CACHE_CONTROL);
         }
+        if matches!(path, "/app-docs" | "/app-docs/" | "/app-docs/index.html") {
+            return Response::new(
+                200,
+                "text/html; charset=utf-8",
+                super::APP_DOCS_HTML.as_bytes().to_vec(),
+            )
+            .with_header("Cache-Control", CACHE_CONTROL);
+        }
         return match path {
             "/mod-docs/app.css" => Response::new(
                 200,
@@ -136,6 +144,20 @@ pub(super) fn route(root: &Path, path: &str) -> Response {
                 200,
                 "application/javascript; charset=utf-8",
                 super::MOD_DOCS_JS.as_bytes().to_vec(),
+            ),
+            "/app-docs/app.css" => Response::new(
+                200,
+                "text/css; charset=utf-8",
+                super::APP_DOCS_CSS.as_bytes().to_vec(),
+            ),
+            "/app-docs/guide.md" => Response::new(
+                200,
+                "text/markdown; charset=utf-8",
+                super::APP_DOCS_MD.as_bytes().to_vec(),
+            )
+            .with_header(
+                "Content-Disposition",
+                crate::web::http::content_disposition("attachment", "linkslot-app-dev-guide.md"),
             ),
             _ => Response::text(404, "text/plain; charset=utf-8", "页面不存在"),
         }
@@ -299,8 +321,19 @@ mod tests {
             ("/mod-docs", ""),
             ("/mod-docs/app.css", ""),
             ("/mod-docs/app.js", ""),
+            ("/app-docs", ""),
+            ("/app-docs/", ""),
+            ("/app-docs/app.css", ""),
+            ("/app-docs/guide.md", ""),
         ] {
             assert_eq!(route(card.path(), url).status, 200, "{url}");
         }
+        let guide = route(card.path(), "/app-docs/guide.md");
+        assert!(guide.body.starts_with(b"# linkSlot OS"));
+        assert!(guide
+            .headers
+            .iter()
+            .any(|(name, value)| name.eq_ignore_ascii_case("content-disposition")
+                && value.contains("linkslot-app-dev-guide.md")));
     }
 }

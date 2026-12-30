@@ -4,7 +4,7 @@ use common::{
     app_booting_at, app_booting_with_clock, app_playing_in, tmp_root_with_carts, Clock,
     CLOCK_IS_SET,
 };
-use slot::app::{App, KeyboardPurpose, Phase, WebPopup, WifiUi};
+use slot::app::{App, KeyboardPurpose, Phase, WebExitChoice, WebPopup, WifiUi};
 use slot::cart_transfer::TransferMode;
 use slot_input::{Action, Btn};
 use slot_store::{
@@ -2006,31 +2006,98 @@ fn first_use_sync_method_page_offers_to_start_the_web_service() {
 }
 
 #[test]
-fn b_closes_a_started_web_address_popup_and_returns_promptly() {
+fn web_address_popup_confirms_exit_and_can_keep_server_in_background() {
     let (_d, mut a, _) = on_carousel();
+    // Turn on auto-start to verify the confirmation and the reopened address
+    // popup behave the same with the option enabled.
+    open_at(&mut a, QuickRow::WebAutoStart);
+    press(&mut a, Btn::Right);
+    assert_eq!(
+        a.quick_value(QuickRow::WebAutoStart),
+        Some(QuickValue::On)
+    );
+
     open_at(&mut a, QuickRow::Web);
     press(&mut a, Btn::A);
     assert!(a.web_popup.is_some());
-    let mut started = false;
+    let mut started_url = None;
     for _ in 0..200 {
         a.update(0.016);
-        if matches!(a.web_popup, Some(WebPopup::Started { .. })) {
-            started = true;
+        if let Some(WebPopup::Started { url }) = &a.web_popup {
+            started_url = Some(url.clone());
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    assert!(
-        started,
-        "Web server did not reach the address popup: {:?}",
-        a.web_popup.is_some()
-    );
+    let url = started_url.expect("Web server did not reach the address popup");
+
+    // B opens the confirmation instead of stopping the server immediately.
     let at = std::time::Instant::now();
     press(&mut a, Btn::B);
-    assert!(a.web_popup.is_none(), "B did not dismiss the Web address popup");
     assert!(
         at.elapsed() < std::time::Duration::from_secs(1),
-        "closing the Web popup blocked the UI: {:?}",
+        "opening the Web exit confirmation blocked the UI: {:?}",
+        at.elapsed()
+    );
+    match &a.web_popup {
+        Some(WebPopup::ConfirmExit {
+            url: shown,
+            selected,
+        }) => {
+            assert_eq!(shown, &url);
+            assert_eq!(*selected, WebExitChoice::Close);
+        }
+        _ => panic!("B on the Web address popup did not open confirmation"),
+    }
+
+    // B cancels the confirmation and returns to the address popup.
+    press(&mut a, Btn::B);
+    match &a.web_popup {
+        Some(WebPopup::Started { url: shown }) => assert_eq!(shown, &url),
+        _ => panic!("B on the confirmation did not return to the Web popup"),
+    }
+
+    // Choose 「后台运行，只关闭弹窗」: the service stays up while the popup hides.
+    press(&mut a, Btn::B);
+    press(&mut a, Btn::Down);
+    match &a.web_popup {
+        Some(WebPopup::ConfirmExit { selected, .. }) => {
+            assert_eq!(*selected, WebExitChoice::Background);
+        }
+        _ => panic!("Down did not select background on the confirmation"),
+    }
+    press(&mut a, Btn::A);
+    assert!(a.web_popup.is_none(), "background choice must hide the popup");
+
+    // Reopening Web while it runs in the background shows the address page
+    // (IP/port) immediately instead of starting another server.
+    open_at(&mut a, QuickRow::Web);
+    press(&mut a, Btn::A);
+    match &a.web_popup {
+        Some(WebPopup::Started { url: shown }) => {
+            assert_eq!(shown, &url, "background server must keep its address");
+        }
+        Some(WebPopup::Starting) => {
+            panic!("opening Web while auto-start is on showed Starting instead of the address");
+        }
+        _ => panic!("opening Web did not show the running server's address"),
+    }
+
+    // Now choose 「直接关闭」: B → confirm (default Close) → A stops and hides.
+    press(&mut a, Btn::B);
+    assert!(matches!(
+        a.web_popup,
+        Some(WebPopup::ConfirmExit {
+            selected: WebExitChoice::Close,
+            ..
+        })
+    ));
+    let at = std::time::Instant::now();
+    press(&mut a, Btn::A);
+    assert!(a.web_popup.is_none(), "Close did not dismiss the Web popup");
+    assert!(
+        at.elapsed() < std::time::Duration::from_secs(1),
+        "closing the Web server blocked the UI: {:?}",
         at.elapsed()
     );
 }

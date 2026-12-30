@@ -680,6 +680,24 @@ pub fn web_dialog(url: Option<&str>, error: Option<&str>, lang: Language) -> Und
     face
 }
 
+/// Exit confirmation shown when B is pressed on the Web address popup.
+/// The two choices keep the modal identical whether the server was opened
+/// manually or auto-started in the background.
+pub fn web_exit_confirm(selected: usize, lang: Language) -> UndoFace {
+    let choices = [
+        slot_i18n::t(lang, "device.quick.web.exit_close").to_string(),
+        slot_i18n::t(lang, "device.quick.web.exit_background").to_string(),
+    ];
+    crate::service_dialog::service_confirm_face(
+        &crate::service_dialog::ServiceConfirmView {
+            question: slot_i18n::t(lang, "device.quick.web.exit_question"),
+            choices: &choices,
+            selected,
+        },
+        lang,
+    )
+}
+
 
 /// 把一张带透明度的贴图叠到面板上（弹窗用）。
 fn blit_over(dst: &mut UndoFace, src: &UndoFace) {

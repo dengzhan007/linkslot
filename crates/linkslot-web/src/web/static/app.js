@@ -977,6 +977,19 @@
     $('aboutPaperPlane').textContent = status.paperplane_build || t('web.about.paperplaneUnknown');
     $('aboutWeb').textContent = t('web.overview.web_port', { port: web.port || '—' });
     $('aboutUrl').textContent = web.url || '—';
+    var authorVersion = $('aboutAuthorVersion');
+    if (authorVersion) authorVersion.textContent = slotVersionLabel(status, true);
+    var authorDevice = $('aboutAuthorDevice');
+    if (authorDevice) {
+      authorDevice.textContent = status.device || t('web.about.paperplaneUnknown');
+    }
+    var authorBuild = $('aboutAuthorBuild');
+    if (authorBuild) {
+      var build = status.build || {};
+      authorBuild.textContent = build.date
+        ? String(build.serial || '').toUpperCase() + (build.dirty ? '*' : '') + ' · ' + build.date
+        : '—';
+    }
     renderUpgradeStatus();
   }
 
@@ -12613,6 +12626,332 @@
       });
   }
 
+  // ---- OS wave boot animation: toggle + live canvas preview ----
+  // The preview mirrors the device-side recipe baked into slot-quickboot:
+  // a pure 16-phase loop (20 fps, 50 ms / phase) plus a 120 ms smoothstep
+  // start-up from the flat rest waterline.  Everything is drawn in the
+  // original 640x480 bootlogo source coordinates (cover-cropped to 3:2).
+  var WAVE_FRAME_MS = 50;
+  var WAVE_RAMP_MS = 120;
+  var WAVE_SRC_W = 640;
+  var WAVE_SRC_H = 480;
+  var WAVE_PATCH = { x0: 266, y0: 347, w: 108, h: 49 };
+  var WAVE_DARK = [20, 9, 13];
+  var WAVE_LIQUID_LUT = (function () {
+    var lut = [];
+    for (var y = 374; y <= 391; y += 1) {
+      var t = Math.max(0, Math.min(1, (y - 378) / 13));
+      lut[y] = [
+        Math.round(239 + (214 - 239) * t),
+        Math.round(20 + (8 - 20) * t),
+        Math.round(31 + (18 - 31) * t)
+      ];
+    }
+    return lut;
+  })();
+  var wavePreview = { raf: 0, t0: 0, phase: -1, running: false };
+  var wavePatchCanvas = null;
+  var wavePatchCtx = null;
+  var wavePatchImage = null;
+
+  function waveRamp(ms) {
+    var u = Math.max(0, Math.min(WAVE_RAMP_MS, ms)) / WAVE_RAMP_MS;
+    return u * u * (3 - 2 * u);
+  }
+
+  function waveRoundRect(ctx, x, y, w, h, r) {
+    r = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.arcTo(x + w, y, x + w, y + r, r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
+    ctx.lineTo(x + r, y + h);
+    ctx.arcTo(x, y + h, x, y + h - r, r);
+    ctx.lineTo(x, y + r);
+    ctx.arcTo(x, y, x + r, y, r);
+    ctx.closePath();
+  }
+
+  // Centered text with manual tracking fitted to a target source-px width.
+  function waveSpacedText(ctx, text, cx, baseline, fontPx, weight, targetW, color) {
+    ctx.save();
+    ctx.font = weight + ' ' + fontPx + 'px Arial, "Helvetica Neue", Helvetica, sans-serif';
+    ctx.fillStyle = color;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    var widths = [];
+    var sum = 0;
+    var i;
+    for (i = 0; i < text.length; i += 1) {
+      var w = ctx.measureText(text.charAt(i)).width;
+      widths.push(w);
+      sum += w;
+    }
+    var gap = text.length > 1 ? (targetW - sum) / (text.length - 1) : 0;
+    var x = cx - targetW / 2;
+    for (i = 0; i < text.length; i += 1) {
+      ctx.fillText(text.charAt(i), x, baseline);
+      x += widths[i] + gap;
+    }
+    ctx.restore();
+  }
+
+  // Paint the capsule interior (108x49 source px) for one phase. `env` is the
+  // 0..1 start-up ramp; env = 0 gives the flat rest waterline of the static
+  // boot logo.
+  function paintWavePatch(phase, env) {
+    if (!wavePatchCanvas) {
+      wavePatchCanvas = document.createElement('canvas');
+      wavePatchCanvas.width = WAVE_PATCH.w;
+      wavePatchCanvas.height = WAVE_PATCH.h;
+      wavePatchCtx = wavePatchCanvas.getContext('2d');
+      wavePatchImage = wavePatchCtx.createImageData(WAVE_PATCH.w, WAVE_PATCH.h);
+    }
+    var data = wavePatchImage.data;
+    var tau = Math.PI * 2;
+    var s1 = tau * ((phase % 16) / 16);
+    var tilt = 1.15 * Math.sin(s1);
+    var x0 = WAVE_PATCH.x0;
+    var y0 = WAVE_PATCH.y0;
+    var inner2 = 19.92 * 19.92;
+    for (var py = 0; py < WAVE_PATCH.h; py += 1) {
+      var y = y0 + py;
+      var dyc = y - 371.5;
+      for (var px = 0; px < WAVE_PATCH.w; px += 1) {
+        var x = x0 + px;
+        var o = (py * WAVE_PATCH.w + px) * 4;
+        var dxc = Math.abs(x - 319.5) - 29;
+        if (dxc < 0) dxc = 0;
+        if (dxc * dxc + dyc * dyc >= inner2) {
+          data[o] = 0;
+          data[o + 1] = 0;
+          data[o + 2] = 0;
+          data[o + 3] = 0;
+          continue;
+        }
+        var wave = 3.3 * Math.sin(tau * (x - 319.5) / 124 - s1)
+          + 1.0 * Math.sin(tau * (x - 319.5) / 58 + s1 + 1.1)
+          + tilt * ((x - 319.5) / 48);
+        var ys = 373.5 + env * (0.35 + wave);
+        var dy = y - ys;
+        var hi = Math.exp(-Math.pow((dy - 0.15) / 0.52, 2));
+        var r;
+        var g;
+        var b;
+        if (dy < -1.1 && hi < 0.08) {
+          r = WAVE_DARK[0];
+          g = WAVE_DARK[1];
+          b = WAVE_DARK[2];
+        } else {
+          var ly = Math.max(374, Math.min(391, Math.round(y)));
+          var lc = WAVE_LIQUID_LUT[ly];
+          var cov = Math.max(0, Math.min(1, (dy + 0.75) / 1.5));
+          r = WAVE_DARK[0] + (lc[0] - WAVE_DARK[0]) * cov;
+          g = WAVE_DARK[1] + (lc[1] - WAVE_DARK[1]) * cov;
+          b = WAVE_DARK[2] + (lc[2] - WAVE_DARK[2]) * cov;
+          var ha = Math.min(0.88, hi * 1.05);
+          r += (255 - r) * ha;
+          g += (106 - g) * ha;
+          b += (107 - b) * ha;
+        }
+        data[o] = Math.round(r);
+        data[o + 1] = Math.round(g);
+        data[o + 2] = Math.round(b);
+        data[o + 3] = 255;
+      }
+    }
+    wavePatchCtx.putImageData(wavePatchImage, 0, 0);
+  }
+
+  function drawWavePreview(phase, env) {
+    var canvas = $('webWaveAnimPreview');
+    if (!canvas || !canvas.getContext) return;
+    var ctx = canvas.getContext('2d');
+    var cssW = 306;
+    var cssH = 204;
+    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    var bw = Math.round(cssW * dpr);
+    var bh = Math.round(cssH * dpr);
+    if (canvas.width !== bw || canvas.height !== bh) {
+      canvas.width = bw;
+      canvas.height = bh;
+    }
+    var bg = ctx.createRadialGradient(bw * 0.5, bh * 0.42, 8 * dpr, bw * 0.5, bh * 0.5, bw * 0.72);
+    bg.addColorStop(0, '#1d070b');
+    bg.addColorStop(0.55, '#160609');
+    bg.addColorStop(1, '#0c0507');
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, bw, bh);
+
+    // 640x480 source cover-cropped to the 3:2 panel (y in [26.67, 453.33]).
+    var s = cssW / WAVE_SRC_W;
+    var cropY = (WAVE_SRC_H - WAVE_SRC_W * 2 / 3) / 2;
+    ctx.setTransform(dpr * s, 0, 0, dpr * s, 0, -cropY * dpr * s);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    var white = '#f4f4f4';
+    var red = '#e60012';
+
+    // Two pill marks above the wordmark.
+    ctx.lineWidth = 2.4;
+    ctx.strokeStyle = white;
+    waveRoundRect(ctx, 278.2, 93.2, 31.6, 109.6, 15.8);
+    ctx.stroke();
+    ctx.fillStyle = white;
+    ctx.beginPath();
+    ctx.arc(292.4, 105.0, 4.4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = red;
+    waveRoundRect(ctx, 330, 93, 32, 111, 16);
+    ctx.fill();
+    ctx.fillStyle = white;
+    ctx.beginPath();
+    ctx.arc(345.3, 104.4, 4.4, 0, Math.PI * 2);
+    ctx.fill();
+
+    // linkSlot wordmark: "link" white + "Slot" red, fitted to 186..459.
+    ctx.font = '800 86px Arial, "Helvetica Neue", Helvetica, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    var wLink = ctx.measureText('link').width;
+    var wSlot = ctx.measureText('Slot').width;
+    var wScale = 273 / Math.max(1, wLink + wSlot);
+    ctx.save();
+    ctx.translate(186, 296);
+    ctx.scale(wScale, 1);
+    ctx.fillStyle = white;
+    ctx.fillText('link', 0, 0);
+    ctx.fillStyle = red;
+    ctx.fillText('Slot', wLink, 0);
+    ctx.restore();
+
+    waveSpacedText(ctx, 'LINK PLAY STATION', 320, 326, 13, 600, 207, 'rgba(172, 164, 168, 0.78)');
+    waveSpacedText(ctx, 'PLEASE WAIT', 320, 427.5, 9.5, 500, 134, 'rgba(126, 120, 124, 0.8)');
+
+    // Thin connector line + end dots behind the capsule.
+    ctx.strokeStyle = 'rgba(160, 14, 24, 0.85)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(184, 371.5);
+    ctx.lineTo(456, 371.5);
+    ctx.stroke();
+    ctx.fillStyle = '#f00e1a';
+    ctx.beginPath();
+    ctx.arc(182, 371.5, 2.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(458, 371.5, 2.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    // OS capsule: dark chamber, animated liquid patch, red rim, white glyph.
+    ctx.fillStyle = '#14090d';
+    waveRoundRect(ctx, 268.5, 349.5, 102, 44, 22);
+    ctx.fill();
+    paintWavePatch(phase, env);
+    ctx.drawImage(wavePatchCanvas, WAVE_PATCH.x0, WAVE_PATCH.y0);
+    ctx.strokeStyle = '#ef141f';
+    ctx.lineWidth = 2.2;
+    waveRoundRect(ctx, 268.5, 349.5, 102, 44, 22);
+    ctx.stroke();
+    ctx.font = '800 38px Arial, "Helvetica Neue", Helvetica, sans-serif';
+    var gw = ctx.measureText('OS').width;
+    ctx.save();
+    ctx.translate(320, 385);
+    ctx.scale(46 / Math.max(1, gw), 1);
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillText('OS', 0, 0);
+    ctx.restore();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+  }
+
+  function wavePreviewActive() {
+    var toggle = $('webWaveAnimToggle');
+    return !!(toggle && toggle.checked && bootIntroAvailable);
+  }
+
+  function stopWavePreviewLoop() {
+    wavePreview.running = false;
+    wavePreview.phase = -1;
+    if (wavePreview.raf) {
+      cancelAnimationFrame(wavePreview.raf);
+      wavePreview.raf = 0;
+    }
+  }
+
+  function startWavePreviewLoop() {
+    stopWavePreviewLoop();
+    wavePreview.t0 = (window.performance && window.performance.now)
+      ? window.performance.now()
+      : Date.now();
+    wavePreview.running = true;
+    var tick = function (now) {
+      if (!wavePreview.running) return;
+      if (document.hidden) {
+        wavePreview.raf = 0;
+        return;
+      }
+      var elapsed = Math.max(0, now - wavePreview.t0);
+      var phase = Math.floor(elapsed / WAVE_FRAME_MS) % 16;
+      if (phase !== wavePreview.phase) {
+        wavePreview.phase = phase;
+        drawWavePreview(phase, waveRamp(elapsed));
+      }
+      wavePreview.raf = requestAnimationFrame(tick);
+    };
+    wavePreview.raf = requestAnimationFrame(tick);
+  }
+
+  // Recompute the wave block's look (switch, tags, notes, live preview) from
+  // the current mode select, toggle and availability.
+  function syncWavePreviewUi() {
+    var toggle = $('webWaveAnimToggle');
+    if (!toggle) return;
+    var modeSel = $('webBootIntroMode');
+    var isGba = !!(modeSel && modeSel.value === 'gba_bios');
+    var ok = !!bootIntroAvailable;
+    // Mutually exclusive with the GBA BIOS animation: picking that mode
+    // clears the wave switch; turning the wave on while in GBA mode is
+    // handled in the change listener (auto-switch back to static).
+    if (isGba) toggle.checked = false;
+    toggle.disabled = !ok;
+    var on = ok && !!toggle.checked;
+    var box = $('webWaveAnimBox');
+    if (box) {
+      box.classList.toggle('on', on);
+      box.classList.toggle('disabled', !ok);
+    }
+    var sw = $('webWaveAnimSwitchLabel');
+    if (sw) {
+      sw.classList.toggle('on', on);
+      sw.classList.toggle('dis', !ok);
+    }
+    var tag = $('webWaveStatusTag');
+    if (tag) {
+      tag.className = 'wtag ' + (on ? 'on-tag' : (isGba ? 'off-muted' : 'off-tag'));
+      tag.textContent = on ? '当前：已开启' : (isGba ? '开启将替换 GBA 动画' : '当前：关闭');
+    }
+    var noteOk = $('webWaveNoteOk');
+    if (noteOk) noteOk.hidden = !on;
+    var noteWarn = $('webWaveNoteWarn');
+    if (noteWarn) noteWarn.hidden = !(ok && isGba && !on);
+    var badge = $('webWavePreviewBadge');
+    if (badge) {
+      badge.className = on ? 'pv-badge live' : 'pv-badge';
+      badge.innerHTML = on ? '<i></i>动态预览 · 20 fps' : '静态预览';
+    }
+    if (on) {
+      if (!wavePreview.running) startWavePreviewLoop();
+    } else {
+      stopWavePreviewLoop();
+      drawWavePreview(0, 0);
+    }
+  }
+
   function syncBootIntroUi() {
     var mode = $('webBootIntroMode') ? $('webBootIntroMode').value : 'static';
     var opts = $('webBootBiosOptions');
@@ -12623,6 +12962,7 @@
     var volInput = $('webBootIntroVol');
     var volLabel = $('webBootIntroVolLabel');
     if (volInput && volLabel) volLabel.textContent = String(volInput.value) + '%';
+    syncWavePreviewUi();
   }
 
   function populateBootIntroMaskOptions(data) {
@@ -12663,6 +13003,10 @@
     card.querySelectorAll('input, select, button').forEach(function (el) {
       el.disabled = !ok;
     });
+    // The wave switch is re-evaluated after the blanket disable so it stays
+    // clickable in GBA BIOS mode (picking it auto-switches to static) but is
+    // disabled when the card itself is unavailable.
+    syncWavePreviewUi();
   }
 
   function applyBootIntroData(data) {
@@ -12693,6 +13037,10 @@
       $('webBootIntroVol').value = String(Number.isFinite(v) ? Math.max(0, Math.min(100, Math.round(v))) : 50);
     }
     populateBootIntroMaskOptions(data);
+    if ($('webWaveAnimToggle')) {
+      // Older backends omit wave_anim: safely falls back to off.
+      $('webWaveAnimToggle').checked = data.wave_anim === true && data.mode !== 'gba_bios';
+    }
     if ($('webBootBiosState')) {
       $('webBootBiosState').textContent = data.bios_present
         ? '已就绪（' + (data.bios_path || 'BIOS/gba_bios.bin') + '）'
@@ -12731,6 +13079,7 @@
     if (!Number.isFinite(volume)) volume = 50;
     volume = Math.max(0, Math.min(100, volume));
     var mask = $('webBootIntroMask') && $('webBootIntroMask').value ? $('webBootIntroMask').value : 'none';
+    var waveAnim = !!($('webWaveAnimToggle') && $('webWaveAnimToggle').checked) && mode !== 'gba_bios';
     if (status) {
       status.textContent = mode === 'gba_bios' ? '正在生成 GBA BIOS 动画缓存并保存…' : '正在保存…';
     }
@@ -12742,13 +13091,19 @@
       color_correction: colorCorrection,
       volume_mode: volumeMode,
       volume: volume,
-      mask: mask
+      mask: mask,
+      wave_anim: waveAnim
     })
       .then(function (data) {
         applyBootIntroData(data);
-        var msg = data && data.mode === 'gba_bios'
-          ? (data.baked ? '已生成 GBA BIOS 动画缓存并保存，重启掌机后生效。' : '开机画面设置已保存，重启掌机后生效。')
-          : '已切回静态 Logo，重启掌机后生效。';
+        var msg;
+        if (data && data.mode === 'gba_bios') {
+          msg = data.baked ? '已生成 GBA BIOS 动画缓存并保存，重启掌机后生效。' : '开机画面设置已保存，重启掌机后生效。';
+        } else if (data && data.wave_anim === true) {
+          msg = '已开启 OS 波浪开机动画，重启掌机后生效。';
+        } else {
+          msg = '已切回静态 Logo，重启掌机后生效。';
+        }
         if (status) status.textContent = msg;
         toast(msg, 'ok');
       })
@@ -14848,6 +15203,27 @@
     if ($('webBootIntroMode')) $('webBootIntroMode').addEventListener('change', syncBootIntroUi);
     if ($('webBootIntroVolMode')) $('webBootIntroVolMode').addEventListener('change', syncBootIntroUi);
     if ($('webBootIntroVol')) $('webBootIntroVol').addEventListener('input', syncBootIntroUi);
+    if ($('webWaveAnimToggle')) {
+      $('webWaveAnimToggle').addEventListener('change', function () {
+        if (!bootIntroAvailable) return;
+        var modeSel = $('webBootIntroMode');
+        // Mutually exclusive with the GBA BIOS animation: turning the wave on
+        // while GBA mode is selected switches the mode back to static Logo.
+        if (this.checked && modeSel && modeSel.value === 'gba_bios') {
+          modeSel.value = 'static';
+          toast('已切换为静态 Logo + OS 波浪动画', 'ok');
+        }
+        syncBootIntroUi();
+      });
+    }
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) {
+        stopWavePreviewLoop();
+      } else if (wavePreviewActive()) {
+        startWavePreviewLoop();
+      }
+    });
+    syncWavePreviewUi();
     var bootBiosBtn = $('webBootBiosUpload');
     var bootBiosInput = $('webBootBiosInput');
     if (bootBiosBtn && bootBiosInput) {

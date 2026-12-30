@@ -31,7 +31,7 @@
       <a class="tab" href="#sync" data-tab="sync" data-i18n="web.nav.sync">云同步</a>
       <a class="tab" href="#mods" data-tab="mods" data-i18n="web.nav.mods">插件列表</a>
       <a class="tab" href="#files" data-tab="files" data-i18n="web.nav.files">文件</a>
-      <a class="tab" href="/apps" target="_blank" rel="noopener" title="应用卡带">应用</a>
+      <a class="tab" href="/apps" title="应用卡带">应用</a>
       <a class="tab" href="#settings" data-tab="settings" data-i18n="web.nav.settings">设置</a>
     </nav>
     <div class="topbar-right">
@@ -668,6 +668,40 @@
         <section class="card" id="webBootIntroCard">
         <h2>开机画面</h2>
         <div class="banner warn led-unavail-banner" id="webBootIntroUnavailableBanner" hidden>当前系统不支持自定义开机动画。</div>
+        <div class="wave-box" id="webWaveAnimBox">
+          <div class="wave-top">
+            <div class="wave-title-wrap">
+              <span class="wave-ico" aria-hidden="true">
+                <svg width="26" height="26" viewBox="0 0 28 28"><rect x="2" y="6" width="24" height="16" rx="8" fill="#14090d" stroke="#ef1421" stroke-width="2"/><path d="M4 16 Q9 12 14 15 T24 14 L24 20 Q24 22 20 22 L8 22 Q4 22 4 18 Z" fill="#ef1421"/><text x="8.2" y="17.5" fill="#fff" font-size="7.5" font-weight="800" font-family="Arial">OS</text></svg>
+              </span>
+              <div>
+                <div class="wave-hline"><span class="wave-name">OS 波浪开机动画</span><span class="wtag">默认关闭</span><span class="wtag off-tag" id="webWaveStatusTag">当前：关闭</span></div>
+                <div class="wave-sub">开机等待期间，底部 OS 胶囊里的红色液面持续轻晃</div>
+              </div>
+            </div>
+            <label class="wsw" id="webWaveAnimSwitchLabel">
+              <input id="webWaveAnimToggle" type="checkbox" role="switch" aria-label="OS 波浪开机动画">
+              <span class="wsw-track"><span class="wsw-thumb"></span></span>
+            </label>
+          </div>
+          <div class="wave-body">
+            <div class="wave-pv">
+              <div class="pv-screen">
+                <span class="pv-badge" id="webWavePreviewBadge">静态预览</span>
+                <canvas id="webWaveAnimPreview" width="306" height="204" aria-label="OS 波浪开机动画预览"></canvas>
+              </div>
+            </div>
+            <div class="wave-desc">
+              <ul>
+                <li>沿用开机 Logo 原画面，只让红色液面晃动，文字保持清晰</li>
+                <li><b>纯静音</b>，不加载声卡，不与游戏/续玩抢音频</li>
+                <li><b>无需 BIOS 文件、无需网页烘焙</b>，动画帧已内置于系统快启层</li>
+              </ul>
+              <div class="wave-note-ok" id="webWaveNoteOk" hidden>开启后将在下次开机生效：书架或续玩首帧一就绪立即切换，<b>不强制播完动画</b>，几乎不增加开机等待。</div>
+              <div class="wave-note-warn" id="webWaveNoteWarn" hidden>当前开机画面模式为 <b>GBA BIOS 开机动画</b>，波浪动画不会叠加播放。将下方模式切回「静态 Logo（默认）」即可开启。</div>
+            </div>
+          </div>
+        </div>
         <div class="kv"><span>GBA BIOS</span><b class="mono" id="webBootBiosState">—</b></div>
         <div class="actions">
           <button class="btn" type="button" id="webBootBiosUpload">上传 gba_bios.bin</button>
@@ -1359,6 +1393,34 @@
         <p class="muted small" data-i18n="web.about.embedded">本页面与静态资源全部内嵌在 slot 程序中，不加载任何外部字体、脚本或 CDN 资源。</p>
       </section>
       </div>
+    <section class="card about-author-card" id="aboutAuthorCard">
+      <h2 data-i18n="web.about.author">作者</h2>
+      <div class="about-author-lead">
+        <strong class="about-author-name">@bilibili 泡面loading</strong>
+        <span class="about-author-sub"><span data-i18n="web.about.authorCurrentVersion">当前项目版本：</span><b id="aboutAuthorVersion">—</b></span>
+      </div>
+      <p class="about-author-free" data-i18n="web.about.authorFreeUse">免费使用：本软件完全免费，禁止倒卖；如为付费购买请立即退款。</p>
+      <div class="about-author-grid">
+        <div class="about-author-meta">
+          <div class="kv"><span data-i18n="web.about.authorDevice">本机名称</span><b id="aboutAuthorDevice">—</b></div>
+          <div class="kv"><span data-i18n="web.about.authorBuildLabel">构建</span><b class="mono small" id="aboutAuthorBuild">—</b></div>
+          <div class="kv"><span data-i18n="web.about.authorProject">项目地址</span><b><a class="mono small" href="https://github.com/luguiyi/linkslot" target="_blank" rel="noopener noreferrer">https://github.com/luguiyi/linkslot</a></b></div>
+        </div>
+        <div class="about-thanks-panel">
+          <h3 data-i18n="web.about.authorThanksList">感谢名单</h3>
+          <p class="muted small" data-i18n="web.about.authorThanksNote">感谢所有参与代码、测试和反馈的人。</p>
+          <h4 data-i18n="web.about.authorContributors">代码贡献</h4>
+          <ul class="about-thanks-list">
+            <li>@Bilibili 仲冬临沧的十一月</li>
+            <li>@bilibili CrazySix</li>
+            <li>@QQ 林中一滴水</li>
+          </ul>
+          <p class="muted small" data-i18n="web.about.authorThanksFooter">以及所有测试、反馈和帮助过这个项目的朋友。</p>
+          <h4 data-i18n="web.about.authorTesters">测试人员</h4>
+          <p class="about-tester">@QQ 无聊的乌贼</p>
+        </div>
+      </div>
+    </section>
     <section class="card">
       <h2 data-i18n="web.about.usage">使用说明</h2>
       <ol class="about-steps">

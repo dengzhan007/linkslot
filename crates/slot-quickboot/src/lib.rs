@@ -9,6 +9,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub mod wave;
+pub use wave::{render_wave_patch, wave_ramp_q8, FRAME_MS as WAVE_FRAME_MS, PHASES as WAVE_PHASES};
+
 pub const PROTOCOL: u32 = 1;
 pub const FRAME_W: u32 = 640;
 pub const FRAME_H: u32 = 480;

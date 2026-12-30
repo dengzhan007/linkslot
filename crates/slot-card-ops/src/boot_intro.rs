@@ -112,6 +112,10 @@ pub struct BootIntroConfig {
     pub volume: u8,
     /// `"none"`, `"follow_gba"`, `"custom"`, or `"gba:<filename.png>"`.
     pub mask: String,
+    /// OS-badge liquid-wave boot animation (quickboot helper, silent 20 fps).
+    /// Off by default; only effective with `mode = static` (GBA BIOS mode
+    /// wins and stores `wave_anim = 0`).
+    pub wave_anim: bool,
 }
 
 impl Default for BootIntroConfig {
@@ -125,6 +129,7 @@ impl Default for BootIntroConfig {
             volume_mode: BootVolumeMode::System,
             volume: DEFAULT_FIXED_VOLUME,
             mask: "none".to_string(),
+            wave_anim: false,
         }
     }
 }
@@ -215,8 +220,16 @@ pub fn read_config(root: &Path) -> BootIntroConfig {
                     cfg.mask = spec;
                 }
             }
+            "wave_anim" => {
+                let v = value.to_ascii_lowercase();
+                cfg.wave_anim = matches!(v.as_str(), "1" | "true" | "yes" | "on");
+            }
             _ => {}
         }
+    }
+    // Mutually exclusive with the GBA BIOS animation: `gba_bios` always wins.
+    if cfg.mode == BootIntroMode::GbaBios {
+        cfg.wave_anim = false;
     }
     cfg
 }
@@ -229,7 +242,7 @@ pub fn write_config(root: &Path, cfg: &BootIntroConfig) -> Result<(), String> {
     let mask = normalize_mask_spec(&cfg.mask).unwrap_or_else(|| "none".to_string());
     let shader = normalize_shader_spec(&cfg.shader).unwrap_or_else(|| "none".to_string());
     let body = format!(
-        "# linkSlot 开机画面设置（由 Web 设置页写入，PaperPlane 前端开机动画读取）\nmode={}\nnintendo={}\nfast_resume_only={}\ncolor_correction={}\nshader={}\nvolume_mode={}\nvolume={}\nmask={}\n",
+        "# linkSlot 开机画面设置（由 Web 设置页写入，PaperPlane 前端开机动画读取）\nmode={}\nnintendo={}\nfast_resume_only={}\ncolor_correction={}\nshader={}\nvolume_mode={}\nvolume={}\nmask={}\nwave_anim={}\n",
         cfg.mode.as_str(),
         u8::from(cfg.nintendo),
         u8::from(cfg.fast_resume_only),
@@ -238,6 +251,8 @@ pub fn write_config(root: &Path, cfg: &BootIntroConfig) -> Result<(), String> {
         cfg.volume_mode.as_str(),
         cfg.volume.min(100),
         mask,
+        // `gba_bios` always wins: never persist an enabled wave beside it.
+        u8::from(cfg.wave_anim && cfg.mode != BootIntroMode::GbaBios),
     );
     slot_store::atomic_write(&path, body.as_bytes())
         .map_err(|e| format!("无法写入开机画面配置：{e}"))
@@ -841,9 +856,36 @@ mod tests {
             volume_mode: BootVolumeMode::Fixed,
             volume: 75,
             mask: "gba:LCD3x.png".to_string(),
+            wave_anim: false,
         };
         write_config(dir.path(), &custom).unwrap();
         assert_eq!(read_config(dir.path()), custom);
+    }
+
+    #[test]
+    fn wave_anim_defaults_off_and_round_trips_only_in_static_mode() {
+        let dir = tempdir().unwrap();
+        assert!(!read_config(dir.path()).wave_anim, "wave must default off");
+
+        let mut cfg = BootIntroConfig::default();
+        cfg.wave_anim = true;
+        write_config(dir.path(), &cfg).unwrap();
+        let text = fs::read_to_string(dir.path().join(CONF_REL)).unwrap();
+        assert!(text.contains("wave_anim=1"), "{text}");
+        assert!(read_config(dir.path()).wave_anim);
+        assert_eq!(read_config(dir.path()), cfg);
+
+        // Hand-edited `gba_bios` + `wave_anim=1` must normalize to wave off,
+        // and saving GBA BIOS mode must never persist `wave_anim=1`.
+        let raw = "mode=gba_bios\nwave_anim=1\n";
+        fs::write(dir.path().join(CONF_REL), raw).unwrap();
+        assert!(!read_config(dir.path()).wave_anim);
+        cfg.mode = BootIntroMode::GbaBios;
+        cfg.wave_anim = true;
+        write_config(dir.path(), &cfg).unwrap();
+        let saved = fs::read_to_string(dir.path().join(CONF_REL)).unwrap();
+        assert!(saved.contains("mode=gba_bios"), "{saved}");
+        assert!(saved.contains("wave_anim=0"), "{saved}");
     }
 
     #[test]
@@ -858,6 +900,7 @@ mod tests {
             volume_mode: BootVolumeMode::Fixed,
             volume: 75,
             mask: "custom".to_string(),
+            wave_anim: false,
         };
         write_config(dir.path(), &custom).unwrap();
         assert_eq!(effective_config(dir.path()), custom);

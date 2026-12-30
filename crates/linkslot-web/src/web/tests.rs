@@ -1618,6 +1618,14 @@ fn status_json_shape() {
         value["paperplane_build"].is_null() || value["paperplane_build"].is_string(),
         "paperplane_build must be a string or null, not an object: {value}"
     );
+    assert!(
+        value["build"]["serial"].is_string() && value["build"]["date"].is_string(),
+        "status must carry the build stamp for the Web About author card: {value}"
+    );
+    assert!(
+        value["build"]["dirty"].is_boolean(),
+        "build.dirty must be a boolean: {value}"
+    );
     assert!(value["uptime_secs"].as_u64().is_some());
     assert_eq!(value["web"]["port"], 18080);
     assert!(value["web"]["url"].as_str().unwrap().starts_with("http://"));

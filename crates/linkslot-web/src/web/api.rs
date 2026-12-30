@@ -459,6 +459,11 @@ fn status(shared: &Shared) -> Response {
             "linkslot": linkslot,
             "platform": slot_device::paperplane::platform_name(),
             "paperplane_build": slot_device::paperplane::build_id(),
+            "build": {
+                "serial": env!("SLOT_GIT_HASH").to_uppercase(),
+                "dirty": env!("SLOT_GIT_DIRTY") == "1",
+                "date": env!("SLOT_BUILD_DATE"),
+            },
             "engine": engine,
             "device": crate::linkcfg::read_device_name(&shared.root),
             "theme": slot_store::Theme::read(&shared.root).preset.as_str(),
