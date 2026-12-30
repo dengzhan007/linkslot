@@ -6,9 +6,26 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
-default = ["host"]
-host = ["dep:winit", "dep:cpal", "dep:gilrs", "slot-gfx/host"]
-device = ["slot-gfx/device", "linkplay/device"]
+default = ["host", "media-inprocess", "web-inprocess"]
+host = ["dep:winit", "dep:cpal", "dep:gilrs", "slot-gfx/host", "slot-host/embedded-font"]
+media-inprocess = [
+    "dep:openh264",
+    "dep:mp4",
+    "dep:symphonia",
+    "slot-card-ops/media-inprocess",
+]
+media-helper = ["slot-card-ops/media-helper"]
+external-assets = ["slot-ui/external-assets"]
+web-inprocess = ["dep:linkslot-web"]
+web-helper = []
+device = [
+    "slot-gfx/device",
+    "linkplay/device",
+    "external-assets",
+    "media-helper",
+    "web-helper",
+    "slot-card-ops/device",
+]
 
 [dependencies]
 linkplay = { path = "../linkplay" }
@@ -22,9 +39,14 @@ slot-cheevos = { path = "../slot-cheevos" }
 slot-store = { path = "../slot-store" }
 slot-state-lock = { path = "../slot-state-lock" }
 slot-ui = { path = "../slot-ui" }
+linkslot-media = { path = "../linkslot-media", default-features = false }
 slot-mods = { path = "../slot-mods" }
 slot-model = { path = "../slot-model" }
-slot-host = { path = "../slot-host" }
+slot-host = { path = "../slot-host", default-features = false }
+slot-card-ops = { path = "../slot-card-ops", default-features = false }
+slot-web-proto = { path = "../slot-web-proto" }
+slot-web-client = { path = "../slot-web-client" }
+linkslot-web = { path = "../linkslot-web", default-features = false, features = ["cart-render"], optional = true }
 winit = { workspace = true, optional = true }
 cpal = { workspace = true, optional = true }
 gilrs = { workspace = true, optional = true }
@@ -47,12 +69,12 @@ jpeg-decoder = "0.3"
 encoding_rs = "0.8"
 # H.264-in-MP4 intro videos: OpenH264 decodes them on the device and on the
 # Windows host (the source feature compiles the BSD-licensed C library).
-openh264 = { version = "0.9.9", features = ["source"] }
-mp4 = "0.14.0"
-symphonia = { version = "0.5", default-features = false, features = ["wav", "pcm", "ogg", "vorbis", "mp3"] }
+openh264 = { version = "0.9.9", features = ["source"], optional = true }
+mp4 = { version = "0.14.0", optional = true }
+symphonia = { version = "0.5", default-features = false, features = ["wav", "pcm", "ogg", "vorbis", "mp3"], optional = true }
 
 [dev-dependencies]
+slot-card-ops = { path = "../slot-card-ops", default-features = false, features = ["test-support"] }
 slot-gfx = { path = "../slot-gfx", default-features = false, features = ["test-support"] }
 tempfile = { workspace = true }
 png = { workspace = true }
-

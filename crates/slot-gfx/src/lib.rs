@@ -46,7 +46,7 @@ pub use pipeline::WHOLE_TEXTURE;
 pub use program_cache::set_program_cache;
 pub use power::{
     screen_brightness, screen_rect as screen_rect_integer, screen_rect_aspect, screen_rect_fit,
-    screen_rect_fit_wide, screen_rect_wide, screen_scale, screen_width,
+    screen_rect_fit_wide, screen_rect_wide, screen_scale, screen_width, window_rect,
 };
 pub use surface::{
     blit_rect, blit_rect_fit, blit_rect_fit_wide, blit_rect_wide, fit_rect, fit_rect_wide,

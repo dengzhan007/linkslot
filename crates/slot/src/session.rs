@@ -9,7 +9,8 @@ use slot_input::{
 };
 use slot_retro::{LinkChannel, Rumble};
 use slot_store::{
-    ControllerId, ControllerRegistry, Controls, Core, Platform, PlayerSlot, Shortcut, ShortcutKeys,
+    ControllerId, ControllerRegistry, Controls, Core, Modifier, Platform, PlayerSlot, Shortcut,
+    ShortcutKeys,
 };
 use slot_ui::FfState;
 
@@ -87,6 +88,10 @@ struct InputContext {
     /// Inside an ONS game SELECT is the core's mouse modifier, so it must
     /// bypass the P1 shortcut/chord layer (including custom shortcuts).
     ons_mouse: bool,
+    /// The shortcut-mapping popup is waiting for a physical key or SELECT
+    /// chord. Capturable presses go straight to it as raw GbaDown/GbaUp so
+    /// L2/R2 (normally rewind/fast-forward) and SELECT chords can be recorded.
+    shortcut_capture: bool,
 }
 
 pub struct Session {
@@ -502,6 +507,7 @@ impl Session {
             display_chord_phase: matches!(self.app.platform(), Platform::Md | Platform::Sfc)
                 && matches!(self.app.phase(), Phase::Playing { .. }),
             ons_mouse: self.app.platform() == Platform::Ons && self.app.in_game(),
+            shortcut_capture: self.app.shortcut_capturing(),
         };
         self.ensure_builtin_source();
         self.app.set_select_held(self.p1_select_held());
@@ -556,6 +562,27 @@ impl Session {
                     // open a second menu (or cancel the first one's hold).
                     let other_menu = menu_holders.iter().any(|other| other != &id);
                     if other_menu {
+                        let dropped: Vec<Action> = per
+                            .iter()
+                            .copied()
+                            .filter(|action| {
+                                matches!(
+                                    action,
+                                    Action::QuickMenu
+                                        | Action::GameMenu
+                                        | Action::MenuUp
+                                        | Action::Eject
+                                )
+                            })
+                            .collect();
+                        if !dropped.is_empty() {
+                            crate::menu_diag::log(
+                                "session-filter",
+                                format!(
+                                    "source={id} another P1 source already holds MENU: holders={menu_holders:?} dropped={dropped:?}"
+                                ),
+                            );
+                        }
                         per.retain(|action| {
                             !matches!(
                                 action,
@@ -619,7 +646,21 @@ impl Session {
             state.gestures.set_select_passthrough(ctx.ons_mouse);
             let mut ticked = state.gestures.tick(now);
             if menu_holders.len() > 1 && menu_holders.iter().next() != Some(id) {
+                if ticked.iter().any(|a| crate::menu_diag::is_menu_action(*a)) {
+                    crate::menu_diag::log(
+                        "session-tick-filter",
+                        format!(
+                            "source={id} not first menu holder: holders={menu_holders:?} before={ticked:?}"
+                        ),
+                    );
+                }
                 ticked.retain(|action| !matches!(action, Action::Eject));
+            }
+            if ticked.iter().any(|a| crate::menu_diag::is_menu_action(*a)) {
+                crate::menu_diag::log(
+                    "session-tick",
+                    format!("source={id} now={now} -> {ticked:?}"),
+                );
             }
             for action in ticked {
                 self.queue_source_action(id, action, ctx.pad_layout, &mut actions);
@@ -785,6 +826,24 @@ impl Session {
         if other_menu {
             // Another P1 pad still holds MENU: this disconnect must not fire
             // the hold-to-eject or cancel the menu hold.
+            let dropped: Vec<Action> = actions
+                .iter()
+                .copied()
+                .filter(|action| {
+                    matches!(
+                        action,
+                        Action::QuickMenu | Action::MenuUp | Action::GameMenu | Action::Eject
+                    )
+                })
+                .collect();
+            if !dropped.is_empty() {
+                crate::menu_diag::log(
+                    "session-release-filter",
+                    format!(
+                        "source={id} released while another P1 holds MENU: dropped={dropped:?}"
+                    ),
+                );
+            }
             actions.retain(|action| {
                 !matches!(
                     action,
@@ -859,6 +918,8 @@ impl Session {
         // keeps the old "no shortcuts.txt" behavior now that the built-in
         // profile always carries a migrated copy of the factory defaults.
         let shortcuts = (shortcuts != ShortcutKeys::default()).then_some(shortcuts);
+        let (suppressed_chords, plain_rewind, plain_fast_forward) =
+            shortcut_gesture_overrides(shortcuts.as_ref());
         let profile_layout = if source.is_builtin() {
             ctx.button_layout
         } else {
@@ -882,14 +943,78 @@ impl Session {
         let Some(state) = self.inputs.get_mut(source) else {
             return actions;
         };
+        state.gestures.set_factory_shortcut_overrides(
+            &suppressed_chords,
+            plain_rewind,
+            plain_fast_forward,
+        );
         state.gestures.set_select_passthrough(ctx.ons_mouse);
         let slot = state.slot;
+        let raw_menu = crate::menu_diag::is_menu_raw(ev);
+        if raw_menu {
+            crate::menu_diag::log(
+                "session-in",
+                format!(
+                    "source={source} slot={slot:?} raw={ev:?} now={} select_down={} menu_down={} pressed={:?} custom_held={:?}",
+                    ctx.now, state.select_down, state.menu_down, state.pressed, state.custom_held
+                ),
+            );
+        }
+        let p1_menu = raw_menu && slot == PlayerSlot::P1;
 
         // The MD six-button C/Z and the SFC's own L/R reach the game as plain
         // shoulders; SELECT+L2/R2 is the picture chord on both.  Claim it before
         // the shortcut table, and only for the P1 system player.  It is claimed
         // per source: a SELECT on another pad must not arm this pad's chord.
-        if slot == PlayerSlot::P1 && ctx.display_chord_phase && select_held {
+        // An explicit custom shortcut on SELECT+L2/R2 wins over the factory
+        // MD/SFC picture chord; otherwise the display chord keeps priority.
+        let event_btn = match ev {
+            RawEvent::Down(btn) | RawEvent::Up(btn) => btn,
+        };
+        // While the shortcut-mapping popup asks for a key, deliver raw game
+        // buttons to it instead of running the shortcut/gesture layers:
+        // - plain L2/R2 would otherwise become RewindStart/FfStart and never
+        //   reach the popup;
+        // - SELECT+button would fire an existing shortcut instead of being
+        //   recorded, and SELECT itself would not be seen as the chord modifier.
+        // MENU (finish capture), volume, power and lid keep their normal path.
+        if slot == PlayerSlot::P1 && ctx.shortcut_capture && is_capture_button(event_btn) {
+            match ev {
+                RawEvent::Down(btn) => {
+                    let already = state.pressed.contains(&btn);
+                    if !already {
+                        state.pressed.push(btn);
+                    }
+                    if btn == Btn::Select {
+                        state.select_down = true;
+                    }
+                    if !already {
+                        actions.push(Action::GbaDown(btn));
+                    }
+                    return actions;
+                }
+                RawEvent::Up(btn) => {
+                    state.pressed.retain(|held| *held != btn);
+                    if btn == Btn::Select {
+                        state.select_down = false;
+                    }
+                    actions.push(Action::GbaUp(btn));
+                    return actions;
+                }
+            }
+        }
+        let custom_display_chord = matches!(event_btn, Btn::L2 | Btn::R2)
+            && shortcuts.is_some_and(|keys| {
+                custom_shortcut_entry(
+                    &keys,
+                    event_btn,
+                    select_held,
+                    state.menu_down,
+                    &state.pressed,
+                )
+                .is_some()
+            });
+        if slot == PlayerSlot::P1 && ctx.display_chord_phase && select_held && !custom_display_chord {
             match ev {
                 RawEvent::Down(btn @ (Btn::L2 | Btn::R2)) => {
                     self.app.set_select_held(true);
@@ -925,6 +1050,12 @@ impl Session {
                 state.menu_down = false;
             }
             if consumed {
+                if raw_menu {
+                    crate::menu_diag::log(
+                        "session-custom-release",
+                        format!("source={source} raw={ev:?} swallowed as release of captured shortcut"),
+                    );
+                }
                 return actions;
             }
         }
@@ -938,8 +1069,8 @@ impl Session {
             } else if btn == Btn::Menu {
                 state.menu_down = true;
             } else if !was_held && slot == PlayerSlot::P1 && !(ctx.ons_mouse && state.select_down) {
-                if let Some(action) = shortcuts.and_then(|keys| {
-                    custom_shortcut(
+                if let Some((action, modifier)) = shortcuts.and_then(|keys| {
+                    custom_shortcut_entry(
                         &keys,
                         btn,
                         state.select_down,
@@ -947,10 +1078,19 @@ impl Session {
                         &state.pressed,
                     )
                 }) {
+                    if modifier == Some(Modifier::Select) {
+                        state.gestures.note_select_chord();
+                    }
                     if state.menu_down {
                         // A MENU+key custom shortcut owns that press: drop the
                         // still-queued QuickMenu intent and cancel any pending
                         // or already-open in-game menu from the press.
+                        crate::menu_diag::log(
+                            "session-custom",
+                            format!(
+                                "source={source} slot={slot:?} physical={btn:?} shortcut={action:?} -> consume MENU press and drop QuickMenu"
+                            ),
+                        );
                         actions.retain(|queued| !matches!(queued, Action::QuickMenu));
                         self.app.dismiss_in_game_menu();
                     }
@@ -968,11 +1108,39 @@ impl Session {
         }
 
         if slot == PlayerSlot::P1 {
-            if let Some(ev) = state.remap.feed_with(ev, layout, &controls) {
-                actions.extend(state.gestures.feed(ev, ctx.now));
+            let mapped = state.remap.feed_with(ev, layout, &controls);
+            if p1_menu {
+                crate::menu_diag::log(
+                    "session-map",
+                    format!("source={source} raw={ev:?} mapped={mapped:?}"),
+                );
+            }
+            if let Some(ev) = mapped {
+                let emitted = state.gestures.feed(ev, ctx.now);
+                if p1_menu || emitted.iter().any(|a| crate::menu_diag::is_menu_action(*a)) {
+                    crate::menu_diag::log(
+                        "session-gesture",
+                        format!(
+                            "source={source} now={} mapped={ev:?} -> {emitted:?}",
+                            ctx.now
+                        ),
+                    );
+                }
+                actions.extend(emitted);
+            } else if p1_menu {
+                crate::menu_diag::log(
+                    "session-map-drop",
+                    format!("source={source} raw={ev:?} swallowed by controls/remap"),
+                );
             }
         } else if slot != PlayerSlot::None {
             // P2–P4 are pure game players: no gestures, no shortcuts, no menu.
+            if raw_menu {
+                crate::menu_diag::log(
+                    "session-ignore",
+                    format!("source={source} slot={slot:?} raw={ev:?} is not P1; not a system MENU source"),
+                );
+            }
             if let Some(ev) = state.remap.feed_with(ev, layout, &controls) {
                 match ev {
                     RawEvent::Down(btn) => actions.push(Action::GbaDown(btn)),
@@ -1095,6 +1263,18 @@ impl Session {
     fn act(&mut self, action: Action) {
         if trace() {
             eprintln!("slot: {action:?} in {:?}", self.app.phase());
+        }
+        if crate::menu_diag::is_menu_action(action) {
+            crate::menu_diag::log(
+                "session-act",
+                format!(
+                    "action={action:?} phase={:?} overlaid={} shader_panel={} utility_is_game_menu={}",
+                    self.app.phase(),
+                    self.overlaid(),
+                    self.app.shader_panel_open(),
+                    self.app.utility_is_game_menu(),
+                ),
+            );
         }
         if action == Action::Screenshot {
             self.request_shot();
@@ -1989,6 +2169,7 @@ impl Session {
         if self.app.shutting_down() {
             if self.run_marker.take().is_some() {
                 crate::linkcfg::clear_last_run(&self.root);
+                crate::linkcfg::clear_boot_fail_count(&self.root);
             }
             return;
         }
@@ -2006,7 +2187,10 @@ impl Session {
         if text != self.run_marker {
             match &text {
                 Some(text) => crate::linkcfg::write_last_run(&self.root, text),
-                None => crate::linkcfg::clear_last_run(&self.root),
+                None => {
+                    crate::linkcfg::clear_last_run(&self.root);
+                    crate::linkcfg::clear_boot_fail_count(&self.root);
+                }
             }
             self.run_marker = text;
         }
@@ -3823,6 +4007,28 @@ fn device_btn(device: slot_store::Device) -> Btn {
     }
 }
 
+/// Physical buttons the shortcut-mapping popup can record. MENU finishes the
+/// capture; volume/power/lid remain system controls.
+fn is_capture_button(button: Btn) -> bool {
+    matches!(
+        button,
+        Btn::Up
+            | Btn::Down
+            | Btn::Left
+            | Btn::Right
+            | Btn::A
+            | Btn::B
+            | Btn::X
+            | Btn::Y
+            | Btn::L1
+            | Btn::R1
+            | Btn::L2
+            | Btn::R2
+            | Btn::Start
+            | Btn::Select
+    )
+}
+
 /// Map a backend source onto the stable controller identity stored in profiles.
 fn controller_id(source: &SourceId) -> ControllerId {
     match source {
@@ -3831,17 +4037,55 @@ fn controller_id(source: &SourceId) -> ControllerId {
     }
 }
 
+/// Split the effective shortcut table into gesture-layer overrides.
+///
+/// A table that equals the factory defaults leaves everything to the gesture
+/// layer. Otherwise untouched factory entries stay there too, preserving their
+/// native hold/repeat/latch behavior, while every remapped or disabled entry
+/// is owned solely by [`custom_shortcut_entry`]. Its old factory SELECT chord
+/// or plain L2/R2 behavior is suppressed so the previous binding cannot fire
+/// alongside the new one.
+fn shortcut_gesture_overrides(keys: Option<&ShortcutKeys>) -> (Vec<Btn>, bool, bool) {
+    let Some(keys) = keys else {
+        return (Vec::new(), true, true);
+    };
+    let factory = ShortcutKeys::default();
+    let mut suppressed_chords = Vec::new();
+    for shortcut in Shortcut::ALL {
+        let factory_binding = factory.get(shortcut);
+        if keys.get(shortcut) == factory_binding {
+            continue;
+        }
+        if let Some(binding) = factory_binding {
+            if binding.modifier == Some(Modifier::Select) {
+                suppressed_chords.push(device_btn(binding.button));
+            }
+        }
+    }
+    let plain_rewind = keys.get(Shortcut::Rewind) == factory.get(Shortcut::Rewind);
+    let plain_fast_forward = keys.get(Shortcut::FastForward) == factory.get(Shortcut::FastForward);
+    (suppressed_chords, plain_rewind, plain_fast_forward)
+}
+
 /// Match a custom shortcut binding for a freshly pressed physical button.  The
 /// caller suppresses MENU's quick menu when the binding owns that press.
-fn custom_shortcut(
+///
+/// Only entries that differ from their factory binding are handled here:
+/// untouched shortcuts keep using the gesture layer, including its native
+/// brightness repeat and fast-forward double-tap latch.
+fn custom_shortcut_entry(
     keys: &ShortcutKeys,
     physical: Btn,
     select: bool,
     menu: bool,
     pressed: &[Btn],
-) -> Option<Action> {
+) -> Option<(Action, Option<Modifier>)> {
+    let factory = ShortcutKeys::default();
     Shortcut::ALL.into_iter().find_map(|shortcut| {
         let binding = keys.get(shortcut)?;
+        if Some(binding) == factory.get(shortcut) {
+            return None;
+        }
         if device_btn(binding.button) != physical {
             return None;
         }
@@ -3852,30 +4096,39 @@ fn custom_shortcut(
                 let first = device_btn(first);
                 first != physical && pressed.contains(&first)
             }
-            None => {
-                !select
-                    && !menu
-                    && !(physical == Btn::R2 && shortcut == Shortcut::FastForward)
-                    && !(physical == Btn::L2 && shortcut == Shortcut::Rewind)
-            }
+            None => !select && !menu,
         };
-        matches.then(|| match shortcut {
-            Shortcut::SaveState => Action::SaveState,
-            Shortcut::LoadState => Action::LoadState,
-            Shortcut::BrightnessUp => Action::BrightnessUp,
-            Shortcut::BrightnessDown => Action::BrightnessDown,
-            Shortcut::BlueLightDown => Action::BlueLightDown,
-            Shortcut::BlueLightUp => Action::BlueLightUp,
-            Shortcut::ColorCorrection => Action::ColourCorrectionToggle,
-            Shortcut::PaletteBack => Action::PalettePrev,
-            Shortcut::PaletteNext => Action::PaletteNext,
-            Shortcut::ShaderNext => Action::ShaderNext,
-            Shortcut::ShaderBack => Action::ShaderPrev,
-            Shortcut::FastForward => Action::FfStart,
-            Shortcut::Rewind => Action::RewindStart,
-            Shortcut::Screenshot => Action::Screenshot,
+        matches.then(|| {
+            let action = match shortcut {
+                Shortcut::SaveState => Action::SaveState,
+                Shortcut::LoadState => Action::LoadState,
+                Shortcut::BrightnessUp => Action::BrightnessUp,
+                Shortcut::BrightnessDown => Action::BrightnessDown,
+                Shortcut::BlueLightDown => Action::BlueLightDown,
+                Shortcut::BlueLightUp => Action::BlueLightUp,
+                Shortcut::ColorCorrection => Action::ColourCorrectionToggle,
+                Shortcut::PaletteBack => Action::PalettePrev,
+                Shortcut::PaletteNext => Action::PaletteNext,
+                Shortcut::ShaderNext => Action::ShaderNext,
+                Shortcut::ShaderBack => Action::ShaderPrev,
+                Shortcut::FastForward => Action::FfStart,
+                Shortcut::Rewind => Action::RewindStart,
+                Shortcut::Screenshot => Action::Screenshot,
+            };
+            (action, binding.modifier)
         })
     })
+}
+
+#[cfg(test)]
+fn custom_shortcut(
+    keys: &ShortcutKeys,
+    physical: Btn,
+    select: bool,
+    menu: bool,
+    pressed: &[Btn],
+) -> Option<Action> {
+    custom_shortcut_entry(keys, physical, select, menu, pressed).map(|(action, _)| action)
 }
 
 fn custom_release(action: Action) -> Option<Action> {
@@ -3985,12 +4238,56 @@ mod tests {
             custom_shortcut(&keys, Btn::X, false, false, &[]),
             Some(Action::FfStart)
         );
-        // SELECT+X is the factory screenshot chord, so a MENU+X or plain X row
-        // must not steal it.
-        assert_eq!(
-            custom_shortcut(&keys, Btn::X, true, false, &[]),
-            Some(Action::Screenshot)
+        // SELECT+X is the untouched factory screenshot chord; the gesture layer
+        // keeps that binding, so the custom layer does not also claim it.
+        assert_eq!(custom_shortcut(&keys, Btn::X, true, false, &[]), None);
+    }
+
+    #[test]
+    fn remapping_a_state_shortcut_suppresses_its_old_factory_chord() {
+        let mut keys = ShortcutKeys::default();
+        keys.set(
+            Shortcut::SaveState,
+            Binding::with(Modifier::Select, Device::L2),
         );
+        // The new chord is served by the custom layer.
+        assert_eq!(
+            custom_shortcut(&keys, Btn::L2, true, false, &[]),
+            Some(Action::SaveState)
+        );
+        // The old chord is neither a custom binding nor a surviving factory one.
+        assert_eq!(custom_shortcut(&keys, Btn::R1, true, false, &[]), None);
+        let (suppressed, plain_rewind, plain_fast_forward) =
+            shortcut_gesture_overrides(Some(&keys));
+        assert_eq!(suppressed, vec![Btn::R1]);
+        assert!(plain_rewind);
+        assert!(plain_fast_forward);
+        // Untouched factory shortcuts stay with the gesture layer.
+        assert_eq!(custom_shortcut(&keys, Btn::L1, true, false, &[]), None);
+        assert_eq!(custom_shortcut(&keys, Btn::X, true, false, &[]), None);
+    }
+
+    #[test]
+    fn disabling_or_moving_plain_rewind_and_fast_forward_turns_off_the_factory_keys() {
+        let mut keys = ShortcutKeys::default();
+        keys.set(Shortcut::Rewind, None);
+        keys.set(Shortcut::FastForward, Binding::plain(Device::X));
+        let (suppressed, plain_rewind, plain_fast_forward) =
+            shortcut_gesture_overrides(Some(&keys));
+        assert!(suppressed.is_empty());
+        assert!(!plain_rewind);
+        assert!(!plain_fast_forward);
+        assert_eq!(
+            custom_shortcut(&keys, Btn::X, false, false, &[]),
+            Some(Action::FfStart)
+        );
+        assert_eq!(custom_shortcut(&keys, Btn::R2, false, false, &[]), None);
+        assert_eq!(custom_shortcut(&keys, Btn::L2, false, false, &[]), None);
+        // The factory table keeps everything on the gesture layer.
+        let (suppressed, plain_rewind, plain_fast_forward) = shortcut_gesture_overrides(None);
+        assert!(suppressed.is_empty());
+        assert!(plain_rewind);
+        assert!(plain_fast_forward);
     }
 }
 

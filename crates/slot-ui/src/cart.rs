@@ -588,7 +588,12 @@ fn labelled_face(
         Some(CartSticker::Text) => generated_sticker(s, label, true),
         Some(CartSticker::TextOnly) => generated_sticker(s, label, false),
         Some(CartSticker::Art { rgba, w, h }) => sticker_art(s, rgba, w, h),
-        None => generated_label(s, label, platform.unwrap_or(Platform::Gba)),
+        None => generated_label(
+            s,
+            label,
+            platform.unwrap_or(Platform::Gba),
+            LabelTitleMode::Full,
+        ),
     };
     if let Some(platform) = platform {
         if reference_art(platform).is_some() {
@@ -1106,7 +1111,27 @@ pub fn label_rect(platform: Platform, model: CartModel) -> (u32, u32, u32, u32) 
     spec(shape).label
 }
 
+/// Whether a generated placeholder label paints its dynamic game title.
+/// `Full` is the historical behaviour; `Hidden` keeps the warm paper, shell,
+/// platform code, `NO COVER` and static captions and only omits the dynamic
+/// title block while the boot subset cannot draw arbitrary game names yet.
+/// Custom label art (`art = Some`) is baked independently and ignores this.
+#[derive(Copy, Clone, Eq, PartialEq, Debug, Default)]
+pub enum LabelTitleMode {
+    #[default]
+    Full,
+    Hidden,
+}
+
 pub fn cart_face_with(cart: &Cart, art: Option<Vec<u8>>) -> CartFace {
+    cart_face_with_title_mode(cart, art, LabelTitleMode::Full)
+}
+
+pub fn cart_face_with_title_mode(
+    cart: &Cart,
+    art: Option<Vec<u8>>,
+    mode: LabelTitleMode,
+) -> CartFace {
     let shape = shape_of(cart);
     let is_fc = matches!(shape, Shape::Fc | Shape::Nes);
     let mut s = spec(shape);
@@ -1114,7 +1139,7 @@ pub fn cart_face_with(cart: &Cart, art: Option<Vec<u8>>) -> CartFace {
     let art_sticker = art.is_some();
     let label = match art {
         Some(rgba) => rgba,
-        None => generated_label(&s, &label_text(cart), cart.platform),
+        None => generated_label(&s, &label_text(cart), cart.platform, mode),
     };
     let mut face = if reference_art_model(cart.platform, cart.model).is_some() {
         // Follow the cartridge's actual/default shell colour, not the fixed
@@ -1178,7 +1203,7 @@ pub fn original_shell_face(cart: &Cart) -> Option<CartFace> {
     reference_spec_model(&mut s, cart.platform, cart.model);
     let label = match art {
         Some(rgba) => rgba,
-        None => generated_label(&s, &label_text(cart), cart.platform),
+        None => generated_label(&s, &label_text(cart), cart.platform, LabelTitleMode::Full),
     };
     let mut face = reference_face(&s, cart.platform, cart.model, &label, None, art_sticker);
     if let Some(front) = cart.front.as_deref() {
@@ -1708,7 +1733,12 @@ fn sticker_art(s: &Spec, src: &[u8], aw: u32, ah: u32) -> Vec<u8> {
     face.rgba
 }
 
-fn generated_label(s: &Spec, title: &str, platform: Platform) -> Vec<u8> {
+fn generated_label(
+    s: &Spec,
+    title: &str,
+    platform: Platform,
+    mode: LabelTitleMode,
+) -> Vec<u8> {
     let (_, _, lw, lh) = s.label;
     let mut rgba = vec![0u8; (lw * lh * 4) as usize];
     paint_warm_cover(&mut rgba, lw, lh, platform);
@@ -1745,9 +1775,12 @@ fn generated_label(s: &Spec, title: &str, platform: Platform) -> Vec<u8> {
         }
     };
     let title_h = if portrait { lh as f32 * 0.40 } else { lh as f32 * 0.48 };
+    // Keep the fitted layout in both modes so the static captions around the
+    // title keep exactly the same geometry; only the title paint is skipped.
     let title = text::fit_box(font, title, title_w, title_h, 2, title_px, 8.0);
     let line_h = text::line_height(title.px);
     let block_h = line_h * title.lines.len() as f32;
+    let show_title = mode == LabelTitleMode::Full;
 
     let cream = [0xff, 0xf4, 0xd9];
     let muted = [0xd8, 0xcb, 0xb4];
@@ -1773,22 +1806,34 @@ fn generated_label(s: &Spec, title: &str, platform: Platform) -> Vec<u8> {
 
     if portrait {
         let top = 30.0;
-        paint_text(&mut rgba, lw, lh, &title, cream, 13.0, top + line_height_offset(title.px));
+        if show_title {
+            paint_text(
+                &mut rgba,
+                lw,
+                lh,
+                &title,
+                cream,
+                13.0,
+                top + line_height_offset(title.px),
+            );
+        }
         if !narrow {
             let sub = text::fit(font, "GAME TITLE", title_w, 1, 6.0, 5.0);
             paint_text(&mut rgba, lw, lh, &sub, muted, 13.0, top + block_h + 14.0);
         }
     } else {
         let title_top = (lh as f32 - 30.0 - block_h).max(20.0);
-        paint_text(
-            &mut rgba,
-            lw,
-            lh,
-            &title,
-            cream,
-            13.0,
-            title_top + line_height_offset(title.px),
-        );
+        if show_title {
+            paint_text(
+                &mut rgba,
+                lw,
+                lh,
+                &title,
+                cream,
+                13.0,
+                title_top + line_height_offset(title.px),
+            );
+        }
         let sub = text::fit(font, "GAME TITLE · PLACEHOLDER", lw as f32 * 0.70, 1, 6.0, 5.0);
         paint_text(&mut rgba, lw, lh, &sub, muted, 13.0, lh as f32 - 12.0);
     }

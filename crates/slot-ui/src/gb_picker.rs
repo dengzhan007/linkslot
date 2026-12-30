@@ -26,10 +26,8 @@
 
 use slot_store::{Cart, Core};
 
-use crate::art;
 use crate::cart::CartFace;
 
-const STAGE_PNG: &[u8] = include_bytes!("../assets/gb/stage.png");
 
 /// Native texture dimensions and baseline 720×480 screen rectangle of the opened GB cartridge.
 pub const TEX_W: f32 = 1388.0;
@@ -125,11 +123,6 @@ pub fn offset() -> (f32, f32) {
     };
     let dy = if h > 480.0 { (h - 480.0) * 0.5 } else { 0.0 };
     (dx, dy)
-}
-
-fn decode_asset(bytes: &[u8]) -> CartFace {
-    let (rgba, w, h) = art::decode_bytes(bytes).expect("embedded GB picker asset must decode");
-    CartFace { rgba, w, h }
 }
 
 fn over_pixel(dst: &mut [u8], sr: u8, sg: u8, sb: u8, sa: f32) {
@@ -256,7 +249,7 @@ pub fn stage_face_for_sync(
     skin_png: Option<&[u8]>,
     fallback_label: Option<&str>,
 ) -> CartFace {
-    let mut face = decode_asset(STAGE_PNG);
+    let mut face = crate::assets::stage_face_or_placeholder(crate::assets::UiAsset::GbStage);
     if !uses_baked_warm_smoke(cart) {
         crate::picker_shell::tint_plastic(
             &mut face,

@@ -118,12 +118,31 @@ impl Remap {
         } else {
             controls_map(controls, key, &held)
         };
-        if custom.is_none() && !matches!(key, Btn::X | Btn::Y | Btn::L1 | Btn::R1 | Btn::L2 | Btn::R2)
+        let default_controls = Controls::default();
+        // Once any control row is customised, a physical button that used to
+        // carry a default game binding but no longer maps to anything must not
+        // fall back to its raw identity. Otherwise moving A to B (or setting A
+        // to None) would leave the old A working as a second A binding. L2/R2
+        // have no default game-control rows and still pass through for the
+        // system shortcuts.
+        let orphaned = controls != &default_controls
+            && custom.is_none()
+            && GameButton::CONFIGURED.iter().any(|button| {
+                default_controls.game(*button).is_some_and(|binding| {
+                    binding.modifier.is_none() && device_btn(binding.button) == key
+                })
+            });
+        if custom.is_none()
+            && !orphaned
+            && !matches!(key, Btn::X | Btn::Y | Btn::L1 | Btn::R1 | Btn::L2 | Btn::R2)
         {
             return Some(event);
         }
         match event {
             RawEvent::Down(physical) => {
+                if orphaned {
+                    return None;
+                }
                 if self.held.iter().any(|(p, _)| *p == physical) {
                     return None;
                 }
@@ -143,6 +162,9 @@ impl Remap {
             RawEvent::Up(physical) => {
                 let i = self.held.iter().position(|(p, _)| *p == physical)?;
                 let (_, logical) = self.held.remove(i);
+                if orphaned {
+                    return None;
+                }
                 (!self.held.iter().any(|(_, l)| *l == logical)).then_some(RawEvent::Up(logical))
             }
         }
@@ -339,6 +361,51 @@ mod tests {
         assert_eq!(
             remap.feed(RawEvent::Down(Btn::L1), ButtonLayout::SwapShoulders),
             Some(RawEvent::Down(Btn::L2))
+        );
+    }
+
+    #[test]
+    fn moving_or_disabling_a_game_button_drops_its_old_physical_key() {
+        use slot_store::{Binding, Device, GameButton};
+
+        let mut controls = Controls::default();
+        controls.set_game(GameButton::A, Binding::plain(Device::B));
+        let mut moved = Remap::default();
+        assert_eq!(
+            moved.feed_with(RawEvent::Down(Btn::B), ButtonLayout::Off, &controls),
+            Some(RawEvent::Down(Btn::A)),
+            "the new physical key did not become A"
+        );
+        assert_eq!(
+            moved.feed_with(RawEvent::Down(Btn::A), ButtonLayout::Off, &controls),
+            None,
+            "old physical A still reaches the game after A moved to B"
+        );
+        assert_eq!(
+            moved.feed_with(RawEvent::Up(Btn::A), ButtonLayout::Off, &controls),
+            None
+        );
+        assert_eq!(
+            moved.feed_with(RawEvent::Up(Btn::B), ButtonLayout::Off, &controls),
+            Some(RawEvent::Up(Btn::A))
+        );
+        // Physical buttons with no game-control row still reach the gesture
+        // layer even while other controls are customised.
+        assert_eq!(
+            moved.feed_with(RawEvent::Down(Btn::R2), ButtonLayout::Off, &controls),
+            Some(RawEvent::Down(Btn::R2))
+        );
+
+        controls.set_game(GameButton::Start, None);
+        let mut disabled = Remap::default();
+        assert_eq!(
+            disabled.feed_with(RawEvent::Down(Btn::Start), ButtonLayout::Off, &controls),
+            None,
+            "disabled Start still reaches the game"
+        );
+        assert_eq!(
+            disabled.feed_with(RawEvent::Down(Btn::B), ButtonLayout::Off, &controls),
+            Some(RawEvent::Down(Btn::A))
         );
     }
 }

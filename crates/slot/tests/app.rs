@@ -4358,6 +4358,253 @@ fn sfc_shoulders_reach_the_game_and_select_keeps_the_state_keys() {
     s.feed([RawEvent::Up(Btn::Select)], 440);
 }
 
+/// Remapping Save/Load from SELECT+R1/L1 to SELECT+R2/L2 must replace the
+/// factory chords, not add a second working set beside them.
+#[test]
+fn remapped_state_shortcuts_replace_the_old_select_chords() {
+    use slot_store::{Binding, Device, Modifier, Shortcut, ShortcutKeys};
+
+    let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
+    let mut keys = ShortcutKeys::default();
+    keys.set(
+        Shortcut::SaveState,
+        Binding::with(Modifier::Select, Device::R2),
+    );
+    keys.set(
+        Shortcut::LoadState,
+        Binding::with(Modifier::Select, Device::L2),
+    );
+    slot_store::write_shortcuts(d.path(), &keys).expect("write shortcuts.txt");
+    let mut s = session_playing(d.path());
+
+    // Old SELECT+R1 must no longer save; R1 now belongs to the game.
+    s.feed([RawEvent::Down(Btn::Select)], 100);
+    s.feed([RawEvent::Down(Btn::R1)], 120);
+    assert_ne!(
+        s.app().toast(),
+        Some(slot_ui::Toast::StateSaved),
+        "old SELECT+R1 still saves after SaveState was moved to SELECT+R2"
+    );
+    assert_ne!(
+        pad(&s) & ButtonMask::R,
+        0,
+        "R1 did not reach the game after its SaveState chord was replaced"
+    );
+    s.feed([RawEvent::Up(Btn::R1)], 140);
+    s.feed([RawEvent::Up(Btn::Select)], 160);
+
+    // Old SELECT+L1 must no longer load; L1 now belongs to the game.
+    s.feed([RawEvent::Down(Btn::Select)], 200);
+    s.feed([RawEvent::Down(Btn::L1)], 220);
+    assert_ne!(
+        s.app().toast(),
+        Some(slot_ui::Toast::StateLoaded),
+        "old SELECT+L1 still loads after LoadState was moved to SELECT+L2"
+    );
+    assert_ne!(
+        pad(&s) & ButtonMask::L,
+        0,
+        "L1 did not reach the game after its LoadState chord was replaced"
+    );
+    s.feed([RawEvent::Up(Btn::L1)], 240);
+    s.feed([RawEvent::Up(Btn::Select)], 260);
+
+    // The new chords save and load, without leaking shoulders or SELECT.
+    s.feed([RawEvent::Down(Btn::Select)], 300);
+    s.feed([RawEvent::Down(Btn::R2)], 320);
+    assert_eq!(
+        s.app().toast(),
+        Some(slot_ui::Toast::StateSaved),
+        "new SELECT+R2 did not save"
+    );
+    assert_eq!(
+        pad(&s) & (ButtonMask::L | ButtonMask::R),
+        0,
+        "the new SELECT+R2 shortcut leaked a shoulder into the core"
+    );
+    s.feed([RawEvent::Up(Btn::R2)], 340);
+    s.feed([RawEvent::Up(Btn::Select)], 360);
+    for _ in 0..4 {
+        s.update(1.0 / 60.0);
+    }
+    assert_eq!(
+        pad(&s) & ButtonMask::SELECT,
+        0,
+        "the custom SELECT chord leaked SELECT into the core after release"
+    );
+
+    s.feed([RawEvent::Down(Btn::Select)], 400);
+    s.feed([RawEvent::Down(Btn::L2)], 420);
+    assert_eq!(
+        s.app().toast(),
+        Some(slot_ui::Toast::StateLoaded),
+        "new SELECT+L2 did not load"
+    );
+    assert_eq!(
+        pad(&s) & (ButtonMask::L | ButtonMask::R),
+        0,
+        "the new SELECT+L2 shortcut leaked a shoulder into the core"
+    );
+    s.feed([RawEvent::Up(Btn::L2)], 440);
+    s.feed([RawEvent::Up(Btn::Select)], 460);
+
+    // An untouched factory chord still works through the gesture layer.
+    s.feed([RawEvent::Down(Btn::Select)], 500);
+    s.feed([RawEvent::Down(Btn::A)], 520);
+    assert!(
+        s.app().shader_panel_open(),
+        "untouched SELECT+A stopped working after remapping the state shortcuts"
+    );
+    s.feed([RawEvent::Up(Btn::A)], 540);
+    s.feed([RawEvent::Up(Btn::Select)], 560);
+}
+
+/// MD/SFC reserve SELECT+L2/R2 for the picture chord by default, but an
+/// explicit shortcut remap onto those chords must win instead of silently
+/// turning the shortcut into a picture toggle.
+#[test]
+fn custom_state_chords_win_over_the_md_display_chord() {
+    use slot_store::{Binding, Device, Modifier, Shortcut, ShortcutKeys};
+
+    let d = common::tmp_root_with_md_carts(&["Sonic", "Zzz"]);
+    let mut keys = ShortcutKeys::default();
+    keys.set(
+        Shortcut::SaveState,
+        Binding::with(Modifier::Select, Device::R2),
+    );
+    keys.set(
+        Shortcut::LoadState,
+        Binding::with(Modifier::Select, Device::L2),
+    );
+    slot_store::write_shortcuts(d.path(), &keys).expect("write shortcuts.txt");
+    let mut s = session_playing(d.path());
+    assert!(!s.app().picture_fit(), "MD opened in fill mode");
+
+    s.feed([RawEvent::Down(Btn::Select)], 100);
+    s.feed([RawEvent::Down(Btn::R2)], 120);
+    assert_eq!(
+        s.app().toast(),
+        Some(slot_ui::Toast::StateSaved),
+        "custom SELECT+R2 did not save on MD"
+    );
+    assert!(
+        !s.app().picture_fit(),
+        "custom SELECT+R2 was treated as the MD picture chord"
+    );
+    s.feed([RawEvent::Up(Btn::R2)], 140);
+    s.feed([RawEvent::Up(Btn::Select)], 160);
+
+    s.feed([RawEvent::Down(Btn::Select)], 200);
+    s.feed([RawEvent::Down(Btn::L2)], 220);
+    assert_eq!(
+        s.app().toast(),
+        Some(slot_ui::Toast::StateLoaded),
+        "custom SELECT+L2 did not load on MD"
+    );
+    assert!(
+        !s.app().picture_fit(),
+        "custom SELECT+L2 was treated as the MD picture chord"
+    );
+    s.feed([RawEvent::Up(Btn::L2)], 240);
+    s.feed([RawEvent::Up(Btn::Select)], 260);
+}
+
+/// The mapping popup must see raw physical keys through the real input
+/// pipeline: plain L2/R2 are normally turned into rewind/fast-forward and
+/// SELECT+button into a factory/custom shortcut before the App sees them.
+#[test]
+fn shortcut_capture_records_plain_l2_and_select_r2_through_the_session() {
+    use slot_ui::{QuickRow, QuickValue};
+    use slot_store::Device;
+
+    let d = common::tmp_root_with_carts(&["Emerald", "Zzz"]);
+    common::clocked(d.path());
+    // Free plain L2/R2 and SELECT+L2/R2 from their factory shortcuts so only
+    // the capture result can claim them (the clash guard would otherwise
+    // reject the staged binding).
+    let mut initial = slot_store::ShortcutKeys::default();
+    for disabled in [
+        slot_store::Shortcut::Rewind,
+        slot_store::Shortcut::FastForward,
+        slot_store::Shortcut::PaletteBack,
+        slot_store::Shortcut::PaletteNext,
+    ] {
+        initial.set(disabled, None);
+    }
+    slot_store::write_shortcuts(d.path(), &initial).expect("write initial shortcuts");
+    let mut s = common::boot_session(d.path().to_path_buf());
+    let mut t = 100u64;
+    let mut press = |s: &mut Session, btn: Btn, t: &mut u64| {
+        s.feed([RawEvent::Down(btn)], *t);
+        *t += 20;
+        s.feed([RawEvent::Up(btn)], *t);
+        *t += 20;
+    };
+
+    // Open 快捷键映射 -> 保存状态 through the real raw-input pipeline.
+    press(&mut s, Btn::Menu, &mut t);
+    let row = QuickRow::ShortcutSaveState;
+    let mut path = Vec::new();
+    let mut current = row;
+    while let Some(parent) = current.parent() {
+        path.push(parent);
+        current = parent;
+    }
+    path.reverse();
+    for step in path {
+        for _ in 0..step.position() {
+            press(&mut s, Btn::Down, &mut t);
+        }
+        press(&mut s, Btn::A, &mut t);
+    }
+    for _ in 0..row.position() {
+        press(&mut s, Btn::Down, &mut t);
+    }
+    assert_eq!(s.app().quick_menu(), Some(row), "did not reach 保存状态 row");
+
+    // Plain L2 must be captured as L2, not swallowed as RewindStart.
+    press(&mut s, Btn::A, &mut t);
+    assert!(
+        s.app().utility_text().is_some(),
+        "A did not open the shortcut capture popup"
+    );
+    press(&mut s, Btn::L2, &mut t);
+    press(&mut s, Btn::Menu, &mut t);
+    press(&mut s, Btn::A, &mut t);
+    assert_eq!(
+        s.app().quick_value(QuickRow::ShortcutSaveState),
+        Some(QuickValue::PlainShortcut(Device::L2)),
+        "plain L2 was not captured for SaveState"
+    );
+    let text = std::fs::read_to_string(d.path().join("linkSlot/Config/shortcuts.txt")).unwrap();
+    assert!(text.contains("save_state=l2\n"), "{text}");
+
+    // Move to 读取状态: SELECT+R2 must be captured immediately (without
+    // holding SELECT for the 600 ms hand-over window), and the existing
+    // SaveState=L2 binding must not fire while capture is active.
+    press(&mut s, Btn::Down, &mut t);
+    assert_eq!(s.app().quick_menu(), Some(QuickRow::ShortcutLoadState));
+    press(&mut s, Btn::A, &mut t);
+    s.feed([RawEvent::Down(Btn::Select)], t);
+    t += 20;
+    s.feed([RawEvent::Down(Btn::R2)], t);
+    t += 20;
+    s.feed([RawEvent::Up(Btn::R2)], t);
+    t += 20;
+    s.feed([RawEvent::Up(Btn::Select)], t);
+    t += 20;
+    press(&mut s, Btn::Menu, &mut t);
+    press(&mut s, Btn::A, &mut t);
+    assert_eq!(
+        s.app().quick_value(QuickRow::ShortcutLoadState),
+        Some(QuickValue::Shortcut(Device::R2)),
+        "SELECT+R2 was not captured for LoadState"
+    );
+    let text = std::fs::read_to_string(d.path().join("linkSlot/Config/shortcuts.txt")).unwrap();
+    assert!(text.contains("load_state=select+r2\n"), "{text}");
+    assert!(text.contains("save_state=l2\n"), "{text}");
+}
+
 /// The Super Famicom's X/Y are real buttons: the session opens the core with
 /// `direct_xy`, so the turbo remap leaves them alone.  A GBA cart keeps the
 /// turbo path, where X/Y are the auto-fire keys rather than pad buttons.

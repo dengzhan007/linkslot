@@ -2597,6 +2597,13 @@ pub struct App {
     folder_anim: Option<FolderAnim>,
     invalidated_faces: Vec<TexId>,
     face_generation: u64,
+    /// Desired title mode for generated cart labels and the round counter the
+    /// cart-face workers use to notice a mode/font rebuild.
+    cart_label_mode: slot_ui::LabelTitleMode,
+    cart_label_revision: u64,
+    /// While true, rebuilt generated faces are staged as overlays over the
+    /// held base face instead of replacing it immediately.
+    cart_overlay_staging: bool,
     /// The backing plates behind the shelf's side cartridges, uploaded once at
     /// boot.  A shelf rebuilt by `restock` or `reload_shelves` starts without
     /// them, so the ids live here and are re-applied to every new shelf.
@@ -2979,6 +2986,9 @@ pub struct App {
     /// The marker the previous run left behind when it died mid-game or while
     /// linked; `Some` means this boot follows an unclean exit.
     previous_run_note: Option<String>,
+    /// Set on the boot that abandons an auto-resume after repeated crashes;
+    /// consumed by `start` so the shelf is entered instead of the cart.
+    skip_boot_resume: bool,
     shelf_backdrop: Option<TexId>,
     collection_overlays: [Option<TexId>; COLLECTION_KINDS],
     /// Per-machine background images uploaded from the Web settings page.
@@ -3259,7 +3269,10 @@ type FaceKey = (Platform, PathBuf);
 /// Take every uploaded cover off a shelf, keyed by the cart they belong to, so
 /// a new filtered shelf can keep the covers it still needs and return the rest
 /// to the texture pool instead of leaking them.
-fn drain_faces(shelf: &mut Shelf) -> Vec<(FaceKey, TexId)> {
+fn drain_faces(shelf: &mut Shelf, dropped: &mut Vec<TexId>) -> Vec<(FaceKey, TexId)> {
+    // Promote any transition overlay so the kept face is the newest one; the
+    // replaced placeholders go back to the texture pool.
+    dropped.extend(shelf.finish_overlays());
     let mut faces = Vec::new();
     for index in 0..shelf.carts.len() {
         let key = (shelf.carts[index].platform, shelf.carts[index].rom.clone());
@@ -3847,6 +3860,9 @@ impl App {
             folder_anim: None,
             invalidated_faces: Vec::new(),
             face_generation: 0,
+            cart_label_mode: slot_ui::LabelTitleMode::Full,
+            cart_label_revision: 0,
+            cart_overlay_staging: false,
             cart_shadow_face: None,
             gb_shadow_face: None,
             gbc_shadow_face: None,
@@ -4095,6 +4111,7 @@ impl App {
             arcade_mask_value: None,
             neogeo_mask_value: None,
             previous_run_note: None,
+            skip_boot_resume: false,
             shelf_backdrop: None,
             collection_overlays: [None; COLLECTION_KINDS],
             collection_backdrops: [None; COLLECTION_KINDS],
@@ -4233,7 +4250,21 @@ impl App {
             .spawn(move || {
                 crate::boot_time::mark("scan thread start");
                 let _ = started_tx.send(());
-                scan_fast_resume(&root, &stem, platform).unwrap_or_default()
+                let carts = scan_fast_resume(&root, &stem, platform).unwrap_or_default();
+                let prefetch = crate::rom_warm::FastRomPrefetch::from_env();
+                if prefetch.trigger() == Some(crate::rom_warm::FastRomTrigger::AfterScan) {
+                    if let Some(cart) = carts
+                        .iter()
+                        .find(|cart| cart.stem == stem && cart.platform == platform)
+                    {
+                        crate::rom_warm::trigger_fast_resume_prefetch(
+                            prefetch,
+                            crate::rom_warm::FastRomTrigger::AfterScan,
+                            &cart.rom,
+                        );
+                    }
+                }
+                carts
             });
         if let Ok(handle) = spawned {
             *slot = Some((key, handle));
@@ -4394,17 +4425,60 @@ impl App {
         crate::link_radio::set_hotspot_freq(app.link_band.frequency());
         app.rom_index = rom_index;
         // A marker left by the last run means it died mid-game or while linked
-        // (crash, rail cut): say so once, in the same log the link uses.
+        // (crash, rail cut): say so once, in the same log the link uses.  Keep
+        // the marker until the auto-resume guard below has counted this boot.
         app.previous_run_note = linkcfg::read_last_run(root);
         if let Some(note) = app.previous_run_note.clone() {
             let detail = note.replace(['\n', '\r'], ", ");
             crate::link_log::warn_to(root, format!("previous run ended unexpectedly ({detail})"));
-            linkcfg::clear_last_run(root);
         }
         if root.join("System/linkSlot/shell/linkslot.sh").is_file() {
             app.boot_mods = Some(BootSchedule::load(root));
         }
         app.state = read_slot_state(root);
+        let mut skipped_auto_resume = false;
+        match app.previous_run_note.clone() {
+            Some(_) => {
+                // Would this boot enter a cart on its own?  `start` seats the
+                // stored cart, and a single-cart card is always seated.
+                let auto_resume = app.single_cart()
+                    || app
+                        .state
+                        .cart
+                        .as_deref()
+                        .is_some_and(|stem| app.seat_of(stem, app.state.cart_platform).is_some());
+                if auto_resume {
+                    let fails = linkcfg::boot_fail_count(root).saturating_add(1);
+                    if fails > linkcfg::MAX_BOOT_RESUME_RETRIES {
+                        let cart = app
+                            .state
+                            .cart
+                            .clone()
+                            .or_else(|| app.carts().next().map(|c| c.stem.clone()))
+                            .unwrap_or_default();
+                        // Abandon this auto-resume: clear the stored seat and
+                        // the marker so the next boot (and the BaseOS side)
+                        // sees an ordinary shelf boot, not another crash retry.
+                        app.state.cart = None;
+                        app.state.cart_platform = None;
+                        app.skip_boot_resume = true;
+                        skipped_auto_resume = true;
+                        linkcfg::clear_boot_fail_count(root);
+                        let message = format!(
+                            "boot: auto-resume stopped after {fails} consecutive crashes (cart={cart}); returning to shelf"
+                        );
+                        crate::link_log::warn_to(root, message.clone());
+                        eprintln!("slot: {message}");
+                    } else {
+                        linkcfg::write_boot_fail_count(root, fails);
+                    }
+                } else {
+                    linkcfg::clear_boot_fail_count(root);
+                }
+                linkcfg::clear_last_run(root);
+            }
+            None => linkcfg::clear_boot_fail_count(root),
+        }
         crate::boot_time::mark("state");
         app.language = slot_store::read_language(root);
         app.fc_no_sprite_limit = slot_store::fc_no_sprite_limit(root);
@@ -4433,6 +4507,12 @@ impl App {
         // A fresh card does not stop at a clock picker: the first Wi-Fi
         // connection runs SNTP, and the clock remains editable from settings.
         app.start();
+        if skipped_auto_resume {
+            // Persist right away: if this boot were killed before the normal
+            // debounced write, the unchanged slot.state would ask for the
+            // crashing cart again on the next boot.
+            app.persist();
+        }
         crate::boot_time::mark("shelf started");
         app.refresh_masks();
         crate::boot_time::mark("masks");
@@ -4453,6 +4533,7 @@ impl App {
         // Keep the state file's folder request across that write; the restore
         // below is what decides whether it can still be honoured.
         let wanted_folder_mode = self.state.folder_mode;
+        let skip_resume = std::mem::take(&mut self.skip_boot_resume);
         // 上次停在街机界面：直接回柜子（含选中的板和筛选），不再先闪一下书架。
         if let Some(at) = self.arcade_shelf_at() {
             self.shelf_at = at;
@@ -4472,7 +4553,9 @@ impl App {
                 return;
             }
         }
-        let seated = if self.single_cart() {
+        let seated = if skip_resume {
+            None
+        } else if self.single_cart() {
             Some((self.shelf_at, 0))
         } else {
             let stem = self.state.cart.clone();
@@ -4881,6 +4964,7 @@ impl App {
         let Some(mut view) = self.folder_view.take() else {
             return Vec::new();
         };
+        let mut stale = view.shelf.finish_overlays();
         let mut faces = Vec::new();
         for index in 0..view.shelf.carts.len() {
             let key = (
@@ -4891,6 +4975,7 @@ impl App {
                 faces.push((key, tex));
             }
         }
+        self.invalidated_faces.append(&mut stale);
         faces
     }
 
@@ -4950,8 +5035,10 @@ impl App {
         for &(platform, model, face) in source.platform_shadows() {
             shelf.set_platform_shadow(platform, model, face);
         }
+        let mut stale_faces = Vec::new();
         let faces = match self.folder_view.take() {
             Some(mut view) => {
+                stale_faces.extend(view.shelf.finish_overlays());
                 let mut faces = Vec::new();
                 for index in 0..view.shelf.carts.len() {
                     let key = (
@@ -4964,9 +5051,9 @@ impl App {
                 }
                 faces
             }
-            None => drain_faces(&mut self.shelves[rack_at].1),
+            None => drain_faces(&mut self.shelves[rack_at].1, &mut stale_faces),
         };
-        let mut free = Vec::new();
+        let mut free = stale_faces;
         for (key, tex) in faces {
             match shelf
                 .carts
@@ -5061,6 +5148,8 @@ impl App {
 
     fn restore_folder_mode(&mut self) {
         if let Some(mut view) = self.folder_view.take() {
+            let stale = view.shelf.finish_overlays();
+            self.invalidated_faces.extend(stale);
             self.invalidated_faces.extend(view.shelf.take_faces());
         }
         self.folder_mode = false;
@@ -6997,6 +7086,14 @@ impl App {
 
     pub fn take_shortcut_reload(&mut self) -> bool {
         std::mem::take(&mut self.shortcut_reload)
+    }
+
+    /// True while the shortcut-mapping popup waits for the player's key or
+    /// SELECT chord. The session hands raw physical presses straight to the
+    /// popup during this window instead of letting the gesture/shortcut layers
+    /// turn L2/R2 or SELECT+buttons into their normal game actions.
+    pub(crate) fn shortcut_capturing(&self) -> bool {
+        matches!(self.utility, Some((SHORTCUT_CAPTURE, _)))
     }
 
     pub fn take_controls_reload(&mut self) -> bool {
@@ -9086,6 +9183,14 @@ impl App {
     }
 
     pub fn set_faces(&mut self, faces: Vec<TexId>) {
+        let mut stale = Vec::new();
+        for (_, shelf) in &mut self.shelves {
+            stale.extend(shelf.take_all_overlays());
+        }
+        if let Some(view) = &mut self.folder_view {
+            stale.extend(view.shelf.take_all_overlays());
+        }
+        self.invalidated_faces.extend(stale);
         let mut faces = faces.into_iter();
         for (_, shelf) in &mut self.shelves {
             let n = shelf.carts.len();
@@ -9105,6 +9210,17 @@ impl App {
     }
 
     pub fn face_wants(&self) -> Vec<FaceWant> {
+        self.face_wants_all()
+            .into_iter()
+            .filter(|w| self.face_tex(w.shelf, w.index).is_none())
+            .collect()
+    }
+
+    /// Every cart near the cursor/neighbour shelves, held or not, in the same
+    /// priority order as [`face_wants`].  The cart-face worker uses this to
+    /// rebuild held faces after a font/label-mode round without touching the
+    /// rest of the library.
+    pub fn face_wants_all(&self) -> Vec<FaceWant> {
         let here = self.shelf();
         let screen = here.on_screen();
         let shelf_key = if self.folder_mode {
@@ -9124,7 +9240,6 @@ impl App {
         );
         wants
             .into_iter()
-            .filter(|(at, i)| self.face_tex(*at, *i).is_none())
             .map(|(shelf, index)| FaceWant {
                 shelf,
                 index,
@@ -9137,6 +9252,90 @@ impl App {
         self.face_generation
     }
 
+    pub(crate) fn face_tex_at(&self, shelf: usize, index: usize) -> Option<TexId> {
+        self.face_tex(shelf, index)
+    }
+
+    pub(crate) fn face_overlay_at(&self, shelf: usize, index: usize) -> Option<TexId> {
+        if shelf == FOLDER_VIEW_SHELF {
+            return self.folder_view.as_ref()?.shelf.face_overlay(index);
+        }
+        self.shelves.get(shelf)?.1.face_overlay(index)
+    }
+
+    pub fn cart_label_mode(&self) -> slot_ui::LabelTitleMode {
+        self.cart_label_mode
+    }
+
+    pub fn cart_label_revision(&self) -> u64 {
+        self.cart_label_revision
+    }
+
+    pub fn cart_face_overlay_staging(&self) -> bool {
+        self.cart_overlay_staging
+    }
+
+    /// Start a cart-label rebuild round in `mode`, keeping the faces currently
+    /// on screen as the outgoing layer when `stage_overlays` is true.
+    pub fn begin_cart_label_rebuild(
+        &mut self,
+        mode: slot_ui::LabelTitleMode,
+        stage_overlays: bool,
+    ) {
+        self.cart_label_mode = mode;
+        self.cart_label_revision = self.cart_label_revision.wrapping_add(1);
+        self.cart_overlay_staging = stage_overlays;
+        self.set_cart_overlay_alpha(if stage_overlays { 0.0 } else { 1.0 });
+    }
+
+    pub fn end_cart_overlay_staging(&mut self) {
+        self.cart_overlay_staging = false;
+        self.set_cart_overlay_alpha(1.0);
+    }
+
+    pub fn set_cart_overlay_alpha(&mut self, alpha: f32) {
+        for (_, shelf) in &mut self.shelves {
+            shelf.set_overlay_alpha(alpha);
+        }
+        if let Some(view) = &mut self.folder_view {
+            view.shelf.set_overlay_alpha(alpha);
+        }
+    }
+
+    pub fn has_cart_face_overlays(&self) -> bool {
+        self.shelves.iter().any(|(_, shelf)| shelf.has_overlays())
+            || self
+                .folder_view
+                .as_ref()
+                .is_some_and(|view| view.shelf.has_overlays())
+    }
+
+    pub fn set_cart_face_overlay(
+        &mut self,
+        shelf: usize,
+        index: usize,
+        tex: TexId,
+    ) -> Option<TexId> {
+        if shelf == FOLDER_VIEW_SHELF {
+            return self.folder_view.as_mut()?.shelf.set_face_overlay(index, tex);
+        }
+        self.shelves.get_mut(shelf)?.1.set_face_overlay(index, tex)
+    }
+
+    /// Promote every staged overlay to the base face, clear the staging flag,
+    /// and return the replaced base textures for recycling.
+    pub fn finish_cart_overlay_transition(&mut self) -> Vec<TexId> {
+        let mut old = Vec::new();
+        for (_, shelf) in &mut self.shelves {
+            old.extend(shelf.finish_overlays());
+        }
+        if let Some(view) = &mut self.folder_view {
+            old.extend(view.shelf.finish_overlays());
+        }
+        self.cart_overlay_staging = false;
+        old
+    }
+
     pub(crate) fn take_invalidated_faces(&mut self) -> Vec<TexId> {
         std::mem::take(&mut self.invalidated_faces)
     }
@@ -9146,9 +9345,11 @@ impl App {
         let mut faces = Vec::new();
         for (_, shelf) in &mut self.shelves {
             faces.extend(shelf.take_faces());
+            faces.extend(shelf.take_all_overlays());
         }
         if let Some(view) = &mut self.folder_view {
             faces.extend(view.shelf.take_faces());
+            faces.extend(view.shelf.take_all_overlays());
         }
         self.invalidated_faces.extend(faces);
         // Keep the current PCB/lid face alive while the frontend rebuilds the
@@ -9341,10 +9542,24 @@ impl App {
     }
 
     pub fn set_cart_face(&mut self, shelf: usize, index: usize, tex: TexId) -> Option<TexId> {
-        if shelf == FOLDER_VIEW_SHELF {
-            return self.folder_view.as_mut()?.shelf.set_face(index, tex);
+        let (old, stray) = if shelf == FOLDER_VIEW_SHELF {
+            let Some(view) = self.folder_view.as_mut() else {
+                return None;
+            };
+            (
+                view.shelf.set_face(index, tex),
+                view.shelf.take_face_overlay(index),
+            )
+        } else {
+            let Some((_, shelf)) = self.shelves.get_mut(shelf) else {
+                return None;
+            };
+            (shelf.set_face(index, tex), shelf.take_face_overlay(index))
+        };
+        if let Some(stray) = stray {
+            self.invalidated_faces.push(stray);
         }
-        self.shelves.get_mut(shelf)?.1.set_face(index, tex)
+        old
     }
 
     pub fn shed_faces(&mut self) -> Vec<TexId> {
@@ -9363,7 +9578,9 @@ impl App {
             };
             for i in 0..shelf.carts.len() {
                 if !keep.contains(&i) {
-                    shed.extend(shelf.take_face(i));
+                    let (base, overlay) = shelf.take_face_with_overlay(i);
+                    shed.extend(base);
+                    shed.extend(overlay);
                 }
             }
         }
@@ -9371,7 +9588,9 @@ impl App {
             let keep = view.shelf.around(FACE_KEEP);
             for i in 0..view.shelf.carts.len() {
                 if !keep.contains(&i) {
-                    shed.extend(view.shelf.take_face(i));
+                    let (base, overlay) = view.shelf.take_face_with_overlay(i);
+                    shed.extend(base);
+                    shed.extend(overlay);
                 }
             }
         }
@@ -11614,6 +11833,7 @@ impl App {
     fn clear_run_marker(&mut self) {
         if let Some(root) = &self.root {
             linkcfg::clear_last_run(root);
+            linkcfg::clear_boot_fail_count(root);
         }
     }
 
@@ -11687,10 +11907,25 @@ impl App {
     /// Drop only the seven-row in-game menu, leaving link/dialog state alone.
     /// Used when a MENU+key custom shortcut takes over the MENU press.
     pub fn dismiss_in_game_menu(&mut self) {
+        let had_menu_state = self.pending_game_menu
+            || self.hold_exit.is_some()
+            || matches!(self.utility, Some((0, 0)));
+        if had_menu_state {
+            crate::menu_diag::log(
+                "app-dismiss-before",
+                format!("custom shortcut took over MENU press {}", self.menu_diag_state()),
+            );
+        }
         self.pending_game_menu = false;
         self.hold_exit = None;
         if matches!(self.utility, Some((0, 0))) {
             self.utility = None;
+        }
+        if had_menu_state {
+            crate::menu_diag::log(
+                "app-dismiss-after",
+                format!("custom shortcut took over MENU press {}", self.menu_diag_state()),
+            );
         }
     }
 
@@ -13198,6 +13433,40 @@ impl App {
         self.platform
     }
 
+    /// Compact App-side state for the MENU diagnostic chain. Only called when
+    /// a MENU-related action arrives or that state is about to be discarded.
+    fn menu_diag_state(&self) -> String {
+        let hold_age = self
+            .hold_exit
+            .map(|since| self.now().saturating_sub(since));
+        format!(
+            "phase={} utility={:?} utility_is_game_menu={} game_menu_open={} shader_panel={:?} power_menu={:?} upgrade={} link_popup={} guide_open={} shutting_down={} unobstructed={} pending_menu={} hold_exit_age_ms={:?} exit_hold={}",
+            self.phase_name(),
+            self.utility,
+            self.utility_is_game_menu(),
+            self.game_menu_open(),
+            self.shader_panel,
+            self.power_menu,
+            self.upgrade_ui.is_some(),
+            self.link_popup.is_some(),
+            self.guide_open(),
+            self.shutting_down(),
+            self.is_gameplay_unobstructed(),
+            self.pending_game_menu,
+            hold_age,
+            self.exit_hold_committed,
+        )
+    }
+
+    /// A live MENU press or open in-game menu must get its frame rendered
+    /// before the frontend blocks on optional background UI texture uploads.
+    pub fn menu_press_needs_priority_frame(&self) -> bool {
+        matches!(self.phase, Phase::Playing { .. })
+            && (self.pending_game_menu
+                || self.hold_exit.is_some()
+                || matches!(self.utility, Some((0, _))))
+    }
+
     /// Track the in-game MENU press through its three outcomes.
     ///
     /// Outside a running game `QuickMenu` keeps its immediate meaning. Inside
@@ -13206,6 +13475,33 @@ impl App {
     /// menu, while a completed hold clears it and exits without opening any
     /// menu page. The SELECT+MENU chord emits `GameMenu`, never these actions.
     fn track_hold_exit(&mut self, action: Action) {
+        let diag = crate::menu_diag::is_menu_action(action)
+            || (self.pending_game_menu
+                && matches!(
+                    action,
+                    Action::LidClose | Action::PowerPress | Action::PowerHold
+                ));
+        if diag {
+            crate::menu_diag::log(
+                "app-track-before",
+                format!(
+                    "action={action:?} {}",
+                    self.menu_diag_state()
+                ),
+            );
+        }
+        // The MENU chain only sees MENU edges. While a deferred/open game menu
+        // is live, also record other pad edges so a silent close (notably B)
+        // and cursor movement can be reconstructed from the same log.
+        let menu_live = self.pending_game_menu
+            || self.hold_exit.is_some()
+            || matches!(self.utility, Some((0, _)));
+        if !diag && menu_live {
+            crate::menu_diag::log(
+                "app-input-open",
+                format!("action={action:?} {}", self.menu_diag_state()),
+            );
+        }
         match action {
             Action::QuickMenu
                 if matches!(self.phase, Phase::Playing { .. })
@@ -13243,6 +13539,15 @@ impl App {
                 self.exit_hold_committed = false;
             }
             _ => {}
+        }
+        if diag {
+            crate::menu_diag::log(
+                "app-track-after",
+                format!(
+                    "action={action:?} {}",
+                    self.menu_diag_state()
+                ),
+            );
         }
     }
 
@@ -13935,6 +14240,18 @@ impl App {
             action,
             Action::GbaDown(Btn::B) | Action::QuickMenu | Action::Polaroids
         ) {
+            if kind == 0 && matches!(self.utility, Some((0, _))) {
+                let reason = match action {
+                    Action::GbaDown(Btn::B) => "B",
+                    Action::QuickMenu => "MENU-again",
+                    Action::Polaroids => "Polaroids",
+                    _ => "other",
+                };
+                crate::menu_diag::log(
+                    "app-close-menu",
+                    format!("reason={reason} action={action:?} {}", self.menu_diag_state()),
+                );
+            }
             // Leaving the join question with B is a "no", not a dismissal:
             // the session is waiting for an answer either way.
             match kind {
@@ -14681,7 +14998,7 @@ impl App {
         let Some(root) = &self.root else {
             return;
         };
-        let intro = crate::boot_intro::read_config(root);
+        let intro = crate::boot_intro::effective_config(root);
         if intro.mode == crate::boot_intro::BootIntroMode::GbaBios && intro.fast_resume_only {
             self.flush_state();
             crate::bootlogo::refresh(root);
@@ -15048,8 +15365,8 @@ impl App {
                 // 主界面一致，切换只走肩键），其余键 no-op，免得把"开搜索/翻字母/
                 // 换专辑"这些卡带架动作套到柜子上。
                 _ if self.shelves[self.shelf_at].0.is_cabinet() => match action {
-                    Action::GbaDown(Btn::L1) | Action::ShelfLeft => self.switch_shelf(-1),
-                    Action::GbaDown(Btn::R1) | Action::ShelfRight => self.switch_shelf(1),
+                    Action::ShelfLeft => self.switch_shelf(-1),
+                    Action::ShelfRight => self.switch_shelf(1),
                     Action::GbaUp(Btn::A) | Action::Insert => {
                         if let Some(platform) = self.shelves[self.shelf_at].0.cabinet() {
                             self.enter_arcade(platform);
@@ -15093,23 +15410,7 @@ impl App {
                     }
                 }
                 Action::Insert => self.activate_current(),
-                Action::FfStart if !self.link_active() => self.toggle_favorite(),
-
                 Action::GbaDown(Btn::Y) => self.start_sync_hold(),
-                Action::GbaDown(Btn::L1) => {
-                    if self.folder_mode {
-                        self.switch_folder_group(-1);
-                    } else {
-                        self.switch_shelf(-1);
-                    }
-                }
-                Action::GbaDown(Btn::R1) => {
-                    if self.folder_mode {
-                        self.switch_folder_group(1);
-                    } else {
-                        self.switch_shelf(1);
-                    }
-                }
                 _ => {}
             },
             // 主界面：所有键都在这里消化，绝不落到书架的翻架/启动/返回分支。
@@ -15141,7 +15442,14 @@ impl App {
                     // reaches this arm with a release, so no menu page flashes
                     // on the way out. `track_hold_exit` commits the tap (or
                     // clears it on Eject) before phase dispatch.
+                    let was_pending = self.pending_game_menu;
                     self.pending_game_menu = true;
+                    if !was_pending {
+                        crate::menu_diag::log(
+                            "app-buffer",
+                            format!("armed deferred menu {}", self.menu_diag_state()),
+                        );
+                    }
                 }
                 Action::GameMenu => self.game_menu_shortcut(),
                 Action::Polaroids => self.open_polaroids(),
@@ -19193,18 +19501,15 @@ impl App {
         }
     }
 
-    /// Apply a `POST /api/clock` request with the live `Power`/state so the Web
+    /// Apply a decoded Web clock change with the live `Power`/state so the Web
     /// page does not race the app's own `slot.state` writer.
-    fn poll_web_clock(&mut self) {
-        let Some((utc, offset)) = self.web.as_ref().and_then(|web| web.take_clock_request()) else {
-            return;
-        };
+    fn apply_web_clock(&mut self, utc: i64, offset: i16) -> bool {
         // 2020-01-01 .. 2100-01-01, the same sanity range as the API.
         if !(1_577_836_800..=4_102_444_800).contains(&utc) {
-            return;
+            return false;
         }
         if !(slot_store::UTC_OFFSET_MIN..=slot_store::UTC_OFFSET_MAX).contains(&offset) {
-            return;
+            return false;
         }
         if let Some(power) = &mut self.power {
             power.set_clock(utc);
@@ -19219,6 +19524,15 @@ impl App {
         }
         self.persist();
         self.hud.toast(Toast::ClockSynced, self.now());
+        true
+    }
+
+    /// Apply a `POST /api/clock` request with the live `Power`/state.
+    fn poll_web_clock(&mut self) {
+        let Some((utc, offset)) = self.web.as_ref().and_then(|web| web.take_clock_request()) else {
+            return;
+        };
+        self.apply_web_clock(utc, offset);
     }
 
     /// Apply a Web background-music settings request to the live SlotState.
@@ -19233,6 +19547,163 @@ impl App {
         if let Some(request) = self.web.as_ref().and_then(|web| web.take_bgm_request()) {
             self.apply_web_bgm_request(request);
         }
+    }
+
+    fn render_web_cart_png(
+        &self,
+        cart: &slot_store::Cart,
+        template: bool,
+    ) -> Result<Vec<u8>, String> {
+        let face = if template {
+            let (label_w, label_h) = slot_ui::label_size(cart);
+            let label = vec![0u8; (label_w * label_h * 4) as usize];
+            slot_ui::cart_face_with(cart, Some(label))
+        } else {
+            slot_ui::cart_face(cart)
+        };
+        let mut out = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut out, face.w, face.h);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder
+                .write_header()
+                .map_err(|e| format!("生成前盖图片失败：{e}"))?;
+            writer
+                .write_image_data(&face.rgba)
+                .map_err(|e| format!("生成前盖图片失败：{e}"))?;
+        }
+        Ok(out)
+    }
+
+    /// Process helper IPC requests/events for one frame (non-blocking).  The
+    /// in-process backend returns no events, so this is a no-op there.
+    fn poll_web_ipc(&mut self) {
+        let events = match self.web.as_mut() {
+            Some(web) => web.drain_host_events(),
+            None => return,
+        };
+        for event in events {
+            match event {
+                slot_web_client::HostEvent::Request { id, request } => {
+                    let outcome: Result<Option<serde_json::Value>, String> = match request {
+                        slot_web_proto::StateRequest::ClockSet { utc, offset_min } => {
+                            if self.apply_web_clock(utc, offset_min) {
+                                Ok(None)
+                            } else {
+                                Err("设备时间或时区超出允许范围".to_string())
+                            }
+                        }
+                        slot_web_proto::StateRequest::BgmSettings { request } => {
+                            self.apply_web_bgm_request(request);
+                            Ok(None)
+                        }
+                        slot_web_proto::StateRequest::WallpaperEffects { parallax, vignette } => {
+                            self.wallpaper_parallax = parallax;
+                            self.wallpaper_vignette = vignette;
+                            if let Some(web) = self.web.as_ref() {
+                                web.set_wallpaper_effects(crate::web::settings::WallpaperEffects {
+                                    parallax,
+                                    vignette,
+                                });
+                            }
+                            Ok(None)
+                        }
+                        slot_web_proto::StateRequest::LedChanged => {
+                            if let Some(web) = self.web.as_ref() {
+                                web.bump_led_generation();
+                            }
+                            Ok(None)
+                        }
+                        slot_web_proto::StateRequest::LedPreview { request } => {
+                            match serde_json::from_value::<crate::led::PreviewRequest>(request) {
+                                Ok(request) => {
+                                    if let Some(web) = self.web.as_ref() {
+                                        web.queue_led_preview(request);
+                                    }
+                                    Ok(None)
+                                }
+                                Err(error) => Err(format!("预览参数无效：{error}")),
+                            }
+                        }
+                        slot_web_proto::StateRequest::SfxChanged { .. } => Ok(None),
+                        slot_web_proto::StateRequest::RenderCart { cart, template } => {
+                            self.render_web_cart_png(&cart, template).map(|png| {
+                                use base64::Engine as _;
+                                Some(serde_json::json!({
+                                    "png_base64": base64::engine::general_purpose::STANDARD.encode(png),
+                                }))
+                            })
+                        }
+                    };
+                    if let Some(web) = self.web.as_ref() {
+                        let reply = match outcome {
+                            Ok(data) => slot_web_proto::Reply {
+                                ok: true,
+                                error: None,
+                                code: None,
+                                data,
+                            },
+                            Err(error) => slot_web_proto::Reply {
+                                ok: false,
+                                error: Some(error),
+                                code: None,
+                                data: None,
+                            },
+                        };
+                        let _ = web.respond_reply(id, reply);
+                    }
+                }
+                slot_web_client::HostEvent::JobAcquire { id, job_id, kind: _ } => {
+                    let granted = self.web_writable()
+                        && !self.shutting_down()
+                        && !self.web.as_ref().is_some_and(|web| web.busy());
+                    if granted {
+                        if let Some(web) = self.web.as_ref() {
+                            web.mark_busy(job_id);
+                        }
+                    }
+                    if let Some(web) = self.web.as_ref() {
+                        let error = if granted {
+                            None
+                        } else {
+                            Some("设备当前不可写或正在执行其他操作".to_string())
+                        };
+                        let _ = web.respond_job(id, granted, error);
+                    }
+                }
+                slot_web_client::HostEvent::Fatal { message } => {
+                    self.handle_web_disconnected(Some(message));
+                    break;
+                }
+                slot_web_client::HostEvent::Disconnected => {
+                    self.handle_web_disconnected(None);
+                    break;
+                }
+            }
+        }
+    }
+
+    fn handle_web_disconnected(&mut self, detail: Option<String>) {
+        let library_changed = self
+            .web
+            .as_ref()
+            .is_some_and(|web| web.take_library_changed());
+        self.web_starting = None;
+        self.web_cancel = false;
+        if let Some(mut web) = self.web.take() {
+            web.stop();
+        }
+        self.wifi_activity_finished();
+        self.invalidate_shelf_playtime();
+        if library_changed {
+            self.refresh_library_after_web();
+        }
+        let message = match detail {
+            Some(detail) => format!("Web 服务错误：{detail}"),
+            None => "Web 服务已意外退出，请重新打开".to_string(),
+        };
+        self.web_popup = Some(WebPopup::Failed { message });
     }
 
     fn web_popup_input(&mut self, action: Action) {
@@ -19255,7 +19726,8 @@ impl App {
     }
 
     pub(crate) fn stop_web(&mut self) {
-        // Do not lose a clock request queued in the last frame before closing.
+        // Do not lose a clock/BGM/effects request received in the last frame.
+        self.poll_web_ipc();
         self.poll_web_clock();
         self.poll_web_bgm();
         self.poll_web_wallpaper_effects();
@@ -20109,12 +20581,27 @@ impl App {
     }
 
     fn close_shader_panel(&mut self) {
+        let had_menu_state = self.pending_game_menu
+            || self.hold_exit.is_some()
+            || self.exit_hold_committed;
+        if had_menu_state {
+            crate::menu_diag::log(
+                "app-overlay-close-before",
+                format!("shader panel closed while MENU state live {}", self.menu_diag_state()),
+            );
+        }
         self.shader_panel = None;
         // 浮层开着时 MENU 可能已被 track_hold_exit 记成短按/长按，关面板时一起清掉，
         // 免得下一次 KeyUp 又弹出整屏工具菜单或退出游戏。
         self.hold_exit = None;
         self.pending_game_menu = false;
         self.exit_hold_committed = false;
+        if had_menu_state {
+            crate::menu_diag::log(
+                "app-overlay-close-after",
+                format!("shader panel closed while MENU state live {}", self.menu_diag_state()),
+            );
+        }
     }
 
     fn adjust_shader_row(&mut self, row: usize, right: bool) {
@@ -20894,6 +21381,15 @@ impl App {
             self.phase,
             Phase::Playing { .. } | Phase::Ejecting { .. }
         ) {
+            if self.pending_game_menu
+                || self.hold_exit.is_some()
+                || self.exit_hold_committed
+            {
+                crate::menu_diag::log(
+                    "app-timers-clear",
+                    format!("phase left playing/ejecting with MENU state live {}", self.menu_diag_state()),
+                );
+            }
             self.pending_game_menu = false;
             self.hold_exit = None;
             self.exit_hold_committed = false;
@@ -20915,6 +21411,7 @@ impl App {
         self.poll_import_packs();
         self.poll_web_start();
         if self.web.is_some() {
+            self.poll_web_ipc();
             self.poll_web_clock();
             self.poll_web_bgm();
             self.poll_web_wallpaper_effects();
@@ -20954,12 +21451,10 @@ impl App {
             );
         }
         self.hud.set_alarm(failing, self.now());
-        if self.now() >= self.battery_at {
+        let battery_due = self.now() >= self.battery_at;
+        if battery_due {
             self.battery_at = self.now() + BATTERY_POLL_MS;
-            self.battery = self.power.as_ref().and_then(|p| p.battery());
-            if let Some(b) = self.battery {
-                self.on_battery(b);
-            }
+            self.sample_battery();
         }
         if self.now() >= self.headphones_at {
             self.headphones_at = self.now() + HEADPHONES_POLL_MS;
@@ -20974,8 +21469,19 @@ impl App {
         }
         if self.now() >= self.charge_at {
             self.charge_at = self.now() + CHARGE_POLL_MS;
-            if let (Some(power), Some(b)) = (self.power.as_ref(), self.battery.as_mut()) {
-                b.charge = power.charge();
+            let known = self.battery.map(|b| b.charge);
+            let fresh = self.power.as_ref().map_or(Charge::Unknown, |p| p.charge());
+            // A single unknown or failed status read must not blank a known state.
+            if fresh != Charge::Unknown {
+                if let Some(b) = self.battery.as_mut() {
+                    b.charge = fresh;
+                }
+            }
+            // Plugging or unplugging can move the gauge at once. Read the
+            // percent with the transition instead of pairing the new charger
+            // state with a value cached up to BATTERY_POLL_MS earlier.
+            if self.battery.map(|b| b.charge) != known && !battery_due && self.battery.is_some() {
+                self.sample_battery();
             }
             let state = self.led_state();
             self.set_led(state);
@@ -34630,6 +35136,29 @@ impl App {
         self.set_led(LedState::Off);
     }
 
+    /// Read the gauge without letting one unreadable sample erase the last
+    /// good reading. The battery is fixed hardware; a missing capacity file is
+    /// treated as a transient failure, not as a console without a battery.
+    fn sample_battery(&mut self) {
+        let Some(raw) = self.power.as_ref().and_then(|p| p.battery()) else {
+            return;
+        };
+        // The slow gauge read carries its own status snapshot. Keep a known
+        // charge state if only that snapshot failed, so one bad read cannot
+        // clear charging or trigger the low-battery shutdown by mistake.
+        let charge = if raw.charge == Charge::Unknown {
+            self.battery.map_or(Charge::Unknown, |old| old.charge)
+        } else {
+            raw.charge
+        };
+        let b = Battery {
+            percent: raw.percent,
+            charge,
+        };
+        self.battery = Some(b);
+        self.on_battery(b);
+    }
+
     pub fn on_battery(&mut self, b: Battery) {
         if b.percent > BATTERY_CRITICAL || self.powering_off {
             return;
@@ -34872,7 +35401,8 @@ impl App {
             return;
         };
         let thumb = snapshot.thumb().unwrap_or_default();
-        let stamp = free_stamp(&ring, self.wall_secs());
+        // 新档必须排在环里所有已有档（含云同步回来的）后面，见 StateRing::next_stamp。
+        let stamp = ring.next_stamp(self.wall_secs());
         let evicted = doomed(&ring);
         if let Err(e) = ring.push(&state, &thumb, &stamp) {
             eprintln!("slot: save: {e}");
@@ -35549,20 +36079,6 @@ fn doomed(ring: &StateRing) -> Option<(String, Vec<u8>, Vec<u8>)> {
     let oldest = entries.get(RING_MAX - 1)?;
     let (state, thumb) = ring.read(&oldest.stamp).ok()?;
     Some((oldest.stamp.clone(), state, thumb))
-}
-
-fn free_stamp(ring: &StateRing, now: i64) -> String {
-    let taken: Vec<String> = ring
-        .list()
-        .map(|l| l.into_iter().map(|e| e.stamp).collect())
-        .unwrap_or_default();
-    let mut secs = now;
-    let mut stamp = format_stamp(secs);
-    while taken.contains(&stamp) {
-        secs += 1;
-        stamp = format_stamp(secs);
-    }
-    stamp
 }
 
 fn switch_colour(c: [u8; 4]) -> [f32; 4] {
@@ -39022,6 +39538,29 @@ mod notification_stack_tests {
         assert_eq!(app.utility_text(), None, "the shortcut released into a stale game menu");
         app.update(1.0);
         assert_eq!(app.utility_text(), None, "the cancelled press armed a delayed menu");
+    }
+
+    #[test]
+    fn menu_priority_covers_the_press_open_menu_and_clears_when_b_closes_it() {
+        let mut app = App::new(Vec::new());
+        app.phase = Phase::Playing {
+            cart: "Emerald".to_string(),
+        };
+        assert!(!app.menu_press_needs_priority_frame());
+
+        // A light tap buffers until release: both halves keep the frame free
+        // from background UI texture uploads.
+        app.apply_at(Action::QuickMenu, 1_000);
+        assert!(app.pending_game_menu);
+        assert!(app.menu_press_needs_priority_frame());
+        app.apply_at(Action::MenuUp, 1_080);
+        assert!(app.utility_is_game_menu());
+        assert!(app.menu_press_needs_priority_frame());
+
+        // B is the normal silent close path and must release upload priority.
+        app.apply_at(Action::GbaDown(Btn::B), 1_200);
+        assert!(!app.utility_is_game_menu());
+        assert!(!app.menu_press_needs_priority_frame());
     }
 
     #[test]

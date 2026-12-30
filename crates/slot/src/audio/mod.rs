@@ -8,7 +8,7 @@ mod sfx;
 mod silence;
 mod sink;
 mod stub;
-pub mod switch_sfx;
+pub use slot_card_ops::switch_sfx;
 pub mod volume;
 
 pub use alsa::{AlsaSink, HDMI_ENV};

@@ -27,6 +27,147 @@ enum PixelFormat {
     Rgb565,
 }
 
+/// Owns the C strings a `retro_game_info_ext` view points at.
+///
+/// The view holds raw pointers into the `CString`s beside it, so the state is
+/// boxed first and the pointers are taken from its final heap address.  It is
+/// published only while `retro_load_game()` runs (`persistent_data = false`).
+struct GameInfoExtState {
+    full_path: CString,
+    archive_path: Option<CString>,
+    archive_file: Option<CString>,
+    dir: CString,
+    name: CString,
+    ext: CString,
+    view: GameInfoExt,
+}
+
+// SAFETY: the raw pointers in `view` either point at this state's own
+// `CString` buffers or at the owning `LibretroCore::rom`, which the core is
+// not allowed to keep past `retro_load_game()` (`persistent_data = false`).
+// The state is only read from `environment()` while the host is active on the
+// thread that called `load()`.
+unsafe impl Send for GameInfoExtState {}
+
+impl GameInfoExtState {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        full_path: CString,
+        archive_path: Option<CString>,
+        archive_file: Option<CString>,
+        dir: CString,
+        name: CString,
+        ext: CString,
+        data: *const c_void,
+        size: usize,
+    ) -> Box<Self> {
+        let file_in_archive = archive_path.is_some();
+        let mut state = Box::new(Self {
+            full_path,
+            archive_path,
+            archive_file,
+            dir,
+            name,
+            ext,
+            view: GameInfoExt {
+                full_path: ptr::null(),
+                archive_path: ptr::null(),
+                archive_file: ptr::null(),
+                dir: ptr::null(),
+                name: ptr::null(),
+                ext: ptr::null(),
+                meta: ptr::null(),
+                data: ptr::null(),
+                size: 0,
+                file_in_archive: false,
+                persistent_data: false,
+            },
+        });
+        let view = GameInfoExt {
+            full_path: state.full_path.as_ptr(),
+            archive_path: state
+                .archive_path
+                .as_ref()
+                .map_or(ptr::null(), |s| s.as_ptr()),
+            archive_file: state
+                .archive_file
+                .as_ref()
+                .map_or(ptr::null(), |s| s.as_ptr()),
+            dir: state.dir.as_ptr(),
+            name: state.name.as_ptr(),
+            ext: state.ext.as_ptr(),
+            meta: ptr::null(),
+            data,
+            size,
+            file_in_archive,
+            persistent_data: false,
+        };
+        state.view = view;
+        state
+    }
+}
+
+/// Split `foo.nes` into `("foo", "nes")`; the extension is lower-cased the way
+/// `retro_game_info_ext` documents it.  A file with no extension keeps its
+/// whole name and gets an empty extension.
+fn split_stem_ext(file_name: &str) -> (String, String) {
+    match file_name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem.to_string(), ext.to_ascii_lowercase()),
+        _ => (file_name.to_string(), String::new()),
+    }
+}
+
+/// Describe one content file for `RETRO_ENVIRONMENT_GET_GAME_INFO_EXT`.
+///
+/// `archive_entry` is the entry inside the zip when `read_rom_bytes` unpacked
+/// the ROM from one.  Cores rebuild `<dir>/<name>.<ext>` from those three
+/// fields when `file_in_archive` is true (FCEUmm uses it as the content name
+/// and for region hints), while the actual bytes travel in `data`.
+fn game_info_ext(
+    rom: &Path,
+    archive_entry: Option<&str>,
+    data: *const c_void,
+    size: usize,
+) -> Option<Box<GameInfoExtState>> {
+    let full_path = CString::new(rom.as_os_str().as_encoded_bytes()).ok()?;
+    let dir_bytes = rom
+        .parent()
+        .map(|p| p.as_os_str().as_encoded_bytes())
+        .unwrap_or(b"");
+    let dir = CString::new(dir_bytes).ok()?;
+    match archive_entry {
+        Some(entry) => {
+            let base = entry.rsplit(['/', '\\']).next().unwrap_or(entry);
+            let (stem, ext) = split_stem_ext(base);
+            let archive_file = CString::new(entry).ok()?;
+            let name = CString::new(stem).ok()?;
+            let ext = CString::new(ext).ok()?;
+            Some(GameInfoExtState::new(
+                full_path.clone(),
+                Some(full_path),
+                Some(archive_file),
+                dir,
+                name,
+                ext,
+                data,
+                size,
+            ))
+        }
+        None => {
+            let file_name = rom
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let (stem, ext) = split_stem_ext(&file_name);
+            let name = CString::new(stem).ok()?;
+            let ext = CString::new(ext).ok()?;
+            Some(GameInfoExtState::new(
+                full_path, None, None, dir, name, ext, data, size,
+            ))
+        }
+    }
+}
+
 struct Host {
     video: Vec<u8>,
     /// Fixed surface the current machine's frames are centred in. Sized by the
@@ -45,6 +186,9 @@ struct Host {
     polled_ports: u8,
     system_dir: CString,
     save_dir: CString,
+    /// Answer for `RETRO_ENVIRONMENT_GET_GAME_INFO_EXT`, set right before
+    /// `retro_load_game()` and cleared once it returns.
+    game_info_ext: Option<Box<GameInfoExtState>>,
     rumble: Rumble,
     asked_for_rumble: bool,
     netpacket: Option<NetpacketCallback>,
@@ -309,6 +453,23 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
                 });
             }
             with_host(|h| h.memory_regions = regions).is_some()
+        }
+        GET_GAME_INFO_EXT => {
+            if data.is_null() {
+                return false;
+            }
+            // Cores that declare `need_fullpath = true` (FCEUmm) never look at
+            // `GameInfo::data`: they ask here instead and expect the unpacked
+            // ROM bytes plus the split path fields.  We keep the view alive on
+            // the host for the duration of `retro_load_game()`.
+            with_host(|h| match h.game_info_ext.as_deref() {
+                Some(state) => {
+                    *(data as *mut *const GameInfoExt) = &state.view;
+                    true
+                }
+                None => false,
+            })
+            .unwrap_or(false)
         }
         SET_NETPACKET_INTERFACE => {
             if data.is_null() {
@@ -779,6 +940,7 @@ impl LibretroCore {
             polled_ports: 0,
             system_dir: cdir(system_dir)?,
             save_dir: cdir(save_dir)?,
+            game_info_ext: None,
             rumble: Rumble::default(),
             asked_for_rumble: false,
             netpacket: None,
@@ -842,6 +1004,7 @@ impl LibretroCore {
         // would copy from freed memory.
         self.host.memory_regions.clear();
         self.host.polled_ports = 0;
+        self.host.game_info_ext = None;
     }
 
     /// Tell the core which device sits on a controller port.
@@ -950,10 +1113,11 @@ impl RetroCore for LibretroCore {
         // device through `retro_set_controller_port_device` is deliberately
         // avoided — on this core it turned a working six-button pad into a
         // three-button one, so X/Y/Z went dead.
-        let mut bytes = if self.path_only {
-            Vec::new()
+        let (mut bytes, archive_entry) = if self.path_only {
+            (Vec::new(), None)
         } else {
-            read_rom_bytes(rom)?
+            let unpacked = read_rom_bytes(rom)?;
+            (unpacked.bytes, unpacked.archive_entry)
         };
         if self.six_button && !bytes.is_empty() {
             advertise_md_six_button(&mut bytes);
@@ -963,20 +1127,30 @@ impl RetroCore for LibretroCore {
             CString::new(rom.as_os_str().as_encoded_bytes())
                 .map_err(|_| CoreError::Load("rom path contains a nul".into()))?,
         );
+        let (data, size) = if self.path_only || self.rom.is_empty() {
+            (ptr::null(), 0)
+        } else {
+            (self.rom.as_ptr() as *const c_void, self.rom.len())
+        };
+        // Publish the extended view (split path fields + unpacked ROM bytes)
+        // for cores that declare `need_fullpath = true` and only take the ROM
+        // from `RETRO_ENVIRONMENT_GET_GAME_INFO_EXT`: FCEUmm ignores
+        // `GameInfo::data` and would otherwise open the `.zip` path itself,
+        // where it has no ZIP decoder and rejects the archive.
+        self.host.game_info_ext = game_info_ext(rom, archive_entry.as_deref(), data, size);
         let info = GameInfo {
             path: self.rom_path.as_ref().map_or(ptr::null(), |p| p.as_ptr()),
-            data: if self.path_only {
-                ptr::null()
-            } else {
-                self.rom.as_ptr() as *const c_void
-            },
-            size: if self.path_only { 0 } else { self.rom.len() },
+            data,
+            size,
             meta: ptr::null(),
         };
         let ok = {
             let _a = Active::bind(&mut self.host);
             unsafe { (self.api.load_game)(&info) }
         };
+        // `persistent_data` is false: the view is only valid inside the call,
+        // and the failure path below releases the buffer it points at.
+        self.host.game_info_ext = None;
         if !ok {
             self.rom = Vec::new();
             self.rom_path = None;
@@ -1240,6 +1414,7 @@ mod tests {
             polled_ports: 0,
             system_dir: CString::new(".").unwrap(),
             save_dir: CString::new(".").unwrap(),
+            game_info_ext: None,
             rumble: Rumble::default(),
             asked_for_rumble: false,
             netpacket: None,
@@ -2420,6 +2595,112 @@ mod tests {
             "the picture was blanked or moved where a duplicate should have kept it"
         );
     }
+
+    #[test]
+    fn game_info_ext_describes_a_zip_entry() {
+        let rom = [0x4e, 0x45, 0x53, 0x1a, 0, 0, 0, 0];
+        let state = game_info_ext(
+            Path::new("/mnt/sdcard/Games/FC/H017-魂斗罗1.zip"),
+            Some("Games/FC/H017-魂斗罗1.NES"),
+            rom.as_ptr() as *const c_void,
+            rom.len(),
+        )
+        .expect("zip entry has a usable description");
+        let view = &state.view;
+        let text = |p: *const c_char| unsafe { CStr::from_ptr(p) }.to_str().unwrap();
+        assert_eq!(text(view.full_path), "/mnt/sdcard/Games/FC/H017-魂斗罗1.zip");
+        assert_eq!(
+            text(view.archive_path),
+            "/mnt/sdcard/Games/FC/H017-魂斗罗1.zip"
+        );
+        assert_eq!(text(view.archive_file), "Games/FC/H017-魂斗罗1.NES");
+        assert_eq!(text(view.dir), "/mnt/sdcard/Games/FC");
+        assert_eq!(text(view.name), "H017-魂斗罗1", "name is the entry stem");
+        assert_eq!(text(view.ext), "nes", "the extension is lower-cased");
+        assert!(view.meta.is_null());
+        assert!(view.file_in_archive);
+        assert!(!view.persistent_data);
+        assert_eq!(view.data, rom.as_ptr() as *const c_void);
+        assert_eq!(view.size, rom.len());
+    }
+
+    #[test]
+    fn game_info_ext_describes_a_plain_rom_file() {
+        let rom = [0u8; 16];
+        let state = game_info_ext(
+            Path::new("/mnt/sdcard/Games/FC/D009-地球冒险1汉化版.nes"),
+            None,
+            rom.as_ptr() as *const c_void,
+            rom.len(),
+        )
+        .unwrap();
+        let view = &state.view;
+        let text = |p: *const c_char| unsafe { CStr::from_ptr(p) }.to_str().unwrap();
+        assert_eq!(
+            text(view.full_path),
+            "/mnt/sdcard/Games/FC/D009-地球冒险1汉化版.nes"
+        );
+        assert_eq!(text(view.dir), "/mnt/sdcard/Games/FC");
+        assert_eq!(text(view.name), "D009-地球冒险1汉化版");
+        assert_eq!(text(view.ext), "nes");
+        assert!(view.archive_path.is_null());
+        assert!(view.archive_file.is_null());
+        assert!(!view.file_in_archive);
+        assert_eq!(view.data, rom.as_ptr() as *const c_void);
+        assert_eq!(view.size, rom.len());
+    }
+
+    #[test]
+    fn the_environment_answers_get_game_info_ext_only_when_prepared() {
+        let rom = [0u8; 8];
+        let mut host = host_with(HashMap::new(), false);
+        let mut answer: *const GameInfoExt = ptr::null();
+        {
+            let _active = Active::bind(&mut host);
+            assert!(
+                !unsafe { environment(GET_GAME_INFO_EXT, &mut answer as *mut _ as *mut c_void) },
+                "no view must be offered before a ROM is prepared"
+            );
+        }
+        assert!(answer.is_null());
+
+        host.game_info_ext = game_info_ext(
+            Path::new("/tmp/H017-魂斗罗1.zip"),
+            Some("H017-魂斗罗1.nes"),
+            rom.as_ptr() as *const c_void,
+            rom.len(),
+        );
+        let ok = {
+            let _active = Active::bind(&mut host);
+            unsafe { environment(GET_GAME_INFO_EXT, &mut answer as *mut _ as *mut c_void) }
+        };
+        assert!(ok);
+        assert!(!answer.is_null());
+        let view = unsafe { &*answer };
+        assert!(view.file_in_archive);
+        let name = unsafe { CStr::from_ptr(view.name) }.to_str().unwrap();
+        let ext = unsafe { CStr::from_ptr(view.ext) }.to_str().unwrap();
+        let dir = unsafe { CStr::from_ptr(view.dir) }.to_str().unwrap();
+        assert_eq!((dir, name, ext), ("/tmp", "H017-魂斗罗1", "nes"));
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn game_info_ext_matches_the_c_struct_layout() {
+        use std::mem::{offset_of, size_of};
+        assert_eq!(size_of::<GameInfoExt>(), 80);
+        assert_eq!(offset_of!(GameInfoExt, full_path), 0);
+        assert_eq!(offset_of!(GameInfoExt, archive_path), 8);
+        assert_eq!(offset_of!(GameInfoExt, archive_file), 16);
+        assert_eq!(offset_of!(GameInfoExt, dir), 24);
+        assert_eq!(offset_of!(GameInfoExt, name), 32);
+        assert_eq!(offset_of!(GameInfoExt, ext), 40);
+        assert_eq!(offset_of!(GameInfoExt, meta), 48);
+        assert_eq!(offset_of!(GameInfoExt, data), 56);
+        assert_eq!(offset_of!(GameInfoExt, size), 64);
+        assert_eq!(offset_of!(GameInfoExt, file_in_archive), 72);
+        assert_eq!(offset_of!(GameInfoExt, persistent_data), 73);
+    }
 }
 
 /// Apply libretro's masked mapping rules and return the byte offset inside the
@@ -2522,9 +2803,16 @@ fn is_console_rom_ext(name: &str) -> bool {
     )
 }
 
+/// What [`read_rom_bytes`] hands back: the bytes to feed the core and, when
+/// they were unpacked from a `.zip`, the name of the entry they came from.
+struct RomBytes {
+    bytes: Vec<u8>,
+    archive_entry: Option<String>,
+}
+
 /// Read ROM bytes from disk. For non-arcade `.zip` archives, extract the first
 /// matching console ROM entry so standard libretro cores receive raw ROM bytes.
-fn read_rom_bytes(rom: &Path) -> Result<Vec<u8>, CoreError> {
+fn read_rom_bytes(rom: &Path) -> Result<RomBytes, CoreError> {
     let is_zip = rom
         .extension()
         .and_then(|e| e.to_str())
@@ -2541,11 +2829,25 @@ fn read_rom_bytes(rom: &Path) -> Result<Vec<u8>, CoreError> {
                     if is_console_rom_ext(&name) {
                         let mut buf = Vec::with_capacity(entry.size() as usize);
                         std::io::Read::read_to_end(&mut entry, &mut buf)?;
-                        return Ok(buf);
+                        return Ok(RomBytes {
+                            bytes: buf,
+                            archive_entry: Some(name),
+                        });
                     }
                 }
             }
         }
     }
-    Ok(std::fs::read(rom)?)
+    if !is_zip {
+        if let Some(bytes) = crate::fastrom::read_cached_if_available(rom) {
+            return Ok(RomBytes {
+                bytes,
+                archive_entry: None,
+            });
+        }
+    }
+    Ok(RomBytes {
+        bytes: std::fs::read(rom)?,
+        archive_entry: None,
+    })
 }

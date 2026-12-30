@@ -470,8 +470,13 @@ impl Platform for StubPlatform {
     }
 
     fn battery(&self) -> Option<Battery> {
+        let percent = self.percent.load(Ordering::Relaxed);
+        // Test rigs use 255 to simulate an unreadable/garbled capacity file.
+        if percent > 100 {
+            return None;
+        }
         Some(Battery {
-            percent: self.percent.load(Ordering::Relaxed),
+            percent,
             charge: self.charge(),
         })
     }

@@ -108,6 +108,35 @@ export SLOT_BOOT_MARKER="$MARKER"
     # than one core; record it with the boot trace so the log answers that.
     # `online` is the system view; `allowed` is what this process may use.
     echo "cpus=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null) online=$(cat /sys/devices/system/cpu/online 2>/dev/null) allowed=$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status 2>/dev/null)"
+    # Boot-time correlation: the same boot_id also appears in slot.log and in
+    # the BaseOS logs collected at export, so samples can be matched without
+    # relying on wall-clock time. Everything here is a small /proc, /run or
+    # /etc read; the large SD-card binary pre-read starts only afterwards.
+    echo "boot_id=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
+    if [ -r /etc/baseos-release ]; then
+        echo "--- /etc/baseos-release ---"
+        sed 's/^/baseos-release: /' /etc/baseos-release 2>/dev/null
+    fi
+    for item in \
+        "boot-frontend-exec:/run/boot-frontend-exec" \
+        "boot-clock-handoff:/run/boot-clock-handoff" \
+        "cmdline:/proc/cmdline"
+    do
+        label=${item%%:*}
+        file=${item#*:}
+        if [ -r "$file" ]; then
+            echo "$label: $(tr '\n' ' ' < "$file" 2>/dev/null)"
+        else
+            echo "$label: (absent)"
+        fi
+    done
+    for marker in /run/boot-anim.running /run/boot-anim.video-done; do
+        if [ -e "$marker" ]; then
+            echo "marker-present: $marker"
+        else
+            echo "marker-absent: $marker"
+        fi
+    done
 } >> "$DIAG" 2>&1
 echo "r2 launcher: starting modified Slot; details in Logs/slot-startup-r2.log" > "$LOGS/slot.log"
 boot_trace "pre-read binary start"
@@ -133,7 +162,8 @@ while [ "$count" -lt 150 ]; do
 done
 if [ -f "$MARKER" ]; then
     boot_trace "first frame marker seen (poll=${count} polls)"
-    echo "modified first frame confirmed after ${count}s" >> "$DIAG"
+    # count is the number of 0.2 s polls, not a duration in seconds.
+    echo "modified first frame confirmed after ${count} polls" >> "$DIAG"
     wait "$child"
     status=$?
     rm -f "$MARKER"

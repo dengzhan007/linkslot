@@ -1,0 +1,514 @@
+From c7f87461b02d3782fe6df89662f6e7c419ab151e Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Francisco=20Jos=C3=A9=20Garc=C3=ADa=20Garc=C3=ADa?=
+ <frangarcj@gmail.com>
+Date: Fri, 18 Sep 2026 22:15:53 +0200
+Subject: [PATCH 1/3] Fix dynarec execution from VRAM
+
+Bridge mutable VRAM execution through the interpreter for ARM32, ARM64, x86 and MIPS, then invalidate RAM translations before resuming the dynarec. Cache only per-entry dispatch stubs so mutable VRAM instructions are never translated.
+---
+ arm/arm64_emit.h |  8 ++++++++
+ arm/arm64_stub.S | 23 +++++++++++++++++++++++
+ arm/arm_emit.h   |  8 ++++++++
+ arm/arm_stub.S   | 26 ++++++++++++++++++++++++++
+ cpu.cc           | 37 +++++++++++++++++++++++++++++++++----
+ cpu.h            |  3 +++
+ cpu_threaded.c   | 29 +++++++++++++++++++++++++++++
+ mips/mips_emit.h | 10 ++++++++++
+ mips/mips_stub.S | 30 ++++++++++++++++++++++++++++++
+ x86/x86_emit.h   | 10 ++++++++++
+ x86/x86_stub.S   | 27 +++++++++++++++++++++++++++
+ 11 files changed, 207 insertions(+), 4 deletions(-)
+
+diff --git a/arm/arm64_emit.h b/arm/arm64_emit.h
+index 27ef6a795..87396da38 100644
+--- a/arm/arm64_emit.h
++++ b/arm/arm64_emit.h
+@@ -34,6 +34,14 @@ u32 a64_update_gba(u32 pc);
+ void a64_indirect_branch_arm(u32 address);
+ void a64_indirect_branch_thumb(u32 address);
+ void a64_indirect_branch_dual(u32 address);
++void execute_vram_arm(u32 address);
++void execute_vram_thumb(u32 address);
++
++/* Cache only the dispatch stub, never the mutable VRAM instructions. */
++#define HAVE_VRAM_INTERPRETER
++#define generate_vram_interpreter(type)                                      \
++  generate_load_imm(reg_a0, pc);                                              \
++  aa64_emit_branch(aa64_br_offset(execute_vram_##type));
+ 
+ u32 execute_read_cpsr();
+ u32 execute_read_spsr();
+diff --git a/arm/arm64_stub.S b/arm/arm64_stub.S
+index cbf44c4cd..4d89cfb53 100644
+--- a/arm/arm64_stub.S
++++ b/arm/arm64_stub.S
+@@ -338,6 +338,29 @@ defsymbl(execute_swi)
+   ret
+ .size execute_swi, .-execute_swi
+ 
++// The cached stub supplies the actual VRAM PC, including for direct exits.
++// No VRAM opcodes are translated, so writes/DMA cannot leave stale code.
++defsymbl(execute_vram_arm)
++  str w0, [reg_base, #REG_PC]
++  consolidate_flags(w0)
++  bic w0, w0, #0x20
++  b execute_vram_common
++
++defsymbl(execute_vram_thumb)
++  str w0, [reg_base, #REG_PC]
++  consolidate_flags(w0)
++  orr w0, w0, #0x20
++
++execute_vram_common:
++  str w0, [reg_base, #REG_CPSR]
++  store_registers()
++  mov w0, reg_cycles
++  bl execute_arm_vram
++  tbnz w0, #31, return_to_main
++  and reg_cycles, w0, #0x7fff
++  ldr w0, [reg_base, #REG_PC]
++  b lookup_pc
++
+ defsymbl(execute_arm_translate_internal)
+   // save registers that will be clobbered
+   sub sp, sp, #96
+diff --git a/arm/arm_emit.h b/arm/arm_emit.h
+index 26ae1392d..d3904902b 100644
+--- a/arm/arm_emit.h
++++ b/arm/arm_emit.h
+@@ -43,6 +43,14 @@ void arm_indirect_branch_arm(u32 address);
+ void arm_indirect_branch_thumb(u32 address);
+ void arm_indirect_branch_dual_arm(u32 address);
+ void arm_indirect_branch_dual_thumb(u32 address);
++void execute_vram_arm(u32 address);
++void execute_vram_thumb(u32 address);
++
++#define HAVE_VRAM_INTERPRETER
++#define generate_vram_interpreter(type)                                      \
++  arm_load_imm_32bit(reg_a0, pc);                                             \
++  arm_load_imm_32bit(reg_a1, (u32)execute_vram_##type);                         \
++  ARM_BX(0, reg_a1);
+ 
+ void execute_store_cpsr(u32 new_cpsr);
+ u32 execute_store_cpsr_body(u32 _cpsr, u32 store_mask, u32 address);
+diff --git a/arm/arm_stub.S b/arm/arm_stub.S
+index ac6c159d4..156071592 100644
+--- a/arm/arm_stub.S
++++ b/arm/arm_stub.S
+@@ -424,6 +424,32 @@ execute_swi_builder(thumb)
+ 
+ @ Uses sp as reg_base; must hold consistently true.
+ 
++@ Interpret VRAM, then resume the appropriate cached register map/mode.
++defsymbl(execute_vram_arm)
++  save_flags()
++  str r0, [reg_base, #REG_PC]
++  store_registers_arm()
++  collapse_flags(r0)
++  bic r0, r0, #0x20
++  b execute_vram_common
++
++defsymbl(execute_vram_thumb)
++  save_flags()
++  str r0, [reg_base, #REG_PC]
++  store_registers_thumb()
++  collapse_flags(r0)
++  orr r0, r0, #0x20
++
++execute_vram_common:
++  str r0, [reg_base, #REG_CPSR]
++  mvn r0, reg_cycles
++  bl execute_arm_vram
++  cmp r0, #0
++  blt return_to_main
++  bic reg_cycles, r0, #0xF0000000
++  mvn reg_cycles, reg_cycles
++  b lookup_pc
++
+ defsymbl(execute_arm_translate_internal)
+ 
+   @ save the registers to be able to return later
+diff --git a/cpu.cc b/cpu.cc
+index f6871c7c2..cfdbec7de 100644
+--- a/cpu.cc
++++ b/cpu.cc
+@@ -1476,7 +1476,7 @@ u8 vram[1024 * 96];
+ u16 io_registers[512];
+ #endif
+ 
+-void execute_arm(u32 cycles)
++static u32 execute_arm_internal(u32 cycles, bool vram_only)
+ {
+   u32 opcode;
+   u32 condition;
+@@ -1499,7 +1499,7 @@ void execute_arm(u32 cycles)
+     if (reg[CPU_HALT_STATE] != CPU_ACTIVE) {
+        u32 ret = update_gba(cycles_remaining);
+        if (completed_frame(ret))
+-          return;
++          return ret;
+ 
+        cycles_remaining = cycles_to_run(ret);
+     }
+@@ -1515,6 +1515,8 @@ void execute_arm(u32 cycles)
+ arm_loop:
+ 
+        collapse_flags();
++       if (vram_only && (reg[REG_PC] >> 24) != 0x06)
++          return cycles_remaining > 0 ? (u32)cycles_remaining : update_gba(cycles_remaining);
+ 
+        /* Process cheats if we are about to execute the cheat hook */
+        if (reg[REG_PC] == cheat_master_hook)
+@@ -3070,7 +3072,7 @@ void execute_arm(u32 cycles)
+     collapse_flags();
+     update_ret = update_gba(cycles_remaining);
+     if (completed_frame(update_ret))
+-       return;
++       return update_ret;
+     cycles_remaining = cycles_to_run(update_ret);
+     continue;
+ 
+@@ -3079,6 +3081,8 @@ void execute_arm(u32 cycles)
+ thumb_loop:
+ 
+        collapse_flags();
++       if (vram_only && (reg[REG_PC] >> 24) != 0x06)
++          return cycles_remaining > 0 ? (u32)cycles_remaining : update_gba(cycles_remaining);
+ 
+        /* Process cheats if we are about to execute the cheat hook */
+        if (reg[REG_PC] == cheat_master_hook)
+@@ -3550,7 +3554,7 @@ void execute_arm(u32 cycles)
+     collapse_flags();
+     update_ret = update_gba(cycles_remaining);
+     if (completed_frame(update_ret))
+-       return;
++       return update_ret;
+     cycles_remaining = cycles_to_run(update_ret);
+     continue;
+ 
+@@ -3560,6 +3564,31 @@ void execute_arm(u32 cycles)
+   }
+ }
+ 
++void execute_arm(u32 cycles)
++{
++  execute_arm_internal(cycles, false);
++}
++
++u32 function_cc execute_arm_vram(u32 cycles)
++{
++  /* VRAM instructions are never cached. This also covers code rewritten by
++   * scalar stores, store-multiple instructions, DMA and mirrored addresses. */
++  u32 result;
++  if ((s32)cycles <= 0) {
++    result = update_gba(cycles);
++    if (!completed_frame(result) && (reg[REG_PC] >> 24) == 0x06)
++      result = execute_arm_internal(cycles_to_run(result), true);
++  } else {
++    result = execute_arm_internal(cycles, true);
++  }
++#ifdef HAVE_DYNAREC
++  /* Interpreted routines may write I/EWRAM without the JIT's SMC handlers.
++   * Discard those translations before returning to compiled execution. */
++  flush_translation_cache_ram();
++#endif
++  return result;
++}
++
+ void init_cpu(void)
+ {
+   // Initialize CPU registers
+diff --git a/cpu.h b/cpu.h
+index dd6cb898c..d6c8cac41 100644
+--- a/cpu.h
++++ b/cpu.h
+@@ -110,6 +110,9 @@ typedef enum
+ extern u32 instruction_count;
+ 
+ void execute_arm(u32 cycles);
++/* Interpret mutable VRAM until execution leaves it or a frame completes.
++ * Returns the same cycle-count/frame-complete encoding as update_gba(). */
++u32 function_cc execute_arm_vram(u32 cycles);
+ u32 check_and_raise_interrupts(void);
+ cpu_alert_type check_interrupt(void);
+ cpu_alert_type flag_interrupt(irq_type irq_raised);
+diff --git a/cpu_threaded.c b/cpu_threaded.c
+index c8e32fd39..923d96241 100644
+--- a/cpu_threaded.c
++++ b/cpu_threaded.c
+@@ -2624,6 +2624,12 @@ static bool process_deferred_exits(void)
+   pc &= ~0x01                                                                 \
+ 
+ 
++#ifdef HAVE_VRAM_INTERPRETER
++#define vram_lookup_region case 0x06:
++#else
++#define vram_lookup_region
++#endif
++
+ #define block_lookup_translate_builder(type)                                  \
+ u8 function_cc *block_lookup_translate_##type(u32 pc)                         \
+ {                                                                             \
+@@ -2671,6 +2677,7 @@ u8 function_cc *block_lookup_translate_##type(u32 pc)                         \
+       return NULL;                                                            \
+     }                                                                         \
+                                                                               \
++    vram_lookup_region                                                        \
+     case 0x0:                                                                 \
+     case 0x8 ... 0xD:                                                         \
+     {                                                                         \
+@@ -3111,6 +3118,26 @@ if (ram_region) {                                                             \
+   }                                                                           \
+ }                                                                             \
+ 
++/* ROM-cache entries for VRAM contain only an immutable PC and a branch to
++ * the interpreter bridge. In particular, speculative/direct branch linking
++ * must not change reg[PC] while compiling some other block. */
++#ifdef HAVE_VRAM_INTERPRETER
++#define translate_vram_entry(type)                                           \
++  if ((pc >> 24) == 0x06) {                                                  \
++    translation_ptr = rom_translation_ptr;                                   \
++    if (translation_ptr > rom_translation_cache + ROM_TRANSLATION_CACHE_SIZE \
++                          - TRANSLATION_CACHE_LIMIT_THRESHOLD) {             \
++      flush_translation_cache_rom();                                         \
++      return false;                                                          \
++    }                                                                        \
++    generate_vram_interpreter(type);                                         \
++    rom_translation_ptr = translation_ptr;                                   \
++    return true;                                                             \
++  }
++#else
++#define translate_vram_entry(type)
++#endif
++
+ bool translate_block_arm(u32 pc, bool ram_region)
+ {
+   u32 opcode = 0;
+@@ -3134,6 +3161,7 @@ bool translate_block_arm(u32 pc, bool ram_region)
+   u32 flag_status;
+   generate_block_extra_vars_arm();
+   arm_fix_pc();
++  translate_vram_entry(arm);
+ 
+   if(!pc_address_block)
+     pc_address_block = load_gamepak_page(pc_region & 0x3FF);
+@@ -3282,6 +3310,7 @@ bool translate_block_thumb(u32 pc, bool ram_region)
+   u32 flag_status;
+   generate_block_extra_vars_thumb();
+   thumb_fix_pc();
++  translate_vram_entry(thumb);
+ 
+   if(!pc_address_block)
+     pc_address_block = load_gamepak_page(pc_region & 0x3FF);
+diff --git a/mips/mips_emit.h b/mips/mips_emit.h
+index 79d51838c..d362c0ca5 100644
+--- a/mips/mips_emit.h
++++ b/mips/mips_emit.h
+@@ -42,6 +42,16 @@ u32 mips_update_gba(u32 pc);
+ void mips_indirect_branch_arm(u32 address);
+ void mips_indirect_branch_thumb(u32 address);
+ void mips_indirect_branch_dual(u32 address);
++void execute_vram_arm(u32 address);
++void execute_vram_thumb(u32 address);
++
++/* VRAM is mutable code. Cache only a tiny dispatch stub and interpret until
++ * execution leaves VRAM, matching the ARM dynarec path. */
++#define HAVE_VRAM_INTERPRETER
++#define generate_vram_interpreter(type)                                      \
++  generate_load_pc(reg_a0, pc);                                               \
++  mips_emit_j(mips_absolute_offset(execute_vram_##type));                     \
++  mips_emit_nop()
+ 
+ u32 execute_read_cpsr();
+ u32 execute_read_spsr();
+diff --git a/mips/mips_stub.S b/mips/mips_stub.S
+index 34b044667..ef3eecf78 100644
+--- a/mips/mips_stub.S
++++ b/mips/mips_stub.S
+@@ -317,6 +317,35 @@ defsymbl(mips_indirect_branch_dual)
+   nop
+ 
+ 
++# Enter mutable GBA VRAM through the interpreter. The generated VRAM stub puts
++# the exact guest PC in $4 and jumps here. Guest registers are saved to reg[]
++# before C runs and lookup_pc reloads them when returning to translated code.
++defsymbl(execute_vram_arm)
++  sw $4, REG_PC($16)
++  collapse_flags                  # full CPSR remains in $2
++  addiu $1, $zero, -33            # ~(1 << 5)
++  and $2, $2, $1                  # force ARM mode
++  b execute_vram_common
++  sw $2, REG_CPSR($16)
++
++defsymbl(execute_vram_thumb)
++  sw $4, REG_PC($16)
++  collapse_flags                  # full CPSR remains in $2
++  ori $2, $2, 0x20               # force Thumb mode
++  sw $2, REG_CPSR($16)
++
++execute_vram_common:
++  save_registers
++  move $4, reg_cycles
++  cfncall execute_arm_vram, 10
++
++  bltz $2, return_to_main
++  and reg_cycles, $2, 0x7FFF      # delay slot; harmless on frame exit
++
++  b lookup_pc
++  nop
++
++
+ # Called on I/O writes that have side-effects
+ defsymbl(write_io_epilogue)
+   # Check for SMC, IRQ, and HALT bits
+@@ -610,6 +639,7 @@ fnptrs:
+   .long execute_store_cpsr_body        # 7
+   .long process_cheats                 # 8
+   .long check_and_raise_interrupts     # 9
++  .long execute_arm_vram               # 10
+ 
+ #if !defined(MMAP_JIT_CACHE)
+ 
+diff --git a/x86/x86_emit.h b/x86/x86_emit.h
+index 60b22284d..dfa4833b7 100644
+--- a/x86/x86_emit.h
++++ b/x86/x86_emit.h
+@@ -27,6 +27,16 @@ u32 x86_update_gba(u32 pc);
+ void x86_indirect_branch_arm(u32 address);
+ void x86_indirect_branch_thumb(u32 address);
+ void x86_indirect_branch_dual(u32 address);
++void execute_vram_arm(u32 address);
++void execute_vram_thumb(u32 address);
++
++/* VRAM is mutable code. Cache only a tiny dispatch stub and interpret until
++ * execution leaves VRAM, matching the ARM dynarec path. */
++#define HAVE_VRAM_INTERPRETER
++#define generate_vram_interpreter(type)                                      \
++  generate_load_imm(a0, pc);                                                  \
++  x86_emit_jmp_offset(x86_relative_offset(translation_ptr,                    \
++   execute_vram_##type, 4));
+ 
+ void function_cc execute_store_cpsr(u32 new_cpsr, u32 store_mask);
+ 
+diff --git a/x86/x86_stub.S b/x86/x86_stub.S
+index b70f41388..f82b494fe 100644
+--- a/x86/x86_stub.S
++++ b/x86/x86_stub.S
+@@ -217,6 +217,33 @@ defsymbl(x86_indirect_branch_dual)
+   jmp *FULLREG(ax)
+ 
+ 
++# Enter mutable GBA VRAM through the interpreter. The generated VRAM stub puts
++# the exact guest PC in eax and jumps here without adding another host return
++# address, so return_to_main keeps the normal stack discipline.
++defsymbl(execute_vram_arm)
++  mov %eax, REG_PC(REG_BASE)
++  collapse_flags
++  andl $~0x20, REG_CPSR(REG_BASE)
++  jmp execute_vram_common
++
++defsymbl(execute_vram_thumb)
++  mov %eax, REG_PC(REG_BASE)
++  collapse_flags
++  orl $0x20, REG_CPSR(REG_BASE)
++
++execute_vram_common:
++  mov REG_CYCLES, CARG1_REG
++  CALL_FUNC(execute_arm_vram)
++
++  test %eax, %eax
++  js return_to_main
++
++  mov %eax, REG_CYCLES
++  and $0x7fff, REG_CYCLES
++  extract_flags
++  jmp lookup_pc
++
++
+ # General ext memory routines
+ 
+ ext_store_gpio8:              # No GPIO/RTC writes on byte or word access
+
+From f33d6a41f5e6a301a823607aa8cfbd4147f0593d Mon Sep 17 00:00:00 2001
+From: LibretroAdmin <libretroadmin@users.noreply.github.com>
+Date: Sat, 19 Sep 2026 18:29:28 +0000
+Subject: [PATCH 2/3] x86: fix host stack handling in the VRAM interpreter
+ bridge
+
+The generated VRAM stub reaches execute_vram_arm/thumb with a jmp, so no
+host return address is pushed. Both lookup_pc and return_to_main assume
+one is on the stack and discard it, so every VRAM entry popped a slot the
+stub did not own. The next return_to_main then restored garbage callee
+saved registers and crashed. The call into execute_arm_vram was also
+made with the stack 8 bytes off the 16 byte ABI alignment on x86_64.
+
+Reserve the missing slot on entry so the stack matches what every other
+path into lookup_pc/return_to_main looks like.
+
+Tested on x86_64 Linux with a ROM that writes a routine into VRAM and
+calls it in a loop: segfault before, 600 frames clean after.
+---
+ x86/x86_stub.S | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/x86/x86_stub.S b/x86/x86_stub.S
+index f82b494fe..3a9ca8e6f 100644
+--- a/x86/x86_stub.S
++++ b/x86/x86_stub.S
+@@ -221,12 +221,14 @@ defsymbl(x86_indirect_branch_dual)
+ # the exact guest PC in eax and jumps here without adding another host return
+ # address, so return_to_main keeps the normal stack discipline.
+ defsymbl(execute_vram_arm)
++  sub $ADDR_SIZE_BYTES, STACK_REG     # entered by jmp: fake the return slot lookup_pc/return_to_main pop
+   mov %eax, REG_PC(REG_BASE)
+   collapse_flags
+   andl $~0x20, REG_CPSR(REG_BASE)
+   jmp execute_vram_common
+ 
+ defsymbl(execute_vram_thumb)
++  sub $ADDR_SIZE_BYTES, STACK_REG     # entered by jmp: fake the return slot lookup_pc/return_to_main pop
+   mov %eax, REG_PC(REG_BASE)
+   collapse_flags
+   orl $0x20, REG_CPSR(REG_BASE)
+
+From 0a3ef0aafd7f0cb87d731b3d874958273a8d9eb5 Mon Sep 17 00:00:00 2001
+From: LibretroAdmin <libretroadmin@users.noreply.github.com>
+Date: Sat, 19 Sep 2026 18:29:28 +0000
+Subject: [PATCH 3/3] mips: emit the block prologue for VRAM interpreter stubs
+
+MIPS has block_prologue_size 16, so block_lookup_translate returns
+(block start + 16) as the entry point. The VRAM stub was emitted at
+offset 0 with no prologue and is only 12 bytes long, so the entry point
+landed past the end of the stub.
+
+The stub also used generate_load_pc, which emits an addiu relative to
+reg_pc. reg_pc is loaded by the prologue, so without it a0 carried the
+previous block's PC instead of the VRAM address.
+
+Emit the normal block prologue first. That puts the stub body at the
+expected entry offset and makes reg_pc valid for generate_load_pc.
+
+Build tested with mipsel-linux-gnu-gcc; not runtime tested.
+---
+ mips/mips_emit.h | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/mips/mips_emit.h b/mips/mips_emit.h
+index d362c0ca5..5598042a3 100644
+--- a/mips/mips_emit.h
++++ b/mips/mips_emit.h
+@@ -46,9 +46,13 @@ void execute_vram_arm(u32 address);
+ void execute_vram_thumb(u32 address);
+ 
+ /* VRAM is mutable code. Cache only a tiny dispatch stub and interpret until
+- * execution leaves VRAM, matching the ARM dynarec path. */
++ * execution leaves VRAM, matching the ARM dynarec path.
++ * The block prologue must be emitted: block_lookup_translate hands out
++ * (block start + block_prologue_size) as the entry point, and the prologue
++ * is also what loads reg_pc, which generate_load_pc depends on. */
+ #define HAVE_VRAM_INTERPRETER
+ #define generate_vram_interpreter(type)                                      \
++  generate_block_prologue();                                                  \
+   generate_load_pc(reg_a0, pc);                                               \
+   mips_emit_j(mips_absolute_offset(execute_vram_##type));                     \
+   mips_emit_nop()

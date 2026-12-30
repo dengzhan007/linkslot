@@ -49,6 +49,20 @@ pub struct Compositor {
     turn: Option<Turn>,
 }
 
+/// 自定义画面窗口进渲染前的最后一道兜底：非有限值直接丢弃，越界夹进画布。
+fn sanitize_window(canvas: Canvas, rect: [f32; 4]) -> Option<[f32; 4]> {
+    if !rect.iter().all(|value| value.is_finite()) {
+        return None;
+    }
+    let cw = canvas.w() as f32;
+    let ch = canvas.h() as f32;
+    let w = rect[2].clamp(1.0, cw);
+    let h = rect[3].clamp(1.0, ch);
+    let x = rect[0].clamp(0.0, cw - w);
+    let y = rect[1].clamp(0.0, ch - h);
+    Some([x, y, w, h])
+}
+
 impl Compositor {
     pub fn new(surface: &dyn Surface, canvas: Canvas) -> Result<Self, GfxError> {
         crate::gl::load(surface);
@@ -306,6 +320,27 @@ impl Compositor {
         self.sprites.update_texture(id, w, h, rgba);
     }
 
+    /// The actual GL texture name behind a compositor handle. `Some(0)` means
+    /// the handle exists but its GL storage was deleted; `None` is an invalid
+    /// handle. Used by device diagnostics to verify an upload is drawable.
+    pub fn texture_name(&self, id: TexId) -> Option<u32> {
+        self.sprites.source(id).map(|name| name as u32)
+    }
+
+    /// Drain pending GL errors (up to a bounded count) so a caller can bracket
+    /// one upload and then report precisely what that operation produced.
+    pub fn take_gl_errors(&mut self) -> Vec<u32> {
+        let mut errors = Vec::new();
+        for _ in 0..16 {
+            let error = unsafe { gl::GetError() };
+            if error == gl::NO_ERROR {
+                break;
+            }
+            errors.push(error);
+        }
+        errors
+    }
+
     pub fn delete_texture(&mut self, id: TexId) {
         self.sprites.delete_texture(id);
     }
@@ -345,6 +380,13 @@ impl Compositor {
     /// 按固定显示宽高比铺满（FC/SFC/MD 在非 Wide 画幅上的 4:3）。
     pub fn set_fit_aspect(&mut self, aspect: Option<f32>) {
         self.game.set_fit_aspect(aspect);
+    }
+
+    /// 遮罩的自定义画面窗口（画布像素、左上原点）；`None` 恢复自动居中/铺满。
+    /// 只在没有街机大屏目标矩形（`set_game_target_rect`）时生效。
+    pub fn set_picture_window(&mut self, rect: Option<[f32; 4]>) {
+        self.game
+            .set_window(rect.and_then(|rect| sanitize_window(self.canvas, rect)));
     }
 
     pub fn set_paper(&mut self, size: u32, gray: &[u8]) {

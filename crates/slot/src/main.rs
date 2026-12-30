@@ -8,6 +8,7 @@ mod host_app;
 fn main() {
     eprintln!("slot: zh-lcd4-r11: entered main");
     slot::boot_time::mark_version();
+    slot::boot_time::mark_identity();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("--init-root") {
         let Some(dir) = args.get(1) else {

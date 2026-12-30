@@ -206,6 +206,20 @@ cargo_build() {
 say "1/6 构建前端（release，不用 fat LTO）"
 cargo_build --release --target-dir "$BUILD" -p slot --no-default-features --features device
 [ "$DRY" = 1 ] || [ -f "$BUILD/release/slot" ] || die "缺少 $BUILD/release/slot"
+say "1b/6 构建可选媒体解码 helper（linkslot-media）"
+cargo_build --release --target-dir "$BUILD" -p linkslot-media
+[ "$DRY" = 1 ] || [ -f "$BUILD/release/linkslot-media" ] || die "缺少 $BUILD/release/linkslot-media"
+say "1c/6 构建按需 Web 服务（linkslot-web：external-assets + 无 codec/无 UI 渲染）"
+cargo_build --release --target-dir "$BUILD" -p linkslot-web --no-default-features --features device,external-assets,media-helper
+[ "$DRY" = 1 ] || [ -f "$BUILD/release/linkslot-web" ] || die "缺少 $BUILD/release/linkslot-web"
+if [ "$DRY" = 0 ]; then
+	# Keep the linker output for crash symbolisation, but never put it on the
+	# card.  `.symtab`/`.strtab` are about 4.3 MB and are never read at runtime.
+	# Strip only the card copy so an incremental rebuild still starts from the
+	# complete executable.
+	cp "$BUILD/release/slot" "$BUILD/slot.unstripped"
+	command -v strip >/dev/null 2>&1 || die "找不到 strip（剥离设备 ELF 需要 binutils）"
+fi
 
 say "2/6 准备 linkSlot CLI（LinkSave）"
 # 二进制来源（阶段 A）：
@@ -272,16 +286,41 @@ if [ "$DRY" = 0 ]; then
 		done
 fi
 run cp "$BUILD/release/slot" "$OUT/System/linkSlot/bin/linkslot"
+say "剥离设备 linkslot 的内部符号（保留动态符号；未剥离副本：$BUILD/slot.unstripped）"
+run strip --strip-unneeded "$OUT/System/linkSlot/bin/linkslot"
+if [ "$DRY" = 0 ]; then
+	python3 "$ROOT/build/elf_report.py" --assert-stripped "$OUT/System/linkSlot/bin/linkslot" ||
+		die "linkslot 剥离校验失败"
+fi
+# 媒体 helper 只在首次视频/BGM 预览时按需启动；不加入 launch.sh 的预读 dd。
+run cp "$BUILD/release/linkslot-media" "$OUT/System/linkSlot/bin/linkslot-media"
+run strip --strip-unneeded "$OUT/System/linkSlot/bin/linkslot-media"
+# linkslot-web 只在用户打开 Web 菜单时按需启动；严禁加入 launch.sh 的 dd 预读。
+run cp "$BUILD/release/linkslot-web" "$OUT/System/linkSlot/bin/linkslot-web"
+run strip --strip-unneeded "$OUT/System/linkSlot/bin/linkslot-web"
 run cp "$SYNC_BIN" "$OUT/System/linkSlot/bin/linksave"
 run cp "$BUILD/linkslot/linksave-ext" "$OUT/System/linkSlot/bin/linksave_ext"
 # Host mode is built into linkslot (`linkslot --host`); drop any stale binary
 # left in an old output directory.
 run rm -f "$OUT/System/linkSlot/bin/linkdock"
 run cp -R "$ROOT/card/System/." "$OUT/System/"
-# 完整字体只在首帧之后由前端从卡上按需解析，开机只解析内嵌的 2.1 MB 子集。
+# 完整字体只在首帧之后由前端从卡上按需解析，开机只解析内嵌的 0.37 MB 子集。
 run mkdir -p "$OUT/System/linkSlot/assets/fonts"
 run cp "$ROOT/crates/slot-ui/assets/SlotSimplifiedChinese.ttf" \
 	"$OUT/System/linkSlot/assets/fonts/SlotSimplifiedChinese.ttf"
+# TV host 专属宽字体：独立文件、不预读、不随手持启动解析；assets.py 安装/校验
+# 清单与 SHA-256，并反内嵌扫描主 ELF。回退可在 slot 依赖临时启用 embedded-font。
+run cp "$ROOT/crates/slot-host/assets/SlotSimplifiedChinese-ui.ttf" \
+	"$OUT/System/linkSlot/assets/fonts/SlotHost-UI.ttf"
+# Large picker stages and the Web manager/Play bundles are loaded on demand
+# from the card, not embedded in the device linkslot ELF.
+run python3 "$ROOT/build/assets.py" install --root "$ROOT" --out "$OUT"
+if [ "$DRY" = 0 ]; then
+	python3 "$ROOT/build/assets.py" verify --dir "$OUT" \
+		--binary "$OUT/System/linkSlot/bin/linkslot" \
+		--binary "$OUT/System/linkSlot/bin/linkslot-web" ||
+		die "外置资源清单/反内嵌校验失败"
+fi
 [ -d "$ROOT/card/linkSlot" ] && run cp -R "$ROOT/card/linkSlot/." "$OUT/linkSlot/"
 [ -d "$ROOT/card/Overlay" ] && run cp -R "$ROOT/card/Overlay/." "$OUT/Overlay/"
 run cp "$ROOT/card/Labels/README.txt" "$OUT/Labels/README.txt"
