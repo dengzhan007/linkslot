@@ -1351,6 +1351,27 @@
     "web.upgrade.busy_install": "设备正在安装更新，请等待完成并重启后再试",
     "web.upgrade.step_l2": "正在更新前端文件",
     "web.upgrade.step_l1": "正在写入系统分区",
-    "web.upgrade.step_finalize": "正在完成收尾与校验"
+    "web.upgrade.step_finalize": "正在完成收尾与校验",
+    "web.network.cardTitle": "WiFi 连接",
+    "web.settings.badgeInstant": "即时生效",
+    "web.settings.badgeNextBoot": "下次开机生效",
+    "web.settings.badgeNextGame": "下次进入游戏生效",
+    "web.settings.badgeNextHost": "下次进入主机模式生效",
+    "web.settings.badgeNextLink": "下次联机生效",
+    "web.settings.badgeReboot": "重启后生效",
+    "web.settings.badgeSave": "保存后生效",
+    "web.settings.bgmPlaySection": "播放设置",
+    "web.settings.langClockTitle": "语言与时间",
+    "web.settings.logsTitle": "日志与诊断",
+    "web.settings.pictureTitle": "画面比例",
+    "web.settings.saveApply": "保存并生效",
+    "web.settings.saveBtn": "保存",
+    "web.settings.tabAppearance": "主界面外观",
+    "web.settings.tabAv": "声音与灯效",
+    "web.settings.tabGames": "游戏与模拟器",
+    "web.settings.tabStartup": "启动",
+    "web.settings.tabSystem": "系统",
+    "web.settings.tocAria": "页内小节导航",
+    "web.settings.uploadStorageTitle": "上传与存储"
   }
 }

@@ -1351,6 +1351,27 @@
     "web.upgrade.busy_install": "Device is installing an update. Wait for it to finish and reboot before uploading again.",
     "web.upgrade.step_l2": "Updating frontend files",
     "web.upgrade.step_l1": "Writing system partition",
-    "web.upgrade.step_finalize": "Finalizing and verifying"
+    "web.upgrade.step_finalize": "Finalizing and verifying",
+    "web.network.cardTitle": "Wi-Fi",
+    "web.settings.badgeInstant": "Applies immediately",
+    "web.settings.badgeNextBoot": "Applies on next boot",
+    "web.settings.badgeNextGame": "Applies next game launch",
+    "web.settings.badgeNextHost": "Applies next host-mode launch",
+    "web.settings.badgeNextLink": "Applies next link session",
+    "web.settings.badgeReboot": "Applies after reboot",
+    "web.settings.badgeSave": "Applies after saving",
+    "web.settings.bgmPlaySection": "Playback",
+    "web.settings.langClockTitle": "Language & time",
+    "web.settings.logsTitle": "Logs & diagnostics",
+    "web.settings.pictureTitle": "Aspect ratio",
+    "web.settings.saveApply": "Save & apply",
+    "web.settings.saveBtn": "Save",
+    "web.settings.tabAppearance": "Home appearance",
+    "web.settings.tabAv": "Sound & LEDs",
+    "web.settings.tabGames": "Games & emulation",
+    "web.settings.tabStartup": "Startup",
+    "web.settings.tabSystem": "System",
+    "web.settings.tocAria": "Section navigation",
+    "web.settings.uploadStorageTitle": "Uploads & storage"
   }
 }

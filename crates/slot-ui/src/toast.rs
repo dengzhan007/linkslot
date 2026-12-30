@@ -107,10 +107,20 @@ pub enum Toast {
     SwitchingGpsp,
     /// mGBA 上遇到无线卡，但本机没有安装 gpSP 扩展核心。
     GpspMissing,
+    /// 启动时发现电池存档已变，跳过旧续玩并从新电池存档启动（旧续玩已入相册）。
+    ResumeFromBattery,
+    /// 同上，但旧续玩转存相册失败，只保证从电池存档启动。
+    ResumeFromBatteryNoArchive,
+    /// 相册里手动选择了「从当前电池存档重新开始」。
+    RestartedFromBattery,
+    /// 手动读取了电池存档不同的旧即时存档，读取前已备份当前电池存档。
+    OldStateLoadedBackedUp,
+    /// 读取旧即时存档前备份当前电池存档失败，已取消读取。
+    SavBackupFailed,
 }
 
 impl Toast {
-    const FIXED: [Toast; 61] = [
+    const FIXED: [Toast; 66] = [
         Toast::StateSaved,
         Toast::StateLoaded,
         Toast::NeedsGpsp,
@@ -172,6 +182,11 @@ impl Toast {
         Toast::NeedsGpspConfirm,
         Toast::SwitchingGpsp,
         Toast::GpspMissing,
+        Toast::ResumeFromBattery,
+        Toast::ResumeFromBatteryNoArchive,
+        Toast::RestartedFromBattery,
+        Toast::OldStateLoadedBackedUp,
+        Toast::SavBackupFailed,
     ];
 
     pub fn all() -> Vec<Toast> {
@@ -200,7 +215,8 @@ impl Toast {
             | Toast::ThemeSaved
             | Toast::PacksChanged
             | Toast::ShotSaved
-            | Toast::LinkReady => ToastTone::Success,
+            | Toast::LinkReady
+            | Toast::OldStateLoadedBackedUp => ToastTone::Success,
             // Something is wrong or cannot be done right now.
             Toast::NeedsGpsp
             | Toast::NeedsGpspConfirm
@@ -221,7 +237,10 @@ impl Toast {
             | Toast::NoGuide
             | Toast::FolderNone
             | Toast::FolderMissing
-            | Toast::ShotFailed => ToastTone::Warning,
+            | Toast::ShotFailed
+            | Toast::ResumeFromBattery
+            | Toast::ResumeFromBatteryNoArchive
+            | Toast::SavBackupFailed => ToastTone::Warning,
             // A setting changed; there is nothing to celebrate or fix.
             _ => ToastTone::Info,
         }
@@ -333,6 +352,21 @@ impl Toast {
             Toast::LinkHandshakeJoin => slot_i18n::t(lang, "device.toast.link_handshake_join"),
             Toast::LinkSyncing => slot_i18n::t(lang, "device.toast.link_syncing"),
             Toast::LinkReady => slot_i18n::t(lang, "device.toast.link_ready"),
+            Toast::ResumeFromBattery => {
+                slot_i18n::t(lang, "device.toast.resume_from_battery")
+            }
+            Toast::ResumeFromBatteryNoArchive => {
+                slot_i18n::t(lang, "device.toast.resume_from_battery_no_archive")
+            }
+            Toast::RestartedFromBattery => {
+                slot_i18n::t(lang, "device.toast.restarted_from_battery")
+            }
+            Toast::OldStateLoadedBackedUp => {
+                slot_i18n::t(lang, "device.toast.old_state_loaded_backed_up")
+            }
+            Toast::SavBackupFailed => {
+                slot_i18n::t(lang, "device.toast.sav_backup_failed")
+            }
         }
     }
 }

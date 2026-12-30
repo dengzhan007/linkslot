@@ -13,7 +13,7 @@
 use std::env;
 use std::fmt::Write as _;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const SRC_W: usize = 640;
 const SRC_H: usize = 480;
@@ -25,7 +25,6 @@ const COL_COUNT: usize = 100;
 const PATCH_X0: i32 = 266;
 const PATCH_Y0: i32 = 347;
 const PATCH_W: usize = 108;
-const PATCH_H: usize = 49;
 // Ramp table spans dy = -28 px .. +24 px in 1/8 px steps.
 const DY_EIGHTH_MIN: i32 = -224;
 const DY_EIGHTH_MAX: i32 = 192;
@@ -192,7 +191,7 @@ fn extract_glyph_alpha(rgb: &[u8]) -> Vec<(u16, u8)> {
                 }
                 let au = (a * 255.0).round() as u8;
                 if au > 0 {
-                    let idx = ((y - PATCH_Y0) as usize) * PATCH_W + ((x - PATCH_X0) as usize);
+                    let idx = (y - PATCH_Y0 as usize) * PATCH_W + (x - PATCH_X0 as usize);
                     out.push((idx as u16, au));
                 }
             }
@@ -201,7 +200,7 @@ fn extract_glyph_alpha(rgb: &[u8]) -> Vec<(u16, u8)> {
     out
 }
 
-fn write_wave_tables(out: &PathBuf, rgb: &[u8]) {
+fn write_wave_tables(out: &Path, rgb: &[u8]) {
     let mut s = String::new();
     writeln!(
         s,

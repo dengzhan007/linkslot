@@ -13,7 +13,7 @@ use slot_store::{
     format_stamp, read_slot_state, scan_cached, scan_fast_resume, write_slot_state, Binding,
     Blending, CarouselAction, CarouselKeys, Cart, CartModel, ControllerId, ControllerRegistry,
     Controls, Core, Device, FolderCatalog, GbPalette, GameButton, Modifier, Platform, PlayerSlot,
-    Recent, ResumeKind, Shader, Shortcut, ShortcutKeys, SlotState, StateEntry, StateRing, Theme,
+    Recent, ResumeKind, Shader, Shortcut, ShortcutKeys, SlotState, StateEntry, StateMeta, StateRing, Theme,
     ThemePreset, BLUE_LIGHT_MAX, BRIGHTNESS_MAX, FF_SPEEDS, RING_MAX, VOLUME_MAX,
 };
 pub use slot_ui::service_panel::{
@@ -2595,6 +2595,16 @@ pub struct SwapChipTex {
     pub on: TexId,
 }
 
+/// A pending confirmation before loading an album state whose battery-save
+/// fingerprint differs from the save now on the card.
+#[derive(Clone, Debug)]
+struct PolaroidLoadConfirm {
+    stamp: String,
+    /// 0 = cancel (safe default), 1 = restart from current battery save,
+    /// 2 = load the old state after backing up the current battery save.
+    selected: usize,
+}
+
 pub struct App {
     pub utility: Option<(u8,usize)>,
     theme_preset: ThemePreset,
@@ -3047,6 +3057,10 @@ pub struct App {
     /// handheld setting row.
     pending_cart_sfx: Option<Option<&'static str>>,
     polaroids: Option<Polaroids>,
+    polaroid_confirm: Option<PolaroidLoadConfirm>,
+    /// Toast to show once a freshly opened core is ready (set before the
+    /// loading screen ends, so it does not expire while the core is loading).
+    pending_resume_notice: Option<Toast>,
     pending: Option<(PendingUndo, Millis)>,
     legend_faces: Vec<TexId>,
     undo_face: Option<TexId>,
@@ -4215,6 +4229,8 @@ impl App {
             pending_switch_sfx: None,
             pending_cart_sfx: None,
             polaroids: None,
+            polaroid_confirm: None,
+            pending_resume_notice: None,
             pending: None,
             legend_faces: Vec::new(),
             undo_face: None,
@@ -15784,14 +15800,20 @@ impl App {
                 Action::FfStart if !self.may_fast_forward() => self.refuse(),
                 _ => {}
             },
-            Phase::Polaroids { .. } => match action {
-                Action::ShelfLeft | Action::GbaDown(Btn::Left) => self.flick(Polaroids::left),
-                Action::ShelfRight | Action::GbaDown(Btn::Right) => self.flick(Polaroids::right),
-                Action::GbaDown(Btn::A) => self.load_selected(),
-                Action::GbaDown(Btn::B) | Action::Polaroids => self.close_polaroids(),
-                Action::GbaDown(Btn::X) => self.undo(self.now()),
-                Action::GbaDown(Btn::Y) => self.delete_selected(),
-                _ => {}
+            Phase::Polaroids { .. } => {
+                if self.polaroid_confirm.is_some() {
+                    self.polaroid_confirm_input(action);
+                    return;
+                }
+                match action {
+                    Action::ShelfLeft | Action::GbaDown(Btn::Left) => self.flick(Polaroids::left),
+                    Action::ShelfRight | Action::GbaDown(Btn::Right) => self.flick(Polaroids::right),
+                    Action::GbaDown(Btn::A) => self.load_selected(),
+                    Action::GbaDown(Btn::B) | Action::Polaroids => self.close_polaroids(),
+                    Action::GbaDown(Btn::X) => self.undo(self.now()),
+                    Action::GbaDown(Btn::Y) => self.delete_selected(),
+                    _ => {}
+                }
             },
             Phase::About => self.about_input(action),
             Phase::QuickMenu { row } => self.quick_menu_input(row, action),
@@ -22951,6 +22973,23 @@ impl App {
                 self.record_cart(Some(cart_name));
             }
         }
+        self.flush_pending_resume_notice();
+    }
+
+    /// Called by the session when auto-resume had to be skipped because the
+    /// battery save changed since `resume.state` was written.
+    pub fn note_resume_battery_skipped(&mut self, archived: bool) {
+        self.pending_resume_notice = Some(if archived {
+            Toast::ResumeFromBattery
+        } else {
+            Toast::ResumeFromBatteryNoArchive
+        });
+    }
+
+    fn flush_pending_resume_notice(&mut self) {
+        if let Some(toast) = self.pending_resume_notice.take() {
+            self.hud.toast(toast, self.now());
+        }
     }
 
     fn retire_refused_resume(&mut self, stem: &str) {
@@ -28558,6 +28597,7 @@ impl App {
 
     pub fn on_core_restarted(&mut self) {
         self.restart_clean = false;
+        self.flush_pending_resume_notice();
         if std::mem::take(&mut self.reopen_link_after_switch)
             && matches!(self.phase, Phase::Playing { .. })
         {
@@ -28797,6 +28837,7 @@ impl App {
             _ => None,
         };
         self.polaroids = None;
+        self.polaroid_confirm = None;
         self.phase = Phase::Doze { cart };
         self.dozed_at = self.now();
         if !self.radio_down_pending {
@@ -30300,8 +30341,23 @@ impl App {
         };
     }
 
-    /// The UI data for the generic manual-mod choice modal.
+    /// The UI data for the generic manual-mod choice modal, or the album's
+    /// battery-save mismatch confirmation.
     pub fn mod_choice_ui(&self) -> Option<ModChoiceUi> {
+        if let Some(confirm) = &self.polaroid_confirm {
+            let lang = self.language;
+            return Some(ModChoiceUi {
+                kind: slot_mods::ChoiceKind::Choice,
+                title: slot_i18n::t(lang, "device.app.polaroid.battery_title").to_string(),
+                body: slot_i18n::t(lang, "device.app.polaroid.battery_body").to_string(),
+                options: vec![
+                    slot_i18n::t(lang, "device.app.polaroid.battery_cancel").to_string(),
+                    slot_i18n::t(lang, "device.app.polaroid.battery_restart").to_string(),
+                    slot_i18n::t(lang, "device.app.polaroid.battery_load_old").to_string(),
+                ],
+                selected: confirm.selected.min(2),
+            });
+        }
         let ShelfSync::Choice { state, .. } = &self.shelf_sync else {
             return None;
         };
@@ -36172,19 +36228,38 @@ impl App {
             return self.refuse();
         }
         let entries = self.entries();
+        let diffs: Vec<bool> = match (self.root.as_deref(), self.seated()) {
+            (Some(root), Some(cart)) => entries
+                .iter()
+                .map(|e| {
+                    persist::state_battery_differs(
+                        root,
+                        self.platform,
+                        self.core,
+                        cart,
+                        &e.stamp,
+                        &e.state,
+                    )
+                })
+                .collect(),
+            _ => vec![false; entries.len()],
+        };
         // An empty album still opens: it shows the local empty state.
         let Phase::Playing { cart } = &mut self.phase else {
             return;
         };
         let cart = std::mem::take(cart);
         let mut p = Polaroids::new(entries, self.language);
+        p.set_battery_diff(diffs);
         p.set_undo(self.undo_label());
         self.polaroids = Some(p);
+        self.polaroid_confirm = None;
         self.phase = Phase::Polaroids { cart };
         self.push_hint_faces();
     }
 
     fn close_polaroids(&mut self) {
+        self.polaroid_confirm = None;
         let Phase::Polaroids { cart } = &mut self.phase else {
             return;
         };
@@ -36194,18 +36269,139 @@ impl App {
     }
 
     fn load_selected(&mut self) {
-        if self.polaroids.as_ref().is_some_and(|p| p.is_empty()) {
-            return;
-        }
-        let state = self
+        let Some(entry) = self
             .polaroids
             .as_ref()
             .and_then(|p| p.selected())
-            .map(|e| e.state.clone());
-        let refused = state.map(|state| self.load_file(&state)) == Some(false);
+            .cloned()
+        else {
+            return;
+        };
+        if self
+            .polaroids
+            .as_ref()
+            .is_some_and(|p| p.selected_battery_differs())
+        {
+            self.polaroid_confirm = Some(PolaroidLoadConfirm {
+                stamp: entry.stamp,
+                selected: 0,
+            });
+            return;
+        }
+        let refused = !self.load_file(&entry.state);
         if !refused {
             self.close_polaroids();
         }
+    }
+
+    /// Keys while the battery-save mismatch confirmation is open.
+    fn polaroid_confirm_input(&mut self, action: Action) {
+        let Some((selected, stamp)) = self
+            .polaroid_confirm
+            .as_ref()
+            .map(|c| (c.selected, c.stamp.clone()))
+        else {
+            return;
+        };
+        const OPTIONS: usize = 3;
+        match action {
+            Action::GbaDown(Btn::Up)
+            | Action::GbaDown(Btn::Left)
+            | Action::ShelfLeft => {
+                if let Some(confirm) = self.polaroid_confirm.as_mut() {
+                    confirm.selected = (selected + OPTIONS - 1) % OPTIONS;
+                }
+            }
+            Action::GbaDown(Btn::Down)
+            | Action::GbaDown(Btn::Right)
+            | Action::ShelfRight => {
+                if let Some(confirm) = self.polaroid_confirm.as_mut() {
+                    confirm.selected = (selected + 1) % OPTIONS;
+                }
+            }
+            Action::GbaDown(Btn::B) | Action::Polaroids => {
+                self.polaroid_confirm = None;
+            }
+            Action::GbaDown(Btn::A) | Action::Insert => {
+                self.polaroid_confirm = None;
+                match selected {
+                    1 => self.restart_from_battery_save(),
+                    2 => self.load_old_state_after_backup(&stamp),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Confirmed 「从当前电池存档重新开始」: drop the running state without
+    /// flushing it, discard the old resume so a crash cannot bring it back,
+    /// and let the session reopen the core cold from the save file on disk.
+    fn restart_from_battery_save(&mut self) {
+        let Phase::Polaroids { cart } = &self.phase else {
+            return;
+        };
+        let cart = cart.clone();
+        self.settle_saves();
+        if let Some(root) = self.root.as_deref() {
+            let ring = StateRing::new(root, self.platform, self.core, &cart);
+            if let Err(e) = ring.clear_resume() {
+                eprintln!("slot: resume: clear before battery restart: {e}");
+            }
+        }
+        self.flush_playtime_now();
+        self.utility = None;
+        self.game_intro = None;
+        self.polaroids = None;
+        self.polaroid_confirm = None;
+        self.pending = None;
+        self.refusal = None;
+        self.refused_from = None;
+        self.restart_pending = true;
+        self.restart_clean = true;
+        self.phase = Phase::Playing { cart };
+        self.hud.toast(Toast::RestartedFromBattery, self.now());
+    }
+
+    /// Confirmed 「读取此旧即时存档」: back up the current battery save first,
+    /// then load the old state.  If the backup cannot be written the load is
+    /// refused so the current `.sav` can never be overwritten unprotected.
+    fn load_old_state_after_backup(&mut self, stamp: &str) {
+        self.settle_saves();
+        let (Some(root), Some(cart)) = (self.root.clone(), self.seated().map(str::to_string)) else {
+            return;
+        };
+        let Some(ring) = self.ring() else {
+            return;
+        };
+        let Some(entry) = ring
+            .list()
+            .ok()
+            .and_then(|entries| entries.into_iter().find(|e| e.stamp == stamp))
+        else {
+            return;
+        };
+        let backup = match persist::backup_sav(&root, self.platform, &cart, self.wall_secs()) {
+            Ok(path) => path,
+            Err(e) => {
+                eprintln!("slot: load old state: backup battery save failed: {e}");
+                self.hud.toast(Toast::SavBackupFailed, self.now());
+                self.refuse();
+                return;
+            }
+        };
+        if !self.load_file(&entry.state) {
+            return;
+        }
+        // 旧档的 SRAM 现在在核心里；把之前的 resume 清掉，下一次自动保存会
+        // 以这份旧档重新写出成对的 resume + sav，不会在崩溃时又跳回另一份进度。
+        if let Err(e) = ring.clear_resume() {
+            eprintln!("slot: load old state: clear resume: {e}");
+        }
+        if backup.is_some() {
+            self.hud.toast(Toast::OldStateLoadedBackedUp, self.now());
+        }
+        self.close_polaroids();
     }
 
     fn delete_selected(&mut self) {
@@ -36290,7 +36486,17 @@ impl App {
         // 新档必须排在环里所有已有档（含云同步回来的）后面，见 StateRing::next_stamp。
         let stamp = ring.next_stamp(self.wall_secs());
         let evicted = doomed(&ring);
-        if let Err(e) = ring.push(&state, &thumb, &stamp) {
+        let sav_sha256 = if self.core.uses_libretro_save_ram() {
+            snapshot
+                .save_ram()
+                .filter(|_| snapshot.save_ram_trusted())
+                .as_deref()
+                .map(persist::sav_sha256)
+        } else {
+            None
+        };
+        let meta = StateMeta { sav_sha256 };
+        if let Err(e) = ring.push_with_meta(&state, &thumb, Some(&meta), &stamp) {
             eprintln!("slot: save: {e}");
             return;
         }

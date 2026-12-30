@@ -52,6 +52,7 @@ pub fn photo_face(entry: &StateEntry) -> PhotoFace {
 pub struct Polaroids {
     pub entries: Vec<StateEntry>,
     pub index: usize,
+    battery_diff: Vec<bool>,
     faces: Vec<TexId>,
     title: Option<TexId>,
     hint_faces: Vec<TexId>,
@@ -65,6 +66,7 @@ impl Polaroids {
         Polaroids {
             entries,
             index: 0,
+            battery_diff: Vec::new(),
             faces: Vec::new(),
             title: None,
             hint_faces: Vec::new(),
@@ -72,6 +74,19 @@ impl Polaroids {
             empty_face: None,
             lang,
         }
+    }
+
+    /// Mark which entries were captured against a different battery save than
+    /// the one now on the card, so the album title can say so.
+    pub fn set_battery_diff(&mut self, differs: Vec<bool>) {
+        self.battery_diff = differs;
+    }
+
+    pub fn selected_battery_differs(&self) -> bool {
+        self.battery_diff
+            .get(self.index)
+            .copied()
+            .unwrap_or(false)
     }
 
     pub fn set_faces(&mut self, faces: Vec<TexId>) {
@@ -125,7 +140,17 @@ impl Polaroids {
 
     pub fn title(&self, now: &str) -> String {
         match self.selected() {
-            Some(e) => Self::relative_time(&e.stamp, now, self.lang),
+            Some(e) => {
+                let base = Self::relative_time(&e.stamp, now, self.lang);
+                if self.selected_battery_differs() {
+                    format!(
+                        "{base} · {}",
+                        slot_i18n::t(self.lang, "device.app.polaroid.battery_differs")
+                    )
+                } else {
+                    base
+                }
+            }
             None => String::new(),
         }
     }
@@ -137,6 +162,9 @@ impl Polaroids {
         self.entries.remove(self.index);
         if self.index < self.faces.len() {
             self.faces.remove(self.index);
+        }
+        if self.index < self.battery_diff.len() {
+            self.battery_diff.remove(self.index);
         }
         self.index = self.index.min(self.entries.len().saturating_sub(1));
     }

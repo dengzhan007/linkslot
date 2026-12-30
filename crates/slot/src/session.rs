@@ -2401,9 +2401,48 @@ impl Session {
         // 主机画面按 CRT 的 4:3 还是按源像素铺，也是开局读一次（Web 设置写的就是它）。
         self.app
             .set_console_aspect(crate::picture_aspect::read(&self.root));
-        let resume = (!ons && !self.app.starting_clean())
+        // 先读电池存档，再决定要不要恢复 `resume.state`：如果离开游戏后电池
+        // 存档被改过（比如用 Poketool 传了宝可梦），旧的 resume 一旦加载就会
+        // 把旧 SRAM 写回，覆盖这些改动。指纹不一致时跳过旧 resume，把它转存
+        // 进即时存档相册保留，从新电池存档冷启动。
+        let sav = if ons {
+            None
+        } else {
+            persist::read_sav(&self.root, platform, stem)
+        };
+        launch("save read");
+        let mut resume = (!ons && !self.app.starting_clean())
             .then(|| persist::read_resume(&self.root, platform, core, stem))
             .flatten();
+        if !ons
+            && resume.is_some()
+            && persist::resume_battery_differs(
+                &self.root,
+                platform,
+                core,
+                stem,
+                sav.as_deref(),
+            )
+        {
+            let ring = slot_store::StateRing::new(&self.root, platform, core, stem);
+            let stamp = ring.next_stamp(self.app.wall_secs());
+            let archived = match ring.archive_resume(&stamp) {
+                Ok(Some(path)) => {
+                    eprintln!(
+                        "slot: resume: battery save changed, archived old resume to {}",
+                        path.display()
+                    );
+                    true
+                }
+                Ok(None) => false,
+                Err(e) => {
+                    eprintln!("slot: resume: battery save changed, archive failed: {e}");
+                    false
+                }
+            };
+            resume = None;
+            self.app.note_resume_battery_skipped(archived);
+        }
         launch("resume state read");
         crate::boot_time::mark("load resume.state");
         let player = self.app.link_player();
@@ -2486,12 +2525,6 @@ impl Session {
                 core.as_str()
             );
         }
-        let sav = if ons {
-            None
-        } else {
-            persist::read_sav(&self.root, platform, stem)
-        };
-        launch("save read");
         let ring = self.sink.ring();
         crate::boot_time::mark("load rom");
         let emu = match player

@@ -1,4 +1,4 @@
-use slot_store::{Core, Platform, StateRing, RING_MAX};
+use slot_store::{Core, Platform, StateMeta, StateRing, RING_MAX};
 use tempfile::tempdir;
 
 #[test]
@@ -311,4 +311,55 @@ fn next_stamp_keeps_the_whole_ring_and_evicts_only_the_oldest() {
     assert_eq!(l[0].stamp, stamp);
     assert_eq!(l[1].stamp, "2030-01-01_00-00-00", "synced save is not the victim");
     assert_eq!(l[RING_MAX - 1].stamp, "2026-08-09_00-00-02", "oldest ring slot dropped");
+}
+
+#[test]
+fn album_state_keeps_its_battery_fingerprint_until_removed() {
+    let d = tempdir().unwrap();
+    let r = StateRing::new(d.path(), Platform::Gba, Core::Mgba, "Emerald");
+    let stamp = "2026-08-09_00-00-01";
+    let meta = StateMeta {
+        sav_sha256: Some("abc123".to_string()),
+    };
+    r.push_with_meta(b"state", b"png", Some(&meta), stamp).unwrap();
+    assert_eq!(r.read_meta(stamp), Some(meta.clone()));
+    r.remove(stamp).unwrap();
+    assert_eq!(r.read_meta(stamp), None);
+    assert!(!r.dir().join(format!("{stamp}.meta")).exists());
+}
+
+#[test]
+fn archiving_resume_moves_it_and_its_fingerprint_into_the_album() {
+    let d = tempdir().unwrap();
+    let r = StateRing::new(d.path(), Platform::Gba, Core::Mgba, "Emerald");
+    r.write_resume(b"old-run").unwrap();
+    r.write_resume_thumb(b"png").unwrap();
+    let meta = StateMeta {
+        sav_sha256: Some("old-sav".to_string()),
+    };
+    r.write_resume_meta(&meta).unwrap();
+    let stamp = "2026-08-09_00-00-01";
+    assert!(r.archive_resume(stamp).unwrap().is_some());
+    assert!(r.read_resume().unwrap().is_none());
+    assert_eq!(r.read(stamp).unwrap().0, b"old-run");
+    assert_eq!(r.read_meta(stamp), Some(meta));
+    assert_eq!(r.list().unwrap().len(), 1);
+}
+
+#[test]
+fn clearing_resume_removes_state_thumb_and_meta() {
+    let d = tempdir().unwrap();
+    let r = StateRing::new(d.path(), Platform::Gba, Core::Mgba, "Emerald");
+    r.write_resume(b"state").unwrap();
+    r.write_resume_thumb(b"png").unwrap();
+    r.write_resume_meta(&StateMeta { sav_sha256: None }).unwrap();
+    r.clear_resume().unwrap();
+    assert!(r.read_resume().unwrap().is_none());
+    assert!(r.read_resume_meta().is_none());
+    let names: Vec<_> = std::fs::read_dir(r.dir())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(names.is_empty(), "leftovers after clear_resume: {names:?}");
 }

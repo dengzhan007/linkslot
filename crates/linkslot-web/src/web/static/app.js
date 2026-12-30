@@ -17,7 +17,7 @@
   // Old bookmarks keep working after the menu merge: #achievements opens the
   // library's achievements view, #network and #about open a settings sub-tab.
   var TAB_ALIASES = { achievements: 'roms', network: 'settings', about: 'settings' };
-  var SETTINGS_TABS = ['general', 'sound', 'backdrops', 'host', 'network', 'maintenance', 'about'];
+  var SETTINGS_TABS = ['startup', 'appearance', 'games', 'av', 'network', 'system', 'about'];
   var ROM_BATCH = 40;
   var SAVE_BATCH = 10;
   var EXPORT_PLAN_KEY = 'linkslot.exportPlan.v1';
@@ -31,7 +31,7 @@
   var state = {
     modGroupsClosed: {},
     romsView: 'library',
-    settingsTab: 'general',
+    settingsTab: 'startup',
     savesQuery: '',
     savesSort: 'recent',
     filesQuery: '',
@@ -722,7 +722,7 @@
     var hash = hashName();
     if (hash === 'network') return 'network';
     if (hash === 'about') return 'about';
-    return SETTINGS_TABS.indexOf(state.settingsTab) >= 0 ? state.settingsTab : 'general';
+    return SETTINGS_TABS.indexOf(state.settingsTab) >= 0 ? state.settingsTab : 'startup';
   }
 
   function showModPanel(name) {
@@ -769,14 +769,121 @@
     else showAchTab(state.achTab || 'public');
   }
 
+  // ------------------------------------------------------ 设置页内小节导航
+  // Long settings sub-tabs (游戏与模拟器 / 声音与灯效 / 系统) get a sticky row of
+  // section jumps built from each visible card's heading. Conditional cards
+  // (emulatorCard / fcSettingsCard) toggle `hidden` asynchronously, so the row
+  // follows the panel through a MutationObserver instead of a fixed list.
+  var settingsTocObserver = null;
+
+  function settingsCardTitle(card) {
+    var h2 = card.querySelector('h2');
+    if (!h2) return '';
+    var clone = h2.cloneNode(true);
+    var badges = clone.querySelectorAll('.card-badge');
+    for (var i = 0; i < badges.length; i += 1) {
+      if (badges[i].parentNode) badges[i].parentNode.removeChild(badges[i]);
+    }
+    return (clone.textContent || '').trim();
+  }
+
+  function jumpToSettingsCard(item) {
+    var id = item.getAttribute('data-toc-target');
+    var target = id ? document.getElementById(id) : null;
+    if (!target || target.hidden) return;
+    var toc = item.parentNode;
+    var items = toc.querySelectorAll('.settings-toc-item');
+    for (var i = 0; i < items.length; i += 1) {
+      items[i].classList.toggle('active', items[i] === item);
+    }
+    var header = document.querySelector('.app-header');
+    var headH = header ? header.getBoundingClientRect().height : 64;
+    var tocH = toc && !toc.hidden ? toc.getBoundingClientRect().height : 0;
+    var y = target.getBoundingClientRect().top + window.pageYOffset - headH - tocH - 18;
+    window.scrollTo({ top: y > 0 ? y : 0, behavior: 'smooth' });
+  }
+
+  function rebuildSettingsToc(panel) {
+    if (!panel) return;
+    var toc = panel.querySelector(':scope > .settings-toc');
+    if (!toc) {
+      toc = document.createElement('div');
+      toc.className = 'settings-toc';
+      toc.setAttribute('role', 'navigation');
+      toc.setAttribute('data-bound', '1');
+      toc.addEventListener('click', function (event) {
+        var node = event.target;
+        while (node && node !== toc && !(node.classList && node.classList.contains('settings-toc-item'))) {
+          node = node.parentNode;
+        }
+        if (!node || node === toc) return;
+        jumpToSettingsCard(node);
+      });
+      panel.insertBefore(toc, panel.firstChild);
+    }
+    toc.setAttribute('aria-label', t('web.settings.tocAria'));
+    var grid = panel.querySelector(':scope > .grid');
+    var cards = grid ? grid.querySelectorAll(':scope > section.card') : [];
+    var visible = [];
+    for (var i = 0; i < cards.length; i += 1) {
+      if (!cards[i].hidden) visible.push(cards[i]);
+    }
+    toc.textContent = '';
+    if (visible.length < 3) {
+      toc.hidden = true;
+      return;
+    }
+    toc.hidden = false;
+    for (var j = 0; j < visible.length; j += 1) {
+      var card = visible[j];
+      var title = settingsCardTitle(card);
+      if (!title) continue;
+      if (!card.id) card.id = 'settingsCard_' + state.settingsTab + '_' + j;
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'settings-toc-item';
+      button.setAttribute('data-toc-target', card.id);
+      button.textContent = title;
+      toc.appendChild(button);
+    }
+    if (!toc.children.length) toc.hidden = true;
+  }
+
+  function watchSettingsToc(panel) {
+    if (settingsTocObserver) {
+      settingsTocObserver.disconnect();
+      settingsTocObserver = null;
+    }
+    if (!panel) return;
+    rebuildSettingsToc(panel);
+    if (!window.MutationObserver) return;
+    settingsTocObserver = new MutationObserver(function (records) {
+      for (var i = 0; i < records.length; i += 1) {
+        var target = records[i].target;
+        if (target && target.tagName === 'SECTION' && target.classList.contains('card')) {
+          rebuildSettingsToc(panel);
+          return;
+        }
+      }
+    });
+    settingsTocObserver.observe(panel, {
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['hidden']
+    });
+  }
+
   /// Settings sub-tabs pull their own data every time they become visible, so a
   /// value changed on the device (or elsewhere) is not shown stale.
   function showSettingsTab(name) {
-    var wanted = SETTINGS_TABS.indexOf(name) >= 0 ? name : 'general';
+    var wanted = SETTINGS_TABS.indexOf(name) >= 0 ? name : 'startup';
     state.settingsTab = wanted;
     var panels = document.querySelectorAll('[data-settings-panel]');
+    var activePanel = null;
     for (var i = 0; i < panels.length; i += 1) {
-      panels[i].hidden = panels[i].getAttribute('data-settings-panel') !== wanted;
+      var isWanted = panels[i].getAttribute('data-settings-panel') === wanted;
+      panels[i].hidden = !isWanted;
+      if (isWanted) activePanel = panels[i];
     }
     var buttons = document.querySelectorAll('[data-settings-tab]');
     for (var j = 0; j < buttons.length; j += 1) {
@@ -784,27 +891,26 @@
       buttons[j].classList.toggle('active', active);
       buttons[j].setAttribute('aria-selected', active ? 'true' : 'false');
     }
-    if (wanted === 'general') {
+    watchSettingsToc(activePanel);
+    if (wanted === 'startup') {
       loadWebSettings();
-      loadClock();
-    } else if (wanted === 'sound') {
-      loadSwitchSfx();
-      loadBgm();
-    } else if (wanted === 'backdrops') {
+    } else if (wanted === 'appearance') {
       loadBackdrops();
       loadMasks();
       loadBezel();
-      // FC 的模拟器设置挂在这个页面上（平台子 tab 选 FC 时才显示），
-      // 进来时顺带刷新，掌机上刚改过的值不会显示成旧的。
+    } else if (wanted === 'games') {
       loadWebSettings();
-    } else if (wanted === 'host') {
-      loadWebSettings();
+      loadLinkTrust();
+    } else if (wanted === 'av') {
+      loadSwitchSfx();
+      loadBgm();
+      loadLedConfig();
     } else if (wanted === 'network') {
       loadNetworkStatus();
-      loadLinkTrust();
-    } else if (wanted === 'maintenance') {
-      loadUpgradeStatus();
+    } else if (wanted === 'system') {
       loadWebSettings();
+      loadClock();
+      loadUpgradeStatus();
       loadCryptoKeyStatus();
       loadSync();
     } else {
@@ -16405,7 +16511,7 @@
   /// open; the clock only needs minute precision, so the 30 s status poll is
   /// enough and does not add another timer.
   function refreshClockIfVisible() {
-    if (!document.hidden && currentTab() === 'settings' && state.settingsTab === 'general') {
+    if (!document.hidden && currentTab() === 'settings' && state.settingsTab === 'system') {
       loadClock().catch(function () {});
     }
   }

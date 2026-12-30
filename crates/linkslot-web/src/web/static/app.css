@@ -3737,3 +3737,146 @@ body.shot-open { overflow: hidden; }
     aspect-ratio: 3 / 2;
   }
 }
+
+/* ============================================================ 设置页信息架构 */
+.settings-tabs {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  padding-bottom: 2px;
+}
+.settings-tabs::-webkit-scrollbar { display: none; }
+.settings-tabs .chip {
+  flex: none;
+  white-space: nowrap;
+}
+
+/* 页内小节导航（由 app.js 按当前可见卡片生成，卡片不足 3 张时隐藏） */
+.settings-toc {
+  position: sticky;
+  top: calc(var(--topbar-h) + var(--tabs-h) + 8px);
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  margin: 0 0 14px;
+  padding: 7px 8px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: var(--shadow-sm);
+}
+.settings-toc::-webkit-scrollbar { display: none; }
+.settings-toc[hidden] { display: none !important; }
+.settings-toc-item {
+  flex: none;
+  appearance: none;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 12px;
+  min-height: 28px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.16s var(--ease), background 0.16s var(--ease), border-color 0.16s var(--ease);
+}
+.settings-toc-item:hover { color: var(--text); background: var(--panel-2); }
+.settings-toc-item.active {
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+}
+
+/* 生效时机徽章：卡片标题右侧 */
+.card-badge {
+  margin-left: auto;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+/* 卡片内小节标题（合并卡片、分段卡片用） */
+.card-subhead {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 18px 0 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--divider);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  color: var(--muted);
+}
+.card-subhead:first-child { margin-top: 0; padding-top: 0; border-top: none; }
+.card-subhead .card-badge { margin-left: 0; }
+.card-subhead.subhead-warn { color: var(--warn); }
+
+/* 危险 / 敏感操作：左边警示条 */
+.card-warn { border-left: 3px solid var(--warn); }
+.card-warn:hover { border-left-color: var(--warn); }
+.card-warn > h2::before { background: var(--warn); }
+.card-warn-mark { color: var(--warn); font-size: 13px; line-height: 1; }
+.sub-danger {
+  border-left: 2px solid var(--warn);
+  padding-left: 12px;
+}
+.card-block { margin: 14px 0; }
+
+/* 渐进披露：可折叠小节 */
+.card-details {
+  margin: 14px 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-2);
+  overflow: hidden;
+}
+.card-details > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+.card-details > summary::-webkit-details-marker { display: none; }
+.card-details > summary::before {
+  content: "▸";
+  flex: none;
+  color: var(--muted);
+  font-size: 12px;
+  transition: transform 0.16s var(--ease);
+}
+.card-details[open] > summary::before { transform: rotate(90deg); }
+.card-details > summary:hover { color: var(--accent); }
+.card-details[open] > summary { border-bottom: 1px solid var(--divider); }
+.card-details > *:not(summary) { margin: 0; padding: 10px 12px; }
+.card-details > pre.log {
+  border: none;
+  border-radius: 0;
+  max-height: 360px;
+}

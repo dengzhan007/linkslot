@@ -9,8 +9,20 @@ pub const RING_MAX: usize = 10;
 
 const STATE_EXT: &str = "state";
 const THUMB_EXT: &str = "png";
+const META_EXT: &str = "meta";
 const RESUME: &str = "resume";
 const REFUSED: &str = "resume-refused";
+
+/// Sidecar metadata stored next to a savestate (`<stamp>.meta` or
+/// `resume.meta`).  The only field today is the SHA-256 of the battery save
+/// (SRAM) as it was when the state was captured; `None` means "no SRAM at
+/// save time" (a game without a battery save), which is different from a
+/// legacy state whose sidecar is missing entirely.
+#[derive(Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+pub struct StateMeta {
+    #[serde(default)]
+    pub sav_sha256: Option<String>,
+}
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct StateEntry {
@@ -54,10 +66,45 @@ impl StateRing {
     }
 
     pub fn push(&self, state: &[u8], thumb_png: &[u8], stamp: &str) -> std::io::Result<()> {
+        self.push_with_meta(state, thumb_png, None, stamp)
+    }
+
+    /// Save a state together with its battery-save fingerprint sidecar.
+    pub fn push_with_meta(
+        &self,
+        state: &[u8],
+        thumb_png: &[u8],
+        meta: Option<&StateMeta>,
+        stamp: &str,
+    ) -> std::io::Result<()> {
         std::fs::create_dir_all(&self.dir)?;
         atomic_write(&self.path(stamp, THUMB_EXT), thumb_png)?;
         atomic_write(&self.path(stamp, STATE_EXT), state)?;
+        match meta {
+            Some(meta) => self.write_meta(stamp, meta)?,
+            None => {
+                let _ = std::fs::remove_file(self.path(stamp, META_EXT));
+            }
+        }
         self.evict()
+    }
+
+    /// The fingerprint sidecar for an album state, if present and still
+    /// belonging to the state file (an external copy/sync that replaced the
+    /// `.state` without touching `.meta` invalidates the stale sidecar).
+    pub fn read_meta(&self, stamp: &str) -> Option<StateMeta> {
+        let meta_path = self.path(stamp, META_EXT);
+        let state_path = self.path(stamp, STATE_EXT);
+        if !meta_fresh(&state_path, &meta_path) {
+            return None;
+        }
+        read_meta_file(&meta_path)
+    }
+
+    fn write_meta(&self, stem: &str, meta: &StateMeta) -> std::io::Result<()> {
+        let bytes = serde_json::to_vec(meta)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        atomic_write(&self.path(stem, META_EXT), &bytes)
     }
 
     pub fn list(&self) -> std::io::Result<Vec<StateEntry>> {
@@ -125,12 +172,65 @@ impl StateRing {
     pub fn remove(&self, stamp: &str) -> std::io::Result<()> {
         std::fs::remove_file(self.stamped(stamp, STATE_EXT)?)?;
         let _ = std::fs::remove_file(self.path(stamp, THUMB_EXT));
+        let _ = std::fs::remove_file(self.path(stamp, META_EXT));
         Ok(())
     }
 
     pub fn write_resume(&self, state: &[u8]) -> std::io::Result<()> {
         std::fs::create_dir_all(&self.dir)?;
         atomic_write(&self.path(RESUME, STATE_EXT), state)
+    }
+
+    /// Save the battery-save fingerprint that belongs to `resume.state`.
+    pub fn write_resume_meta(&self, meta: &StateMeta) -> std::io::Result<()> {
+        std::fs::create_dir_all(&self.dir)?;
+        self.write_meta(RESUME, meta)
+    }
+
+    pub fn read_resume_meta(&self) -> Option<StateMeta> {
+        let meta_path = self.path(RESUME, META_EXT);
+        let state_path = self.path(RESUME, STATE_EXT);
+        if !meta_fresh(&state_path, &meta_path) {
+            return None;
+        }
+        read_meta_file(&meta_path)
+    }
+
+    /// Where `resume.state` lives, for the legacy mtime comparison.
+    pub fn resume_state_path(&self) -> PathBuf {
+        self.path(RESUME, STATE_EXT)
+    }
+
+    /// Drop `resume.state` and everything beside it (thumbnail, sidecar).
+    pub fn clear_resume(&self) -> std::io::Result<()> {
+        let _ = std::fs::remove_file(self.path(RESUME, STATE_EXT));
+        let _ = std::fs::remove_file(self.path(RESUME, THUMB_EXT));
+        let _ = std::fs::remove_file(self.path(RESUME, META_EXT));
+        Ok(())
+    }
+
+    /// Move `resume.state` (with its thumbnail and metadata) into the album
+    /// under `stamp`.  Used when the battery save changed since the resume was
+    /// saved: the old run is preserved rather than silently discarded.
+    pub fn archive_resume(&self, stamp: &str) -> std::io::Result<Option<PathBuf>> {
+        let from = self.path(RESUME, STATE_EXT);
+        if !from.exists() {
+            return Ok(None);
+        }
+        let to = self.stamped(stamp, STATE_EXT)?;
+        std::fs::create_dir_all(&self.dir)?;
+        std::fs::rename(&from, &to)?;
+        sync_dir(&to);
+        let thumb_from = self.path(RESUME, THUMB_EXT);
+        if thumb_from.exists() {
+            let _ = std::fs::rename(&thumb_from, self.path(stamp, THUMB_EXT));
+        }
+        let meta_from = self.path(RESUME, META_EXT);
+        if meta_from.exists() {
+            let _ = std::fs::rename(&meta_from, self.path(stamp, META_EXT));
+        }
+        let _ = self.evict();
+        Ok(Some(to))
     }
 
     /// Save the thumbnail that belongs to `resume.state`.  The state reader
@@ -157,6 +257,7 @@ impl StateRing {
         let to = self.free_refused(stamp);
         std::fs::rename(&from, &to)?;
         sync_dir(&to);
+        let _ = std::fs::remove_file(self.path(RESUME, META_EXT));
         Ok(Some(to))
     }
 
@@ -176,6 +277,7 @@ impl StateRing {
         for old in self.list()?.into_iter().skip(RING_MAX) {
             std::fs::remove_file(&old.state)?;
             let _ = std::fs::remove_file(&old.thumb);
+            let _ = std::fs::remove_file(self.path(&old.stamp, META_EXT));
         }
         Ok(())
     }
@@ -192,6 +294,29 @@ impl StateRing {
             ));
         }
         Ok(self.path(stamp, ext))
+    }
+}
+
+fn read_meta_file(path: &Path) -> Option<StateMeta> {
+    let bytes = std::fs::read(path).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// A sidecar written after its state is fresh; if the `.state` was replaced
+/// externally (cloud sync, file copy) without updating `.meta`, the state is
+/// newer than its sidecar and the old fingerprint must not be trusted.
+fn meta_fresh(state_path: &Path, meta_path: &Path) -> bool {
+    let (Ok(state_meta), Ok(meta_meta)) =
+        (std::fs::metadata(state_path), std::fs::metadata(meta_path))
+    else {
+        return false;
+    };
+    let (Ok(state_time), Ok(meta_time)) = (state_meta.modified(), meta_meta.modified()) else {
+        return false;
+    };
+    match state_time.duration_since(meta_time) {
+        Ok(gap) => gap.as_secs() <= 10,
+        Err(_) => true,
     }
 }
 

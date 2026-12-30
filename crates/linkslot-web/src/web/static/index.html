@@ -568,106 +568,33 @@
   </section>
   <!-- ============================ 设置 ============================ -->
   <section class="page" data-page="settings" hidden>
-    <div class="page-switch" role="tablist" aria-label="设置分类" data-i18n-aria="web.settings.tabsAria">
-      <button class="chip active" type="button" role="tab" aria-selected="true" data-settings-tab="general" aria-controls="settingsGeneral" data-i18n="web.settings.tabGeneral">通用</button>
-      <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="sound" aria-controls="settingsSound" data-i18n="web.settings.tabSound">声音设置</button>
-      <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="backdrops" aria-controls="settingsBackdrops" data-i18n="web.settings.tabBackdrops">游戏平台设置</button>
-      <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="host" aria-controls="settingsHost" data-i18n="web.settings.tabHost">主机模式</button>
+    <div class="page-switch settings-tabs" role="tablist" aria-label="设置分类" data-i18n-aria="web.settings.tabsAria">
+      <button class="chip active" type="button" role="tab" aria-selected="true" data-settings-tab="startup" aria-controls="settingsStartup" data-i18n="web.settings.tabStartup">启动</button>
+      <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="appearance" aria-controls="settingsAppearance" data-i18n="web.settings.tabAppearance">主界面外观</button>
+      <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="games" aria-controls="settingsGames" data-i18n="web.settings.tabGames">游戏与模拟器</button>
+      <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="av" aria-controls="settingsAv" data-i18n="web.settings.tabAv">声音与灯效</button>
       <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="network" aria-controls="settingsNetwork" data-i18n="web.nav.network">网络</button>
-      <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="maintenance" aria-controls="settingsMaintenance" data-i18n="web.settings.tabMaintenance">维护</button>
+      <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="system" aria-controls="settingsSystem" data-i18n="web.settings.tabSystem">系统</button>
       <button class="chip" type="button" role="tab" aria-selected="false" data-settings-tab="about" aria-controls="settingsAbout" data-i18n="web.nav.about">关于</button>
     </div>
 
-    <div id="settingsGeneral" data-settings-panel="general" role="tabpanel">
+    <div id="settingsStartup" data-settings-panel="startup" role="tabpanel">
       <div class="grid cols-2">
-        <section class="card">
-        <h2 data-i18n="web.settings.languageTitle">语言</h2>
-        <div class="field">
-          <label for="webLanguage" data-i18n="web.settings.languageLabel">界面语言</label>
-          <select id="webLanguage">
-            <option value="zh-CN">中文</option>
-            <option value="en-US">English</option>
-          </select>
-          <p class="hint" data-i18n="web.settings.languageHint">
-            设备与网页共用同一份语言设置，切换后立即生效。
-          </p>
-        </div>
-        <p id="webLanguageStatus" class="hint" role="status"></p>
-      </section>
-        <section class="card">
-        <h2 data-i18n="web.settings.clockTitle">时间同步</h2>
-        <div class="kv"><span data-i18n="web.settings.clockNow">设备时间</span><b class="mono" id="webClockNow">—</b></div>
-        <div class="kv"><span data-i18n="web.settings.clockZone">时区</span><b class="mono" id="webClockZone">—</b></div>
-        <div class="actions">
-          <button class="btn" type="button" id="syncWebClock" data-i18n="web.settings.clockSync">用浏览器时间校准</button>
-        </div>
-        <p class="hint" data-i18n="web.settings.clockSyncHint">把浏览器当前时间和时区写入设备；会覆盖设备时间，并把时区标记为手动选择。</p>
-        <form id="webClockForm">
-          <div class="field">
-            <label class="check">
-              <input id="webAutoTime" type="checkbox" checked>
-              <span data-i18n="web.settings.autoTimeLabel">每次联网自动同步时间</span>
-            </label>
-            <p class="hint" data-i18n="web.settings.autoTimeHint">
-              开启后，联网时会自动用网络时间校准设备时钟；默认开启。关闭后不再自动校时，仍可在上方用浏览器时间手动校准。
-            </p>
-          </div>
-          <div class="field" id="webForceTimeField">
-            <label class="check">
-              <input id="webForceTime" type="checkbox">
-              <span data-i18n="web.settings.forceTimeLabel">联网时强制同步时间和时区</span>
-            </label>
-            <p class="hint" data-i18n="web.settings.forceTimeHint">
-              开启后，联网校时会同时用网络时间和 IP 定位到的时区覆盖当前设置；默认关闭。关闭时只校准时间，未主动设置过时区的设备会自动使用时区。
-            </p>
-          </div>
-          <div class="actions">
-            <button class="btn primary" type="submit" id="saveWebClock" data-i18n="web.common.save">保存设置</button>
-          </div>
-          <p id="webClockStatus" class="hint" role="status"></p>
-        </form>
-      </section>
-        <section class="card" id="emulatorCard" hidden>
-        <h2 data-i18n="web.settings.emulatorTitle">模拟器</h2>
-        <!-- 只有 4:3 的屏才有这个选择：方屏上没有 4:3 可言，Wide 又不走这套比例。 -->
-        <form id="webPictureForm" hidden>
-          <div class="field">
-            <label for="webPictureAspect" data-i18n="web.settings.pictureAspectLabel">主机画面比例（FC / SFC / MD）</label>
-            <select id="webPictureAspect">
-              <option value="4:3" data-i18n="web.settings.pictureAspectCrt">4:3（CRT，默认）</option>
-              <option value="8:7" data-i18n="web.settings.pictureAspectPixel">8:7（按源像素）</option>
-            </select>
-            <p class="hint" data-i18n="web.settings.pictureAspectHint">
-              默认按 CRT 的 4:3 铺满。改成 8:7 后，FC / SFC 的 256×224 按像素原始比例显示（左右各留一点黑边），比例更准但画面略窄。保存后下一次进入游戏生效。
-            </p>
-          </div>
-          <div class="actions">
-            <button class="btn primary" type="submit" id="saveWebPicture" data-i18n="web.common.save">保存设置</button>
-          </div>
-          <p id="webPictureStatus" class="hint" role="status"></p>
-        </form>
-      </section>
-      <section class="card" id="fastRomCacheCard">
-        <h2 data-i18n="web.settings.fastRomCacheTitle">Fast-Resume 快速恢复</h2>
-        <form id="webFastRomCacheForm">
-          <div class="field">
-            <label class="check">
-              <input id="webFastRomCache" type="checkbox" checked>
-              <span data-i18n="web.settings.fastRomCacheLabel">启用 Fast-Resume 稀疏 ROM 缓存</span>
-            </label>
-            <p class="hint" data-i18n="web.settings.fastRomCacheHint">
-              默认开启。首次进入游戏（或更换游戏后的首次）约 8 秒后，会在后台以低优先级生成当前 ROM 的稀疏缓存：只保存非零数据页，通常明显小于原 ROM，一次性写卡并占用约十几到二十几 MiB 空间。生成后再次 Fast-Resume 或启动该游戏可更快加载，但这次首次运行不会提速。关闭并保存后会立即停止读取与生成、删除已有缓存文件；下一次进入游戏生效。只支持不超过 32 MiB 的原始非 ZIP ROM，不会修改 ROM 或存档。
-            </p>
-          </div>
-          <div class="actions">
-            <button class="btn primary" type="submit" id="saveWebFastRomCache" data-i18n="web.common.save">保存设置</button>
-          </div>
-          <p id="webFastRomCacheStatus" class="hint" role="status"></p>
-        </form>
-      </section>
-        <section class="card" id="webBootIntroCard">
-        <h2>开机画面</h2>
+        <section class="card settings-wide" id="webBootIntroCard">
+        <h2>开机画面<span class="card-badge" data-i18n="web.settings.badgeReboot">重启后生效</span></h2>
         <div class="banner warn led-unavail-banner" id="webBootIntroUnavailableBanner" hidden>当前系统不支持自定义开机动画。</div>
+        <form id="webBootIntroForm">
+          <div class="field">
+            <label for="webBootIntroMode">开机画面模式</label>
+            <select id="webBootIntroMode">
+              <option value="static">静态 Logo（默认）</option>
+              <option value="gba_bios">GBA BIOS 开机动画</option>
+            </select>
+            <p class="hint">
+              选择 GBA BIOS 动画后，开机前段切换为纯黑画面（更贴近 GBA 真机），随后播放原版 BIOS 动画与音效，并与主界面 / Fast-Resume 续玩无缝衔接。
+            </p>
+          </div>
+          <div class="card-block" id="webWaveBlock">
         <div class="wave-box" id="webWaveAnimBox">
           <div class="wave-top">
             <div class="wave-title-wrap">
@@ -702,26 +629,17 @@
             </div>
           </div>
         </div>
-        <div class="kv"><span>GBA BIOS</span><b class="mono" id="webBootBiosState">—</b></div>
-        <div class="actions">
-          <button class="btn" type="button" id="webBootBiosUpload">上传 gba_bios.bin</button>
-          <input id="webBootBiosInput" type="file" accept=".bin,.rom,application/octet-stream" hidden>
-        </div>
-        <p class="hint">
-          使用 GBA BIOS 开机动画前，需要先放置正版 16 KB 的 <span class="mono">BIOS/gba_bios.bin</span>（可直接点上方按钮上传，或手动拷入存储卡 <span class="mono">BIOS/</span> 目录）。
-        </p>
-        <form id="webBootIntroForm">
-          <div class="field">
-            <label for="webBootIntroMode">开机画面模式</label>
-            <select id="webBootIntroMode">
-              <option value="static">静态 Logo（默认）</option>
-              <option value="gba_bios">GBA BIOS 开机动画</option>
-            </select>
-            <p class="hint">
-              选择 GBA BIOS 动画后，开机前段切换为纯黑画面（更贴近 GBA 真机），随后播放原版 BIOS 动画与音效，并与主界面 / Fast-Resume 续玩无缝衔接。
-            </p>
           </div>
           <div id="webBootBiosOptions" hidden>
+            <div class="card-subhead">GBA BIOS 动画</div>
+            <div class="kv"><span>GBA BIOS</span><b class="mono" id="webBootBiosState">—</b></div>
+            <div class="actions">
+              <button class="btn" type="button" id="webBootBiosUpload">上传 gba_bios.bin</button>
+              <input id="webBootBiosInput" type="file" accept=".bin,.rom,application/octet-stream" hidden>
+            </div>
+            <p class="hint">
+              使用 GBA BIOS 开机动画前，需要先放置正版 16 KB 的 <span class="mono">BIOS/gba_bios.bin</span>（可直接点上方按钮上传，或手动拷入存储卡 <span class="mono">BIOS/</span> 目录）。
+            </p>
             <div class="field">
               <label class="check">
                 <input id="webBootIntroFastResumeOnly" type="checkbox">
@@ -750,6 +668,7 @@
                 <span>开启 GBA 色彩校正（还原真机偏暖 LCD 观感）</span>
               </label>
             </div>
+            <div class="card-subhead">开机音效</div>
             <div class="field">
               <label for="webBootIntroVolMode">开机音效音量</label>
               <select id="webBootIntroVolMode">
@@ -761,6 +680,7 @@
               <label for="webBootIntroVol">固定音量：<b class="mono" id="webBootIntroVolLabel">50%</b></label>
               <input id="webBootIntroVol" type="range" min="0" max="100" step="1" value="50">
             </div>
+            <div class="card-subhead">开机动画遮罩</div>
             <div class="field">
               <label for="webBootIntroMask">开机动画遮罩</label>
               <select id="webBootIntroMask">
@@ -782,9 +702,320 @@
           <p id="webBootIntroStatus" class="hint" role="status"></p>
         </form>
       </section>
-      <section class="card" id="webLedCard">
+<section class="card settings-wide" id="fastRomCacheCard">
+        <h2><span data-i18n="web.settings.fastRomCacheTitle">Fast-Resume 快速恢复</span><span class="card-badge" data-i18n="web.settings.badgeNextGame">下次进入游戏生效</span></h2>
+        <form id="webFastRomCacheForm">
+          <div class="field">
+            <label class="check">
+              <input id="webFastRomCache" type="checkbox" checked>
+              <span data-i18n="web.settings.fastRomCacheLabel">启用 Fast-Resume 稀疏 ROM 缓存</span>
+            </label>
+            <p class="hint" data-i18n="web.settings.fastRomCacheHint">
+              默认开启。首次进入游戏（或更换游戏后的首次）约 8 秒后，会在后台以低优先级生成当前 ROM 的稀疏缓存：只保存非零数据页，通常明显小于原 ROM，一次性写卡并占用约十几到二十几 MiB 空间。生成后再次 Fast-Resume 或启动该游戏可更快加载，但这次首次运行不会提速。关闭并保存后会立即停止读取与生成、删除已有缓存文件；下一次进入游戏生效。只支持不超过 32 MiB 的原始非 ZIP ROM，不会修改 ROM 或存档。
+            </p>
+          </div>
+          <div class="actions">
+            <button class="btn primary" type="submit" id="saveWebFastRomCache" data-i18n="web.settings.saveBtn">保存</button>
+          </div>
+          <p id="webFastRomCacheStatus" class="hint" role="status"></p>
+        </form>
+      </section>
+      </div>
+    </div>
+
+    <div id="settingsAppearance" data-settings-panel="appearance" role="tabpanel" hidden>
+      <div class="platform-tabs" id="platformTabs" role="tablist" aria-label="游戏平台" data-i18n-aria="web.settings.platformTabsAria"></div>
+      <div class="grid cols-2">
+<section class="card settings-wide">
+        <h2><span data-i18n="web.settings.backdropsTitle">机种背景图</span><span class="card-badge" data-i18n="web.settings.badgeReboot">重启后生效</span></h2>
+        <p class="hint" data-i18n="web.settings.backdropsHint">
+          为每个机种上传一张全屏背景图（PNG/JPEG）。上传后需要重启掌机，才会应用到对应卡带架。
+        </p>
+        <form id="webWallpaperEffectsForm" style="margin-bottom:14px;">
+          <div class="field">
+            <label class="check">
+              <input id="webWallpaperParallax" type="checkbox" checked>
+              <span data-i18n="web.settings.wallpaperParallaxLabel">壁纸视差滚动</span>
+            </label>
+            <p class="hint" data-i18n="web.settings.wallpaperParallaxHint">
+              左右翻卡带时背景壁纸按 15% 速度平滑跟随横移，适合横向连续壁纸；默认开启。
+            </p>
+          </div>
+          <div class="field">
+            <label class="check">
+              <input id="webWallpaperVignette" type="checkbox" checked>
+              <span data-i18n="web.settings.wallpaperVignetteLabel">壁纸居中光晕</span>
+            </label>
+            <p class="hint" data-i18n="web.settings.wallpaperVignetteHint">
+              在屏幕正中固定柔和提亮、两侧微暗角，突出当前卡带；换用自带构图的壁纸时可关闭；默认开启。
+            </p>
+          </div>
+          <div class="actions">
+            <button class="btn primary" type="submit" id="saveWebWallpaperEffects" data-i18n="web.settings.saveBtn">保存</button>
+          </div>
+          <p id="webWallpaperEffectsStatus" class="hint" role="status"></p>
+        </form>
+        <div id="backdropList" class="net-list"><div class="empty" data-i18n="web.common.reading">正在读取…</div></div>
+        <div class="actions">
+          <button class="btn danger" type="button" id="backdropReset" data-i18n="web.settings.backdropsResetAll">恢复默认背景</button>
+        </div>
+        <p class="hint" data-i18n="web.settings.backdropsResetHint">
+          删除所有机种的自定义背景图，卡带架回到内置背景。
+        </p>
+        <input id="backdropInput" type="file" accept="image/png,image/jpeg" hidden>
+      </section>
+<section class="card settings-wide">
+        <h2><span data-i18n="web.settings.masksTitle">机种遮罩</span><span class="card-badge" data-i18n="web.settings.badgeInstant">即时生效</span></h2>
+        <p class="hint" data-i18n="web.settings.masksHint">
+          按机种做一张盖在游戏画面上的遮罩：选机种、传图、拖动和缩放调好位置，保存后会出现在掌机「画面 → 遮罩」里，可以随时切换。
+        </p>
+        <div class="mask-editor">
+          <div class="mask-stage">
+            <canvas id="maskCanvas" width="720" height="480" tabindex="0"></canvas>
+          </div>
+          <div class="mask-side">
+            <p class="hint" id="maskCanvasInfo" role="status"></p>
+            <label class="mask-field">
+              <span data-i18n="web.settings.masksName">名称</span>
+              <input type="text" id="maskName" maxlength="64" autocomplete="off" spellcheck="false">
+            </label>
+            <input id="maskInput" type="file" accept="image/png" hidden>
+            <div class="actions">
+              <button class="btn" type="button" id="maskPick" data-i18n="web.settings.masksPick">选择遮罩图</button>
+            </div>
+            <label class="mask-field">
+              <span data-i18n="web.settings.masksZoom">缩放</span>
+              <input type="range" id="maskZoom" min="10" max="300" step="1" value="100">
+            </label>
+            <div class="mask-nudge" role="group" data-i18n-aria="web.settings.masksNudgeGroup" aria-label="微调位置">
+              <button class="btn" type="button" id="maskNudgeUp" data-i18n-title="web.settings.masksNudgeUp" data-i18n-aria="web.settings.masksNudgeUp" title="上移 1 像素">↑</button>
+              <button class="btn" type="button" id="maskNudgeLeft" data-i18n-title="web.settings.masksNudgeLeft" data-i18n-aria="web.settings.masksNudgeLeft" title="左移 1 像素">←</button>
+              <button class="btn" type="button" id="maskNudgeRight" data-i18n-title="web.settings.masksNudgeRight" data-i18n-aria="web.settings.masksNudgeRight" title="右移 1 像素">→</button>
+              <button class="btn" type="button" id="maskNudgeDown" data-i18n-title="web.settings.masksNudgeDown" data-i18n-aria="web.settings.masksNudgeDown" title="下移 1 像素">↓</button>
+            </div>
+            <p class="hint" data-i18n="web.settings.masksNudgeHint">
+              方向键或上面的按钮可以一个像素一个像素地挪；按住 Shift 一次挪 10 像素。
+            </p>
+            <div class="mask-target" role="group" data-i18n-aria="web.settings.masksTargetGroup" aria-label="调整对象">
+              <button class="btn small" type="button" id="maskTargetMask" data-i18n="web.settings.masksTargetMask" aria-pressed="true">调整遮罩</button>
+              <button class="btn small" type="button" id="maskTargetPicture" data-i18n="web.settings.masksTargetPicture" aria-pressed="false">调整画面</button>
+            </div>
+            <div class="mask-window-row">
+              <span data-i18n="web.settings.masksWindowLabel">画面窗口</span>
+              <span id="maskWindowValue">自动居中</span>
+              <button class="btn small" type="button" id="maskWindowReset" data-i18n="web.settings.masksWindowReset">恢复默认</button>
+            </div>
+            <p class="hint" id="maskWindowHint" data-i18n="web.settings.masksWindowHint">
+              切到「调整画面」后拖动虚线圈移动画面，拖四角等比缩放；方向键微调 1 像素，Shift 一次 10 像素。画面窗口会随遮罩保存，实机按这个位置显示。
+            </p>
+            <div class="actions">
+              <button class="btn" type="button" id="maskFit" data-i18n="web.settings.masksFit">铺满画布</button>
+              <button class="btn" type="button" id="maskSave" data-i18n="web.settings.masksSave">保存到掌机</button>
+            </div>
+            <p class="hint" id="maskStatus"></p>
+            <div id="maskList" class="net-list"></div>
+          </div>
+        </div>
+      </section>
+      </div>
+    </div>
+
+    <div id="settingsGames" data-settings-panel="games" role="tabpanel" hidden>
+      <div class="grid cols-2">
+<section class="card settings-wide" id="emulatorCard" hidden>
+        <h2><span data-i18n="web.settings.pictureTitle">画面比例</span><span class="card-badge" data-i18n="web.settings.badgeNextGame">下次进入游戏生效</span></h2>
+        <!-- 只有 4:3 的屏才有这个选择：方屏上没有 4:3 可言，Wide 又不走这套比例。 -->
+        <form id="webPictureForm" hidden>
+          <div class="field">
+            <label for="webPictureAspect" data-i18n="web.settings.pictureAspectLabel">主机画面比例（FC / SFC / MD）</label>
+            <select id="webPictureAspect">
+              <option value="4:3" data-i18n="web.settings.pictureAspectCrt">4:3（CRT，默认）</option>
+              <option value="8:7" data-i18n="web.settings.pictureAspectPixel">8:7（按源像素）</option>
+            </select>
+            <p class="hint" data-i18n="web.settings.pictureAspectHint">
+              默认按 CRT 的 4:3 铺满。改成 8:7 后，FC / SFC 的 256×224 按像素原始比例显示（左右各留一点黑边），比例更准但画面略窄。保存后下一次进入游戏生效。
+            </p>
+          </div>
+          <div class="actions">
+            <button class="btn primary" type="submit" id="saveWebPicture" data-i18n="web.settings.saveBtn">保存</button>
+          </div>
+          <p id="webPictureStatus" class="hint" role="status"></p>
+        </form>
+      </section>
+<section class="card settings-wide" id="fcSettingsCard" hidden>
+        <h2><span data-i18n="web.settings.fcSettingsTitle">FC 模拟器设置</span><span class="card-badge" data-i18n="web.settings.badgeNextGame">下次进入游戏生效</span></h2>
+        <form id="webFcSettingsForm">
+          <div class="field">
+            <label class="check">
+              <input id="webFcNoSpriteLimit" type="checkbox">
+              <span data-i18n="web.settings.fcSpriteLimitLabel">去掉每扫描线 8 个精灵的限制（FC / fceumm）</span>
+            </label>
+            <p class="hint" data-i18n="web.settings.fcSpriteLimitHint">
+              默认关闭。开启后同一扫描线能画出更多精灵，可减轻闪烁；但依赖闪烁做分层、遮挡的游戏画面可能异常，一帧超过 64 个精灵的地方仍会丢失。保存后下一次进入游戏生效。
+            </p>
+          </div>
+          <div class="actions">
+            <button class="btn primary" type="submit" id="saveWebFcSettings" data-i18n="web.settings.saveBtn">保存</button>
+          </div>
+          <p id="webFcSettingsStatus" class="hint" role="status"></p>
+        </form>
+      </section>
+<section class="card settings-wide" id="hostCard">
+          <h2><span data-i18n="web.settings.hostTitle">主机模式设置</span><span class="card-badge" data-i18n="web.settings.badgeNextHost">下次进入主机模式生效</span></h2>
+          <p class="hint" data-i18n="web.settings.hostHint">
+            这里的选项只影响电视主机模式（linkSlot --host），不会改变掌机模式。
+          </p>
+          <form id="webHostSettingsForm">
+            <div class="field">
+              <label class="check">
+                <input id="webHostShowFps" type="checkbox">
+                <span data-i18n="web.settings.hostShowFpsLabel">显示主机模式 FPS</span>
+              </label>
+              <p class="hint" data-i18n="web.settings.hostShowFpsHint">
+                在主机模式游戏画面右上角显示模拟器实际帧率，默认关闭。仅在游戏运行时显示；关闭时不创建纹理、不采样，几乎没有额外开销。保存后下次进入主机模式生效。
+              </p>
+            </div>
+            <div class="actions">
+              <button class="btn primary" type="submit" id="saveWebHostSettings" data-i18n="web.settings.saveBtn">保存</button>
+            </div>
+            <p id="webHostSettingsStatus" class="hint" role="status"></p>
+          </form>
+        </section>
+<section class="card settings-wide" id="linkPolicyCard">
+      <h2><span data-i18n="web.settings.linkTitle">跨版本联机（gpSP 线缆）</span><span class="card-badge" data-i18n="web.settings.badgeNextLink">下次联机生效</span></h2>
+      <div class="field">
+        <label for="linkPolicy" data-i18n="web.settings.linkPolicy">策略</label>
+        <select id="linkPolicy">
+          <option value="off" data-i18n="web.settings.linkPolicyOff">关闭</option>
+          <option value="ask" data-i18n="web.settings.linkPolicyAsk">询问（默认）</option>
+          <option value="auto" data-i18n="web.settings.linkPolicyAuto">自动</option>
+        </select>
+      </div>
+      <p class="hint" data-i18n="web.settings.linkHint">只影响 gpSP 核心、线缆联机、两端 ROM 不同时的行为；保存后下一次联机生效，两端的名单各自独立。</p>
+      <div id="linkTrustList" class="net-list"><div class="empty" data-i18n="web.settings.linkEmpty">还没有跨版本联机记录</div></div>
+    </section>
+      </div>
+    </div>
+
+    <div id="settingsAv" data-settings-panel="av" role="tabpanel" hidden>
+      <div class="grid cols-2">
+<section class="card settings-wide" id="webBgmCard">
+        <h2><span data-i18n="web.bgm.title">背景音乐</span><span class="card-badge" data-i18n="web.settings.badgeInstant">即时生效</span></h2>
+        <p class="hint" data-i18n="web.bgm.hint">在掌机货架或主界面播放，进入游戏后自动停止。上传曲目后，开启背景音乐并保存，掌机即时生效。</p>
+        <h3 class="card-subhead" data-i18n="web.settings.bgmPlaySection">播放设置</h3>
+        <form id="webBgmSettingsForm">
+          <div class="field">
+            <label class="check">
+              <input id="webBgmEnabled" type="checkbox">
+              <span data-i18n="web.bgm.enabledLabel">开启背景音乐</span>
+            </label>
+          </div>
+          <div class="field">
+            <label for="webBgmMode" data-i18n="web.bgm.modeLabel">播放模式</label>
+            <select id="webBgmMode">
+              <option value="folder" data-i18n="web.bgm.modeFolder">文件夹循环</option>
+              <option value="single" data-i18n="web.bgm.modeSingle">单曲循环</option>
+              <option value="shuffle" data-i18n="web.bgm.modeShuffle">随机播放</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="webBgmVolume" data-i18n="web.bgm.volumeLabel">背景音量</label>
+            <select id="webBgmVolume">
+              <option value="default" data-i18n="web.bgm.volumeSystem">跟随系统音量（默认）</option>
+              <option value="1">10%</option>
+              <option value="2">20%</option>
+              <option value="3">30%</option>
+              <option value="4">40%</option>
+              <option value="5">50%</option>
+              <option value="6">60%</option>
+              <option value="7">70%</option>
+              <option value="8">80%</option>
+              <option value="9">90%</option>
+              <option value="10">100%</option>
+            </select>
+          </div>
+          <div class="actions">
+            <button class="btn primary" type="submit" id="webBgmSave" data-i18n="web.settings.saveApply">保存并生效</button>
+          </div>
+          <p id="webBgmSettingsStatus" class="hint" role="status"></p>
+        </form>
+        <div class="bgm-library">
+          <h3 class="card-subhead" data-i18n="web.bgm.libraryTitle">背景音乐曲库</h3>
+          <p class="hint" id="webBgmUploadHint">支持 WAV、OGG、MP3，可一次选择多首上传；同名文件会替换。</p>
+          <div class="field">
+            <label for="webBgmInput" data-i18n="web.bgm.uploadLabel">上传背景音乐文件</label>
+            <input id="webBgmInput" type="file" multiple accept=".wav,.ogg,.mp3,audio/wav,audio/ogg,audio/mpeg">
+          </div>
+          <p id="webBgmSummary" class="hint"></p>
+          <div id="webBgmTracks" class="bgm-tracks"></div>
+          <p id="webBgmEmpty" class="hint bgm-empty" data-i18n="web.bgm.empty">BGM 文件夹里还没有音乐，先上传一首吧。</p>
+          <audio id="webBgmPlayer" class="bgm-player" controls hidden></audio>
+          <p id="webBgmStatus" class="hint" role="status"></p>
+        </div>
+      </section>
+<section class="card settings-wide" id="webSwitchSfxCard">
+        <h2>平台切换音效<span class="card-badge" data-i18n="web.settings.badgeInstant">即时生效</span></h2>
+        <p class="hint">在货架切换主机平台时播放短促提示音（与 BGM 混音叠加、不打断背景音乐）。内置机械滑轨与机种复古两套方案，也支持创建自己的混搭或自定义 WAV/OGG/MP3 方案。</p>
+        <div class="card-subhead">基本设置</div>
+        <div class="field">
+          <label class="check">
+            <input id="webSfxEnabled" type="checkbox" checked>
+            <span>启用平台切换音效</span>
+          </label>
+        </div>
+        <div class="field">
+          <label for="webSfxVolume">切换音效音量（<span id="webSfxVolumeVal" class="mono">75%</span>）</label>
+          <input id="webSfxVolume" type="range" min="10" max="100" step="5" value="75">
+        </div>
+        <div class="field">
+          <label for="webSfxCartSound">切换卡带音效</label>
+          <div class="sfx-profile-row">
+            <select id="webSfxCartSound">
+              <option value="cart_tick">轻咔 · 卡带触点（50 ms）</option>
+              <option value="cart_slide">轻扫 · 滑入下一槽（102 ms）</option>
+              <option value="cart_blip">复古轻点 · C6→G6 双音（70 ms）</option>
+              <option value="off">关闭</option>
+            </select>
+            <button class="btn" type="button" id="webSfxCartPlayBtn">▶ 试听</button>
+          </div>
+          <p class="hint">同一卡带架内换卡时共用的提示音，全机种通用；与平台切换音效互相独立，共用上方「切换音效音量」。保存后掌机即时生效，也可在掌机「设置 → 主界面 → 切换卡带音效」切换。</p>
+        </div>
+        <div class="field">
+          <label for="webSfxProfile">当前音效方案</label>
+          <div class="sfx-profile-row">
+            <select id="webSfxProfile"></select>
+            <button class="btn" type="button" id="webSfxNewBtn">+ 新建方案</button>
+            <button class="btn" type="button" id="webSfxDupBtn">复制方案</button>
+            <button class="btn danger" type="button" id="webSfxDelBtn" hidden>删除</button>
+          </div>
+          <p class="hint" id="webSfxProfileDesc"></p>
+        </div>
+        <div id="webSfxCustomMeta" class="sfx-custom-meta" hidden>
+          <div class="field">
+            <label for="webSfxCustomName">方案名称</label>
+            <input id="webSfxCustomName" type="text" maxlength="40" placeholder="例如：我的复古混搭">
+          </div>
+          <div class="field">
+            <label for="webSfxCustomDesc">方案说明（可选）</label>
+            <input id="webSfxCustomDesc" type="text" maxlength="120" placeholder="简单备注本方案特点">
+          </div>
+        </div>
+        <details class="card-details" id="webSfxPreviewDetails">
+          <summary><span id="webSfxListTitle">各平台音效预览</span></summary>
+          <div class="field">
+            <div id="webSfxRows" class="sfx-rows"></div>
+            <input id="webSfxFileInput" type="file" accept=".wav,.ogg,.mp3,audio/wav,audio/ogg,audio/mpeg" hidden>
+            <p class="hint">自定义方案可为每个平台分别挑选内置音效、静音或上传自定义短音效（WAV / OGG / MP3，≤ 1 MB，自动裁剪至 2 秒内）。</p>
+          </div>
+        </details>
+        <div class="actions">
+          <button class="btn primary" type="button" id="webSfxSaveBtn">保存并生效</button>
+        </div>
+        <p id="webSfxStatus" class="hint" role="status"></p>
+      </section>
+<section class="card settings-wide" id="webLedCard">
         <div class="led-head-row">
-          <h2>指示灯（LED）控制</h2>
+          <h2>指示灯（LED）控制<span class="card-badge" data-i18n="web.settings.badgeInstant">即时生效</span></h2>
           <label class="check led-enable-chk">
             <input id="webLedEnabled" type="checkbox">
             <span>启用接管</span>
@@ -943,266 +1174,11 @@
       </div>
     </div>
 
-    <div id="settingsSound" data-settings-panel="sound" role="tabpanel" hidden>
-      <div class="grid cols-2">
-      <section class="card" id="webBgmCard">
-        <h2 data-i18n="web.bgm.title">背景音乐</h2>
-        <p class="hint" data-i18n="web.bgm.hint">在掌机货架或主界面播放，进入游戏后自动停止。上传曲目后，开启背景音乐并保存，掌机即时生效。</p>
-        <form id="webBgmSettingsForm">
-          <div class="field">
-            <label class="check">
-              <input id="webBgmEnabled" type="checkbox">
-              <span data-i18n="web.bgm.enabledLabel">开启背景音乐</span>
-            </label>
-          </div>
-          <div class="field">
-            <label for="webBgmMode" data-i18n="web.bgm.modeLabel">播放模式</label>
-            <select id="webBgmMode">
-              <option value="folder" data-i18n="web.bgm.modeFolder">文件夹循环</option>
-              <option value="single" data-i18n="web.bgm.modeSingle">单曲循环</option>
-              <option value="shuffle" data-i18n="web.bgm.modeShuffle">随机播放</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="webBgmVolume" data-i18n="web.bgm.volumeLabel">背景音量</label>
-            <select id="webBgmVolume">
-              <option value="default" data-i18n="web.bgm.volumeSystem">跟随系统音量（默认）</option>
-              <option value="1">10%</option>
-              <option value="2">20%</option>
-              <option value="3">30%</option>
-              <option value="4">40%</option>
-              <option value="5">50%</option>
-              <option value="6">60%</option>
-              <option value="7">70%</option>
-              <option value="8">80%</option>
-              <option value="9">90%</option>
-              <option value="10">100%</option>
-            </select>
-          </div>
-          <div class="actions">
-            <button class="btn primary" type="submit" id="webBgmSave" data-i18n="web.bgm.save">保存背景音乐设置</button>
-          </div>
-          <p id="webBgmSettingsStatus" class="hint" role="status"></p>
-        </form>
-        <div class="bgm-library">
-          <h3 data-i18n="web.bgm.libraryTitle">背景音乐曲库</h3>
-          <p class="hint" id="webBgmUploadHint">支持 WAV、OGG、MP3，可一次选择多首上传；同名文件会替换。</p>
-          <div class="field">
-            <label for="webBgmInput" data-i18n="web.bgm.uploadLabel">上传背景音乐文件</label>
-            <input id="webBgmInput" type="file" multiple accept=".wav,.ogg,.mp3,audio/wav,audio/ogg,audio/mpeg">
-          </div>
-          <p id="webBgmSummary" class="hint"></p>
-          <div id="webBgmTracks" class="bgm-tracks"></div>
-          <p id="webBgmEmpty" class="hint bgm-empty" data-i18n="web.bgm.empty">BGM 文件夹里还没有音乐，先上传一首吧。</p>
-          <audio id="webBgmPlayer" class="bgm-player" controls hidden></audio>
-          <p id="webBgmStatus" class="hint" role="status"></p>
-        </div>
-      </section>
-      <section class="card" id="webSwitchSfxCard">
-        <h2>平台切换音效</h2>
-        <p class="hint">在货架切换主机平台时播放短促提示音（与 BGM 混音叠加、不打断背景音乐）。内置机械滑轨与机种复古两套方案，也支持创建自己的混搭或自定义 WAV/OGG/MP3 方案。</p>
-        <div class="field">
-          <label class="check">
-            <input id="webSfxEnabled" type="checkbox" checked>
-            <span>启用平台切换音效</span>
-          </label>
-        </div>
-        <div class="field">
-          <label for="webSfxVolume">切换音效音量（<span id="webSfxVolumeVal" class="mono">75%</span>）</label>
-          <input id="webSfxVolume" type="range" min="10" max="100" step="5" value="75">
-        </div>
-        <div class="field">
-          <label for="webSfxCartSound">切换卡带音效</label>
-          <div class="sfx-profile-row">
-            <select id="webSfxCartSound">
-              <option value="cart_tick">轻咔 · 卡带触点（50 ms）</option>
-              <option value="cart_slide">轻扫 · 滑入下一槽（102 ms）</option>
-              <option value="cart_blip">复古轻点 · C6→G6 双音（70 ms）</option>
-              <option value="off">关闭</option>
-            </select>
-            <button class="btn" type="button" id="webSfxCartPlayBtn">▶ 试听</button>
-          </div>
-          <p class="hint">同一卡带架内换卡时共用的提示音，全机种通用；与平台切换音效互相独立，共用上方「切换音效音量」。保存后掌机即时生效，也可在掌机「设置 → 主界面 → 切换卡带音效」切换。</p>
-        </div>
-        <div class="field">
-          <label for="webSfxProfile">当前音效方案</label>
-          <div class="sfx-profile-row">
-            <select id="webSfxProfile"></select>
-            <button class="btn" type="button" id="webSfxNewBtn">+ 新建方案</button>
-            <button class="btn" type="button" id="webSfxDupBtn">复制方案</button>
-            <button class="btn danger" type="button" id="webSfxDelBtn" hidden>删除</button>
-          </div>
-          <p class="hint" id="webSfxProfileDesc"></p>
-        </div>
-        <div id="webSfxCustomMeta" class="sfx-custom-meta" hidden>
-          <div class="field">
-            <label for="webSfxCustomName">方案名称</label>
-            <input id="webSfxCustomName" type="text" maxlength="40" placeholder="例如：我的复古混搭">
-          </div>
-          <div class="field">
-            <label for="webSfxCustomDesc">方案说明（可选）</label>
-            <input id="webSfxCustomDesc" type="text" maxlength="120" placeholder="简单备注本方案特点">
-          </div>
-        </div>
-        <div class="field">
-          <label id="webSfxListTitle">各平台音效预览</label>
-          <div id="webSfxRows" class="sfx-rows"></div>
-          <input id="webSfxFileInput" type="file" accept=".wav,.ogg,.mp3,audio/wav,audio/ogg,audio/mpeg" hidden>
-          <p class="hint">自定义方案可为每个平台分别挑选内置音效、静音或上传自定义短音效（WAV / OGG / MP3，≤ 1 MB，自动裁剪至 2 秒内）。</p>
-        </div>
-        <div class="actions">
-          <button class="btn primary" type="button" id="webSfxSaveBtn">保存音效设置</button>
-        </div>
-        <p id="webSfxStatus" class="hint" role="status"></p>
-      </section>
-      </div>
-    </div>
-
-    <div id="settingsBackdrops" data-settings-panel="backdrops" role="tabpanel" hidden>
-      <div class="platform-tabs" id="platformTabs" role="tablist" aria-label="游戏平台" data-i18n-aria="web.settings.platformTabsAria"></div>
-      <div class="grid cols-2">
-        <section class="card settings-wide">
-        <h2 data-i18n="web.settings.backdropsTitle">机种背景图</h2>
-        <p class="hint" data-i18n="web.settings.backdropsHint">
-          为每个机种上传一张全屏背景图（PNG/JPEG）。上传后需要重启掌机，才会应用到对应卡带架。
-        </p>
-        <form id="webWallpaperEffectsForm" style="margin-bottom:14px;">
-          <div class="field">
-            <label class="check">
-              <input id="webWallpaperParallax" type="checkbox" checked>
-              <span data-i18n="web.settings.wallpaperParallaxLabel">壁纸视差滚动</span>
-            </label>
-            <p class="hint" data-i18n="web.settings.wallpaperParallaxHint">
-              左右翻卡带时背景壁纸按 15% 速度平滑跟随横移，适合横向连续壁纸；默认开启。
-            </p>
-          </div>
-          <div class="field">
-            <label class="check">
-              <input id="webWallpaperVignette" type="checkbox" checked>
-              <span data-i18n="web.settings.wallpaperVignetteLabel">壁纸居中光晕</span>
-            </label>
-            <p class="hint" data-i18n="web.settings.wallpaperVignetteHint">
-              在屏幕正中固定柔和提亮、两侧微暗角，突出当前卡带；换用自带构图的壁纸时可关闭；默认开启。
-            </p>
-          </div>
-          <div class="actions">
-            <button class="btn primary" type="submit" id="saveWebWallpaperEffects" data-i18n="web.common.save">保存设置</button>
-          </div>
-          <p id="webWallpaperEffectsStatus" class="hint" role="status"></p>
-        </form>
-        <div id="backdropList" class="net-list"><div class="empty" data-i18n="web.common.reading">正在读取…</div></div>
-        <div class="actions">
-          <button class="btn danger" type="button" id="backdropReset" data-i18n="web.settings.backdropsResetAll">恢复默认背景</button>
-        </div>
-        <p class="hint" data-i18n="web.settings.backdropsResetHint">
-          删除所有机种的自定义背景图，卡带架回到内置背景。
-        </p>
-        <input id="backdropInput" type="file" accept="image/png,image/jpeg" hidden>
-      </section>
-        <section class="card settings-wide">
-        <h2 data-i18n="web.settings.masksTitle">机种遮罩</h2>
-        <p class="hint" data-i18n="web.settings.masksHint">
-          按机种做一张盖在游戏画面上的遮罩：选机种、传图、拖动和缩放调好位置，保存后会出现在掌机「画面 → 遮罩」里，可以随时切换。
-        </p>
-        <div class="mask-editor">
-          <div class="mask-stage">
-            <canvas id="maskCanvas" width="720" height="480" tabindex="0"></canvas>
-          </div>
-          <div class="mask-side">
-            <p class="hint" id="maskCanvasInfo" role="status"></p>
-            <label class="mask-field">
-              <span data-i18n="web.settings.masksName">名称</span>
-              <input type="text" id="maskName" maxlength="64" autocomplete="off" spellcheck="false">
-            </label>
-            <input id="maskInput" type="file" accept="image/png" hidden>
-            <div class="actions">
-              <button class="btn" type="button" id="maskPick" data-i18n="web.settings.masksPick">选择遮罩图</button>
-            </div>
-            <label class="mask-field">
-              <span data-i18n="web.settings.masksZoom">缩放</span>
-              <input type="range" id="maskZoom" min="10" max="300" step="1" value="100">
-            </label>
-            <div class="mask-nudge" role="group" data-i18n-aria="web.settings.masksNudgeGroup" aria-label="微调位置">
-              <button class="btn" type="button" id="maskNudgeUp" data-i18n-title="web.settings.masksNudgeUp" data-i18n-aria="web.settings.masksNudgeUp" title="上移 1 像素">↑</button>
-              <button class="btn" type="button" id="maskNudgeLeft" data-i18n-title="web.settings.masksNudgeLeft" data-i18n-aria="web.settings.masksNudgeLeft" title="左移 1 像素">←</button>
-              <button class="btn" type="button" id="maskNudgeRight" data-i18n-title="web.settings.masksNudgeRight" data-i18n-aria="web.settings.masksNudgeRight" title="右移 1 像素">→</button>
-              <button class="btn" type="button" id="maskNudgeDown" data-i18n-title="web.settings.masksNudgeDown" data-i18n-aria="web.settings.masksNudgeDown" title="下移 1 像素">↓</button>
-            </div>
-            <p class="hint" data-i18n="web.settings.masksNudgeHint">
-              方向键或上面的按钮可以一个像素一个像素地挪；按住 Shift 一次挪 10 像素。
-            </p>
-            <div class="mask-target" role="group" data-i18n-aria="web.settings.masksTargetGroup" aria-label="调整对象">
-              <button class="btn small" type="button" id="maskTargetMask" data-i18n="web.settings.masksTargetMask" aria-pressed="true">调整遮罩</button>
-              <button class="btn small" type="button" id="maskTargetPicture" data-i18n="web.settings.masksTargetPicture" aria-pressed="false">调整画面</button>
-            </div>
-            <div class="mask-window-row">
-              <span data-i18n="web.settings.masksWindowLabel">画面窗口</span>
-              <span id="maskWindowValue">自动居中</span>
-              <button class="btn small" type="button" id="maskWindowReset" data-i18n="web.settings.masksWindowReset">恢复默认</button>
-            </div>
-            <p class="hint" id="maskWindowHint" data-i18n="web.settings.masksWindowHint">
-              切到「调整画面」后拖动虚线圈移动画面，拖四角等比缩放；方向键微调 1 像素，Shift 一次 10 像素。画面窗口会随遮罩保存，实机按这个位置显示。
-            </p>
-            <div class="actions">
-              <button class="btn" type="button" id="maskFit" data-i18n="web.settings.masksFit">铺满画布</button>
-              <button class="btn" type="button" id="maskSave" data-i18n="web.settings.masksSave">保存到掌机</button>
-            </div>
-            <p class="hint" id="maskStatus"></p>
-            <div id="maskList" class="net-list"></div>
-          </div>
-        </div>
-      </section>
-        <section class="card settings-wide" id="fcSettingsCard" hidden>
-        <h2 data-i18n="web.settings.fcSettingsTitle">FC 模拟器设置</h2>
-        <form id="webFcSettingsForm">
-          <div class="field">
-            <label class="check">
-              <input id="webFcNoSpriteLimit" type="checkbox">
-              <span data-i18n="web.settings.fcSpriteLimitLabel">去掉每扫描线 8 个精灵的限制（FC / fceumm）</span>
-            </label>
-            <p class="hint" data-i18n="web.settings.fcSpriteLimitHint">
-              默认关闭。开启后同一扫描线能画出更多精灵，可减轻闪烁；但依赖闪烁做分层、遮挡的游戏画面可能异常，一帧超过 64 个精灵的地方仍会丢失。保存后下一次进入游戏生效。
-            </p>
-          </div>
-          <div class="actions">
-            <button class="btn primary" type="submit" id="saveWebFcSettings" data-i18n="web.common.save">保存设置</button>
-          </div>
-          <p id="webFcSettingsStatus" class="hint" role="status"></p>
-        </form>
-      </section>
-      </div>
-    </div>
-
-    <div id="settingsHost" data-settings-panel="host" role="tabpanel" hidden>
-      <div class="grid cols-2">
-        <section class="card settings-wide">
-          <h2 data-i18n="web.settings.hostTitle">主机模式设置</h2>
-          <p class="hint" data-i18n="web.settings.hostHint">
-            这里的选项只影响电视主机模式（linkSlot --host），不会改变掌机模式。
-          </p>
-          <form id="webHostSettingsForm">
-            <div class="field">
-              <label class="check">
-                <input id="webHostShowFps" type="checkbox">
-                <span data-i18n="web.settings.hostShowFpsLabel">显示主机模式 FPS</span>
-              </label>
-              <p class="hint" data-i18n="web.settings.hostShowFpsHint">
-                在主机模式游戏画面右上角显示模拟器实际帧率，默认关闭。仅在游戏运行时显示；关闭时不创建纹理、不采样，几乎没有额外开销。保存后下次进入主机模式生效。
-              </p>
-            </div>
-            <div class="actions">
-              <button class="btn primary" type="submit" id="saveWebHostSettings" data-i18n="web.common.save">保存设置</button>
-            </div>
-            <p id="webHostSettingsStatus" class="hint" role="status"></p>
-          </form>
-        </section>
-      </div>
-    </div>
-
     <div id="settingsNetwork" data-settings-panel="network" role="tabpanel" hidden>
       <div class="grid cols-2">
-        <section class="card">
-        <h2 data-i18n="web.network.current">当前网络</h2>
+<section class="card settings-wide" id="wifiCard">
+        <h2><span data-i18n="web.network.cardTitle">WiFi 连接</span><span class="card-badge" data-i18n="web.settings.badgeInstant">即时生效</span></h2>
+        <h3 class="card-subhead" data-i18n="web.network.current">当前网络</h3>
         <div class="kv"><span data-i18n="web.network.status">状态</span><b id="netState">—</b></div>
         <div class="kv"><span>SSID</span><b id="netSsid">—</b></div>
         <div class="kv"><span>IPv4</span><b class="mono" id="netIp">—</b></div>
@@ -1210,9 +1186,9 @@
           <button class="btn" type="button" id="scanBtn" data-i18n="web.network.scan">扫描附近 WiFi</button>
         </div>
         <p class="hint" id="scanHint" data-i18n="web.network.scanHint">扫描通常需要几秒，期间页面保持可用。</p>
-      </section>
-        <section class="card">
-        <h2 data-i18n="web.network.saveTitle">保存 WiFi</h2>
+        <h3 class="card-subhead" data-i18n="web.network.available">可用网络</h3>
+      <div id="netList" class="net-list"><div class="empty" data-i18n="web.network.availableEmpty">点击「扫描附近 WiFi」获取列表</div></div>
+        <h3 class="card-subhead" data-i18n="web.network.saveTitle">保存 WiFi</h3>
         <form id="wifiForm" autocomplete="off">
           <div class="field">
             <label for="ssidInput">SSID</label>
@@ -1225,10 +1201,9 @@
           <div class="banner info" data-i18n="web.network.saveHint">只保存账号信息，不会切换当前网络。保存后，掌机到新地点可在设备的 WiFi 列表中选择这个网络连接。</div>
           <button class="btn primary" type="submit" id="connectBtn" data-i18n="web.network.save">保存</button>
         </form>
-      </section>
-      </div>
-    <section class="card">
-      <h2 data-i18n="web.network.autoConnectTitle">开机自动连接</h2>
+        <h3 class="card-subhead" data-i18n="web.network.saved">已保存 WiFi</h3>
+      <div id="savedList" class="net-list"><div class="empty" data-i18n="web.network.savedEmpty">暂无已保存 WiFi；可在上方保存，掌机连接时会出现在这里。</div></div>
+        <h3 class="card-subhead"><span data-i18n="web.network.autoConnectTitle">开机自动连接</span><span class="card-badge" data-i18n="web.settings.badgeNextBoot">下次开机生效</span></h3>
       <form id="webAutoWifiForm">
         <label class="check">
           <input id="webAutoWifi" type="checkbox">
@@ -1238,37 +1213,105 @@
           默认关闭。开启后，掌机开机进入主界面（书架）时会在后台连接卡上保存的 WiFi；如果开机直接恢复上次游戏（Fast-Resume），则不会连接。保存后下次开机生效。
         </p>
         <div class="actions">
-          <button class="btn primary" type="submit" id="saveWebAutoWifi" data-i18n="web.common.save">保存设置</button>
+          <button class="btn primary" type="submit" id="saveWebAutoWifi" data-i18n="web.settings.saveBtn">保存</button>
         </div>
         <p id="webAutoWifiStatus" class="hint" role="status"></p>
       </form>
-    </section>
-    <section class="card">
-      <h2 data-i18n="web.network.saved">已保存 WiFi</h2>
-      <div id="savedList" class="net-list"><div class="empty" data-i18n="web.network.savedEmpty">暂无已保存 WiFi；可在上方保存，掌机连接时会出现在这里。</div></div>
-    </section>
-    <section class="card">
-      <h2 data-i18n="web.network.available">可用网络</h2>
-      <div id="netList" class="net-list"><div class="empty" data-i18n="web.network.availableEmpty">点击「扫描附近 WiFi」获取列表</div></div>
-    </section>
-    <section class="card">
-      <h2 data-i18n="web.settings.linkTitle">跨版本联机（gpSP 线缆）</h2>
-      <div class="field">
-        <label for="linkPolicy" data-i18n="web.settings.linkPolicy">策略</label>
-        <select id="linkPolicy">
-          <option value="off" data-i18n="web.settings.linkPolicyOff">关闭</option>
-          <option value="ask" data-i18n="web.settings.linkPolicyAsk">询问（默认）</option>
-          <option value="auto" data-i18n="web.settings.linkPolicyAuto">自动</option>
-        </select>
+      </section>
       </div>
-      <p class="hint" data-i18n="web.settings.linkHint">只影响 gpSP 核心、线缆联机、两端 ROM 不同时的行为；保存后下一次联机生效，两端的名单各自独立。</p>
-      <div id="linkTrustList" class="net-list"><div class="empty" data-i18n="web.settings.linkEmpty">还没有跨版本联机记录</div></div>
-    </section>
     </div>
 
-    <div id="settingsMaintenance" data-settings-panel="maintenance" role="tabpanel" hidden>
-    <section class="card">
-      <h2 data-i18n="web.about.upgrade">上传系统更新</h2>
+    <div id="settingsSystem" data-settings-panel="system" role="tabpanel" hidden>
+      <div class="grid cols-2">
+<section class="card settings-wide" id="languageClockCard">
+        <h2><span data-i18n="web.settings.langClockTitle">语言与时间</span></h2>
+        <h3 class="card-subhead" data-i18n="web.settings.languageTitle">语言</h3>
+        <div class="field">
+          <label for="webLanguage" data-i18n="web.settings.languageLabel">界面语言</label>
+          <select id="webLanguage">
+            <option value="zh-CN">中文</option>
+            <option value="en-US">English</option>
+          </select>
+          <p class="hint" data-i18n="web.settings.languageHint">
+            设备与网页共用同一份语言设置，切换后立即生效。
+          </p>
+        </div>
+        <p id="webLanguageStatus" class="hint" role="status"></p>
+        <h3 class="card-subhead" data-i18n="web.settings.clockTitle">时间同步</h3>
+        <div class="kv"><span data-i18n="web.settings.clockNow">设备时间</span><b class="mono" id="webClockNow">—</b></div>
+        <div class="kv"><span data-i18n="web.settings.clockZone">时区</span><b class="mono" id="webClockZone">—</b></div>
+        <div class="actions">
+          <button class="btn" type="button" id="syncWebClock" data-i18n="web.settings.clockSync">用浏览器时间校准</button>
+        </div>
+        <p class="hint" data-i18n="web.settings.clockSyncHint">把浏览器当前时间和时区写入设备；会覆盖设备时间，并把时区标记为手动选择。</p>
+        <form id="webClockForm">
+          <div class="field">
+            <label class="check">
+              <input id="webAutoTime" type="checkbox" checked>
+              <span data-i18n="web.settings.autoTimeLabel">每次联网自动同步时间</span>
+            </label>
+            <p class="hint" data-i18n="web.settings.autoTimeHint">
+              开启后，联网时会自动用网络时间校准设备时钟；默认开启。关闭后不再自动校时，仍可在上方用浏览器时间手动校准。
+            </p>
+          </div>
+          <div class="field" id="webForceTimeField">
+            <label class="check">
+              <input id="webForceTime" type="checkbox">
+              <span data-i18n="web.settings.forceTimeLabel">联网时强制同步时间和时区</span>
+            </label>
+            <p class="hint" data-i18n="web.settings.forceTimeHint">
+              开启后，联网校时会同时用网络时间和 IP 定位到的时区覆盖当前设置；默认关闭。关闭时只校准时间，未主动设置过时区的设备会自动使用时区。
+            </p>
+          </div>
+          <div class="actions">
+            <button class="btn primary" type="submit" id="saveWebClock" data-i18n="web.settings.saveBtn">保存</button>
+          </div>
+          <p id="webClockStatus" class="hint" role="status"></p>
+        </form>
+      </section>
+<section class="card" id="uploadStorageCard">
+        <h2><span data-i18n="web.settings.uploadStorageTitle">上传与存储</span><span class="card-badge" data-i18n="web.settings.badgeSave">保存后生效</span></h2>
+        <form id="webSettingsForm">
+          <div class="field">
+            <label for="webUploadMb" data-i18n="web.settings.uploadLabel">单个上传文件上限（MB）</label>
+            <input id="webUploadMb" type="number" min="1" max="4096" step="1" value="512">
+            <p class="hint" data-i18n="web.settings.uploadHint">
+              默认 512 MB，可设置 1–4096 MB。普通整包上传受 256 MB 内存硬顶限制；游戏包 / 整合包走分块上传；系统升级包走独立磁盘流式通道，最高 512 MB。
+            </p>
+          </div>
+          <div class="field">
+            <label for="appFileMaxMb" data-i18n="web.settings.appFileLabel">应用配置页单文件上限（MB）</label>
+            <input id="appFileMaxMb" type="number" min="1" max="256" step="1" value="16">
+            <p class="hint" data-i18n="web.settings.appFileHint">
+              默认 16 MB，可设置 1–256 MB。限制应用内置配置页读写自身数据目录时的单个文件大小。
+            </p>
+          </div>
+          <div class="actions">
+            <button class="btn primary" type="submit" id="saveWebSettings" data-i18n="web.settings.saveBtn">保存</button>
+            <button class="btn" type="button" id="resetWebSettings" data-i18n="web.settings.uploadReset">恢复默认 32MB</button>
+          </div>
+          <p id="webSettingsStatus" class="hint" role="status" data-i18n="web.settings.loading">正在读取当前设置…</p>
+        </form>
+      </section>
+<section class="card card-warn" id="cryptoCard">
+        <h2><span class="card-warn-mark" aria-hidden="true">⚠</span><span data-i18n="web.settings.cryptoTitle">加密密钥</span><span class="card-badge" data-i18n="web.settings.badgeSave">保存后生效</span></h2>
+        <form id="webCryptoForm" autocomplete="off">
+          <div class="field">
+            <label for="webCryptoKey" data-i18n="web.settings.cryptoLabel">用户自定义密钥（可选）</label>
+            <input id="webCryptoKey" type="password" autocomplete="new-password" data-i18n-placeholder="web.settings.cryptoPlaceholder" placeholder="留空使用设备默认密钥">
+            <p class="hint" data-i18n="web.settings.cryptoHint">
+              用于插件和应用的敏感字符串加密。修改或清除后，之前用旧密钥加密的数据将无法解密。
+            </p>
+          </div>
+          <div class="actions">
+            <button class="btn primary" type="submit" id="saveWebCrypto" data-i18n="web.settings.saveBtn">保存</button>
+            <button class="btn" type="button" id="clearWebCrypto" data-i18n="web.settings.cryptoClear">清除自定义密钥</button>
+          </div>
+          <p id="webCryptoStatus" class="hint" role="status"></p>
+        </form>
+      </section>
+<section class="card card-warn settings-wide" id="upgradeCard">
+      <h2><span class="card-warn-mark" aria-hidden="true">⚠</span><span data-i18n="web.about.upgrade">上传系统更新</span><span class="card-badge" data-i18n="web.settings.badgeReboot">重启后生效</span></h2>
       <p class="hint"><span data-i18n="web.about.upgradeHintPrefix">先在这里上传升级包；上传成功后，请在掌机上打开</span> <b data-i18n="web.about.upgradePath">M → 系统 → 维护与更新 → 安装更新</b> <span data-i18n="web.about.upgradeHintTail">确认安装。安装会重启设备，但保留游戏、存档、配置、插件和应用卡带。</span></p>
       <p class="hint" data-i18n="web.about.upgradeFormats">支持两类包：完整 OS 升级包（linkslotOS-*-update.zip，更新系统与前端）和版本包（linkslot-v*.zip，仅更新前端文件）。</p>
       <p class="hint warn" data-i18n="web.about.upgradePowerWarn">安装前请连接充电器或保证电量不低于 30%。安装过程中请勿关机或断电。</p>
@@ -1299,67 +1342,23 @@
         只上传可信来源的升级包。网页没有执行升级或重启的按钮；安装必须在掌机上用实体按键确认。
       </p>
     </section>
-      <div class="grid cols-2">
-        <section class="card">
-        <h2 data-i18n="web.settings.uploadTitle">上传限制</h2>
-        <form id="webSettingsForm">
-          <div class="field">
-            <label for="webUploadMb" data-i18n="web.settings.uploadLabel">单个上传文件上限（MB）</label>
-            <input id="webUploadMb" type="number" min="1" max="4096" step="1" value="512">
-            <p class="hint" data-i18n="web.settings.uploadHint">
-              默认 512 MB，可设置 1–4096 MB。普通整包上传受 256 MB 内存硬顶限制；游戏包 / 整合包走分块上传；系统升级包走独立磁盘流式通道，最高 512 MB。
-            </p>
-          </div>
-          <div class="field">
-            <label for="appFileMaxMb" data-i18n="web.settings.appFileLabel">应用配置页单文件上限（MB）</label>
-            <input id="appFileMaxMb" type="number" min="1" max="256" step="1" value="16">
-            <p class="hint" data-i18n="web.settings.appFileHint">
-              默认 16 MB，可设置 1–256 MB。限制应用内置配置页读写自身数据目录时的单个文件大小。
-            </p>
-          </div>
-          <div class="actions">
-            <button class="btn primary" type="submit" id="saveWebSettings" data-i18n="web.common.save">保存设置</button>
-            <button class="btn" type="button" id="resetWebSettings" data-i18n="web.settings.uploadReset">恢复默认 32MB</button>
-          </div>
-          <p id="webSettingsStatus" class="hint" role="status" data-i18n="web.settings.loading">正在读取当前设置…</p>
-        </form>
-      </section>
-        <section class="card">
-        <h2 data-i18n="web.settings.cryptoTitle">加密密钥</h2>
-        <form id="webCryptoForm" autocomplete="off">
-          <div class="field">
-            <label for="webCryptoKey" data-i18n="web.settings.cryptoLabel">用户自定义密钥（可选）</label>
-            <input id="webCryptoKey" type="password" autocomplete="new-password" data-i18n-placeholder="web.settings.cryptoPlaceholder" placeholder="留空使用设备默认密钥">
-            <p class="hint" data-i18n="web.settings.cryptoHint">
-              用于插件和应用的敏感字符串加密。修改或清除后，之前用旧密钥加密的数据将无法解密。
-            </p>
-          </div>
-          <div class="actions">
-            <button class="btn primary" type="submit" id="saveWebCrypto" data-i18n="web.settings.cryptoSave">保存密钥</button>
-            <button class="btn" type="button" id="clearWebCrypto" data-i18n="web.settings.cryptoClear">清除自定义密钥</button>
-          </div>
-          <p id="webCryptoStatus" class="hint" role="status"></p>
-        </form>
-      </section>
-      </div>
-    <section class="card">
-      <h2 data-i18n="web.about.logExport">日志导出</h2>
+<section class="card settings-wide" id="logsCard">
+      <h2><span data-i18n="web.settings.logsTitle">日志与诊断</span></h2>
+      <h3 class="card-subhead"><span data-i18n="web.about.logExport">日志导出</span><span class="card-badge" data-i18n="web.settings.badgeInstant">即时生效</span></h3>
       <p class="hint"><span data-i18n="web.about.logHintPrefix">一键打包</span> <span class="mono">Logs/</span> <span data-i18n="web.about.logHintMid1">下的运行日志（含</span> <span class="mono">crash/</span> <span data-i18n="web.about.logHintMid2">崩溃记录）与版本信息，文件名带设备型号与本地时间，例如</span> <span class="mono">rg34xx_20261029223000_log.zip</span><span data-i18n="web.about.logHintTail">，便于发回分析。</span></p>
       <div class="actions">
         <button id="exportLogs" class="btn primary" type="button" data-i18n="web.about.logExportButton">一键导出日志</button>
       </div>
       <p id="exportLogsStatus" class="hint" role="status" data-i18n="web.about.logExportEmpty">尚未导出。</p>
-    </section>
-    <section class="card">
-      <h2 data-i18n="web.about.logClear">日志清理</h2>
-      <p class="hint" data-i18n="web.about.logClearHint">一键清空 Logs/ 下的全部日志（含 crash/）。清理后无法恢复；当前会话的新日志会继续写入。</p>
-      <div class="actions">
-        <button id="clearLogs" class="btn danger" type="button" data-i18n="web.about.logClearButton">一键清理日志</button>
+      <h3 class="card-subhead subhead-warn"><span aria-hidden="true">⚠</span><span data-i18n="web.about.logClear">日志清理</span></h3>
+      <div class="sub-danger">
+        <p class="hint" data-i18n="web.about.logClearHint">一键清空 Logs/ 下的全部日志（含 crash/）。清理后无法恢复；当前会话的新日志会继续写入。</p>
+        <div class="actions">
+          <button id="clearLogs" class="btn danger" type="button" data-i18n="web.about.logClearButton">一键清理日志</button>
+        </div>
+        <p id="clearLogsStatus" class="hint" role="status" data-i18n="web.about.logClearEmpty">尚未清理。</p>
       </div>
-      <p id="clearLogsStatus" class="hint" role="status" data-i18n="web.about.logClearEmpty">尚未清理。</p>
-    </section>
-    <section class="card">
-      <h2 data-i18n="web.sync.serviceLog">服务日志（最后 200 行）</h2>
+      <h3 class="card-subhead"><span data-i18n="web.sync.serviceLog">服务日志（最后 200 行）</span><span class="card-badge" data-i18n="web.settings.badgeInstant">即时生效</span></h3>
       <div class="row-actions">
         <label for="logLevel" class="muted small" data-i18n="web.sync.logLevel">日志级别</label>
         <select id="logLevel">
@@ -1368,17 +1367,21 @@
           <option value="info" data-i18n="web.sync.levelInfo">信息</option>
           <option value="debug" data-i18n="web.sync.levelDebug">调试（WiFi 详细）</option>
         </select>
-        <button class="btn small" type="button" id="saveLogLevel" data-i18n="web.sync.saveLevel">保存级别</button>
+        <button class="btn small" type="button" id="saveLogLevel" data-i18n="web.settings.saveBtn">保存</button>
       </div>
       <p id="logLevelStatus" class="hint" role="status" data-i18n="web.sync.logLevelAuto">切换后立即保存。</p>
       <p class="hint" data-i18n="web.sync.debugHint">调试级别会记录 WiFi 扫描、关联、DHCP 等细节，日志增长较快；排查完建议切回「信息」。</p>
-      <pre class="log tall" id="syncLog" data-i18n="web.common.noLog">暂无日志</pre>
+            <details class="card-details" id="serviceLogDetails">
+        <summary>查看最近 200 行日志</summary>
+        <pre class="log tall" id="syncLog" data-i18n="web.common.noLog">暂无日志</pre>
+      </details>
     </section>
+      </div>
     </div>
 
     <div id="settingsAbout" data-settings-panel="about" role="tabpanel" hidden>
       <div class="grid cols-2">
-        <section class="card">
+<section class="card">
         <h2 data-i18n="web.about.version">版本</h2>
         <div class="kv"><span>Slot</span><b id="aboutSlot">—</b></div>
         <div class="kv"><span>LinkSave</span><b id="aboutLinkSlot">—</b></div>
@@ -1386,14 +1389,14 @@
         <div class="kv"><span data-i18n="web.about.webService">Web 服务</span><b id="aboutWeb">—</b></div>
         <div class="kv"><span data-i18n="web.overview.address">访问地址</span><b class="mono small" id="aboutUrl">—</b></div>
       </section>
-        <section class="card">
+<section class="card">
         <h2 data-i18n="web.about.license">许可证</h2>
         <p><span data-i18n="web.about.licensePrefix">Slot 与 linkSlot Web 管理页以</span> <b>GPL-3.0-or-later</b><span data-i18n="web.about.licenseTail">发布。</span></p>
         <p><span data-i18n="web.about.linksaveSource">LinkSave 源码：</span><a class="mono small" href="https://github.com/luguiyi/LinkSave" target="_blank" rel="noopener noreferrer">https://github.com/luguiyi/LinkSave</a></p>
         <p class="muted small" data-i18n="web.about.embedded">本页面与静态资源全部内嵌在 slot 程序中，不加载任何外部字体、脚本或 CDN 资源。</p>
       </section>
       </div>
-    <section class="card about-author-card" id="aboutAuthorCard">
+<section class="card about-author-card" id="aboutAuthorCard">
       <h2 data-i18n="web.about.author">作者</h2>
       <div class="about-author-lead">
         <strong class="about-author-name">@bilibili 泡面loading</strong>
@@ -1421,7 +1424,7 @@
         </div>
       </div>
     </section>
-    <section class="card">
+<section class="card">
       <h2 data-i18n="web.about.usage">使用说明</h2>
       <ol class="about-steps">
         <li data-i18n="web.about.usageWifi">设备与手机 / 电脑需要连接同一个 WiFi。</li>

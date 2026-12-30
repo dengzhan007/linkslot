@@ -71,7 +71,7 @@ pub use performance::{
     set_game_override, PERFORMANCE_FILE,
 };
 pub use slot_model::{CpuPerformanceMode, Machine, MachineId, Platform};
-pub use ring::{state_dir, StateEntry, StateRing, RING_MAX};
+pub use ring::{state_dir, StateEntry, StateMeta, StateRing, RING_MAX};
 pub use scan::{
     initial, is_hidden, listing, ons_game_state, ons_root_script, request_rescan,
     load_boot_snapshot, rescan_requested, scan, scan_cached, scan_fast_resume, scan_quiet, sort_key,
