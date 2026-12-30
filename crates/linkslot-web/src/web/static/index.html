@@ -1276,6 +1276,13 @@
               默认 512 MB，可设置 1–4096 MB。普通整包上传受 256 MB 内存硬顶限制；游戏包 / 整合包走分块上传；系统升级包走独立磁盘流式通道，最高 512 MB。
             </p>
           </div>
+          <div class="field">
+            <label for="appFileMaxMb" data-i18n="web.settings.appFileLabel">应用配置页单文件上限（MB）</label>
+            <input id="appFileMaxMb" type="number" min="1" max="256" step="1" value="16">
+            <p class="hint" data-i18n="web.settings.appFileHint">
+              默认 16 MB，可设置 1–256 MB。限制应用内置配置页读写自身数据目录时的单个文件大小。
+            </p>
+          </div>
           <div class="actions">
             <button class="btn primary" type="submit" id="saveWebSettings" data-i18n="web.common.save">保存设置</button>
             <button class="btn" type="button" id="resetWebSettings" data-i18n="web.settings.uploadReset">恢复默认 32MB</button>

@@ -80,6 +80,8 @@ pub struct AppManifest {
     pub author: String,
     pub description: String,
     pub cover: Option<String>,
+    /// 可选：应用内置的 Web 配置页，必须位于 `web/` 下（如 `web/config.html`）。
+    pub config_page: Option<String>,
     pub entry: Entry,
     pub permissions: Vec<Permission>,
     pub min_app_version: Option<String>,
@@ -111,6 +113,8 @@ struct RawManifest {
     description: String,
     #[serde(default)]
     cover: Option<String>,
+    #[serde(default)]
+    config_page: Option<String>,
     #[serde(default)]
     entry: Option<RawEntry>,
     #[serde(default)]
@@ -201,6 +205,24 @@ impl AppManifest {
             }
         };
 
+        let config_page = match raw.config_page {
+            None => None,
+            Some(text) => {
+                let text = text.trim().to_string();
+                if text.is_empty() {
+                    None
+                } else {
+                    validate_rel_path(&text).map_err(|e| format!("config_page：{e}"))?;
+                    if !text.starts_with("web/") {
+                        return Err(
+                            "config_page 必须位于 web/ 目录下（例如 web/config.html）".into()
+                        );
+                    }
+                    Some(text)
+                }
+            }
+        };
+
         let raw_entry = raw.entry.ok_or_else(|| "缺少 entry".to_string())?;
         let program = raw_entry.program.trim().to_string();
         if program.is_empty() {
@@ -257,6 +279,7 @@ impl AppManifest {
             author,
             description,
             cover,
+            config_page,
             entry: Entry { program, args },
             permissions,
             min_app_version,
@@ -280,6 +303,11 @@ impl AppManifest {
     /// 清单声明了封面文件（区别于"默认找 cover.png"）。
     pub fn declares_cover(&self) -> bool {
         self.cover.is_some()
+    }
+
+    /// 可选 Web 配置页相对路径（位于应用目录 `web/` 下）。
+    pub fn config_page_rel(&self) -> Option<&str> {
+        self.config_page.as_deref()
     }
 
     /// `min_app_version` 是否要求比 `current_version` 更新的 linkSlot。
@@ -436,6 +464,7 @@ mod tests {
         assert_eq!(manifest.cover, None);
         assert_eq!(manifest.cover_rel(), "cover.png");
         assert!(!manifest.declares_cover());
+        assert_eq!(manifest.config_page_rel(), None);
         assert_eq!(manifest.launch_budget_ms(), DEFAULT_LAUNCH_BUDGET_MS);
         assert!(manifest.permissions.is_empty());
         assert!(manifest.min_app_version.is_none());
@@ -491,6 +520,33 @@ mod tests {
         let mut bad_cover = valid_json();
         bad_cover["cover"] = serde_json::json!("../cover.png");
         assert!(parse(&bad_cover).is_err());
+    }
+
+    #[test]
+    fn config_page_is_optional_and_must_live_under_web() {
+        let mut value = valid_json();
+        value["config_page"] = serde_json::json!("web/config.html");
+        let manifest = parse(&value).expect("config page under web/");
+        assert_eq!(manifest.config_page_rel(), Some("web/config.html"));
+
+        let mut blank = valid_json();
+        blank["config_page"] = serde_json::json!("  ");
+        assert_eq!(parse(&blank).unwrap().config_page_rel(), None);
+
+        for bad in [
+            "config.html",
+            "web",
+            "web/",
+            "/web/config.html",
+            "web/../config.html",
+            "res/config.html",
+            "web\\config.html",
+            "web/.hidden.html",
+        ] {
+            let mut value = valid_json();
+            value["config_page"] = serde_json::json!(bad);
+            assert!(parse(&value).is_err(), "config_page {bad:?} should fail");
+        }
     }
 
     #[test]

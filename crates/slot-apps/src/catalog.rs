@@ -62,6 +62,8 @@ pub struct AppEntry {
     /// 入口程序的绝对路径（扫描时已确认是文件；启动前还要 [`resolve_program`]）
     pub program: PathBuf,
     pub manifest: AppManifest,
+    /// 清单声明的配置页（`web/...`）；没有声明就是 `None`。
+    pub config_page: Option<PathBuf>,
     /// 实际存在的封面（清单声明或默认 `cover.png`），没有就是 `None`（首字占位）
     pub cover: Option<PathBuf>,
     /// `linkSlot/apps-data/<id>/` 是否存在（卸载时保留的存档）
@@ -188,6 +190,19 @@ fn load_entry(
         path.is_file().then_some(path)
     };
 
+    let config_page = match manifest.config_page_rel() {
+        Some(rel) => {
+            let path = dir.join(rel);
+            let meta = std::fs::symlink_metadata(&path)
+                .map_err(|_| format!("配置页不存在：{rel}"))?;
+            if !meta.is_file() {
+                return Err(format!("配置页不是普通文件：{rel}"));
+            }
+            Some(path)
+        }
+        None => None,
+    };
+
     let data_dir = app_data_dir(root, id);
     let has_data = data_dir.is_dir();
     let compatible = !manifest.needs_newer_app(current_version);
@@ -198,6 +213,7 @@ fn load_entry(
         data_dir,
         program,
         manifest,
+        config_page,
         cover,
         has_data,
         compatible,
@@ -311,6 +327,42 @@ mod tests {
         assert!(!scan(root.path(), "1.5.0").get("demo").unwrap().has_data);
         fs::create_dir_all(app_data_dir(root.path(), "demo")).unwrap();
         assert!(scan(root.path(), "1.5.0").get("demo").unwrap().has_data);
+    }
+
+    #[test]
+    fn config_page_must_exist_and_be_regular_file() {
+        let root = tempfile::tempdir().unwrap();
+        write_app(root.path(), "demo", &manifest("demo", ""), "bin/run");
+        assert!(scan(root.path(), "1.5.0").get("demo").unwrap().config_page.is_none());
+
+        write_app(
+            root.path(),
+            "missing",
+            &manifest("missing", r#","config_page":"web/config.html""#),
+            "bin/run",
+        );
+        write_app(
+            root.path(),
+            "ready",
+            &manifest("ready", r#","config_page":"web/config.html""#),
+            "bin/run",
+        );
+        let pages = app_dir(root.path(), "ready").join("web");
+        fs::create_dir_all(&pages).unwrap();
+        fs::write(pages.join("config.html"), b"<html></html>").unwrap();
+
+        let catalog = scan(root.path(), "1.5.0");
+        assert_eq!(
+            catalog.apps.iter().map(|app| app.id.as_str()).collect::<Vec<_>>(),
+            vec!["demo", "ready"]
+        );
+        assert_eq!(
+            catalog.get("ready").unwrap().config_page,
+            Some(pages.join("config.html"))
+        );
+        assert_eq!(catalog.broken.len(), 1);
+        assert_eq!(catalog.broken[0].id, "missing");
+        assert!(catalog.broken[0].error.contains("配置页不存在"));
     }
 
     #[test]

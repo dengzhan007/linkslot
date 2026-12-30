@@ -104,7 +104,7 @@ pub(crate) fn route(shared: &Shared, request: &Request) -> Response {
     response
 }
 
-fn content_type(path: &str) -> &'static str {    let lower = path.to_ascii_lowercase();
+pub(crate) fn content_type(path: &str) -> &'static str {    let lower = path.to_ascii_lowercase();
     if lower.ends_with(".html") || lower.ends_with(".htm") {
         "text/html; charset=utf-8"
     } else if lower.ends_with(".js") || lower.ends_with(".mjs") {

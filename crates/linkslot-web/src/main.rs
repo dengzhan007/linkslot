@@ -183,6 +183,11 @@ fn run() -> i32 {
             ))
         }
     };
+    // `serve()` polls a non-blocking listener so IPC shutdown works even on
+    // PaperPlaneOS where the loopback interface is down.
+    if let Err(error) = listener.set_nonblocking(true) {
+        return fatal(&format!("无法设置 Web 监听为非阻塞：{error}"));
+    }
     let port = match listener.local_addr() {
         Ok(addr) => addr.port(),
         Err(error) => return fatal(&format!("无法读取 Web 监听端口：{error}")),
@@ -213,8 +218,8 @@ fn run() -> i32 {
         return 1;
     }
     eprintln!("slot: web: listening on http://{ip}:{port} (pid {})", std::process::id());
-    // The daemon exits cleanly on IPC EOF/shutdown (woken by a loopback connect).
-    let _ = std::thread::sleep(Duration::from_millis(0));
+    // The daemon exits cleanly on IPC EOF/shutdown; accept_loop polls the
+    // non-blocking listener every 25 ms, so no loopback wake-up is required.
     web::serve(listener, shared.clone());
     shared.request_shutdown_for_daemon();
     0

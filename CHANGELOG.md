@@ -1,5 +1,12 @@
 # Changelog
 
+## 未发布
+
+- **mGBA 核心 2 倍快进卡顿修复**：真机反馈 mGBA 开 2 倍速时画面有点卡，Slot-Lite 1.9.0-R31 不明显；排查确认不是 SD 卡速度问题（快进期间 ROM 已在内存、倒带快照也全在 RAM，不读写存储卡）。根因是 `emu.rs` 快进期间仍每 2 次呈现调用一次 `core.serialize()` 并同步 `RewindThread::push`：mGBA GBA 存档状态约 405 KB，序列化耗时比模拟一帧还长，且这段耗时被算进 `post_cost`，把 `span` 推成 2（每 2 个刷新周期才呈现一次，约 30 Hz 跳帧），倒带线程忙时还会阻塞模拟线程；Slot-Lite R31 在 `Speed::Fast` 下跳过快照，因此更顺。修复：快进期间快照间隔从每 2 次呈现放宽到每 8 次呈现（正常速度仍为每 2 次，保留“快进段内也能倒带”的既有行为），使用新增的 `RewindThread::try_push` 在倒带线程忙时丢弃本次快照而不阻塞，且 `post_cost` 计算排除快照耗时；`RewindThread` 增加非阻塞推入方法，`fast_forward_records_a_coarse_rewind_history` 回归通过。版本号保持 `1.5.3` 不变。
+- **网页服务按 B 退出卡顿（需要多次按 B）修复**：根因是 `linkslot-web` 守护进程的监听 socket 以阻塞 `accept()` 运行，而 `Shared::request_shutdown()` 依赖 `127.0.0.1` 回环自连来唤醒 `accept`；PaperPlaneOS 不启用 `lo`，自连失败后守护进程无法及时退出，`Supervisor::stop()` 在主线程同步等满 `STOP_GRACE`（3 秒）再强杀子进程，期间画面和输入都卡住，表现为地址弹窗按 B 没反应、要反复按多次。修复：`web::serve()` 与守护进程启动时把监听设为非阻塞并移除回环自连依赖，`accept_loop` 每 25 ms 检查停止标记，IPC 收到 `Shutdown` 后约 25 ms 正常退出；`App::stop_web` 与取消启动分支将 `WebServer::stop()` 放到 `slot-web-stop` 线程执行，先清弹窗和状态让主循环立即重绘，停止耗时超过 100 ms 时记录 `slot: web: stop finished in … ms`。新增 `serve_stops_without_a_loopback_wakeup`、daemon 1 秒内停止及 Web 地址弹窗 B 关闭回归测试；版本号保持 `1.5.3` 不变。
+- **主机模式 / 应用切换时面板显示 `^[[26~` 神秘代码修复（2026-12-30 真机反馈）**：根因是内核虚拟控制台 tty1 的键盘处理器仍在接收按键并回显转义序列（`^[[26~` 即 F14），在 DRM master 交接或退出应用恢复 `KD_TEXT` 的窗口被 fbcon 重绘到 720×480 面板。`slot-gfx::kms::console_graphics(true)` 进入图形模式时新增 `KDSKBMODE=K_OFF` 关闭 VT 键盘处理，并清空 tty1 控制台缓冲后立刻切 `KD_GRAPHICS`；`sanguo`、`poketool` 退出时不再恢复 `KD_TEXT`，保持 `KD_GRAPHICS` 交给书架/监督进程接手，避免交接瞬间翻出文本控制台。版本号保持 `1.5.3` 不变。
+- **应用卡带内置 Web 配置页**：`app.json` 新增可选 `config_page`（必须位于包内 `web/` 下，如 `web/config.html`；安装与扫描时校验为普通文件）。Web `/apps` 改为列表封面 + 详情弹窗：点击应用卡片或「详情」进入详情，展示封面/版本/权限/体积/数据大小，并可查看日志、卸载和加载应用配置。应用提供 `config_page` 时以 `sandbox="allow-scripts"` 无同源权限 iframe 加载 `/app-ui/<id>/...` 静态资源（16 MiB/文件、HTML 带严格 CSP）；通过 `/app-ui/sdk.js` 暴露 `LinkSlotApp.files.list/read/write/delete`，按应用隔离读写 `apps-data/<id>/` 内任意相对路径文件（支持文本与 base64 二进制、单文件默认 ≤ 16 MiB，可在 `linkSlot/Config/web.toml` 的 `app_file_max_mb` 或 Web 设置页调整为 1–256 MB、自动建父目录、原子写入、拒绝符号链接/越界路径，应用运行中拒绝写入，不开放其它 `/api/**`），配置格式由应用自行决定（JSON/TOML/INI/二进制等均可）。未提供配置页的应用在详情中显示默认提示「该应用未提供内置配置页面，使用默认设置」；版本号保持 `1.5.3` 不变。
+
 ## v1.5.3（2026-12-30 构建）
 **合入 1.4.14 开机连续崩溃熔断与 gpSP VRAM 执行修复，并包含蓝牙随卡 bluetoothctl、自签 A/B 系统升级、PaperPlane-only 清理、开机 logo/日志修改及模拟器暂停停顿修复。**
 

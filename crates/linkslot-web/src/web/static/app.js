@@ -14313,6 +14313,7 @@
         useUploadLimit(Number(data.max_upload_mb), Number(data.max_body_mb), Number(data.upgrade_max_mb));
         applyHostedPlatforms(data.hosted_platforms);
         if ($('webUploadMb')) $('webUploadMb').value = String(data.max_upload_mb);
+        if ($('appFileMaxMb')) $('appFileMaxMb').value = String(data.app_file_max_mb);
         if ($('webAutoTime')) $('webAutoTime').checked = data.auto_sync_time !== false;
         if ($('webForceTime')) $('webForceTime').checked = !!data.force_network_time;
         updateClockControls();
@@ -14357,7 +14358,7 @@
       });
   }
 
-  function saveWebSettings(mb) {
+  function saveWebSettings(mb, appFileMb) {
     var status = $('webSettingsStatus');
     if (!isWritable()) {
       toast(t('web.settings.readonly'), 'warn');
@@ -14367,8 +14368,15 @@
       toast(t('web.settings.invalid_limit'), 'warn');
       return Promise.resolve();
     }
+    if (appFileMb === undefined || appFileMb === null) {
+      appFileMb = $('appFileMaxMb') ? parseInt(value('appFileMaxMb'), 10) : 16;
+    }
+    if (!Number.isInteger(appFileMb) || appFileMb < 1 || appFileMb > 256) {
+      toast(t('web.settings.invalid_app_file_limit'), 'warn');
+      return Promise.resolve();
+    }
     if (status) status.textContent = t('web.settings.saving');
-    return apiWrite('/api/settings', { max_upload_mb: mb })
+    return apiWrite('/api/settings', { max_upload_mb: mb, app_file_max_mb: appFileMb })
       .then(function (data) {
         useUploadLimit(
           Number(data.max_upload_mb),
@@ -14376,12 +14384,17 @@
           Number(data.upgrade_max_mb)
         );
         if ($('webUploadMb')) $('webUploadMb').value = String(data.max_upload_mb);
+        if ($('appFileMaxMb')) $('appFileMaxMb').value = String(data.app_file_max_mb);
         if (status) {
-          status.textContent = t('web.settings.saved', {
-            max: data.max_upload_mb
+          status.textContent = t('web.settings.saved_both', {
+            max: data.max_upload_mb,
+            appMax: data.app_file_max_mb
           });
         }
-        toast(t('web.settings.saved_toast', { max: data.max_upload_mb }), 'ok');
+        toast(t('web.settings.saved_both_toast', {
+          max: data.max_upload_mb,
+          appMax: data.app_file_max_mb
+        }), 'ok');
       })
       .catch(function (error) {
         if (status) {
@@ -14788,7 +14801,10 @@
     if (form) {
       form.addEventListener('submit', function (event) {
         event.preventDefault();
-        saveWebSettings(parseInt(value('webUploadMb'), 10));
+        saveWebSettings(
+          parseInt(value('webUploadMb'), 10),
+          parseInt(value('appFileMaxMb'), 10)
+        );
       });
     }
     var fcForm = $('webFcSettingsForm');
@@ -14889,7 +14905,8 @@
     if (reset) {
       reset.addEventListener('click', function () {
         if ($('webUploadMb')) $('webUploadMb').value = '32';
-        saveWebSettings(32);
+        if ($('appFileMaxMb')) $('appFileMaxMb').value = '16';
+        saveWebSettings(32, 16);
       });
     }
     var langSelect = $('webLanguage');

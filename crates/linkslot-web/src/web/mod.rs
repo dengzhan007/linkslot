@@ -287,9 +287,8 @@ impl Shared {
         self.tianma_cancel.store(true, Ordering::Release);
         self.gbastation_cancel.store(true, Ordering::Release);
         self.collection_cancel.store(true, Ordering::Release);
-        if self.port != 0 {
-            let _ = std::net::TcpStream::connect(("127.0.0.1", self.port));
-        }
+        // No loopback self-connect: PaperPlaneOS keeps `lo` down.  `serve()`
+        // always switches its listener to non-blocking and polls the stop flag.
     }
 
     pub(crate) fn library_notifier(&self) -> LibraryNotifier {
@@ -882,6 +881,11 @@ fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
 /// Serve connections until `Shared::request_shutdown` stops the loop.
 /// Used by the standalone `linkslot-web` daemon.
 pub fn serve(listener: TcpListener, shared: Arc<Shared>) {
+    // PaperPlaneOS keeps loopback down, so shutdown cannot rely on waking a
+    // blocking accept() with a 127.0.0.1 connect.  Always poll non-blockingly.
+    if let Err(error) = listener.set_nonblocking(true) {
+        eprintln!("slot: web: failed to set listener non-blocking: {error}");
+    }
     accept_loop(listener, shared);
 }
 
@@ -972,6 +976,9 @@ fn route_inner(shared: &Shared, request: &Request) -> Response {
     }
     if request.path == "/mod-ui" || request.path.starts_with("/mod-ui/") {
         return modui::route(shared, request);
+    }
+    if request.path == "/app-ui" || request.path.starts_with("/app-ui/") {
+        return apps::ui_route(shared, request);
     }
     match request.method {
         Method::Get | Method::Head => {

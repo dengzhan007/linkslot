@@ -13,6 +13,10 @@ pub const MAX_UPLOAD_MB: u16 = 4096;
 pub const DEFAULT_WALLPAPER_PARALLAX: bool = true;
 pub const DEFAULT_WALLPAPER_VIGNETTE: bool = true;
 pub const DEFAULT_FASTROM_CACHE: bool = true;
+/// 应用配置页 Web 文件桥接的单个文件读写上限（MB）。
+pub const DEFAULT_APP_FILE_MB: u16 = 16;
+pub const MIN_APP_FILE_MB: u16 = 1;
+pub const MAX_APP_FILE_MB: u16 = 256;
 pub const FASTROM_CACHE_REL: &str = "linkSlot/Metadata/fastrom.cache";
 
 pub use slot_web_proto::WallpaperEffects;
@@ -89,6 +93,7 @@ pub fn clear_fastrom_cache(root: &Path) {
 fn write_all(
     root: &Path,
     mb: u16,
+    app_file_mb: u16,
     effects: WallpaperEffects,
     fastrom_cache: bool,
 ) -> Result<(), String> {
@@ -98,7 +103,7 @@ fn write_all(
             .map_err(|error| format!("无法创建 Web 设置目录：{error}"))?;
     }
     let body = format!(
-        "# linkSlot Web 服务设置\n# 单个上传请求的最大字节数（MB）。默认 {DEFAULT_UPLOAD_MB}。\nmax_upload_mb = {mb}\n# 壁纸随货架左右视差滚动（默认开启）\nwallpaper_parallax = {}\n# 壁纸固定居中光晕与两侧柔暗角（默认开启）\nwallpaper_vignette = {}\n# Fast-Resume 稀疏 ROM 缓存（默认开启）\nfastrom_cache = {}\n",
+        "# linkSlot Web 服务设置\n# 单个上传请求的最大字节数（MB）。默认 {DEFAULT_UPLOAD_MB}。\nmax_upload_mb = {mb}\n# 应用配置页 Web 文件桥接的单个文件读写上限（MB）。默认 {DEFAULT_APP_FILE_MB}，范围 {MIN_APP_FILE_MB}–{MAX_APP_FILE_MB}。\napp_file_max_mb = {app_file_mb}\n# 壁纸随货架左右视差滚动（默认开启）\nwallpaper_parallax = {}\n# 壁纸固定居中光晕与两侧柔暗角（默认开启）\nwallpaper_vignette = {}\n# Fast-Resume 稀疏 ROM 缓存（默认开启）\nfastrom_cache = {}\n",
         effects.parallax, effects.vignette, fastrom_cache
     );
     slot_store::atomic_write(&path, body.as_bytes())
@@ -106,7 +111,7 @@ fn write_all(
 }
 
 pub fn write_wallpaper_effects(root: &Path, effects: WallpaperEffects) -> Result<(), String> {
-    write_all(root, upload_mb(root), effects, fastrom_cache(root))
+    write_all(root, upload_mb(root), app_file_mb(root), effects, fastrom_cache(root))
 }
 
 pub fn upload_mb(root: &Path) -> u16 {
@@ -141,11 +146,47 @@ pub fn write_upload_mb(root: &Path, mb: u16) -> Result<(), String> {
             "上传上限必须在 {MIN_UPLOAD_MB}–{MAX_UPLOAD_MB} MB 之间"
         ));
     }
-    write_all(root, mb, wallpaper_effects(root), fastrom_cache(root))
+    write_all(root, mb, app_file_mb(root), wallpaper_effects(root), fastrom_cache(root))
+}
+
+/// 应用配置页 Web 文件桥接的单文件上限（MB）；缺省/非法值回退默认 16 MB 并钳制到范围。
+pub fn app_file_mb(root: &Path) -> u16 {
+    let Ok(text) = std::fs::read_to_string(root.join(FILE_REL)) else {
+        return DEFAULT_APP_FILE_MB;
+    };
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim() != "app_file_max_mb" {
+            continue;
+        }
+        if let Ok(value) = value.trim().parse::<u16>() {
+            return value.clamp(MIN_APP_FILE_MB, MAX_APP_FILE_MB);
+        }
+    }
+    DEFAULT_APP_FILE_MB
+}
+
+pub fn app_file_max_bytes(root: &Path) -> usize {
+    app_file_mb(root) as usize * 1024 * 1024
+}
+
+pub fn write_app_file_mb(root: &Path, mb: u16) -> Result<(), String> {
+    if !(MIN_APP_FILE_MB..=MAX_APP_FILE_MB).contains(&mb) {
+        return Err(format!(
+            "应用文件上限必须在 {MIN_APP_FILE_MB}–{MAX_APP_FILE_MB} MB 之间"
+        ));
+    }
+    write_all(root, upload_mb(root), mb, wallpaper_effects(root), fastrom_cache(root))
 }
 
 pub fn write_fastrom_cache(root: &Path, on: bool) -> Result<(), String> {
-    write_all(root, upload_mb(root), wallpaper_effects(root), on)
+    write_all(root, upload_mb(root), app_file_mb(root), wallpaper_effects(root), on)
 }
 
 #[cfg(test)]
@@ -172,6 +213,40 @@ mod tests {
         assert_eq!(upload_mb(dir.path()), 48);
         assert!(write_upload_mb(dir.path(), 0).is_err());
         assert!(write_upload_mb(dir.path(), MAX_UPLOAD_MB + 1).is_err());
+    }
+
+    #[test]
+    fn app_file_limit_defaults_16_mb_can_be_configured_and_preserved() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        assert_eq!(app_file_mb(root), DEFAULT_APP_FILE_MB);
+        assert_eq!(app_file_mb(root), 16);
+        assert_eq!(app_file_max_bytes(root), 16 * 1024 * 1024);
+
+        std::fs::create_dir_all(root.join("linkSlot/Config")).unwrap();
+        std::fs::write(root.join(FILE_REL), "app_file_max_mb = 999\n").unwrap();
+        assert_eq!(app_file_mb(root), MAX_APP_FILE_MB);
+        std::fs::write(root.join(FILE_REL), "app_file_max_mb = 0\n").unwrap();
+        assert_eq!(app_file_mb(root), MIN_APP_FILE_MB);
+        std::fs::write(root.join(FILE_REL), "app_file_max_mb = nope\n").unwrap();
+        assert_eq!(app_file_mb(root), DEFAULT_APP_FILE_MB);
+
+        write_app_file_mb(root, 32).unwrap();
+        assert_eq!(app_file_mb(root), 32);
+        write_upload_mb(root, 48).unwrap();
+        write_wallpaper_effects(
+            root,
+            WallpaperEffects {
+                parallax: false,
+                vignette: false,
+            },
+        )
+        .unwrap();
+        write_fastrom_cache(root, false).unwrap();
+        assert_eq!(app_file_mb(root), 32, "other settings must preserve app_file_max_mb");
+        assert_eq!(upload_mb(root), 48);
+        assert!(write_app_file_mb(root, 0).is_err());
+        assert!(write_app_file_mb(root, MAX_APP_FILE_MB + 1).is_err());
     }
 
     #[test]

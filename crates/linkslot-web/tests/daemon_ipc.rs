@@ -157,7 +157,13 @@ fn daemon_serves_static_and_stops_without_leaking_the_port() {
     let (status, _head, _body) = http(ready.port, "GET", "/api/i18n", &[], &[]);
     assert_eq!(status, 200);
 
+    let stopped = Instant::now();
     sup.stop();
+    assert!(
+        stopped.elapsed() < Duration::from_secs(1),
+        "daemon shutdown took {:?} (should exit on IPC shutdown, not STOP_GRACE)",
+        stopped.elapsed()
+    );
     assert!(!sup.running());
     let rebound = TcpListener::bind(("0.0.0.0", ready.port));
     assert!(rebound.is_ok(), "daemon port was not released: {rebound:?}");

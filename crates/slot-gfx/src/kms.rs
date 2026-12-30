@@ -12,6 +12,7 @@
 
 
 use std::ffi::{c_int, c_uint, c_ulong, c_void, CString};
+use std::io::Write;
 use std::os::unix::io::AsRawFd;
 use std::time::{Duration, Instant};
 
@@ -52,6 +53,8 @@ pub enum KmsTarget {
     Hdmi,
 }
 const KDSETMODE: c_ulong = 0x4B3A;
+const KDSKBMODE: c_ulong = 0x4B45;
+const K_OFF: c_int = 0x04;
 const KD_GRAPHICS: c_int = 1;
 const KD_TEXT: c_int = 0;
 
@@ -757,22 +760,44 @@ pub fn probe_panel_size() -> (u32, u32) {
 }
 
 /// Ask the virtual console to stop (or resume) drawing over the DRM output.
+///
+/// Also switches the VT keyboard handler off: linkSlot and the app carts read
+/// `/dev/input` directly, but otherwise the kernel VT still translates builtin
+/// key/volume events into escape sequences and echoes them into tty1 (the
+/// accumulated `^[[26~` text would be painted on the panel whenever the DRM
+/// master is released for an app/host handoff).  Clear any existing console
+/// text once while still in text mode so a handoff only ever exposes a blank
+/// frame, never stale fbcon contents.
 fn console_graphics(on: bool) {
-    let Ok(tty) = std::fs::OpenOptions::new()
+    let Ok(mut tty) = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open("/dev/tty1")
     else {
         return;
     };
-    let mode = if on { KD_GRAPHICS } else { KD_TEXT };
-    let rc = unsafe { ioctl(tty.as_raw_fd(), KDSETMODE, mode) };
-    if rc != 0 {
-        eprintln!(
-            "slot: KDSETMODE {} failed: {}",
-            if on { "graphics" } else { "text" },
-            std::io::Error::last_os_error()
-        );
+    if on {
+        unsafe {
+            let _ = ioctl(tty.as_raw_fd(), KDSKBMODE, K_OFF);
+            let _ = ioctl(tty.as_raw_fd(), KDSETMODE, KD_TEXT);
+        }
+        let _ = tty.write_all(b"\x1b[2J\x1b[3J\x1b[H");
+        let _ = tty.flush();
+        let rc = unsafe { ioctl(tty.as_raw_fd(), KDSETMODE, KD_GRAPHICS) };
+        if rc != 0 {
+            eprintln!(
+                "slot: KDSETMODE graphics failed: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+    } else {
+        let rc = unsafe { ioctl(tty.as_raw_fd(), KDSETMODE, KD_TEXT) };
+        if rc != 0 {
+            eprintln!(
+                "slot: KDSETMODE text failed: {}",
+                std::io::Error::last_os_error()
+            );
+        }
     }
 }
 

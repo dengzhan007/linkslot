@@ -1548,6 +1548,32 @@ fn serves_static_page_and_api_over_tcp() {
 }
 
 #[test]
+fn serve_stops_without_a_loopback_wakeup() {
+    let dir = temp_root();
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let shared = Shared::new(
+        dir.path().to_path_buf(),
+        "127.0.0.1",
+        port,
+        super::DEFAULT_CANVAS,
+    );
+    let stop = shared.clone();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        super::serve(listener, shared);
+        let _ = done_tx.send(());
+    });
+    std::thread::sleep(Duration::from_millis(60));
+    let started = std::time::Instant::now();
+    stop.request_shutdown();
+    done_rx
+        .recv_timeout(Duration::from_secs(1))
+        .expect("serve() must exit by polling stop flag without loopback wake-up");
+    assert!(started.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
 fn rejects_oversized_and_malformed_requests_over_tcp() {
     let dir = temp_root();
     let server = start_server(dir.path());

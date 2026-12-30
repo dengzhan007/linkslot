@@ -8,8 +8,11 @@
     broken: [],
     current: '',
     running: null,
+    fileMaxMb: 16,
+    fileMaxBytes: 16 * 1024 * 1024,
     uploading: false,
-    pendingUninstall: null
+    pendingUninstall: null,
+    detailApp: null
   };
 
   var els = {
@@ -34,7 +37,18 @@
     logDialog: document.getElementById('logDialog'),
     logTitle: document.getElementById('logTitle'),
     logBody: document.getElementById('logBody'),
-    logReload: document.getElementById('logReload')
+    logReload: document.getElementById('logReload'),
+    detailDialog: document.getElementById('detailDialog'),
+    detailCover: document.getElementById('detailCover'),
+    detailName: document.getElementById('detailName'),
+    detailMeta: document.getElementById('detailMeta'),
+    detailDesc: document.getElementById('detailDesc'),
+    detailPermissions: document.getElementById('detailPermissions'),
+    detailLog: document.getElementById('detailLog'),
+    detailUninstall: document.getElementById('detailUninstall'),
+    detailClose: document.getElementById('detailClose'),
+    detailConfigDefault: document.getElementById('detailConfigDefault'),
+    detailConfigFrame: document.getElementById('detailConfigFrame')
   };
 
   function api(path, options) {
@@ -123,6 +137,20 @@
     els.emptyHint.hidden = apps.length > 0;
     apps.forEach(function (app) {
       var card = el('div', 'app-card');
+      card.tabIndex = 0;
+      card.setAttribute('role', 'button');
+      card.title = '查看详情与配置';
+      card.addEventListener('click', function (event) {
+        if (event.target.closest('button')) return;
+        openDetail(app);
+      });
+      card.addEventListener('keydown', function (event) {
+        if (event.target !== card) return;
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          openDetail(app);
+        }
+      });
 
       card.appendChild(coverNode(app));
 
@@ -148,15 +176,15 @@
       body.appendChild(el('div', 'app-meta', '声明权限：' + permissionText(app.permissions)));
 
       var actions = el('div', 'app-actions');
-      var logBtn = el('button', 'btn small', '查看日志');
-      logBtn.type = 'button';
-      logBtn.addEventListener('click', function () { openLog(app); });
-      actions.appendChild(logBtn);
-
-      var removeBtn = el('button', 'btn small ghost', '卸载');
-      removeBtn.type = 'button';
-      removeBtn.addEventListener('click', function () { askUninstall(app); });
-      actions.appendChild(removeBtn);
+      var detailBtn = el('button', 'btn small primary', '详情');
+      detailBtn.type = 'button';
+      detailBtn.addEventListener('click', function () { openDetail(app); });
+      actions.appendChild(detailBtn);
+      if (app.has_config) {
+        var configBadge = el('span', 'badge ok', '可配置');
+        name.appendChild(configBadge);
+        actions.appendChild(el('span', 'muted small', '内置配置页'));
+      }
       body.appendChild(actions);
 
       card.appendChild(body);
@@ -195,6 +223,9 @@
       state.broken = data.broken || [];
       state.current = data.current || '';
       state.running = data.running || null;
+      state.fileMaxMb = typeof data.app_file_max_mb === 'number' ? data.app_file_max_mb : 16;
+      state.fileMaxBytes = typeof data.app_file_max_bytes === 'number'
+        ? data.app_file_max_bytes : state.fileMaxMb * 1024 * 1024;
       els.currentVersion.textContent = state.current ? ('linkSlot v' + state.current) : '';
       renderApps();
     }).catch(function (err) {
@@ -336,6 +367,142 @@
     logApp = null;
   });
   els.logReload.addEventListener('click', function () { loadLog(); });
+
+  function renderDetailCover(app) {
+    els.detailCover.textContent = '';
+    els.detailCover.appendChild(coverNode(app));
+  }
+
+  function openDetail(app) {
+    state.detailApp = app;
+    renderDetailCover(app);
+    els.detailName.textContent = app.name || app.id;
+    var metaParts = [];
+    if (app.version) metaParts.push('v' + app.version);
+    if (app.author) metaParts.push(app.author);
+    if (typeof app.size_bytes === 'number') metaParts.push('应用 ' + formatBytes(app.size_bytes));
+    if (typeof app.data_bytes === 'number') metaParts.push('数据 ' + formatBytes(app.data_bytes));
+    if (app.has_config) metaParts.push('配置页单文件上限 ' + state.fileMaxMb + ' MB');
+    metaParts.push('id: ' + app.id);
+    els.detailMeta.textContent = metaParts.join(' · ');
+    els.detailDesc.textContent = app.description || '暂无简介';
+    els.detailPermissions.textContent = '声明权限：' + permissionText(app.permissions);
+    if (app.has_config && app.config_url) {
+      els.detailConfigDefault.hidden = true;
+      els.detailConfigDefault.textContent = '';
+      els.detailConfigFrame.hidden = false;
+      els.detailConfigFrame.src = app.config_url;
+    } else {
+      els.detailConfigFrame.hidden = true;
+      els.detailConfigFrame.src = 'about:blank';
+      els.detailConfigDefault.hidden = false;
+      els.detailConfigDefault.textContent = '该应用未提供内置配置页面，使用默认设置。';
+    }
+    els.detailDialog.showModal();
+  }
+
+  function resetDetail() {
+    state.detailApp = null;
+    els.detailConfigFrame.src = 'about:blank';
+    els.detailConfigFrame.hidden = true;
+    els.detailConfigDefault.hidden = true;
+    els.detailConfigDefault.textContent = '';
+  }
+
+  function closeDetail() {
+    if (els.detailDialog.open) els.detailDialog.close();
+    else resetDetail();
+  }
+
+  function postConfigInit() {
+    var app = state.detailApp;
+    var frame = els.detailConfigFrame;
+    if (!app || frame.hidden || !frame.contentWindow) return;
+    frame.contentWindow.postMessage({
+      source: 'linkslot-host',
+      type: 'init',
+      info: {
+        id: app.id,
+        name: app.name || app.id,
+        version: app.version || '',
+        locale: 'zh-CN',
+        limits: {
+          file_max_mb: state.fileMaxMb,
+          file_max_bytes: state.fileMaxBytes
+        }
+      }
+    }, '*');
+  }
+
+  function handleConfigMessage(event) {
+    var frame = els.detailConfigFrame;
+    var app = state.detailApp;
+    if (!app || !frame || frame.hidden || event.source !== frame.contentWindow) return;
+    var message = event.data;
+    if (!message || message.source !== 'linkslot-app' || message.type !== 'request') return;
+    var id = message.id;
+    var method = message.method;
+    var params = message.params || {};
+    var work;
+    if (method === 'files.list') {
+      work = api('/api/apps/files?id=' + encodeURIComponent(app.id) +
+        '&dir=' + encodeURIComponent(params.path || ''));
+    } else if (method === 'files.read') {
+      work = api('/api/apps/file?id=' + encodeURIComponent(app.id) +
+        '&path=' + encodeURIComponent(params.path || '') +
+        '&encoding=' + encodeURIComponent(params.encoding || 'text'));
+    } else if (method === 'files.write') {
+      work = api('/api/apps/file', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: app.id,
+          path: params.path || '',
+          content: params.content === undefined || params.content === null ? '' : String(params.content),
+          encoding: params.encoding || 'text'
+        })
+      });
+    } else if (method === 'files.delete') {
+      work = api('/api/apps/file/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: app.id, path: params.path || '' })
+      });
+    } else {
+      work = Promise.reject(new Error('不支持的方法：' + method));
+    }
+    work.then(function (data) {
+      if (frame.contentWindow) {
+        frame.contentWindow.postMessage({
+          source: 'linkslot-host', type: 'response', id: id, ok: true, data: data
+        }, '*');
+      }
+    }).catch(function (err) {
+      if (frame.contentWindow) {
+        frame.contentWindow.postMessage({
+          source: 'linkslot-host', type: 'response', id: id, ok: false,
+          error: (err && err.message) || '请求失败'
+        }, '*');
+      }
+    });
+  }
+
+  els.detailDialog.addEventListener('click', function (event) {
+    if (event.target === els.detailDialog) closeDetail();
+  });
+  els.detailDialog.addEventListener('close', resetDetail);
+  els.detailConfigFrame.addEventListener('load', postConfigInit);
+  els.detailClose.addEventListener('click', closeDetail);
+  els.detailLog.addEventListener('click', function () {
+    if (state.detailApp) openLog(state.detailApp);
+  });
+  els.detailUninstall.addEventListener('click', function () {
+    var app = state.detailApp;
+    if (!app) return;
+    closeDetail();
+    askUninstall(app);
+  });
+  window.addEventListener('message', handleConfigMessage);
 
   els.refreshBtn.addEventListener('click', function () { clearResult(); refresh(); });
 

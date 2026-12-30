@@ -215,6 +215,10 @@ pub const ROUTES: &[Route] = &[
     route!(Post, "/api/apps/uninstall", super::apps::uninstall),
     route!(Get, "/api/apps/log", super::apps::log),
     route!(Get, "/api/apps/cover", super::apps::cover),
+    route!(Get, "/api/apps/files", super::apps::files_list),
+    route!(Get, "/api/apps/file", super::apps::file_get),
+    route!(Post, "/api/apps/file", super::apps::file_save),
+    route!(Post, "/api/apps/file/delete", super::apps::file_delete),
     route!(Get, "/api/upgrade/status", w_upgrade_status),
     route!(Get, "/api/system-update", w_system_update_info),
     route!(Post, "/api/system-update/check", w_system_update_check),
@@ -742,6 +746,10 @@ fn settings_info(shared: &Shared) -> Response {
             "default_max_upload_mb": super::settings::DEFAULT_UPLOAD_MB,
             "min_upload_mb": super::settings::MIN_UPLOAD_MB,
             "max_limit_mb": super::settings::MAX_UPLOAD_MB,
+            "app_file_max_mb": super::settings::app_file_mb(&shared.root),
+            "default_app_file_max_mb": super::settings::DEFAULT_APP_FILE_MB,
+            "min_app_file_max_mb": super::settings::MIN_APP_FILE_MB,
+            "max_app_file_max_mb": super::settings::MAX_APP_FILE_MB,
             // 单次请求（整包一次 POST）还有一道内存硬顶：分块上传不受它限制。
             "max_body_mb": super::http::MAX_BODY_BYTES / (1024 * 1024),
             "upgrade_max_mb": crate::upgrade::MAX_ZIP_BYTES / (1024 * 1024),
@@ -891,6 +899,29 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
                 localized_error(shared, 400, "web_api.error.invalid_fastrom_cache")
             })?),
         };
+        let app_file_max_mb = match value.get("app_file_max_mb") {
+            None => None,
+            Some(field) => {
+                let Some(raw) = field.as_u64() else {
+                    return Err(Response::error(400, "app_file_max_mb 必须是整数"));
+                };
+                let Ok(mb) = u16::try_from(raw) else {
+                    return Err(Response::error(400, format!(
+                        "应用文件上限必须在 {}–{} MB 之间",
+                        super::settings::MIN_APP_FILE_MB,
+                        super::settings::MAX_APP_FILE_MB
+                    )));
+                };
+                if !(super::settings::MIN_APP_FILE_MB..=super::settings::MAX_APP_FILE_MB).contains(&mb) {
+                    return Err(Response::error(400, format!(
+                        "应用文件上限必须在 {}–{} MB 之间",
+                        super::settings::MIN_APP_FILE_MB,
+                        super::settings::MAX_APP_FILE_MB
+                    )));
+                }
+                Some(mb)
+            }
+        };
         if language.is_none()
             && upload.is_none()
             && auto_time.is_none()
@@ -902,6 +933,7 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
             && wallpaper_vignette.is_none()
             && host_show_fps.is_none()
             && fastrom_cache.is_none()
+            && app_file_max_mb.is_none()
         {
             // `{}` or a body of unrelated keys: nothing was asked to be saved,
             // which is not "a missing language parameter".
@@ -971,6 +1003,10 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
             crate::host_settings::write_show_fps(&shared.root, on)
                 .map_err(|error| Response::error(400, error))?;
         }
+        if let Some(mb) = app_file_max_mb {
+            super::settings::write_app_file_mb(&shared.root, mb)
+                .map_err(|error| Response::error(400, error))?;
+        }
         if let Some(on) = fastrom_cache {
             super::settings::write_fastrom_cache(&shared.root, on)
                 .map_err(|error| Response::error(400, error))?;
@@ -985,6 +1021,7 @@ fn settings_save(shared: &Shared, request: &Request) -> Response {
             json!({
                 "ok": true,
                 "max_upload_mb": super::settings::upload_mb(&shared.root),
+                "app_file_max_mb": super::settings::app_file_mb(&shared.root),
                 "wallpaper_parallax": effects.parallax,
                 "wallpaper_vignette": effects.vignette,
                 "host_show_fps": crate::host_settings::show_fps(&shared.root),

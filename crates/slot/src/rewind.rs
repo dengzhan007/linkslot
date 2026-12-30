@@ -124,6 +124,12 @@ impl RewindThread {
         let _ = self.tx.send(Msg::Push(state));
     }
 
+    /// Non-blocking push for fast-forward: if the compressor is behind, drop
+    /// this snapshot instead of stalling the emulator/pacing loop.
+    pub fn try_push(&self, state: Vec<u8>) -> bool {
+        self.tx.try_send(Msg::Push(state)).is_ok()
+    }
+
     pub fn pop(&self) -> Option<Vec<u8>> {
         let (tx, rx) = std::sync::mpsc::sync_channel(0);
         if self.tx.send(Msg::Pop(tx)).is_err() {

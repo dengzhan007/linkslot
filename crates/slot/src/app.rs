@@ -19962,8 +19962,8 @@ impl App {
         let cancelled = std::mem::take(&mut self.web_cancel);
         if cancelled {
             self.web_auto_started = false;
-            if let Ok(mut server) = result {
-                server.stop();
+            if let Ok(server) = result {
+                self.stop_web_server_async(server);
             }
             return;
         }
@@ -20252,8 +20252,8 @@ impl App {
         self.web_cancel = false;
         self.web_auto_started = false;
         self.web_popup = None;
-        if let Some(mut server) = self.web.take() {
-            server.stop();
+        if let Some(server) = self.web.take() {
+            self.stop_web_server_async(server);
         }
         self.wifi_activity_finished();
         self.invalidate_shelf_playtime();
@@ -20266,6 +20266,24 @@ impl App {
         self.state.cart.is_none()
             && !self.link_active()
             && matches!(self.shelf_sync, ShelfSync::Idle)
+    }
+
+    /// Stop a Web server/daemon off the UI thread so closing the address
+    /// popup never freezes rendering while the child process exits or times out.
+    fn stop_web_server_async(&self, mut server: WebServer) {
+        let started = std::time::Instant::now();
+        let spawned = std::thread::Builder::new()
+            .name("slot-web-stop".into())
+            .spawn(move || {
+                server.stop();
+                let ms = started.elapsed().as_secs_f64() * 1e3;
+                if ms >= 100.0 {
+                    eprintln!("slot: web: stop finished in {ms:.1} ms");
+                }
+            });
+        if let Err(error) = spawned {
+            eprintln!("slot: web: background stop thread failed: {error}");
+        }
     }
 
     fn wifi_power_busy(&self) -> bool {

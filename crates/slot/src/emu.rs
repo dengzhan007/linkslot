@@ -1733,6 +1733,7 @@ impl Worker {
             let input = pads[0];
             crate::latency::emu_frame(input.0);
             let mut span = 1u32;
+            let mut rewind_cost = Duration::ZERO;
             let ceiling = match speed {
                 Speed::Paused => 0,
                 Speed::Normal if lock && !ticked => 0,
@@ -2131,26 +2132,41 @@ impl Worker {
                 }
                 self.frame_done(served);
 
-                // Record during fast forward too.  This used to be gated on
-                // `Speed::Normal`, which made the newest rewind state the one
-                // from before the fast-forward stretch: the first rewind step
-                // then jumped all the way back to the trigger point.  At 8x the
-                // trail is coarser (one snapshot per two presents), but the
-                // player can still walk back through the stretch.
+                // Record during fast forward too, so a rewind started right
+                // after a fast-forward stretch walks back through it instead
+                // of jumping to the trigger point.  Fast-forward is the one
+                // place where serialize()/LZ4 must not compete with the 2x
+                // frame budget: mGBA's ~400 KB state takes longer to save than
+                // one emulated frame, and doing it every 2 presents used to
+                // inflate `post_cost` enough to force `span = 2` (30 Hz
+                // presents = visible stutter).  Sample every 8 presents and
+                // never block on a busy rewind thread; the exact snapshot
+                // time is also excluded from the pacing feedback below.
                 if cable.is_some()
                     || !self.shared.recording.load(Ordering::Relaxed)
                 {
                     since_snapshot = 0;
                 } else {
                     since_snapshot += 1;
-                    if since_snapshot >= SNAPSHOT_EVERY {
+                    let every = if speed == Speed::Fast {
+                        SNAPSHOT_EVERY * 4
+                    } else {
+                        SNAPSHOT_EVERY
+                    };
+                    if since_snapshot >= every {
                         since_snapshot = 0;
+                        let snapshot_began = Instant::now();
                         if let Ok(state) = core.serialize() {
-                            rewind.push(state);
+                            if speed == Speed::Fast {
+                                let _ = rewind.try_push(state);
+                            } else {
+                                rewind.push(state);
+                            }
                             self.shared
                                 .rewind_fill
                                 .store(rewind.fill(), Ordering::Relaxed);
                         }
+                        rewind_cost = snapshot_began.elapsed();
                     }
                 }
 
@@ -2192,7 +2208,11 @@ impl Worker {
             }
 
             if let Some((began, core_time)) = fast_span.take() {
-                post_cost = blend(post_cost, began.elapsed().saturating_sub(core_time));
+                let overhead = began
+                    .elapsed()
+                    .saturating_sub(core_time)
+                    .saturating_sub(rewind_cost);
+                post_cost = blend(post_cost, overhead);
             }
             self.frame_done(served);
             if lock {

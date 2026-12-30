@@ -294,6 +294,16 @@ fn extract_and_swap<R: Read + Seek>(
         }
     }
 
+    // 配置页复核（可选；声明了就必须是应用目录内的普通文件）。
+    if let Some(rel) = manifest.config_page_rel() {
+        let page = tmp.join(rel);
+        let meta = fs::symlink_metadata(&page)
+            .map_err(|_| format!("配置页不存在：{rel}"))?;
+        if !meta.is_file() {
+            return Err(format!("配置页不是普通文件：{rel}"));
+        }
+    }
+
     // 原子替换：旧目录先让位，新目录 rename 上位；失败恢复旧目录。
     let target = apps.join(&id);
     let old = apps.join(format!(".old-{id}-{}", unique_suffix()));
@@ -630,6 +640,29 @@ pub(crate) mod tests {
         let err = install(root.path(), bytes).unwrap_err();
         assert!(err.contains("要求 linkSlot"), "{err}");
         assert!(!app_dir(root.path(), "future").exists());
+    }
+
+    #[test]
+    fn config_page_is_validated_when_declared() {
+        let root = tempfile::tempdir().unwrap();
+        let manifest = app_manifest("cfg", r#","config_page":"web/config.html""#);
+        let missing = build_lsa(&[
+            ("app.json", manifest.as_bytes()),
+            ("bin/run", &elf_bytes(183, true)),
+        ]);
+        let err = install(root.path(), missing).unwrap_err();
+        assert!(err.contains("配置页不存在"), "{err}");
+        assert!(!app_dir(root.path(), "cfg").exists());
+
+        let with_page = build_lsa(&[
+            ("app.json", manifest.as_bytes()),
+            ("bin/run", &elf_bytes(183, true)),
+            ("web/config.html", b"<!doctype html><title>cfg</title>"),
+            ("web/app.js", b"console.log('ok')"),
+        ]);
+        let outcome = install(root.path(), with_page).unwrap();
+        assert_eq!(outcome.manifest.config_page_rel(), Some("web/config.html"));
+        assert!(app_dir(root.path(), "cfg").join("web/config.html").is_file());
     }
 
     #[test]
