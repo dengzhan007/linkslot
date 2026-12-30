@@ -232,7 +232,7 @@ mod tests {
     }
 
     #[test]
-    fn wave_anim_defaults_off_round_trips_and_gives_way_to_gba_bios() {
+    fn wave_anim_defaults_on_round_trips_and_gives_way_to_gba_bios() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_path_buf();
         let shared = test_shared(root.clone());
@@ -241,23 +241,24 @@ mod tests {
             &super::info(&shared, &request(Method::Get, "/api/boot-intro", "")).body,
         )
         .unwrap();
-        assert_eq!(info["wave_anim"], false, "wave must default off");
+        assert_eq!(info["wave_anim"], true, "wave must default on");
         assert_eq!(info["wave_supported"], true);
 
+        // Explicitly turning the wave off persists as off.
         let save = super::save(
             &shared,
             &with_slot_header(json_request(
                 Method::Post,
                 "/api/boot-intro",
-                serde_json::json!({ "mode": "static", "wave_anim": true }),
+                serde_json::json!({ "mode": "static", "wave_anim": false }),
             )),
         );
         assert_eq!(save.status, 200, "{}", String::from_utf8_lossy(&save.body));
         let saved: serde_json::Value = serde_json::from_slice(&save.body).unwrap();
-        assert_eq!(saved["wave_anim"], true);
-        assert!(boot_intro::read_config(&root).wave_anim);
+        assert_eq!(saved["wave_anim"], false);
+        assert!(!boot_intro::read_config(&root).wave_anim);
 
-        // Omitting `wave_anim` keeps the stored value.
+        // Omitting `wave_anim` keeps the stored value (off).
         let keep = super::save(
             &shared,
             &with_slot_header(json_request(
@@ -267,6 +268,18 @@ mod tests {
             )),
         );
         assert_eq!(keep.status, 200, "{}", String::from_utf8_lossy(&keep.body));
+        assert!(!boot_intro::read_config(&root).wave_anim);
+
+        // Turning it back on round-trips.
+        let on = super::save(
+            &shared,
+            &with_slot_header(json_request(
+                Method::Post,
+                "/api/boot-intro",
+                serde_json::json!({ "mode": "static", "wave_anim": true }),
+            )),
+        );
+        assert_eq!(on.status, 200, "{}", String::from_utf8_lossy(&on.body));
         assert!(boot_intro::read_config(&root).wave_anim);
 
         let bad = super::save(

@@ -42,9 +42,9 @@ grep -q 'SLOT_QUICKBOOT_DIR' "$START" ||
 grep -q 'SLOT_QUICKBOOT:-1' "$START" ||
 	fail "start.sh must keep the environment rollback switch for quickboot"
 grep -q 'QB_WAVE' "$START" ||
-	fail "start.sh must gate the optional --wave flag on boot_intro.conf wave_anim=1"
+	fail "start.sh must gate the default-on --wave flag on boot_intro.conf wave_anim=0 / gba_bios"
 grep -q -- '--wave' "$START" ||
-	fail "start.sh must pass --wave to slot-quickboot when wave_anim=1"
+	fail "start.sh must pass --wave to slot-quickboot by default"
 qb_line="$(grep -n '^[[:space:]]*"\$QUICKBOOT" --root' "$START" | head -n 1 | cut -d: -f1)"
 tar_line="$(grep -n 'tar -xof "\$BOOT_MNT/linkslot.tar"' "$START" | head -n 1 | cut -d: -f1)"
 if [ -z "$qb_line" ] || [ -z "$tar_line" ] || [ "$qb_line" -ge "$tar_line" ]; then

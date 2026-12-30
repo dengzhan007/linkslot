@@ -113,7 +113,7 @@ pub struct BootIntroConfig {
     /// `"none"`, `"follow_gba"`, `"custom"`, or `"gba:<filename.png>"`.
     pub mask: String,
     /// OS-badge liquid-wave boot animation (quickboot helper, silent 20 fps).
-    /// Off by default; only effective with `mode = static` (GBA BIOS mode
+    /// On by default; only effective with `mode = static` (GBA BIOS mode
     /// wins and stores `wave_anim = 0`).
     pub wave_anim: bool,
 }
@@ -129,7 +129,7 @@ impl Default for BootIntroConfig {
             volume_mode: BootVolumeMode::System,
             volume: DEFAULT_FIXED_VOLUME,
             mask: "none".to_string(),
-            wave_anim: false,
+            wave_anim: true,
         }
     }
 }
@@ -863,11 +863,21 @@ mod tests {
     }
 
     #[test]
-    fn wave_anim_defaults_off_and_round_trips_only_in_static_mode() {
+    fn wave_anim_defaults_on_and_round_trips_only_in_static_mode() {
         let dir = tempdir().unwrap();
-        assert!(!read_config(dir.path()).wave_anim, "wave must default off");
+        assert!(read_config(dir.path()).wave_anim, "wave must default on");
 
         let mut cfg = BootIntroConfig::default();
+        cfg.wave_anim = false;
+        write_config(dir.path(), &cfg).unwrap();
+        let text = fs::read_to_string(dir.path().join(CONF_REL)).unwrap();
+        assert!(text.contains("wave_anim=0"), "{text}");
+        assert!(!read_config(dir.path()).wave_anim);
+        assert_eq!(read_config(dir.path()), cfg);
+
+        // Missing key in a hand-written config keeps the new default (on).
+        fs::write(dir.path().join(CONF_REL), "mode=static\n").unwrap();
+        assert!(read_config(dir.path()).wave_anim);
         cfg.wave_anim = true;
         write_config(dir.path(), &cfg).unwrap();
         let text = fs::read_to_string(dir.path().join(CONF_REL)).unwrap();
@@ -876,9 +886,12 @@ mod tests {
         assert_eq!(read_config(dir.path()), cfg);
 
         // Hand-edited `gba_bios` + `wave_anim=1` must normalize to wave off,
-        // and saving GBA BIOS mode must never persist `wave_anim=1`.
+        // and saving GBA BIOS mode must never persist `wave_anim=1` (even
+        // with the field left at its default-on value).
         let raw = "mode=gba_bios\nwave_anim=1\n";
         fs::write(dir.path().join(CONF_REL), raw).unwrap();
+        assert!(!read_config(dir.path()).wave_anim);
+        fs::write(dir.path().join(CONF_REL), "mode=gba_bios\n").unwrap();
         assert!(!read_config(dir.path()).wave_anim);
         cfg.mode = BootIntroMode::GbaBios;
         cfg.wave_anim = true;

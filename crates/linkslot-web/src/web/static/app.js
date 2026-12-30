@@ -13144,8 +13144,8 @@
     }
     populateBootIntroMaskOptions(data);
     if ($('webWaveAnimToggle')) {
-      // Older backends omit wave_anim: safely falls back to off.
-      $('webWaveAnimToggle').checked = data.wave_anim === true && data.mode !== 'gba_bios';
+      // Older backends omit wave_anim: fall back to the current default (on).
+      $('webWaveAnimToggle').checked = data.wave_anim !== false && data.mode !== 'gba_bios';
     }
     if ($('webBootBiosState')) {
       $('webBootBiosState').textContent = data.bios_present

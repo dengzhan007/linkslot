@@ -23,9 +23,10 @@ struct Args {
     lease: Duration,
     protocol: u32,
     info: bool,
-    /// Optional OS-badge liquid wave (20 fps) while waiting for linkSlot's
-    /// first committed frame.  Off by default; enabled by `start.sh` only
-    /// when the Web setting `wave_anim=1` is stored on the card.
+    /// OS-badge liquid wave (20 fps) while waiting for linkSlot's first
+    /// committed frame.  Enabled by `start.sh` with `--wave` unless the Web
+    /// setting stores `wave_anim=0` (default on; the helper itself stays
+    /// static unless the flag is passed).
     wave: bool,
 }
 
